@@ -1,0 +1,1521 @@
+//! 1:1 handshake and ratchet session.
+//!
+//! This is a first implementation of the Syna v0.1 X3DH-like handshake and
+//! Double Ratchet-like state machine. It is not audited. Group messages use the
+//! same pairwise ratchet with group routing fields in the authenticated header;
+//! there is no group key or group ratchet.
+
+use crate::cbor::{self, CborError};
+use crate::crypto::{
+    self, AeadKey, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN, X25519KeyPair, domain_separator,
+    hkdf_expand, hkdf_sha256, hmac_sha256, random_bytes, sha256,
+};
+use crate::encoding::EncodingError;
+use crate::envelope::{
+    ENVELOPE_VERSION, Envelope, EnvelopeError, EnvelopeType, HandshakeHeader, Header,
+    RatchetHeader, SUITE_CLASSIC, V1_DEVICE_ID,
+};
+use crate::identity::{Identity, IdentityDoc, IdentityError};
+use crate::prekey::{OneTimePreKeyRecord, PreKeyBundle, PreKeyError, SignedPreKeyRecord};
+use crate::{MessageId, SynaId};
+use ciborium::value::Value;
+use std::collections::{BTreeMap, VecDeque};
+use thiserror::Error;
+use zeroize::Zeroize;
+
+/// Maximum skipped message keys in one chain.
+pub const MAX_SKIP: u32 = 1_000;
+/// Maximum skipped message keys in a session.
+pub const MAX_TOTAL_SKIP: usize = 2_000;
+/// Maximum ratchet public keys retained for replay protection in one session.
+///
+/// The oldest key is forgotten when the bound is reached. The protocol does
+/// not specify a bound; this value only needs to cover realistic network
+/// reordering while keeping serialized session state small.
+pub const MAX_USED_RATCHET_PUBS: usize = 256;
+
+type SkippedKeyId = ([u8; KEY_LEN], u32);
+type SkippedKey = ([u8; KEY_LEN], [u8; NONCE_LEN]);
+type ChainStep = ([u8; KEY_LEN], [u8; KEY_LEN], [u8; NONCE_LEN]);
+
+/// Errors returned by handshake and ratchet operations.
+#[derive(Debug, Error)]
+pub enum SessionError {
+    /// CBOR failed.
+    #[error("session CBOR error: {0}")]
+    Cbor(#[from] CborError),
+    /// Cryptography failed.
+    #[error("session crypto error: {0}")]
+    Crypto(#[from] CryptoError),
+    /// A prekey failed.
+    #[error("session prekey error: {0}")]
+    PreKey(#[from] PreKeyError),
+    /// An identity failed.
+    #[error("session identity error: {0}")]
+    Identity(#[from] IdentityError),
+    /// An envelope failed.
+    #[error("session envelope error: {0}")]
+    Envelope(#[from] EnvelopeError),
+    /// An identifier failed.
+    #[error("session encoding error: {0}")]
+    Encoding(#[from] EncodingError),
+    /// The handshake transcript or session ID did not match.
+    #[error("invalid handshake")]
+    InvalidHandshake,
+    /// The session or envelope was addressed to the wrong party.
+    #[error("session party mismatch")]
+    PartyMismatch,
+    /// A ratchet key was unavailable.
+    #[error("ratchet key unavailable")]
+    MissingRatchetKey,
+    /// The message number was too far ahead or already expired.
+    #[error("message is outside the replay window")]
+    ReplayWindow,
+    /// The skipped-key cache is full.
+    #[error("skipped-key cache is full")]
+    SkipOverflow,
+    /// The AEAD tag or plaintext was invalid.
+    #[error("message authentication failed")]
+    Authentication,
+    /// The payload does not fit any padding bucket.
+    #[error("payload is too large for padding")]
+    PayloadTooLarge,
+    /// The decrypted padding suffix is malformed.
+    #[error("invalid message padding")]
+    InvalidPadding,
+}
+
+/// A newly initiated session and its SESSION_INIT envelope.
+pub struct Initiation {
+    /// Established initiator session.
+    pub session: Session,
+    /// SESSION_INIT envelope to send to the responder.
+    pub envelope: Envelope,
+}
+
+/// A prepared encryption together with the session state that follows it.
+///
+/// `next_state` is the serialized state produced by [`Session::to_state_bytes`]
+/// after applying `envelope`. Callers MUST persist `next_state` before exposing
+/// `envelope` to the network:
+///
+/// - If the caller crashes after persisting `next_state` but before sending, it
+///   may resend `envelope` unchanged.
+/// - If the caller crashes before persisting `next_state`, it MUST NOT send
+///   `envelope`.
+///
+/// This ordering prevents reusing a `(message_key, nonce)` pair after a crash.
+/// `next_state` contains secret key material; callers must zeroize it after use.
+pub struct PendingEncryption {
+    /// Envelope to send.
+    pub envelope: Envelope,
+    /// Self-contained serialized session state after this encryption.
+    pub next_state: Vec<u8>,
+}
+
+impl PendingEncryption {
+    fn into_envelope(mut self) -> Envelope {
+        self.next_state.zeroize();
+        self.envelope
+    }
+}
+
+struct GroupRouting {
+    group_id: [u8; 16],
+    epoch: u64,
+    membership_hash: [u8; 32],
+}
+
+/// Protocol padding buckets. The resulting ciphertext length (plaintext plus
+/// GCM tag) is exactly the chosen bucket.
+const PAD_BUCKETS: [usize; 12] = [
+    512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576,
+];
+const PAD_LEN_BYTES: usize = 4;
+
+/// Pads a payload into the smallest protocol bucket.
+fn pad_payload(payload: &[u8]) -> Result<Vec<u8>, SessionError> {
+    let needed = TAG_LEN
+        .checked_add(PAD_LEN_BYTES)
+        .and_then(|value| value.checked_add(payload.len()))
+        .ok_or(SessionError::PayloadTooLarge)?;
+    let bucket = PAD_BUCKETS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate >= needed)
+        .ok_or(SessionError::PayloadTooLarge)?;
+    let padded_len = bucket - TAG_LEN;
+    let pad_len = padded_len - PAD_LEN_BYTES - payload.len();
+    let mut padded = Vec::with_capacity(padded_len);
+    padded.extend_from_slice(payload);
+    padded.resize(padded.len() + pad_len, 0);
+    padded.extend_from_slice(
+        &u32::try_from(pad_len)
+            .map_err(|_| SessionError::PayloadTooLarge)?
+            .to_be_bytes(),
+    );
+    Ok(padded)
+}
+
+/// Validates and removes protocol padding from an authenticated plaintext.
+fn unpad_payload(padded: &[u8]) -> Result<&[u8], SessionError> {
+    if padded.len() < PAD_LEN_BYTES {
+        return Err(SessionError::InvalidPadding);
+    }
+    let suffix = &padded[padded.len() - PAD_LEN_BYTES..];
+    let pad_len = u32::from_be_bytes(
+        suffix
+            .try_into()
+            .map_err(|_| SessionError::InvalidPadding)?,
+    ) as usize;
+    if pad_len > padded.len() - PAD_LEN_BYTES {
+        return Err(SessionError::InvalidPadding);
+    }
+    let payload_len = padded.len() - PAD_LEN_BYTES - pad_len;
+    if padded[payload_len..padded.len() - PAD_LEN_BYTES]
+        .iter()
+        .any(|byte| *byte != 0)
+    {
+        return Err(SessionError::InvalidPadding);
+    }
+    Ok(&padded[..payload_len])
+}
+
+/// Mutable ratchet state staged so operations can commit atomically.
+struct SessionState {
+    root_key: [u8; KEY_LEN],
+    send_chain: Option<[u8; KEY_LEN]>,
+    recv_chain: Option<[u8; KEY_LEN]>,
+    send_n: u32,
+    recv_n: u32,
+    previous_send_n: u32,
+    send_ratchet_pub: Option<[u8; KEY_LEN]>,
+    recv_ratchet_pub: Option<[u8; KEY_LEN]>,
+    skipped: BTreeMap<SkippedKeyId, SkippedKey>,
+    used_ratchet_pubs: VecDeque<[u8; KEY_LEN]>,
+}
+
+impl SessionState {
+    fn snapshot(&self) -> Self {
+        Self {
+            root_key: self.root_key,
+            send_chain: self.send_chain,
+            recv_chain: self.recv_chain,
+            send_n: self.send_n,
+            recv_n: self.recv_n,
+            previous_send_n: self.previous_send_n,
+            send_ratchet_pub: self.send_ratchet_pub,
+            recv_ratchet_pub: self.recv_ratchet_pub,
+            skipped: self.skipped.clone(),
+            used_ratchet_pubs: self.used_ratchet_pubs.clone(),
+        }
+    }
+}
+
+impl Drop for SessionState {
+    fn drop(&mut self) {
+        self.root_key.zeroize();
+        if let Some(chain) = self.send_chain.as_mut() {
+            chain.zeroize();
+        }
+        if let Some(chain) = self.recv_chain.as_mut() {
+            chain.zeroize();
+        }
+        for (key, nonce) in self.skipped.values_mut() {
+            key.zeroize();
+            nonce.zeroize();
+        }
+    }
+}
+
+/// A live 1:1 ratchet session.
+pub struct Session {
+    session_id: [u8; 16],
+    self_id: SynaId,
+    peer_id: SynaId,
+    send_ratchet_priv: Option<X25519KeyPair>,
+    state: SessionState,
+}
+
+impl Session {
+    /// Returns the session identifier.
+    #[must_use]
+    pub fn session_id(&self) -> [u8; 16] {
+        self.session_id
+    }
+
+    /// Returns the peer Syna ID.
+    #[must_use]
+    pub fn peer_id(&self) -> SynaId {
+        self.peer_id
+    }
+
+    /// Encrypts a payload into a RATCHET envelope.
+    ///
+    /// This legacy convenience API delegates to [`Session::prepare_encrypt`] and
+    /// discards the resulting state snapshot. New send paths should persist the
+    /// snapshot before sending.
+    pub fn encrypt(&mut self, payload: &[u8], now_ms: u64) -> Result<Envelope, SessionError> {
+        self.prepare_encrypt(payload, now_ms)
+            .map(PendingEncryption::into_envelope)
+    }
+
+    /// Encrypts an empty typing notification into a TYPING envelope.
+    pub fn encrypt_typing(&mut self, now_ms: u64) -> Result<Envelope, SessionError> {
+        self.prepare_encrypt_kind(EnvelopeType::Typing, &[], now_ms)
+            .map(PendingEncryption::into_envelope)
+    }
+
+    /// Encrypts a receipt payload into a RECEIPT envelope.
+    pub fn encrypt_receipt(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<Envelope, SessionError> {
+        self.prepare_encrypt_kind(EnvelopeType::Receipt, payload, now_ms)
+            .map(PendingEncryption::into_envelope)
+    }
+
+    /// Encrypts a payload and returns the session state after encryption.
+    ///
+    /// See [`PendingEncryption`] for the required persist-before-send ordering.
+    pub fn prepare_encrypt(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<PendingEncryption, SessionError> {
+        self.prepare_encrypt_kind(EnvelopeType::Ratchet, payload, now_ms)
+    }
+
+    /// Encrypts a group-tagged message for one group member over this 1:1
+    /// session and returns the session state after encryption.
+    ///
+    /// The group fields are authenticated as part of the envelope header AAD.
+    /// Message delivery remains pairwise; this method does not change 1:1
+    /// behavior or add a group key. See [`PendingEncryption`] for the required
+    /// persist-before-send ordering.
+    pub fn prepare_encrypt_group(
+        &mut self,
+        payload: &[u8],
+        group_id: [u8; 16],
+        group_epoch: u64,
+        membership_hash: [u8; 32],
+        now_ms: u64,
+    ) -> Result<PendingEncryption, SessionError> {
+        self.prepare_encrypt_with_group(
+            EnvelopeType::Ratchet,
+            payload,
+            now_ms,
+            Some(GroupRouting {
+                group_id,
+                epoch: group_epoch,
+                membership_hash,
+            }),
+        )
+    }
+
+    /// Encrypts a group-tagged message for one group member over this 1:1 session.
+    ///
+    /// The group fields are authenticated as part of the envelope header AAD.
+    /// Message delivery remains pairwise; this method does not change 1:1
+    /// behavior or add a group key.
+    pub fn encrypt_group(
+        &mut self,
+        payload: &[u8],
+        group_id: impl Into<[u8; 16]>,
+        group_epoch: u64,
+        membership_hash: [u8; 32],
+        now_ms: u64,
+    ) -> Result<Envelope, SessionError> {
+        self.prepare_encrypt_group(
+            payload,
+            group_id.into(),
+            group_epoch,
+            membership_hash,
+            now_ms,
+        )
+        .map(PendingEncryption::into_envelope)
+    }
+
+    fn prepare_encrypt_kind(
+        &mut self,
+        kind: EnvelopeType,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<PendingEncryption, SessionError> {
+        self.prepare_encrypt_with_group(kind, payload, now_ms, None)
+    }
+
+    fn prepare_encrypt_with_group(
+        &mut self,
+        kind: EnvelopeType,
+        payload: &[u8],
+        now_ms: u64,
+        group: Option<GroupRouting>,
+    ) -> Result<PendingEncryption, SessionError> {
+        let mut state = self.state.snapshot();
+        let mut new_ratchet = None;
+
+        if state.send_chain.is_none() {
+            let keypair = X25519KeyPair::generate()?;
+            let public = keypair.public_bytes();
+            let peer_ratchet = state
+                .recv_ratchet_pub
+                .ok_or(SessionError::MissingRatchetKey)?;
+            let shared = keypair.diffie_hellman(&peer_ratchet)?;
+            let (root, chain) = kdf_root(&state.root_key, &shared)?;
+            state.root_key.zeroize();
+            state.root_key = root;
+            state.send_chain = Some(chain);
+            state.send_ratchet_pub = Some(public);
+            state.previous_send_n = state.send_n;
+            state.send_n = 0;
+            new_ratchet = Some(keypair);
+        }
+
+        let chain = state
+            .send_chain
+            .as_ref()
+            .ok_or(SessionError::MissingRatchetKey)?;
+        let (mut message_key, next_chain, nonce) = kdf_chain(chain)?;
+        if let Some(mut old_chain) = state.send_chain.replace(next_chain) {
+            old_chain.zeroize();
+        }
+        let header = Header {
+            version: ENVELOPE_VERSION,
+            kind,
+            suite: SUITE_CLASSIC,
+            sender: self.self_id,
+            sender_device: V1_DEVICE_ID,
+            recipient: self.peer_id,
+            recipient_device: V1_DEVICE_ID,
+            message_id: MessageId::generate()?,
+            timestamp: now_ms,
+            group_id: group.as_ref().map(|group| group.group_id),
+            group_epoch: group.as_ref().map(|group| group.epoch),
+            membership_hash: group.as_ref().map(|group| group.membership_hash),
+            session_id: Some(self.session_id),
+            ratchet: Some(RatchetHeader {
+                dh_public: state
+                    .send_ratchet_pub
+                    .ok_or(SessionError::MissingRatchetKey)?,
+                previous_chain_length: state.previous_send_n,
+                message_number: state.send_n,
+            }),
+            handshake: None,
+        };
+        state.send_n = state
+            .send_n
+            .checked_add(1)
+            .ok_or(SessionError::ReplayWindow)?;
+        let aad = domain_separator("envelope-aad", &header.to_bytes()?);
+        let key = AeadKey::from_slice(&message_key);
+        message_key.zeroize();
+        let key = key?;
+        let ciphertext = {
+            let mut padded = pad_payload(payload)?;
+            let result = key.seal(&nonce, &aad, &padded);
+            padded.zeroize();
+            result.map_err(|_| SessionError::Authentication)?
+        };
+        let envelope = Envelope {
+            header,
+            ciphertext,
+            signature: None,
+        };
+        let next_state = self.state_bytes_with(
+            &state,
+            new_ratchet.as_ref().or(self.send_ratchet_priv.as_ref()),
+        )?;
+
+        self.state = state;
+        if let Some(ratchet) = new_ratchet {
+            self.send_ratchet_priv = Some(ratchet);
+        }
+        Ok(PendingEncryption {
+            envelope,
+            next_state,
+        })
+    }
+
+    /// Decrypts a RATCHET, RECEIPT, or TYPING envelope.
+    ///
+    /// Ratchet changes are staged in a candidate and committed only after the
+    /// AEAD tag authenticates. On any error the session state is unchanged,
+    /// including skipped message keys.
+    pub fn decrypt(&mut self, envelope: &Envelope) -> Result<Vec<u8>, SessionError> {
+        let header = &envelope.header;
+        if !matches!(
+            header.kind,
+            EnvelopeType::Ratchet | EnvelopeType::Receipt | EnvelopeType::Typing
+        ) || header.session_id != Some(self.session_id)
+            || header.sender != self.peer_id
+            || header.recipient != self.self_id
+        {
+            return Err(SessionError::PartyMismatch);
+        }
+        let ratchet = header.ratchet.ok_or(SessionError::InvalidHandshake)?;
+        let aad = domain_separator("envelope-aad", &header.to_bytes()?);
+
+        let mut state = self.state.snapshot();
+        let skipped_to_remove;
+
+        let (mut message_key, nonce) = if state.recv_ratchet_pub != Some(ratchet.dh_public) {
+            if state.used_ratchet_pubs.contains(&ratchet.dh_public) {
+                // A previously used, non-current ratchet public can only be a
+                // delayed message from an old receiving chain. Never run DH
+                // again for it; the deferred key must already exist.
+                let skipped_id = (ratchet.dh_public, ratchet.message_number);
+                let material = state
+                    .skipped
+                    .get(&skipped_id)
+                    .copied()
+                    .ok_or(SessionError::ReplayWindow)?;
+                skipped_to_remove = Some(skipped_id);
+                material
+            } else {
+                // A new receiving chain starts. First preserve keys for
+                // messages from the old chain that were sent before the
+                // sender's DH ratchet but have not arrived yet.
+                let old_recv_ratchet_pub = state.recv_ratchet_pub;
+                skip_old_chain_keys(&mut state, ratchet.previous_chain_length)?;
+
+                let send_priv = self
+                    .send_ratchet_priv
+                    .as_ref()
+                    .ok_or(SessionError::MissingRatchetKey)?;
+                let shared = send_priv.diffie_hellman(&ratchet.dh_public)?;
+                let (root, chain) = kdf_root(&state.root_key, &shared)?;
+                state.root_key.zeroize();
+                state.root_key = root;
+                if let Some(mut old_chain) = state.recv_chain.replace(chain) {
+                    old_chain.zeroize();
+                }
+                state.recv_ratchet_pub = Some(ratchet.dh_public);
+                state.recv_n = 0;
+                if let Some(mut old_chain) = state.send_chain.take() {
+                    old_chain.zeroize();
+                }
+                if let Some(old_public) = old_recv_ratchet_pub {
+                    remember_used_ratchet_pub(&mut state, old_public);
+                }
+                remember_used_ratchet_pub(&mut state, ratchet.dh_public);
+
+                let (material, skipped) =
+                    message_key_for(&mut state, ratchet.dh_public, ratchet.message_number)?;
+                skipped_to_remove = skipped;
+                material
+            }
+        } else {
+            let (material, skipped) =
+                message_key_for(&mut state, ratchet.dh_public, ratchet.message_number)?;
+            skipped_to_remove = skipped;
+            material
+        };
+
+        let key = AeadKey::from_slice(&message_key);
+        message_key.zeroize();
+        let mut padded = key?
+            .open(&nonce, &aad, &envelope.ciphertext)
+            .map_err(|_| SessionError::Authentication)?;
+        let payload = unpad_payload(&padded).map(|bytes| bytes.to_vec());
+        padded.zeroize();
+        let payload = payload?;
+
+        if let Some(skipped_id) = skipped_to_remove
+            && let Some((mut key, mut nonce)) = state.skipped.remove(&skipped_id)
+        {
+            key.zeroize();
+            nonce.zeroize();
+        }
+        self.state = state;
+        Ok(payload)
+    }
+
+    /// Serializes the complete session state, including secret ratchet keys.
+    ///
+    /// The output is secret material. Callers must encrypt it at rest and
+    /// zeroize the buffer after use.
+    pub fn to_state_bytes(&self) -> Result<Vec<u8>, SessionError> {
+        self.state_bytes_with(&self.state, self.send_ratchet_priv.as_ref())
+    }
+
+    fn state_bytes_with(
+        &self,
+        state: &SessionState,
+        send_ratchet_priv: Option<&X25519KeyPair>,
+    ) -> Result<Vec<u8>, SessionError> {
+        let mut skipped = Vec::with_capacity(state.skipped.len());
+        for ((dh_public, message_number), (key, nonce)) in &state.skipped {
+            skipped.push(cbor::map(vec![
+                (1, cbor::bytes(dh_public)),
+                (2, cbor::uint(u64::from(*message_number))),
+                (3, cbor::bytes(key)),
+                (4, cbor::bytes(nonce)),
+            ])?);
+        }
+        let used_ratchet_pubs = state
+            .used_ratchet_pubs
+            .iter()
+            .map(|public| cbor::bytes(public))
+            .collect();
+        let value = cbor::map(vec![
+            (1, cbor::uint(1)),
+            (2, cbor::bytes(&self.session_id)),
+            (3, cbor::bytes(self.self_id.as_bytes())),
+            (4, cbor::bytes(self.peer_id.as_bytes())),
+            (5, cbor::bytes(&state.root_key)),
+            (
+                6,
+                state
+                    .send_chain
+                    .map_or(Value::Null, |chain| cbor::bytes(&chain)),
+            ),
+            (
+                7,
+                state
+                    .recv_chain
+                    .map_or(Value::Null, |chain| cbor::bytes(&chain)),
+            ),
+            (8, cbor::uint(u64::from(state.send_n))),
+            (9, cbor::uint(u64::from(state.recv_n))),
+            (10, cbor::uint(u64::from(state.previous_send_n))),
+            (
+                11,
+                send_ratchet_priv.map_or(Value::Null, |key| {
+                    let mut secret = key.secret_bytes();
+                    let value = cbor::bytes(&secret);
+                    secret.zeroize();
+                    value
+                }),
+            ),
+            (
+                12,
+                state
+                    .send_ratchet_pub
+                    .map_or(Value::Null, |public| cbor::bytes(&public)),
+            ),
+            (
+                13,
+                state
+                    .recv_ratchet_pub
+                    .map_or(Value::Null, |public| cbor::bytes(&public)),
+            ),
+            (14, cbor::array(skipped)),
+            (15, cbor::array(used_ratchet_pubs)),
+        ])?;
+        Ok(cbor::encode(&value)?)
+    }
+
+    /// Restores a session from [`Session::to_state_bytes`].
+    ///
+    /// The input is secret material and should be zeroized after use.
+    pub fn from_state_bytes(bytes: &[u8]) -> Result<Self, SessionError> {
+        let state = cbor::decode(bytes)?;
+        if cbor::require_uint(&state, 1)? != 1 {
+            return Err(SessionError::InvalidHandshake);
+        }
+        let session_id = fixed_bytes::<16>(cbor::require_bytes(&state, 2)?)?;
+        let self_id = SynaId::from_bytes(fixed_bytes::<16>(cbor::require_bytes(&state, 3)?)?);
+        let peer_id = SynaId::from_bytes(fixed_bytes::<16>(cbor::require_bytes(&state, 4)?)?);
+        let root_key = fixed_bytes::<KEY_LEN>(cbor::require_bytes(&state, 5)?)?;
+        let send_chain = optional_fixed_bytes::<KEY_LEN>(&state, 6)?;
+        let recv_chain = optional_fixed_bytes::<KEY_LEN>(&state, 7)?;
+        let send_n = u32::try_from(cbor::require_uint(&state, 8)?)
+            .map_err(|_| SessionError::InvalidHandshake)?;
+        let recv_n = u32::try_from(cbor::require_uint(&state, 9)?)
+            .map_err(|_| SessionError::InvalidHandshake)?;
+        let previous_send_n = u32::try_from(cbor::require_uint(&state, 10)?)
+            .map_err(|_| SessionError::InvalidHandshake)?;
+        let send_ratchet_priv = optional_fixed_bytes::<KEY_LEN>(&state, 11)?.map(|mut secret| {
+            let keypair = X25519KeyPair::from_secret_bytes(&secret);
+            secret.zeroize();
+            keypair
+        });
+        let send_ratchet_pub = optional_fixed_bytes::<KEY_LEN>(&state, 12)?;
+        let recv_ratchet_pub = optional_fixed_bytes::<KEY_LEN>(&state, 13)?;
+        let mut skipped = BTreeMap::new();
+        for entry in cbor::require_array(&state, 14)? {
+            let dh_public = fixed_bytes::<KEY_LEN>(cbor::require_bytes(entry, 1)?)?;
+            let message_number = u32::try_from(cbor::require_uint(entry, 2)?)
+                .map_err(|_| SessionError::InvalidHandshake)?;
+            let key = fixed_bytes::<KEY_LEN>(cbor::require_bytes(entry, 3)?)?;
+            let nonce = fixed_bytes::<NONCE_LEN>(cbor::require_bytes(entry, 4)?)?;
+            skipped.insert((dh_public, message_number), (key, nonce));
+        }
+        if skipped.len() > MAX_TOTAL_SKIP {
+            return Err(SessionError::SkipOverflow);
+        }
+        // Key 15 was added after the original state schema. Its absence means
+        // this state predates used ratchet public tracking; seed the set from
+        // keys the old state demonstrably used so delayed old-chain messages
+        // still take the skipped-key path instead of another DH step.
+        let used_ratchet_pubs = match cbor::get(&state, 15) {
+            None | Some(Value::Null) => {
+                let mut pubs = VecDeque::new();
+                if let Some(public) = recv_ratchet_pub {
+                    pubs.push_back(public);
+                }
+                for (public, _) in skipped.keys() {
+                    if pubs.len() >= MAX_USED_RATCHET_PUBS {
+                        break;
+                    }
+                    if !pubs.contains(public) {
+                        pubs.push_back(*public);
+                    }
+                }
+                pubs
+            }
+            Some(Value::Array(values)) => {
+                if values.len() > MAX_USED_RATCHET_PUBS {
+                    return Err(SessionError::InvalidHandshake);
+                }
+                let mut pubs = VecDeque::with_capacity(values.len());
+                for value in values {
+                    let public = match value {
+                        Value::Bytes(bytes) => fixed_bytes::<KEY_LEN>(bytes)?,
+                        _ => return Err(SessionError::InvalidHandshake),
+                    };
+                    if pubs.contains(&public) {
+                        return Err(SessionError::InvalidHandshake);
+                    }
+                    pubs.push_back(public);
+                }
+                pubs
+            }
+            Some(_) => return Err(SessionError::InvalidHandshake),
+        };
+        Ok(Self {
+            session_id,
+            self_id,
+            peer_id,
+            send_ratchet_priv,
+            state: SessionState {
+                root_key,
+                send_chain,
+                recv_chain,
+                send_n,
+                recv_n,
+                previous_send_n,
+                send_ratchet_pub,
+                recv_ratchet_pub,
+                skipped,
+                used_ratchet_pubs,
+            },
+        })
+    }
+}
+
+/// Derives and caches skipped keys for the current receiving chain up to the
+/// previous-chain length advertised by a new ratchet header.
+///
+/// The resulting keys are stored under the old receiving ratchet public key so
+/// messages sent before the sender's DH ratchet can still be decrypted after
+/// the receiver has switched to the new chain.
+fn skip_old_chain_keys(
+    state: &mut SessionState,
+    previous_chain_length: u32,
+) -> Result<(), SessionError> {
+    if previous_chain_length < state.recv_n {
+        return Err(SessionError::ReplayWindow);
+    }
+    let gap = previous_chain_length - state.recv_n;
+    if gap > MAX_SKIP {
+        return Err(SessionError::ReplayWindow);
+    }
+    if state.skipped.len() + gap as usize > MAX_TOTAL_SKIP {
+        return Err(SessionError::SkipOverflow);
+    }
+    if gap == 0 {
+        return Ok(());
+    }
+    let dh_public = state
+        .recv_ratchet_pub
+        .ok_or(SessionError::MissingRatchetKey)?;
+    let mut current = *state
+        .recv_chain
+        .as_ref()
+        .ok_or(SessionError::MissingRatchetKey)?;
+    while state.recv_n < previous_chain_length {
+        let (skipped_key, next_chain, skipped_nonce) = kdf_chain(&current)?;
+        state
+            .skipped
+            .insert((dh_public, state.recv_n), (skipped_key, skipped_nonce));
+        current.zeroize();
+        current = next_chain;
+        state.recv_n += 1;
+    }
+    if let Some(mut old_chain) = state.recv_chain.replace(current) {
+        old_chain.zeroize();
+    }
+    Ok(())
+}
+
+/// Advances the current receiving chain to `message_number` and returns its
+/// message key. Out-of-order messages are served from the skipped-key cache.
+fn message_key_for(
+    state: &mut SessionState,
+    dh_public: [u8; KEY_LEN],
+    message_number: u32,
+) -> Result<(SkippedKey, Option<SkippedKeyId>), SessionError> {
+    if message_number < state.recv_n {
+        let skipped_id = (dh_public, message_number);
+        let material = state
+            .skipped
+            .get(&skipped_id)
+            .copied()
+            .ok_or(SessionError::ReplayWindow)?;
+        return Ok((material, Some(skipped_id)));
+    }
+    let mut current = *state
+        .recv_chain
+        .as_ref()
+        .ok_or(SessionError::MissingRatchetKey)?;
+    let gap = message_number - state.recv_n;
+    if gap > MAX_SKIP {
+        current.zeroize();
+        return Err(SessionError::ReplayWindow);
+    }
+    if state.skipped.len() + gap as usize > MAX_TOTAL_SKIP {
+        current.zeroize();
+        return Err(SessionError::SkipOverflow);
+    }
+    while state.recv_n < message_number {
+        let (skipped_key, next_chain, skipped_nonce) = kdf_chain(&current)?;
+        state
+            .skipped
+            .insert((dh_public, state.recv_n), (skipped_key, skipped_nonce));
+        current.zeroize();
+        current = next_chain;
+        state.recv_n += 1;
+    }
+    let (message_key, next_chain, nonce) = kdf_chain(&current)?;
+    current.zeroize();
+    if let Some(mut old_chain) = state.recv_chain.replace(next_chain) {
+        old_chain.zeroize();
+    }
+    state.recv_n = state
+        .recv_n
+        .checked_add(1)
+        .ok_or(SessionError::ReplayWindow)?;
+    Ok(((message_key, nonce), None))
+}
+
+/// Records a ratchet public key in the bounded used-key set.
+///
+/// When the bound is reached the oldest key (and any skipped keys that only it
+/// could unlock) is forgotten. Forgetting only weakens replay detection for
+/// keys older than the retention window; authentication still fails
+/// transactionally instead of corrupting the session.
+fn remember_used_ratchet_pub(state: &mut SessionState, dh_public: [u8; KEY_LEN]) {
+    if state.used_ratchet_pubs.contains(&dh_public) {
+        return;
+    }
+    if state.used_ratchet_pubs.len() >= MAX_USED_RATCHET_PUBS
+        && let Some(evicted) = state.used_ratchet_pubs.pop_front()
+    {
+        state.skipped.retain(|(public, _), (key, nonce)| {
+            if *public == evicted {
+                key.zeroize();
+                nonce.zeroize();
+                false
+            } else {
+                true
+            }
+        });
+    }
+    state.used_ratchet_pubs.push_back(dh_public);
+}
+
+fn fixed_bytes<const N: usize>(bytes: &[u8]) -> Result<[u8; N], SessionError> {
+    bytes.try_into().map_err(|_| SessionError::InvalidHandshake)
+}
+
+fn optional_fixed_bytes<const N: usize>(
+    value: &Value,
+    key: u64,
+) -> Result<Option<[u8; N]>, SessionError> {
+    cbor::optional_bytes(value, key)?
+        .map(fixed_bytes::<N>)
+        .transpose()
+}
+
+/// Initiates a 1:1 session from a verified prekey bundle.
+pub fn initiate(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+) -> Result<Initiation, SessionError> {
+    identity_doc.verify()?;
+    if identity_doc.syna_id() != identity.syna_id() {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let peer_doc = bundle.verify(server_id, now_ms)?;
+    if peer_doc.syna_id() != bundle.syna_id {
+        return Err(SessionError::InvalidHandshake);
+    }
+
+    let ephemeral = X25519KeyPair::generate()?;
+    let ratchet = X25519KeyPair::generate()?;
+    let mut ikm = vec![0xff_u8; KEY_LEN];
+    ikm.extend_from_slice(&ephemeral.diffie_hellman(&bundle.signed_prekey.public)?);
+    ikm.extend_from_slice(&identity.identity_dh(&bundle.signed_prekey.public)?);
+    if let Some(opk) = &bundle.one_time_prekey {
+        ikm.extend_from_slice(&ephemeral.diffie_hellman(&opk.public)?);
+        ikm.extend_from_slice(&identity.identity_dh(&opk.public)?);
+    }
+
+    let init_nonce = random_bytes::<32>()?;
+    let doc_a_bytes = identity_doc.to_bytes()?;
+    let doc_b_bytes = bundle.identity_doc.clone();
+    let transcript = transcript(
+        identity_doc,
+        &peer_doc,
+        &doc_a_bytes,
+        &doc_b_bytes,
+        &ephemeral,
+        bundle,
+        server_id,
+        &init_nonce,
+        &ratchet.public_bytes(),
+    )?;
+    let transcript_hash = crypto::hash_labeled("transcript", &transcript);
+    let salt = crypto::hash_labeled("x3dh/salt", &transcript_hash);
+    let sk = hkdf_sha256(
+        Some(&salt),
+        &ikm,
+        &domain_separator("x3dh/sk", &transcript_hash),
+        32,
+    )?;
+    let session_id = session_id(&sk, &transcript_hash);
+    let init_nonce_bytes = init_nonce_for_aead(&sk, &init_nonce)?;
+    let init_payload = cbor::encode(&cbor::map(vec![
+        (1, cbor::text("Syna/v0.1/init-payload")),
+        (2, cbor::uint(now_ms)),
+        (3, cbor::uint(u64::from(V1_DEVICE_ID))),
+    ])?)?;
+    let header = Header {
+        version: ENVELOPE_VERSION,
+        kind: EnvelopeType::Init,
+        suite: SUITE_CLASSIC,
+        sender: identity.syna_id(),
+        sender_device: V1_DEVICE_ID,
+        recipient: bundle.syna_id,
+        recipient_device: V1_DEVICE_ID,
+        message_id: MessageId::generate()?,
+        timestamp: now_ms,
+        group_id: None,
+        group_epoch: None,
+        membership_hash: None,
+        session_id: Some(session_id),
+        ratchet: None,
+        handshake: Some(HandshakeHeader {
+            identity_doc: doc_a_bytes,
+            ephemeral_public: ephemeral.public_bytes(),
+            signed_prekey_id: bundle.signed_prekey.id,
+            one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|key| key.id),
+            init_nonce,
+            ratchet_public: ratchet.public_bytes(),
+        }),
+    };
+    let aad = domain_separator("envelope-aad", &header.to_bytes()?);
+    let key = AeadKey::from_slice(&sk)?;
+    let ciphertext = key
+        .seal(&init_nonce_bytes, &aad, &init_payload)
+        .map_err(|_| SessionError::Authentication)?;
+    let shared = ratchet.diffie_hellman(&bundle.signed_prekey.public)?;
+    let ratchet_public = ratchet.public_bytes();
+    let sk_key: [u8; KEY_LEN] = sk
+        .as_slice()
+        .try_into()
+        .map_err(|_| SessionError::InvalidHandshake)?;
+    let (root, send_chain) = kdf_root(&sk_key, &shared)?;
+
+    Ok(Initiation {
+        session: Session {
+            session_id,
+            self_id: identity.syna_id(),
+            peer_id: bundle.syna_id,
+            send_ratchet_priv: Some(ratchet),
+            state: SessionState {
+                root_key: root,
+                send_chain: Some(send_chain),
+                recv_chain: None,
+                send_n: 0,
+                recv_n: 0,
+                previous_send_n: 0,
+                send_ratchet_pub: Some(ratchet_public),
+                recv_ratchet_pub: Some(bundle.signed_prekey.public),
+                skipped: BTreeMap::new(),
+                used_ratchet_pubs: VecDeque::from([bundle.signed_prekey.public]),
+            },
+        },
+        envelope: Envelope {
+            header,
+            ciphertext,
+            signature: None,
+        },
+    })
+}
+
+/// Accepts a SESSION_INIT envelope and establishes the responder session.
+pub fn accept(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    initiation: &Envelope,
+    server_id: &[u8; 16],
+    now_ms: u64,
+) -> Result<Session, SessionError> {
+    identity_doc.verify()?;
+    if identity_doc.syna_id() != identity.syna_id() {
+        return Err(SessionError::InvalidHandshake);
+    }
+    if initiation.header.kind != EnvelopeType::Init {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let handshake = initiation
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    if initiation.header.sender_device != V1_DEVICE_ID
+        || initiation.header.recipient_device != V1_DEVICE_ID
+        || initiation.header.recipient != identity.syna_id()
+    {
+        return Err(SessionError::PartyMismatch);
+    }
+    let peer_doc = IdentityDoc::from_bytes(&handshake.identity_doc)?;
+    peer_doc.verify()?;
+    if peer_doc.syna_id() != initiation.header.sender
+        || signed_prekey.public.id != handshake.signed_prekey_id
+    {
+        return Err(SessionError::InvalidHandshake);
+    }
+    match (handshake.one_time_prekey_id, one_time_prekey) {
+        (None, None) => {}
+        (Some(id), Some(record)) if record.public.id == id => {}
+        _ => return Err(SessionError::InvalidHandshake),
+    }
+
+    let mut ikm = vec![0xff_u8; KEY_LEN];
+    ikm.extend_from_slice(&signed_prekey.diffie_hellman(&handshake.ephemeral_public)?);
+    ikm.extend_from_slice(&signed_prekey.diffie_hellman(&peer_doc.dh_public)?);
+    if let Some(opk) = one_time_prekey {
+        ikm.extend_from_slice(&opk.diffie_hellman(&handshake.ephemeral_public)?);
+        ikm.extend_from_slice(&opk.diffie_hellman(&peer_doc.dh_public)?);
+    }
+    let doc_b_bytes = identity_doc.to_bytes()?;
+    let transcript = transcript_with_ephemeral(
+        &peer_doc,
+        identity_doc,
+        &handshake.identity_doc,
+        &doc_b_bytes,
+        &handshake.ephemeral_public,
+        &signed_prekey.public,
+        handshake.one_time_prekey_id,
+        one_time_prekey.map(|record| &record.public),
+        server_id,
+        &handshake.init_nonce,
+        &handshake.ratchet_public,
+    )?;
+    let transcript_hash = crypto::hash_labeled("transcript", &transcript);
+    let salt = crypto::hash_labeled("x3dh/salt", &transcript_hash);
+    let sk = hkdf_sha256(
+        Some(&salt),
+        &ikm,
+        &domain_separator("x3dh/sk", &transcript_hash),
+        32,
+    )?;
+    let session_id = session_id(&sk, &transcript_hash);
+    if initiation.header.session_id != Some(session_id) {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let nonce = init_nonce_for_aead(&sk, &handshake.init_nonce)?;
+    let aad = domain_separator("envelope-aad", &initiation.header.to_bytes()?);
+    let key = AeadKey::from_slice(&sk)?;
+    let _payload = key
+        .open(&nonce, &aad, &initiation.ciphertext)
+        .map_err(|_| SessionError::Authentication)?;
+    let shared = signed_prekey.diffie_hellman(&handshake.ratchet_public)?;
+    let sk_key: [u8; KEY_LEN] = sk
+        .as_slice()
+        .try_into()
+        .map_err(|_| SessionError::InvalidHandshake)?;
+    let (root, recv_chain) = kdf_root(&sk_key, &shared)?;
+
+    let _ = now_ms;
+    Ok(Session {
+        session_id,
+        self_id: identity.syna_id(),
+        peer_id: peer_doc.syna_id(),
+        send_ratchet_priv: None,
+        state: SessionState {
+            root_key: root,
+            send_chain: None,
+            recv_chain: Some(recv_chain),
+            send_n: 0,
+            recv_n: 0,
+            previous_send_n: 0,
+            send_ratchet_pub: None,
+            recv_ratchet_pub: Some(handshake.ratchet_public),
+            skipped: BTreeMap::new(),
+            used_ratchet_pubs: VecDeque::from([handshake.ratchet_public]),
+        },
+    })
+}
+
+fn session_id(sk: &[u8], transcript_hash: &[u8; 32]) -> [u8; 16] {
+    let mut input = Vec::with_capacity(sk.len() + transcript_hash.len());
+    input.extend_from_slice(sk);
+    input.extend_from_slice(transcript_hash);
+    let digest = crypto::hash_labeled("session-id", &input);
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    id
+}
+
+fn init_nonce_for_aead(sk: &[u8], init_nonce: &[u8; 32]) -> Result<[u8; NONCE_LEN], SessionError> {
+    let bytes = hkdf_expand(sk, &domain_separator("init-nonce", init_nonce), NONCE_LEN)?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| SessionError::InvalidHandshake)
+}
+
+fn kdf_root(
+    root: &[u8; KEY_LEN],
+    shared: &[u8; KEY_LEN],
+) -> Result<([u8; KEY_LEN], [u8; KEY_LEN]), SessionError> {
+    let output = hkdf_sha256(
+        Some(root),
+        shared,
+        &domain_separator("ratchet/root", &[]),
+        64,
+    )?;
+    let mut new_root = [0_u8; KEY_LEN];
+    let mut chain = [0_u8; KEY_LEN];
+    new_root.copy_from_slice(&output[..KEY_LEN]);
+    chain.copy_from_slice(&output[KEY_LEN..]);
+    Ok((new_root, chain))
+}
+
+fn kdf_chain(chain: &[u8; KEY_LEN]) -> Result<ChainStep, SessionError> {
+    let message_key = hmac_sha256(chain, &[0x01])?;
+    let next_chain = hmac_sha256(chain, &[0x02])?;
+    let nonce_full = hmac_sha256(chain, &[0x03])?;
+    let mut nonce = [0_u8; NONCE_LEN];
+    nonce.copy_from_slice(&nonce_full[..NONCE_LEN]);
+    Ok((message_key, next_chain, nonce))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transcript_with_ephemeral(
+    doc_a: &IdentityDoc,
+    doc_b: &IdentityDoc,
+    doc_a_bytes: &[u8],
+    doc_b_bytes: &[u8],
+    ephemeral_public: &[u8; KEY_LEN],
+    signed_prekey: &crate::prekey::SignedPreKey,
+    one_time_prekey_id: Option<u32>,
+    one_time_prekey: Option<&crate::prekey::OneTimePreKey>,
+    server_id: &[u8; 16],
+    init_nonce: &[u8; 32],
+    ratchet_public: &[u8; KEY_LEN],
+) -> Result<Vec<u8>, SessionError> {
+    let transcript = cbor::map(vec![
+        (1, cbor::text("Syna/v0.1/init")),
+        (2, cbor::uint(u64::from(SUITE_CLASSIC))),
+        (3, cbor::bytes(doc_a.syna_id().as_bytes())),
+        (4, cbor::uint(u64::from(V1_DEVICE_ID))),
+        (5, cbor::bytes(&sha256(doc_a_bytes))),
+        (6, cbor::bytes(doc_b.syna_id().as_bytes())),
+        (7, cbor::uint(u64::from(V1_DEVICE_ID))),
+        (8, cbor::bytes(&sha256(doc_b_bytes))),
+        (9, cbor::bytes(ephemeral_public)),
+        (10, cbor::uint(u64::from(signed_prekey.id))),
+        (11, cbor::bytes(&signed_prekey.public)),
+        (
+            12,
+            one_time_prekey_id.map_or(Value::Null, |id| cbor::uint(u64::from(id))),
+        ),
+        (
+            13,
+            one_time_prekey.map_or(Value::Null, |key| cbor::bytes(&key.public)),
+        ),
+        (14, cbor::bytes(server_id)),
+        (15, cbor::bytes(init_nonce)),
+        (16, cbor::bytes(ratchet_public)),
+    ])?;
+    Ok(cbor::encode(&transcript)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transcript(
+    doc_a: &IdentityDoc,
+    doc_b: &IdentityDoc,
+    doc_a_bytes: &[u8],
+    doc_b_bytes: &[u8],
+    ephemeral: &X25519KeyPair,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    init_nonce: &[u8; 32],
+    ratchet_public: &[u8; KEY_LEN],
+) -> Result<Vec<u8>, SessionError> {
+    transcript_with_ephemeral(
+        doc_a,
+        doc_b,
+        doc_a_bytes,
+        doc_b_bytes,
+        &ephemeral.public_bytes(),
+        &bundle.signed_prekey,
+        bundle.one_time_prekey.as_ref().map(|key| key.id),
+        bundle.one_time_prekey.as_ref(),
+        server_id,
+        init_nonce,
+        ratchet_public,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::Identity;
+    use crate::prekey::{
+        OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
+    };
+
+    const SERVER: [u8; 16] = [9_u8; 16];
+
+    fn setup() -> (
+        Identity,
+        IdentityDoc,
+        Identity,
+        IdentityDoc,
+        PreKeyBundle,
+        SignedPreKeyRecord,
+        OneTimePreKeyRecord,
+    ) {
+        let alice = Identity::generate().unwrap();
+        let alice_doc = alice.document("Alice", None, 0, 1).unwrap();
+        let bob = Identity::generate().unwrap();
+        let bob_doc = bob.document("Bob", None, 0, 1).unwrap();
+        let spk = SignedPreKeyRecord::create(&bob, 1, 1, 10_000).unwrap();
+        let opk = OneTimePreKeyRecord::create(&bob, 2).unwrap();
+        let bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: bob.syna_id(),
+            device_id: 0,
+            identity_doc: bob_doc.to_bytes().unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: Some(opk.public.clone()),
+            server_id: SERVER,
+        };
+        (alice, alice_doc, bob, bob_doc, bundle, spk, opk)
+    }
+
+    #[test]
+    fn handshake_and_two_way_ratchet() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut bob_session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+        let mut alice_session = initiation.session;
+
+        let first = alice_session.encrypt(b"hello bob", 3).unwrap();
+        assert_eq!(bob_session.decrypt(&first).unwrap(), b"hello bob");
+
+        let reply = bob_session.encrypt(b"hello alice", 4).unwrap();
+        assert_eq!(alice_session.decrypt(&reply).unwrap(), b"hello alice");
+
+        let next = alice_session.encrypt(b"second", 5).unwrap();
+        assert_eq!(bob_session.decrypt(&next).unwrap(), b"second");
+    }
+
+    #[test]
+    fn tampered_ciphertext_fails() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let mut initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut bob_session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+        let mut message = initiation.session.encrypt(b"secret", 3).unwrap();
+        let last = message.ciphertext.len() - 1;
+        message.ciphertext[last] ^= 1;
+        assert!(bob_session.decrypt(&message).is_err());
+    }
+
+    #[test]
+    fn out_of_order_messages_use_skipped_keys() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut alice_session = initiation.session;
+        let mut bob_session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+        let first = alice_session.encrypt(b"one", 3).unwrap();
+        let second = alice_session.encrypt(b"two", 4).unwrap();
+        let third = alice_session.encrypt(b"three", 5).unwrap();
+        assert_eq!(bob_session.decrypt(&third).unwrap(), b"three");
+        assert_eq!(bob_session.decrypt(&first).unwrap(), b"one");
+        assert_eq!(bob_session.decrypt(&second).unwrap(), b"two");
+    }
+
+    #[test]
+    fn session_ids_match() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+        assert_eq!(initiation.session.session_id(), session.session_id());
+    }
+
+    #[test]
+    fn receipt_round_trip_inside_ratchet() {
+        use crate::receipt::Receipt;
+
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut alice_session = initiation.session;
+        let mut bob_session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+        let receipt = Receipt::new(vec![crate::MessageId::from_bytes([7_u8; 16])]).unwrap();
+        let envelope = alice_session
+            .encrypt_receipt(&receipt.to_bytes().unwrap(), 3)
+            .unwrap();
+        let plaintext = bob_session.decrypt(&envelope).unwrap();
+        assert_eq!(Receipt::from_bytes(&plaintext).unwrap(), receipt);
+    }
+
+    #[test]
+    fn group_tagged_pairwise_message_round_trip() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut alice_session = initiation.session;
+        let mut bob_session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+
+        let group_id = [0x44_u8; 16];
+        let membership_hash = [0x55_u8; 32];
+        let grouped = alice_session
+            .encrypt_group(b"hello group", group_id, 3, membership_hash, 3)
+            .unwrap();
+        assert_eq!(grouped.header.group_id, Some(group_id));
+        assert_eq!(grouped.header.group_epoch, Some(3));
+        assert_eq!(grouped.header.membership_hash, Some(membership_hash));
+        assert_eq!(bob_session.decrypt(&grouped).unwrap(), b"hello group");
+
+        let reply = bob_session.encrypt(b"hello alice", 4).unwrap();
+        assert_eq!(reply.header.group_id, None);
+        assert_eq!(alice_session.decrypt(&reply).unwrap(), b"hello alice");
+
+        let direct = alice_session.encrypt(b"one to one", 5).unwrap();
+        assert_eq!(direct.header.group_id, None);
+        assert_eq!(direct.header.group_epoch, None);
+        assert_eq!(direct.header.membership_hash, None);
+        assert_eq!(bob_session.decrypt(&direct).unwrap(), b"one to one");
+
+        let grouped = alice_session
+            .encrypt_group(b"tamper target", group_id, 4, membership_hash, 6)
+            .unwrap();
+        let mut tampered = grouped;
+        tampered.header.group_epoch = Some(5);
+        assert!(bob_session.decrypt(&tampered).is_err());
+    }
+
+    #[test]
+    fn legacy_state_without_used_ratchet_pubs_still_loads() {
+        let (alice, alice_doc, _bob, _bob_doc, bundle, _spk, _opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let session = initiation.session;
+        let state = session.to_state_bytes().unwrap();
+        assert!(!session.state.used_ratchet_pubs.is_empty());
+
+        let value = cbor::decode(&state).unwrap();
+        let Value::Map(entries) = value else {
+            panic!("session state must be a CBOR map");
+        };
+        let legacy_entries: Vec<_> = entries
+            .into_iter()
+            .filter(|(key, _)| cbor::integer(key) != Some(15))
+            .collect();
+        let legacy = cbor::encode(&Value::Map(legacy_entries)).unwrap();
+
+        let restored = Session::from_state_bytes(&legacy).unwrap();
+        assert_eq!(restored.session_id(), session.session_id());
+        assert!(
+            !restored.state.used_ratchet_pubs.is_empty(),
+            "missing used-key set should be seeded from the current receive chain"
+        );
+    }
+
+    #[test]
+    fn session_state_round_trip_continues_ratchet() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut alice_session = initiation.session;
+        let bob_session = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+
+        let first = alice_session.encrypt(b"before restart", 3).unwrap();
+        let alice_state = alice_session.to_state_bytes().unwrap();
+        let bob_state = bob_session.to_state_bytes().unwrap();
+        drop(alice_session);
+        drop(bob_session);
+
+        let mut restored_alice = Session::from_state_bytes(&alice_state).unwrap();
+        let mut restored_bob = Session::from_state_bytes(&bob_state).unwrap();
+        assert_eq!(restored_bob.decrypt(&first).unwrap(), b"before restart");
+
+        let reply = restored_bob.encrypt(b"after restart", 4).unwrap();
+        assert_eq!(restored_alice.decrypt(&reply).unwrap(), b"after restart");
+
+        let alice_state = restored_alice.to_state_bytes().unwrap();
+        let bob_state = restored_bob.to_state_bytes().unwrap();
+        let mut reopened_alice = Session::from_state_bytes(&alice_state).unwrap();
+        let mut reopened_bob = Session::from_state_bytes(&bob_state).unwrap();
+        let next = reopened_alice.encrypt(b"still alive", 5).unwrap();
+        assert_eq!(reopened_bob.decrypt(&next).unwrap(), b"still alive");
+    }
+
+    #[test]
+    fn successive_prepare_encrypt_uses_distinct_nonces() {
+        let (alice, alice_doc, _bob, _bob_doc, bundle, _spk, _opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut session = initiation.session;
+
+        let chain_before = session.state.send_chain.unwrap();
+        let first = session.prepare_encrypt(b"one", 3).unwrap();
+        let chain_after_first = session.state.send_chain.unwrap();
+        let second = session.prepare_encrypt(b"two", 4).unwrap();
+
+        let (_, _, first_nonce) = kdf_chain(&chain_before).unwrap();
+        let (_, _, second_nonce) = kdf_chain(&chain_after_first).unwrap();
+        assert_ne!(first_nonce, second_nonce);
+        assert_eq!(first.envelope.header.ratchet.unwrap().message_number, 0);
+        assert_eq!(second.envelope.header.ratchet.unwrap().message_number, 1);
+    }
+
+    #[test]
+    fn padding_uses_canonical_buckets() {
+        for (payload_len, expected) in [
+            (0usize, 512usize),
+            (492, 512),
+            (493, 1_024),
+            (1_004, 1_024),
+            (1_005, 2_048),
+        ] {
+            let payload = vec![0x5a; payload_len];
+            let padded = pad_payload(&payload).unwrap();
+            assert_eq!(padded.len() + TAG_LEN, expected);
+            assert_eq!(unpad_payload(&padded).unwrap(), payload.as_slice());
+        }
+    }
+
+    #[test]
+    fn padding_round_trips_session_payloads() {
+        let (alice, alice_doc, bob, bob_doc, bundle, spk, opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut session = initiation.session;
+        let mut receiver = accept(
+            &bob,
+            &bob_doc,
+            &spk,
+            Some(&opk),
+            &initiation.envelope,
+            &SERVER,
+            2,
+        )
+        .unwrap();
+        let payload = vec![7_u8; 20_000];
+        let envelope = session.encrypt(&payload, 3).unwrap();
+        assert_eq!(envelope.ciphertext.len(), 32_768);
+        assert_eq!(receiver.decrypt(&envelope).unwrap(), payload);
+    }
+
+    #[test]
+    fn malformed_padding_is_rejected() {
+        let mut padded = pad_payload(b"hello").unwrap();
+        let payload_len = padded.len() - PAD_LEN_BYTES;
+        padded[payload_len] = 1;
+        assert!(matches!(
+            unpad_payload(&padded),
+            Err(SessionError::InvalidPadding)
+        ));
+
+        let mut bad_suffix = pad_payload(b"hello").unwrap();
+        let len = bad_suffix.len();
+        bad_suffix[len - PAD_LEN_BYTES..].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(
+            unpad_payload(&bad_suffix),
+            Err(SessionError::InvalidPadding)
+        ));
+    }
+
+    #[test]
+    fn oversized_payload_is_rejected() {
+        let max_payload = PAD_BUCKETS[PAD_BUCKETS.len() - 1] - TAG_LEN - PAD_LEN_BYTES;
+        assert!(pad_payload(&vec![0_u8; max_payload]).is_ok());
+        assert!(matches!(
+            pad_payload(&vec![0_u8; max_payload + 1]),
+            Err(SessionError::PayloadTooLarge)
+        ));
+    }
+}

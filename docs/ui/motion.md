@@ -1,0 +1,215 @@
+# Motion & Micro-interactions — Syna
+
+Status: M0.1 proposal. Complements `design-system.md`; the tokens and component rules there
+win if they conflict. The interactive reference is
+[`../../prototype/ui/syna-ui.html`](../../prototype/ui/syna-ui.html).
+
+## 1. Principles
+
+1. **Purposeful.** Every animation explains a state change: sent, delivered, joined,
+   switched, expired, verified. If it does not explain something, remove it.
+2. **Fast.** Most micro-interactions are 80–180ms. A chat app should feel instant, not
+   cinematic.
+3. **Consistent.** The same event uses the same motion everywhere. A send is a send, a
+   sheet is a sheet, a server switch is a server switch.
+4. **Quiet.** Motion supports trust and calm. No confetti, bouncing logos, looping glow,
+   parallax, or looping security-badge pulses. A slow low-contrast badge sheen is allowed;
+   security states themselves are immediate.
+5. **Accessible.** Respect reduced motion, never rely on animation alone, keep focus and
+   screen-reader announcements correct, and avoid motion that can trigger vestibular
+   discomfort.
+6. **Cheap.** Animate transform and opacity, not layout. Keep lists at 60/120fps on
+   mid-range Android devices.
+
+## 2. Tokens
+
+| Token | Duration | Use |
+|---|---|---|
+| `micro` | 80ms | Press, toggle, color, ripple |
+| `fast` | 120ms | Send, status line, badge, small fade |
+| `standard` | 180ms | Avatar crossfade, row state, tab content |
+| `sheet` | 240ms | Bottom sheet, dialog, drawer |
+| `screen` | 240ms | Full-screen task, onboarding step |
+| `slow` | 320ms | Rare onboarding illustration only |
+
+Easing: standard `cubic-bezier(0.2, 0, 0, 1)`; enter decelerate; exit accelerate. Sheets use
+a critically damped spring (`dampingRatio = 0.9`, `stiffness = 500`), no bounce. Security
+states are `0ms` and appear immediately.
+
+Reduced motion: replace movement with a 80ms crossfade or instant state. Keep progress
+indicators and timer text. No looping animation except purposeful indeterminate progress,
+typing dots, and voice waveform while recording.
+
+Haptics: light impact on send; selection tick on long-press; warning notification on
+failure; no haptics for passive animations. Respect system haptics settings.
+
+## 3. Global choreography
+
+| Moment | Motion | Duration | Notes |
+|---|---|---|---|
+| App launch | Content fade in from 0.98 scale | 180ms | No splash animation; OS splash only |
+| Tab switch | Content crossfade + 4dp rise; active pill morph | 180ms | Keep scroll positions |
+| Open chat | Shared-axis horizontal slide (list → chat) | 280ms | Predictive back reverses |
+| Back | Reverse shared-axis slide | 240ms | No fade-through |
+| Open sheet | Spring up + scrim fade | 240ms | Drag to dismiss |
+| Dialog | Scale 0.96 → 1 + fade | 180ms | Not for security states |
+| Snackbar | Slide up 12dp + fade | 180ms | One at a time |
+| Server switch | Server chip crossfade; chat list fade 120ms | 200ms | Old connection closes; show connecting state |
+| Theme / wallpaper change | Crossfade colours and wallpaper | 240ms | Decode before crossfade; no flash |
+| Server switcher | Anchored dropdown under the chip; active check | 160ms | Full profile list; one active in v1 |
+| Badge sheet | Spring up + scrim | 240ms | Verification details |
+| Connection loss | Banner slide down 8dp; status dot fades to warning | 180ms | Do not animate repeatedly |
+| Reconnect | Dot crossfade to success; banner fades | 180ms | No celebratory animation |
+
+## 4. Micro-interaction catalog
+
+### 4.1 Buttons and tabs
+
+- **Press:** scale 0.97–0.98, 80ms; release 120ms. Use `graphicsLayer`, not layout.
+- **Primary action:** no ripple beyond the platform; a subtle accent glow is optional and
+  only on press.
+- **Tab:** icon lifts 1–2dp and the active pill scales 0.9 → 1; 180ms. No bounce.
+- **Long-press:** scale 0.98 + selection haptic; context sheet after 300ms.
+- **Disabled:** no animation; crossfade to 38% opacity 80ms.
+
+### 4.2 Chats list
+
+- **New message:** row preview crossfades 120ms; unread badge pops 0.8 → 1.08 → 1, 120ms.
+- **Reorder:** animate item placement 180ms; no wobble.
+- **Read:** unread badge fades/scales down 120ms; bold name crossfades to regular.
+- **Mute:** bell icon crossfades; row color 120ms.
+- **Press:** background 80ms; scale 0.995.
+- **Server badge:** appears once on data load with 120ms fade/scale 0.9 → 1; then a slow
+  6–8s ambient sheen (see §4.6). Invalid/removed badge disappears with 80ms fade; no bounce.
+
+### 4.3 Message send and delivery
+
+- **Send:** bubble rises 8dp + fades 0 → 1, 120ms; composer clears immediately.
+- **Send button:** scale 1 → 0.88 → 1 with a slight rotate (-8°), 120ms; light haptic.
+- **Delivery status:** there are no per-bubble ticks. The quiet below-run `Sent`/`Seen`
+  line crossfades in 120ms when the last outgoing message changes. Never show `Seen`
+  without a client receipt.
+- **Retry:** failed icon shakes 2dp twice? No. Use a 120ms danger crossfade and a visible
+  Retry action; no shake.
+- **New incoming:** bubble rises 8dp + fades, 160ms; if the user is at the bottom, scroll
+  follows; otherwise show a “new messages” pill.
+- **Group send:** per-member delivery counts crossfade, not spin.
+
+### 4.4 Typing and voice
+
+- **Typing:** three dots translate up 3dp and fade; 1.1s loop while typing. Reduced motion:
+  static “typing…” text.
+- **Voice record:** mic button scales 1.08 and pulses a 7dp accent ring; 1s loop only while
+  recording. Waveform bars animate 55ms stagger only while recording; timer text updates
+  each second.
+- **Voice idle:** the waveform is static. Do not animate it before playback.
+- **Voice playback:** bars animate only while playing; play/pause crossfades 80ms and
+  freezes the waveform on pause. Progress advances linearly. Only one voice plays.
+- **Voice send:** waveform collapses into the bubble with 120ms fade; no slide.
+- **Voice arrival:** same as incoming message; no autoplay.
+
+### 4.5 Avatars and profiles
+
+- **Avatar update:** old image crossfades to new with a 1.02 → 1 scale, 180ms. The edit
+  badge fades out during upload and back in on success.
+- **Avatar upload:** progress ring around the avatar; determinate if bytes are known.
+- **Fit screen:** image settles with a 180ms spring; no bounce.
+- **Profile open:** avatar shared-element transition 240ms if the platform supports it;
+  otherwise crossfade.
+- **QR reveal:** card scales 0.98 → 1 + fade, 180ms; no spinning QR.
+
+### 4.6 Server identity and badges
+
+- **Server switch:** chip name/avatar crossfade 200ms; list content fades 120ms; connection
+  dot animates only while connecting.
+- **Server profile:** avatar/header crossfade 180ms; fingerprint appears immediately (no
+  typewriter effect).
+- **Badge reveal:** badge fades/scales 0.9 → 1, 120ms; one-shot.
+- **Badge ambient:** gold/blue badges use a very slow 6–8s low-contrast sheen in chat rows,
+  Server Profile, and the badge sheet. It is a surface highlight, not a pulse. Reduced
+  motion disables it. Never use ambient motion as the only trust signal.
+- **Badge legend / verification sheet:** 240ms spring; badge rows fade in with 40ms
+  stagger, max 4 rows; issuer/fingerprint text appears immediately.
+- **Pin change / new identity / key error:** **no animation**. Full-screen or banner state
+  appears immediately; haptic warning. Do not animate security warnings.
+
+### 4.7 Disappearing messages
+
+- **TTL set:** timer chip fades in 120ms; chat header shows a small timer icon.
+- **Countdown ring:** 1s linear rotation/trim; last 3 seconds a subtle 1.02 pulse, not a
+  flashing red.
+- **Expiry:** bubble fades and scales 0.98 over 160ms, then collapses height with
+  `animateContentSize` 180ms. No explosion, no “poof” illustration.
+- **Burn after reading:** on open, the ring starts; after the timer, the same quiet
+  expiry. The sender’s copy expires after the burn receipt or fallback.
+- **Screenshot/screen record:** no animation; show a quiet notice.
+- **Reduced motion:** text countdown only; no ring animation.
+
+### 4.8 Contacts and presence
+
+- **Add contact:** QR scan success scales the avatar 0.9 → 1 + fade, 180ms.
+- **Verification:** key icon fades in 120ms; no green shield burst.
+- **Block:** row crossfades to muted 120ms; no slide.
+- **Online/connection:** status dot crossfades; no pulsing except while connecting.
+
+### 4.9 Server GUI
+
+- **Wizard step:** content crossfades 180ms; progress dots move 180ms; no page slide on
+  desktop.
+- **Setup code:** code appears immediately; countdown ring animates 1s linear; regenerate
+  crossfades 120ms.
+- **Dashboard cards:** numbers count up only on first load, 240ms; updates crossfade 120ms.
+  No continuous charts animation.
+- **Server avatar upload:** same crossfade 180ms; fit dialog 240ms.
+- **Badge:** read-only; 120ms fade on load; invalid badge shows a warning, no animation.
+- **Destructive dialogs:** 180ms scale/fade; the confirm button does not pulse.
+
+## 5. Motion anti-patterns
+
+- No confetti, fireworks, sparkles, or particle effects.
+- No looping pulse or confetti on security badges, verified marks, or server identities;
+  only the slow low-contrast sheen described above.
+- No animated padlocks, shields, or “encryption” wallpaper.
+- No typewriter text for fingerprints, IDs, or setup codes.
+- No bounce on sheets or dialogs; no elastic overshoot on lists.
+- No layout animations on every message; only on expiry/collapse.
+- No animation that delays reading a security warning.
+- No auto-playing voice/video; no animated thumbnails that consume CPU while scrolling.
+- No skeleton shimmer on content that is already cached.
+- No motion that implies a message is delivered/read before the protocol says so.
+
+## 6. Compose implementation
+
+- Use `animateFloatAsState`, `animateColorAsState`, `AnimatedVisibility`,
+  `AnimatedContent`, `Crossfade`, and `animateContentSize`.
+- Use `Modifier.graphicsLayer` for scale/translation; avoid animating padding/size in hot
+  paths.
+- Use `LocalMotionDurationScale` / `MotionDurationScale` to honor system animation scale.
+- Use `rememberInfiniteTransition` only for typing dots, voice recording, and
+  indeterminate progress. Cancel when the screen is not visible.
+- Use stable keys in `LazyColumn`; animate item placement only when necessary.
+- Sheet: `ModalBottomSheet` with a critically damped spring; scrim 180ms.
+- Shared element transitions: opt-in per platform, with a crossfade fallback.
+- Test on a mid-range Android device at 60Hz and a flagship at 120Hz; profile with
+  Macrobenchmark/Perfetto.
+- Respect `prefers-reduced-motion` equivalent (`Settings.Global.ANIMATOR_DURATION_SCALE`
+  / Compose motion scale) and provide an in-app reduced-motion switch.
+
+## 7. Interaction prototype
+
+Open `prototype/ui/syna-ui.html` in a browser. It includes:
+
+- Coral/Teal accent switch; theme/background presets are specified in `themes.md`
+- Chats / Chat / Profile & Server screens
+- Click-to-send with bubble rise and below-run Sent/Seen line
+- Press-to-record voice with waveform pulse
+- Server chip switch with crossfade
+- Gold/blue badge reveal
+- Avatar upload/crossfade
+- Full Chat Info page; name/avatar opens a lightweight profile sheet
+- 8-second disappearing message countdown and quiet expiry
+- Motion lab buttons for each micro-interaction
+- Reduced-motion media query
+
+This is a design prototype, not production code. The Compose implementation must follow
+the tokens and accessibility rules above.

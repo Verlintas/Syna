@@ -1,0 +1,45 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.profraw
+
+# Gradle / Kotlin (M1+)
+.gradle/
+**/build/
+local.properties
+
+# IDEs and operating systems
+.DS_Store
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+
+# Generated Android native libraries (rebuilt by android/scripts/build-rust.sh)
+/android/app/src/main/jniLibs/
+
+# Local relay data
+/*.db
+/*.db-shm
+/*.db-wal
+/blobs/
+/tls/
+/server/blobs/
+/server/avatars/
+
+# Local environment, secrets, and signing material
+.env
+.env.*
+/secrets/
+*.jks
+*.keystore
+*.p12
+
+# Logs and local coverage output
+*.log
+/coverage/
+
+# Local release bundles and internal design scratch
+/*.zip
+/prototype/

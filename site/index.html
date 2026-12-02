@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Syna — private messaging, by architecture</title>
+  <meta name="description" content="Syna is a self-hosted, end-to-end encrypted messenger for small circles. One Android client, one Rust relay, keys on your device. Source-available on GitHub.">
+  <meta name="theme-color" content="#07080a">
+  <link rel="icon" href="assets/syna-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Syna — private messaging, by architecture">
+  <meta property="og:description" content="Self-hosted, end-to-end encrypted messaging for small circles. No accounts, no cloud, no Google push.">
+  <meta property="og:image" content="https://syna.software/assets/syna-logo.png">
+  <meta property="og:url" content="https://syna.software/">
+  <link rel="canonical" href="https://syna.software/">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-bar">
+      <a class="brand" href="/" aria-label="Syna home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Syna</span>
+      </a>
+
+      <nav class="nav" id="site-nav" aria-label="Primary">
+        <a href="#why">Why Syna</a>
+        <a href="#system">System</a>
+        <a href="#download">Download</a>
+        <a href="/licensing.html">Licensing</a>
+        <a class="nav-github" href="https://github.com/Verlintas/Syna">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+
+      <div class="header-side">
+        <span class="status-pill"><i aria-hidden="true"></i>v1 Community</span>
+        <a class="header-link" href="https://github.com/Verlintas/Syna">
+          GitHub
+          <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+        </a>
+      </div>
+
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+        <span class="menu-text">Menu</span>
+        <span class="menu-bars" aria-hidden="true"><i></i><i></i></span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="eyebrow-dash" aria-hidden="true"></span>Self-hosted · end-to-end encrypted</p>
+        <h1>Private messaging,<br><em class="flow-text">by architecture.</em></h1>
+        <p class="lead">
+          Syna is a messenger for the people you actually know. One Android
+          client. One Rust relay you run. Keys on your device, ciphertext on the
+          wire, and no cloud account in between.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/Verlintas/Syna/releases/latest">
+            <span class="btn-label">
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 21h14"/></svg>
+              Download v1 Community
+            </span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/Verlintas/Syna">
+            Read the source
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </a>
+          <a class="text-link" href="/licensing.html">Commercial licensing</a>
+        </div>
+        <ul class="hero-facts">
+          <li>Self-signed APK</li>
+          <li>Rust relay · SQLite</li>
+          <li>No accounts · no cloud</li>
+        </ul>
+      </div>
+
+      <div class="hero-art" aria-hidden="true">
+        <div class="mark-glow"></div>
+        <div class="mark">
+          <div class="mark-rainbow"></div>
+          <div class="mark-sheen"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="fact-strip">
+      <div class="shell fact-row">
+        <span class="fact">
+          <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M3 20c0-4 2.5-6 6-6s6 2 6 6"/><path d="M15 20c0-3 1.5-5 4-5 1.2 0 2 .3 2 .8"/></svg>
+          MLS groups · RFC 9420
+        </span>
+        <span class="fact">
+          <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M7 9V7a5 5 0 0 1 10 0v2"/><rect x="5" y="9" width="14" height="11" rx="2"/><path d="M12 13v3"/></svg>
+          X3DH-style · Double Ratchet-style
+        </span>
+        <span class="fact">
+          <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          Pinned TLS · ciphertext-only relay
+        </span>
+        <span class="fact">
+          <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5h16v11H7l-3 3V5Z"/><path d="M8 9h8M8 12h5"/></svg>
+          UnifiedPush · WebSocket fallback
+        </span>
+      </div>
+    </div>
+
+    <section id="why" class="section shell">
+      <header class="section-head" data-reveal>
+        <p class="kicker">01 — Why Syna</p>
+        <div class="section-head-grid">
+          <h2>The cloud is a choice.<br><em>This is the other one.</em></h2>
+          <p class="section-intro">
+            Most messengers ask you to trust an account system. Syna removes it.
+            Identity is a key on the device, delivery is a relay you control, and
+            the server never holds message plaintext.
+          </p>
+        </div>
+      </header>
+
+      <div class="bento">
+        <article class="card card-wide" data-reveal>
+          <div class="card-body">
+            <span class="card-icon">
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M3 20c0-4 2.5-6 6-6s6 2 6 6"/><path d="M15 20c0-3 1.5-5 4-5 1.2 0 2 .3 2 .8"/></svg>
+            </span>
+            <h3>Groups that stay yours</h3>
+            <p>MLS groups with owner and admin roles, invite approval, ownership transfer, and verified system events. Every membership change rotates the keys.</p>
+          </div>
+          <div class="roster" aria-hidden="true">
+            <div class="roster-head">
+              <span>Family</span>
+              <span class="roster-epoch">epoch 42</span>
+            </div>
+            <div class="roster-row">
+              <span class="avatar a1">M</span><span class="roster-name">Mei</span><span class="role role-owner">Owner</span>
+            </div>
+            <div class="roster-row">
+              <span class="avatar a2">K</span><span class="roster-name">Kai</span><span class="role">Admin</span>
+            </div>
+            <div class="roster-row">
+              <span class="avatar a3">R</span><span class="roster-name">Ren</span><span class="role">Member</span>
+            </div>
+            <div class="roster-row roster-more">
+              <span class="avatar a4">+47</span><span class="roster-name">members</span><span class="role">E2EE</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card card-relay" data-reveal>
+          <div class="card-body">
+            <span class="card-icon">
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 17.5h.01"/></svg>
+            </span>
+            <h3>One relay. One file.</h3>
+            <p>A single Rust binary backed by SQLite. Put it on a VPS, a home server, or inside a private network.</p>
+          </div>
+          <div class="terminal" aria-hidden="true">
+            <div class="terminal-bar"><i></i><i></i><i></i><span>relay</span></div>
+            <pre><code><span class="t-prompt">$</span> syna-relay --data ./relay.db
+<span class="t-dim">listening</span>  0.0.0.0:8443
+<span class="t-dim">identity</span>   pinned TLS
+<span class="t-dim">storage</span>    sqlite · ciphertext</code></pre>
+          </div>
+        </article>
+
+        <article class="card" data-reveal>
+          <div class="card-body">
+            <span class="card-icon">
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 9V7a5 5 0 0 1 10 0v2"/><rect x="5" y="9" width="14" height="11" rx="2"/><path d="M12 13v3"/></svg>
+            </span>
+            <h3>Keys stay local</h3>
+            <p>Identity, session, and attachment keys live on the device, sealed by Android Keystore.</p>
+          </div>
+          <div class="fingerprint" aria-hidden="true">
+            <span>device fingerprint</span>
+            <code>9F2C 41A7 0B6D ··· 7A41</code>
+          </div>
+        </article>
+
+        <article class="card" data-reveal>
+          <div class="card-body">
+            <span class="card-icon">
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            </span>
+            <h3>Attachments that resume</h3>
+            <p>256 KiB encrypted chunks with Range downloads and real progress. A dropped connection does not restart the file.</p>
+          </div>
+          <div class="chunks" aria-hidden="true">
+            <div class="chunk-head"><span>holiday.mp4</span><span>68%</span></div>
+            <div class="chunk-track"><span class="chunk-fill"></span></div>
+            <div class="chunk-meta"><span>chunk 174 / 256</span><span>resumable</span></div>
+          </div>
+        </article>
+
+        <article class="card" data-reveal>
+          <div class="card-body">
+            <span class="card-icon">
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+            </span>
+            <h3>Nothing to recover</h3>
+            <p>No phone number, no email, no cloud backup. Lose the device and the identity is gone — that is the point.</p>
+          </div>
+          <div class="recovery" aria-hidden="true">
+            <div><span>phone number</span><span class="none">none</span></div>
+            <div><span>email account</span><span class="none">none</span></div>
+            <div><span>cloud backup</span><span class="none">none</span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="system" class="section shell">
+      <header class="section-head" data-reveal>
+        <p class="kicker">02 — System</p>
+        <div class="section-head-grid">
+          <h2>Four parts.<br><em>No middleman.</em></h2>
+          <p class="section-intro">
+            The client talks to your relay over pinned TLS. The relay stores
+            ciphertext, blobs, and group routing state. Nothing else.
+          </p>
+        </div>
+      </header>
+
+      <div class="architecture" data-reveal>
+        <div class="arch-node">
+          <span class="arch-index">01</span>
+          <strong>Android</strong>
+          <span>Compose · Keystore</span>
+        </div>
+        <div class="arch-link" aria-hidden="true"><span class="packet"></span></div>
+        <div class="arch-node">
+          <span class="arch-index">02</span>
+          <strong>Rust core</strong>
+          <span>X3DH-style · ratchet · MLS</span>
+        </div>
+        <div class="arch-link" aria-hidden="true"><span class="packet"></span></div>
+        <div class="arch-node">
+          <span class="arch-index">03</span>
+          <strong>Pinned TLS</strong>
+          <span>ciphertext on the wire</span>
+        </div>
+        <div class="arch-link" aria-hidden="true"><span class="packet"></span></div>
+        <div class="arch-node">
+          <span class="arch-index">04</span>
+          <strong>Your relay</strong>
+          <span>Rust · SQLite · blobs</span>
+        </div>
+      </div>
+      <p class="arch-note" data-reveal>The Server GUI supervises the relay locally. It never holds owner credentials or message plaintext.</p>
+
+      <div class="steps">
+        <div class="step" data-reveal>
+          <span class="step-num">01 / Host</span>
+          <h3>Run the relay</h3>
+          <p>Use the desktop installer or a single binary. SQLite means one file to back up.</p>
+        </div>
+        <div class="step" data-reveal>
+          <span class="step-num">02 / Claim</span>
+          <h3>Own it once</h3>
+          <p>The first start prints a one-time owner code. Claim it, then close registration.</p>
+        </div>
+        <div class="step" data-reveal>
+          <span class="step-num">03 / Invite</span>
+          <h3>Bring your circle</h3>
+          <p>Invite by QR or code. Owners approve joins; keys rotate on every membership change.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="section shell">
+      <header class="section-head" data-reveal>
+        <p class="kicker">03 — Download</p>
+        <div class="section-head-grid">
+          <h2>v1 Community,<br><em>on GitHub Releases.</em></h2>
+          <p class="section-intro">
+            No store review, no gatekeeper. Verify the published checksums
+            before you install.
+          </p>
+        </div>
+      </header>
+
+      <div class="downloads" data-reveal>
+        <a class="platform platform-primary" href="https://github.com/Verlintas/Syna/releases/latest">
+          <span class="platform-top">
+            <span class="platform-icon">
+              <svg class="i i-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+            </span>
+            <span class="platform-arrow">
+              <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+            </span>
+          </span>
+          <span class="platform-name">Android</span>
+          <span class="platform-note">Self-signed APK, sideloaded.</span>
+          <span class="tag">arm64-v8a · Android 9+</span>
+        </a>
+
+        <a class="platform" href="https://github.com/Verlintas/Syna/releases/latest">
+          <span class="platform-top">
+            <span class="platform-icon">
+              <svg class="i i-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            </span>
+            <span class="platform-arrow">
+              <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+            </span>
+          </span>
+          <span class="platform-name">macOS</span>
+          <span class="platform-note">Server GUI with the relay bundled.</span>
+          <span class="tag tag-warn">Unsigned DMG</span>
+        </a>
+
+        <a class="platform" href="https://github.com/Verlintas/Syna/releases/latest">
+          <span class="platform-top">
+            <span class="platform-icon">
+              <svg class="i i-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="M3 9h18M7 21h10"/></svg>
+            </span>
+            <span class="platform-arrow">
+              <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+            </span>
+          </span>
+          <span class="platform-name">Windows</span>
+          <span class="platform-note">Per-user Server GUI installer.</span>
+          <span class="tag tag-warn">Unsigned MSI</span>
+        </a>
+
+        <a class="platform" href="https://github.com/Verlintas/Syna/releases/latest">
+          <span class="platform-top">
+            <span class="platform-icon">
+              <svg class="i i-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+            </span>
+            <span class="platform-arrow">
+              <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+            </span>
+          </span>
+          <span class="platform-name">Linux</span>
+          <span class="platform-note">Server GUI package for Debian.</span>
+          <span class="tag tag-warn">Unsigned DEB</span>
+        </a>
+      </div>
+
+      <div class="download-actions" data-reveal>
+        <a class="btn btn-primary" href="https://github.com/Verlintas/Syna/releases/latest">
+          <span class="btn-label">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 21h14"/></svg>
+            Open GitHub Releases
+          </span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/Verlintas/Syna/blob/main/docs/community-release.md">Install notes</a>
+      </div>
+
+      <aside class="notice" data-reveal>
+        <strong>v1 Community is unaudited.</strong>
+        Do not use it for sensitive communications. There is no account recovery
+        and no multi-device support. Read the
+        <a href="https://github.com/Verlintas/Syna/blob/main/SECURITY.md">security policy</a>
+        before deploying.
+      </aside>
+    </section>
+
+    <section id="security" class="section shell">
+      <header class="section-head" data-reveal>
+        <p class="kicker">04 — Security model</p>
+        <div class="section-head-grid">
+          <h2>The relay sees ciphertext.<br><em>That is the whole idea.</em></h2>
+          <p class="section-intro">
+            Syna is built around one boundary: the device holds the keys, the
+            relay holds the envelope. Everything else follows from that.
+          </p>
+        </div>
+      </header>
+
+      <div class="security-grid">
+        <article class="security-item" data-reveal>
+          <span class="security-icon">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          </span>
+          <h3>Pinned TLS</h3>
+          <p>The client pins the relay certificate and binds authentication to the signed server identity.</p>
+        </article>
+        <article class="security-item" data-reveal>
+          <span class="security-icon">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 4l4 4M14 6l4 4"/></svg>
+          </span>
+          <h3>Local keys</h3>
+          <p>Identity, session, and attachment keys stay on the device, protected by Android Keystore.</p>
+        </article>
+        <article class="security-item" data-reveal>
+          <span class="security-icon">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="m3 3 18 18"/></svg>
+          </span>
+          <h3>No recovery by design</h3>
+          <p>Losing the device loses the identity. That is the cost of no cloud account and no key escrow.</p>
+        </article>
+        <article class="security-item" data-reveal>
+          <span class="security-icon">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+          </span>
+          <h3>Self-hosting is the trust model</h3>
+          <p>You control the relay, its backups, and its retention policy. There is no operator above you.</p>
+        </article>
+      </div>
+
+      <div class="audit-note" data-reveal>
+        <span class="audit-badge">Audited? Not yet.</span>
+        <p>v1 Community is an unaudited preview. An external audit and Apple notarization belong to the Hardened track, not this release. Treat it accordingly.</p>
+        <a class="text-link" href="https://github.com/Verlintas/Syna/blob/main/SECURITY.md">Read the security policy <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section id="licensing" class="section shell">
+      <header class="section-head" data-reveal>
+        <p class="kicker">05 — Licensing</p>
+        <div class="section-head-grid">
+          <h2>Source-available.<br><em>Not open washing.</em></h2>
+          <p class="section-intro">
+            The relay is AGPL-3.0-only. The protocol is Apache-2.0. The client and
+            core are source-available under the Syna EULA; commercial use needs a
+            written license.
+          </p>
+        </div>
+      </header>
+
+      <div class="license-map" data-reveal>
+        <div class="license-row">
+          <span class="license-part">Android client · FFI · Server GUI</span>
+          <span class="license-term">Syna EULA</span>
+        </div>
+        <div class="license-row">
+          <span class="license-part">Rust core</span>
+          <span class="license-term">AGPL-3.0-only <i>or</i> Syna EULA</span>
+        </div>
+        <div class="license-row">
+          <span class="license-part">Relay server</span>
+          <span class="license-term">AGPL-3.0-only</span>
+        </div>
+        <div class="license-row">
+          <span class="license-part">Protocol · test vectors</span>
+          <span class="license-term">Apache-2.0</span>
+        </div>
+        <div class="license-row">
+          <span class="license-part">Documentation</span>
+          <span class="license-term">CC BY 4.0</span>
+        </div>
+      </div>
+
+      <div class="cta-panel" data-reveal>
+        <div class="cta-thread" aria-hidden="true"></div>
+        <div class="cta-copy">
+          <p class="kicker">Build, self-host, or license</p>
+          <h2>Your circle. Your relay.<br><em>Your rules.</em></h2>
+          <p>
+            Run it for the people you know, or talk to us about a commercial
+            license. The source is public; the terms are explicit.
+          </p>
+        </div>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="https://github.com/Verlintas/Syna">
+            <span class="btn-label">Explore the source
+              <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+            </span>
+          </a>
+          <a class="btn btn-ghost" href="/licensing.html">Commercial licensing</a>
+          <a class="text-link" href="mailto:licensing@syna.software?subject=Commercial%20license%20request">licensing@syna.software</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-top">
+      <div class="footer-brand">
+        <a class="brand" href="/" aria-label="Syna home">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">Syna</span>
+        </a>
+        <p>Self-hosted, end-to-end encrypted messaging for small circles. Source-available; not OSI open source. v1 Community is unaudited.</p>
+      </div>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="#why">Why Syna</a>
+        <a href="#system">System</a>
+        <a href="#download">Download</a>
+        <a href="/licensing.html">Licensing</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="https://github.com/Verlintas/Syna">GitHub</a>
+      </nav>
+    </div>
+    <div class="shell footer-bottom">
+      <span>© 2026 Syna project. All rights reserved.</span>
+      <span>No analytics. No cookies. No tracking pixels.</span>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>

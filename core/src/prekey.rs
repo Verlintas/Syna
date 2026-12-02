@@ -1,0 +1,601 @@
+//! Signed prekeys, one-time prekeys, and prekey bundles.
+//!
+//! The server stores public prekeys; private keys remain on the device. All
+//! prekeys are signed by the identity signing key with a domain-separated
+//! transcript that binds the Syna ID and device ID.
+
+use crate::SynaId;
+use crate::cbor::{self, CborError};
+use crate::crypto::{self, CryptoError, KEY_LEN, X25519KeyPair};
+use crate::encoding::EncodingError;
+use crate::identity::{Identity, IdentityDoc, IdentityError};
+use ciborium::value::Value;
+use thiserror::Error;
+
+/// Current prekey-bundle version.
+pub const PREKEY_BUNDLE_VERSION: u64 = 1;
+/// v1 device identifier.
+pub const V1_DEVICE_ID: u16 = 0;
+
+// Exact v0.1 prekey key sets.
+const BUNDLE_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7];
+const SIGNED_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4, 5];
+const ONE_TIME_PREKEY_KEYS: &[u64] = &[1, 2, 3];
+
+/// A signed X25519 prekey.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedPreKey {
+    /// Monotonic prekey identifier.
+    pub id: u32,
+    /// X25519 public key.
+    pub public: [u8; KEY_LEN],
+    /// Creation time in Unix milliseconds.
+    pub created_at: u64,
+    /// Expiry time in Unix milliseconds.
+    pub expires_at: u64,
+    /// Ed25519 signature over the signed transcript.
+    pub signature: [u8; crypto::ED25519_SIGNATURE_LEN],
+}
+
+/// A one-time X25519 prekey.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OneTimePreKey {
+    /// Monotonic prekey identifier.
+    pub id: u32,
+    /// X25519 public key.
+    pub public: [u8; KEY_LEN],
+    /// Ed25519 signature over the signed transcript.
+    pub signature: [u8; crypto::ED25519_SIGNATURE_LEN],
+}
+
+/// A public prekey bundle returned by the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreKeyBundle {
+    /// Bundle version; 1 in v0.1.
+    pub version: u64,
+    /// Self-certifying Syna ID.
+    pub syna_id: SynaId,
+    /// Device identifier; 0 in v1.
+    pub device_id: u16,
+    /// Canonical signed identity document.
+    pub identity_doc: Vec<u8>,
+    /// Signed prekey.
+    pub signed_prekey: SignedPreKey,
+    /// Optional one-time prekey.
+    pub one_time_prekey: Option<OneTimePreKey>,
+    /// Server identifier.
+    pub server_id: [u8; 16],
+}
+
+/// A signed prekey plus its private X25519 key.
+pub struct SignedPreKeyRecord {
+    /// Public signed prekey.
+    pub public: SignedPreKey,
+    keypair: X25519KeyPair,
+}
+
+/// A one-time prekey plus its private X25519 key.
+pub struct OneTimePreKeyRecord {
+    /// Public one-time prekey.
+    pub public: OneTimePreKey,
+    keypair: X25519KeyPair,
+}
+
+/// Errors returned by prekey operations.
+#[derive(Debug, Error)]
+pub enum PreKeyError {
+    /// CBOR failed.
+    #[error("prekey CBOR error: {0}")]
+    Cbor(#[from] CborError),
+    /// Cryptography failed.
+    #[error("prekey crypto error: {0}")]
+    Crypto(#[from] CryptoError),
+    /// Identity parsing failed.
+    #[error("prekey identity error: {0}")]
+    Identity(#[from] IdentityError),
+    /// Identifier encoding failed.
+    #[error("prekey encoding error: {0}")]
+    Encoding(#[from] EncodingError),
+    /// Signature verification failed.
+    #[error("prekey signature verification failed")]
+    InvalidSignature,
+    /// The signed prekey has expired.
+    #[error("signed prekey has expired")]
+    Expired,
+    /// The bundle has an unsupported version.
+    #[error("unsupported prekey bundle version")]
+    UnsupportedVersion,
+    /// The identity document does not match the bundle.
+    #[error("prekey bundle identity mismatch")]
+    IdentityMismatch,
+    /// The server identifier does not match.
+    #[error("prekey bundle server mismatch")]
+    ServerMismatch,
+    /// A stored private prekey does not derive the stored public key.
+    #[error("prekey key pair mismatch")]
+    KeyMismatch,
+}
+
+impl SignedPreKeyRecord {
+    /// Generates and signs a fresh signed prekey.
+    pub fn create(
+        identity: &Identity,
+        id: u32,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<Self, PreKeyError> {
+        let keypair = X25519KeyPair::generate()?;
+        let public = keypair.public_bytes();
+        let signing = SignedPreKeyPayload {
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            id,
+            public,
+            created_at,
+            expires_at,
+        }
+        .to_value()?;
+        let signature = identity.sign_domain("spk", &cbor::encode(&signing)?);
+        Ok(Self {
+            public: SignedPreKey {
+                id,
+                public,
+                created_at,
+                expires_at,
+                signature,
+            },
+            keypair,
+        })
+    }
+
+    /// Performs X25519 with a peer ephemeral public key.
+    pub fn diffie_hellman(&self, peer: &[u8; KEY_LEN]) -> Result<[u8; KEY_LEN], CryptoError> {
+        self.keypair.diffie_hellman(peer)
+    }
+
+    /// Restores a signed prekey from its published public record and private bytes.
+    pub fn restore(public: SignedPreKey, secret: &[u8; KEY_LEN]) -> Result<Self, PreKeyError> {
+        let keypair = X25519KeyPair::from_secret_bytes(secret);
+        if keypair.public_bytes() != public.public {
+            return Err(PreKeyError::KeyMismatch);
+        }
+        Ok(Self { public, keypair })
+    }
+
+    /// Returns a copy of the private prekey bytes for encrypted storage.
+    ///
+    /// Callers must zeroize the returned array after use.
+    #[must_use]
+    pub fn secret_bytes(&self) -> [u8; KEY_LEN] {
+        self.keypair.secret_bytes()
+    }
+}
+
+impl OneTimePreKeyRecord {
+    /// Generates and signs a fresh one-time prekey.
+    pub fn create(identity: &Identity, id: u32) -> Result<Self, PreKeyError> {
+        let keypair = X25519KeyPair::generate()?;
+        let public = keypair.public_bytes();
+        let signing = OneTimePreKeyPayload {
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            id,
+            public,
+        }
+        .to_value()?;
+        let signature = identity.sign_domain("opk", &cbor::encode(&signing)?);
+        Ok(Self {
+            public: OneTimePreKey {
+                id,
+                public,
+                signature,
+            },
+            keypair,
+        })
+    }
+
+    /// Performs X25519 with a peer ephemeral public key.
+    pub fn diffie_hellman(&self, peer: &[u8; KEY_LEN]) -> Result<[u8; KEY_LEN], CryptoError> {
+        self.keypair.diffie_hellman(peer)
+    }
+
+    /// Restores a one-time prekey from its published public record and private bytes.
+    pub fn restore(public: OneTimePreKey, secret: &[u8; KEY_LEN]) -> Result<Self, PreKeyError> {
+        let keypair = X25519KeyPair::from_secret_bytes(secret);
+        if keypair.public_bytes() != public.public {
+            return Err(PreKeyError::KeyMismatch);
+        }
+        Ok(Self { public, keypair })
+    }
+
+    /// Returns a copy of the private prekey bytes for encrypted storage.
+    ///
+    /// Callers must zeroize the returned array after use.
+    #[must_use]
+    pub fn secret_bytes(&self) -> [u8; KEY_LEN] {
+        self.keypair.secret_bytes()
+    }
+}
+
+impl SignedPreKey {
+    /// Verifies the signature and expiry.
+    pub fn verify(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        syna_id: SynaId,
+        device_id: u16,
+        now_ms: u64,
+    ) -> Result<(), PreKeyError> {
+        if self.expires_at <= now_ms {
+            return Err(PreKeyError::Expired);
+        }
+        let payload = SignedPreKeyPayload {
+            syna_id,
+            device_id,
+            id: self.id,
+            public: self.public,
+            created_at: self.created_at,
+            expires_at: self.expires_at,
+        }
+        .to_value()?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator("spk", &cbor::encode(&payload)?),
+            &self.signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)
+    }
+
+    /// Encodes the public prekey.
+    pub fn to_value(&self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::uint(u64::from(self.id))),
+            (2, cbor::bytes(&self.public)),
+            (3, cbor::uint(self.created_at)),
+            (4, cbor::uint(self.expires_at)),
+            (5, cbor::bytes(&self.signature)),
+        ])?)
+    }
+
+    /// Decodes a public prekey.
+    pub fn from_value(value: &Value) -> Result<Self, PreKeyError> {
+        cbor::require_allowed_keys(value, SIGNED_PREKEY_KEYS)?;
+        Ok(Self {
+            id: u32::try_from(cbor::require_uint(value, 1)?)
+                .map_err(|_| PreKeyError::UnsupportedVersion)?,
+            public: cbor::require_bytes(value, 2)?
+                .try_into()
+                .map_err(|_| PreKeyError::InvalidSignature)?,
+            created_at: cbor::require_uint(value, 3)?,
+            expires_at: cbor::require_uint(value, 4)?,
+            signature: cbor::require_bytes(value, 5)?
+                .try_into()
+                .map_err(|_| PreKeyError::InvalidSignature)?,
+        })
+    }
+}
+
+impl OneTimePreKey {
+    /// Verifies the signature.
+    pub fn verify(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        syna_id: SynaId,
+        device_id: u16,
+    ) -> Result<(), PreKeyError> {
+        let payload = OneTimePreKeyPayload {
+            syna_id,
+            device_id,
+            id: self.id,
+            public: self.public,
+        }
+        .to_value()?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator("opk", &cbor::encode(&payload)?),
+            &self.signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)
+    }
+
+    /// Encodes the public prekey.
+    pub fn to_value(&self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::uint(u64::from(self.id))),
+            (2, cbor::bytes(&self.public)),
+            (3, cbor::bytes(&self.signature)),
+        ])?)
+    }
+
+    /// Decodes a public prekey.
+    pub fn from_value(value: &Value) -> Result<Self, PreKeyError> {
+        cbor::require_allowed_keys(value, ONE_TIME_PREKEY_KEYS)?;
+        Ok(Self {
+            id: u32::try_from(cbor::require_uint(value, 1)?)
+                .map_err(|_| PreKeyError::UnsupportedVersion)?,
+            public: cbor::require_bytes(value, 2)?
+                .try_into()
+                .map_err(|_| PreKeyError::InvalidSignature)?,
+            signature: cbor::require_bytes(value, 3)?
+                .try_into()
+                .map_err(|_| PreKeyError::InvalidSignature)?,
+        })
+    }
+}
+
+impl PreKeyBundle {
+    /// Encodes the bundle.
+    pub fn to_value(&self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::uint(self.version)),
+            (2, cbor::bytes(self.syna_id.as_bytes())),
+            (3, cbor::uint(u64::from(self.device_id))),
+            (4, cbor::bytes(&self.identity_doc)),
+            (5, self.signed_prekey.to_value()?),
+            (
+                6,
+                self.one_time_prekey
+                    .as_ref()
+                    .map_or(Ok(Value::Null), OneTimePreKey::to_value)?,
+            ),
+            (7, cbor::bytes(&self.server_id)),
+        ])?)
+    }
+
+    /// Encodes the bundle to canonical CBOR.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PreKeyError> {
+        Ok(cbor::encode(&self.to_value()?)?)
+    }
+
+    /// Decodes a bundle from canonical CBOR.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PreKeyError> {
+        Self::from_value(&cbor::decode(bytes)?)
+    }
+
+    /// Decodes a bundle value.
+    pub fn from_value(value: &Value) -> Result<Self, PreKeyError> {
+        let version = cbor::require_uint(value, 1)?;
+        if version != PREKEY_BUNDLE_VERSION {
+            return Err(PreKeyError::UnsupportedVersion);
+        }
+        cbor::require_allowed_keys(value, BUNDLE_KEYS)?;
+        let syna_id = SynaId::from_bytes(
+            cbor::require_bytes(value, 2)?
+                .try_into()
+                .map_err(|_| PreKeyError::IdentityMismatch)?,
+        );
+        let device_id = u16::try_from(cbor::require_uint(value, 3)?)
+            .map_err(|_| PreKeyError::UnsupportedVersion)?;
+        let identity_doc = cbor::require_bytes(value, 4)?.to_vec();
+        let signed_prekey = SignedPreKey::from_value(
+            cbor::get(value, 5).ok_or(PreKeyError::Cbor(CborError::MissingField))?,
+        )?;
+        let one_time_prekey = match cbor::get(value, 6) {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(OneTimePreKey::from_value(value)?),
+        };
+        let server_id = cbor::require_bytes(value, 7)?
+            .try_into()
+            .map_err(|_| PreKeyError::ServerMismatch)?;
+        Ok(Self {
+            version,
+            syna_id,
+            device_id,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            server_id,
+        })
+    }
+
+    /// Verifies the identity document, prekey signatures, expiry, and server.
+    pub fn verify(
+        &self,
+        expected_server_id: &[u8; 16],
+        now_ms: u64,
+    ) -> Result<IdentityDoc, PreKeyError> {
+        if self.version != PREKEY_BUNDLE_VERSION {
+            return Err(PreKeyError::UnsupportedVersion);
+        }
+        if self.device_id != V1_DEVICE_ID || &self.server_id != expected_server_id {
+            return Err(PreKeyError::ServerMismatch);
+        }
+        let doc = IdentityDoc::from_bytes(&self.identity_doc)?;
+        doc.verify()?;
+        if doc.syna_id() != self.syna_id || doc.device_id != self.device_id {
+            return Err(PreKeyError::IdentityMismatch);
+        }
+        self.signed_prekey
+            .verify(&doc.signing_public, self.syna_id, self.device_id, now_ms)?;
+        if let Some(prekey) = &self.one_time_prekey {
+            prekey.verify(&doc.signing_public, self.syna_id, self.device_id)?;
+        }
+        Ok(doc)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SignedPreKeyPayload {
+    syna_id: SynaId,
+    device_id: u16,
+    id: u32,
+    public: [u8; KEY_LEN],
+    created_at: u64,
+    expires_at: u64,
+}
+
+impl SignedPreKeyPayload {
+    fn to_value(self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.syna_id.as_bytes())),
+            (2, cbor::uint(u64::from(self.device_id))),
+            (3, cbor::uint(u64::from(self.id))),
+            (4, cbor::bytes(&self.public)),
+            (5, cbor::uint(self.created_at)),
+            (6, cbor::uint(self.expires_at)),
+        ])?)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OneTimePreKeyPayload {
+    syna_id: SynaId,
+    device_id: u16,
+    id: u32,
+    public: [u8; KEY_LEN],
+}
+
+impl OneTimePreKeyPayload {
+    fn to_value(self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.syna_id.as_bytes())),
+            (2, cbor::uint(u64::from(self.device_id))),
+            (3, cbor::uint(u64::from(self.id))),
+            (4, cbor::bytes(&self.public)),
+        ])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: [u8; 16] = [9_u8; 16];
+
+    #[test]
+    fn signed_prekey_bundle_round_trip_and_verify() {
+        let identity = Identity::generate().unwrap();
+        let spk = SignedPreKeyRecord::create(&identity, 1, 10, 1_000).unwrap();
+        let opk = OneTimePreKeyRecord::create(&identity, 2).unwrap();
+        let bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            identity_doc: identity
+                .document("Mei", None, 0, 10)
+                .unwrap()
+                .to_bytes()
+                .unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: Some(opk.public.clone()),
+            server_id: SERVER,
+        };
+        let bytes = bundle.to_bytes().unwrap();
+        let decoded = PreKeyBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, bundle);
+        assert_eq!(decoded.to_bytes().unwrap(), bytes);
+        let doc = decoded.verify(&SERVER, 20).unwrap();
+        assert_eq!(doc.syna_id(), identity.syna_id());
+    }
+
+    fn bundle() -> PreKeyBundle {
+        let identity = Identity::generate().unwrap();
+        let spk = SignedPreKeyRecord::create(&identity, 1, 10, 1_000).unwrap();
+        let opk = OneTimePreKeyRecord::create(&identity, 2).unwrap();
+        PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            identity_doc: identity
+                .document("Mei", None, 0, 10)
+                .unwrap()
+                .to_bytes()
+                .unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: Some(opk.public.clone()),
+            server_id: SERVER,
+        }
+    }
+
+    fn push_field(value: &mut Value, key: u64) {
+        let Value::Map(entries) = value else {
+            panic!("expected a CBOR map");
+        };
+        entries.push((Value::Integer(key.into()), cbor::uint(1)));
+    }
+
+    fn nested_mut(value: &mut Value, key: u64) -> &mut Value {
+        let Value::Map(entries) = value else {
+            panic!("expected a CBOR map");
+        };
+        &mut entries
+            .iter_mut()
+            .find(|(candidate, _)| cbor::integer(candidate) == Some(key))
+            .expect("nested field")
+            .1
+    }
+
+    #[test]
+    fn prekey_decoders_reject_unknown_keys() {
+        let bundle = bundle();
+
+        let mut value = bundle.signed_prekey.to_value().unwrap();
+        push_field(&mut value, 6);
+        assert!(matches!(
+            SignedPreKey::from_value(&value),
+            Err(PreKeyError::Cbor(CborError::UnknownField))
+        ));
+
+        let mut value = bundle.one_time_prekey.as_ref().unwrap().to_value().unwrap();
+        push_field(&mut value, 4);
+        assert!(matches!(
+            OneTimePreKey::from_value(&value),
+            Err(PreKeyError::Cbor(CborError::UnknownField))
+        ));
+
+        let mut value = bundle.to_value().unwrap();
+        push_field(&mut value, 8);
+        assert!(matches!(
+            PreKeyBundle::from_value(&value),
+            Err(PreKeyError::Cbor(CborError::UnknownField))
+        ));
+
+        let mut value = bundle.to_value().unwrap();
+        push_field(nested_mut(&mut value, 5), 6);
+        assert!(matches!(
+            PreKeyBundle::from_value(&value),
+            Err(PreKeyError::Cbor(CborError::UnknownField))
+        ));
+
+        let mut value = bundle.to_value().unwrap();
+        *nested_mut(&mut value, 1) = cbor::uint(PREKEY_BUNDLE_VERSION + 1);
+        push_field(&mut value, 8);
+        assert!(matches!(
+            PreKeyBundle::from_value(&value),
+            Err(PreKeyError::UnsupportedVersion)
+        ));
+    }
+
+    #[test]
+    fn expired_signed_prekey_rejected() {
+        let identity = Identity::generate().unwrap();
+        let spk = SignedPreKeyRecord::create(&identity, 1, 10, 20).unwrap();
+        let doc = identity.document("Mei", None, 0, 10).unwrap();
+        assert!(
+            spk.public
+                .verify(&doc.signing_public, identity.syna_id(), 0, 20)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tampered_bundle_rejected() {
+        let identity = Identity::generate().unwrap();
+        let spk = SignedPreKeyRecord::create(&identity, 1, 10, 1_000).unwrap();
+        let mut bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            identity_doc: identity
+                .document("Mei", None, 0, 10)
+                .unwrap()
+                .to_bytes()
+                .unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: None,
+            server_id: SERVER,
+        };
+        bundle.signed_prekey.id = 99;
+        assert!(bundle.verify(&SERVER, 20).is_err());
+    }
+}

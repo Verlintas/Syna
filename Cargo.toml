@@ -1,0 +1,20 @@
+[workspace]
+members = ["core", "ffi", "server"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+license = "LicenseRef-Syna-Source-Available-1.0"
+publish = false
+
+# Licensing direction chosen; see LICENSE.md and docs/licensing.md. The client,
+# FFI, and Server GUI are source-available; the core is dual-licensed; the
+# server is AGPL-3.0-only.
+[workspace.metadata.licensing]
+client = "Source-available proprietary EULA; not OSI open source."
+core = "Dual: AGPL-3.0-only or source-available EULA."
+server = "AGPL-3.0-only."
+protocol = "Apache-2.0; docs CC BY 4.0."
+note = "See LICENSE.md, licenses/, and server/LICENSE. The client/core EULA is the current source-available text; PRC law, Beijing courts, licensing@syna.software."

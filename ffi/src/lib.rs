@@ -1,0 +1,4083 @@
+//! Syna client core exposed to Kotlin through UniFFI.
+//!
+//! The bridge keeps long-term identity keys and ratchet state inside Rust
+//! objects. Kotlin receives secret bytes only when it explicitly asks for an
+//! encrypted-at-rest snapshot. Every byte that crosses the boundary is either
+//! a protocol object or an explicitly named secret.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use syna_core::admission::{AdmissionMode, AdmissionTranscript};
+use syna_core::auth::AuthTranscript;
+use syna_core::blob::{self, BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES};
+use syna_core::deletion::DeletionTranscript;
+use syna_core::envelope::Envelope;
+use syna_core::group::{
+    GroupEvent, GroupEventInfo as CoreGroupEventInfo, GroupId, GroupMembership, GroupRole,
+    SignedGroupState,
+};
+use syna_core::identity::{AvatarRef, IDENTITY_DOC_VERSION, Identity, IdentityDoc};
+use syna_core::message_body::{AttachmentDescriptor, MessageBody, MessageKind, ReplyRef};
+use syna_core::mls::{MlsClient, MlsError};
+use syna_core::owner_transfer::OwnerTransferTranscript;
+use syna_core::prekey::{
+    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord, V1_DEVICE_ID,
+};
+use syna_core::receipt::Receipt;
+use syna_core::safety;
+use syna_core::server_hello::ServerHello;
+use syna_core::server_profile::ServerProfile;
+use syna_core::session::{self, Session};
+use syna_core::{MessageId, SynaId, crypto};
+use uniffi::{Object, Record, setup_scaffolding};
+use zeroize::Zeroize;
+
+setup_scaffolding!();
+
+/// FFI error surfaced to Kotlin.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    /// A caller supplied malformed input.
+    #[error("invalid input: {reason}")]
+    InvalidInput {
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// A cryptographic operation failed.
+    #[error("cryptographic failure: {reason}")]
+    Crypto {
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// A protocol object failed validation.
+    #[error("protocol failure: {reason}")]
+    Protocol {
+        /// Human-readable reason.
+        reason: String,
+    },
+}
+
+impl FfiError {
+    fn input(reason: impl Into<String>) -> Self {
+        Self::InvalidInput {
+            reason: reason.into(),
+        }
+    }
+
+    fn crypto(reason: impl Into<String>) -> Self {
+        Self::Crypto {
+            reason: reason.into(),
+        }
+    }
+
+    fn protocol(reason: impl Into<String>) -> Self {
+        Self::Protocol {
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Identity secrets for the client's encrypted local store.
+#[derive(Debug, Record)]
+pub struct IdentitySecrets {
+    /// Ed25519 signing seed.
+    pub signing_seed: Vec<u8>,
+    /// X25519 identity secret.
+    pub dh_secret: Vec<u8>,
+    /// Canonical signed identity document.
+    pub identity_doc: Vec<u8>,
+}
+
+/// Public information about a verified peer.
+#[derive(Debug, Record)]
+pub struct PeerInfo {
+    /// Syna ID as lowercase hexadecimal, used by the server API.
+    pub syna_id_hex: String,
+    /// Human-readable Syna ID for QR codes and display.
+    pub syna_id_human: String,
+    /// Display name from the signed identity document.
+    pub display_name: String,
+    /// Ed25519 signing public key for safety-number verification.
+    pub signing_public: Vec<u8>,
+    /// Server-issued avatar identifier, when the profile has an avatar.
+    pub avatar_id: Option<Vec<u8>>,
+    /// SHA-256 of the exact avatar image bytes, when present.
+    pub avatar_hash: Option<Vec<u8>>,
+    /// Signed monotonic profile version.
+    pub profile_version: u64,
+}
+
+/// Routing information extracted from an envelope without decrypting it.
+#[derive(Debug, Record)]
+pub struct EnvelopeInfo {
+    /// Envelope kind: `init`, `ratchet`, `receipt`, `typing`, or `group_invite`.
+    pub kind: String,
+    /// Sender Syna ID as hex.
+    pub sender_id_hex: String,
+    /// Recipient Syna ID as hex.
+    pub recipient_id_hex: String,
+    /// Protocol message ID as hex.
+    pub message_id_hex: String,
+    /// Session ID as hex, when present.
+    pub session_id_hex: Option<String>,
+    /// Group ID as hex, when the envelope is a group message.
+    pub group_id_hex: Option<String>,
+    /// Group epoch, when present.
+    pub group_epoch: Option<u64>,
+    /// Group membership hash as hex, when present.
+    pub membership_hash_hex: Option<String>,
+    /// Verified display name for `init` envelopes.
+    pub sender_display_name: Option<String>,
+    /// Verified Ed25519 signing key for `init` envelopes.
+    pub sender_signing_public: Option<Vec<u8>>,
+    /// Verified avatar identifier for `init` envelopes.
+    pub sender_avatar_id: Option<Vec<u8>>,
+    /// Verified avatar SHA-256 for `init` envelopes.
+    pub sender_avatar_hash: Option<Vec<u8>>,
+    /// Verified profile version for `init` envelopes.
+    pub sender_profile_version: Option<u64>,
+    /// Whether an `init` envelope consumed a one-time prekey.
+    pub uses_one_time_prekey: bool,
+}
+
+/// Generated prekeys and the exact secrets needed to accept initiations.
+#[derive(Debug, Record)]
+pub struct PreKeyMaterial {
+    /// Canonical prekey bundle for upload.
+    pub bundle: Vec<u8>,
+    /// Signed prekey identifier.
+    pub signed_prekey_id: u32,
+    /// Signed prekey X25519 secret.
+    pub signed_prekey_secret: Vec<u8>,
+    /// Optional one-time prekey identifier.
+    pub one_time_prekey_id: Option<u32>,
+    /// Optional one-time prekey X25519 secret.
+    pub one_time_prekey_secret: Option<Vec<u8>>,
+}
+
+/// An encrypted attachment produced by the Rust core.
+#[derive(Debug, Record)]
+pub struct EncryptedBlobFfi {
+    /// Random file key.
+    pub key: Vec<u8>,
+    /// Random nonce prefix.
+    pub nonce_prefix: Vec<u8>,
+    /// Chunked ciphertext.
+    pub ciphertext: Vec<u8>,
+    /// SHA-256 of the plaintext.
+    pub plaintext_sha256: Vec<u8>,
+    /// Plaintext size.
+    pub plaintext_size: u64,
+    /// Ciphertext size.
+    pub ciphertext_size: u64,
+}
+
+/// One ciphertext chunk emitted or consumed by a streaming session.
+#[derive(Debug, Record)]
+pub struct BlobChunkFfi {
+    /// Zero-based chunk index.
+    pub index: u64,
+    /// Sealed ciphertext including the AES-GCM tag.
+    pub ciphertext: Vec<u8>,
+}
+
+/// Completed streaming encryption material.
+#[derive(Debug, Record)]
+pub struct BlobEncryptionFfi {
+    /// Random file key.
+    pub key: Vec<u8>,
+    /// Random 4-byte nonce prefix.
+    pub nonce_prefix: Vec<u8>,
+    /// SHA-256 of all plaintext bytes fed to the session.
+    pub plaintext_sha256: Vec<u8>,
+    /// Plaintext size promised at construction.
+    pub plaintext_size: u64,
+    /// Expected ciphertext size.
+    pub ciphertext_size: u64,
+    /// A final short chunk that was still buffered, if any.
+    pub final_chunk: Option<BlobChunkFfi>,
+}
+
+/// Attachment metadata decoded from an encrypted message body.
+#[derive(Debug, Record)]
+pub struct AttachmentInfo {
+    /// Server-issued blob identifier.
+    pub blob_id: Vec<u8>,
+    /// File key.
+    pub key: Vec<u8>,
+    /// Nonce prefix.
+    pub nonce_prefix: Vec<u8>,
+    /// Plaintext size.
+    pub plaintext_size: u64,
+    /// Ciphertext size.
+    pub ciphertext_size: u64,
+    /// SHA-256 of the plaintext.
+    pub plaintext_sha256: Vec<u8>,
+    /// MIME type.
+    pub mime: String,
+    /// Optional display file name.
+    pub file_name: Option<String>,
+    /// Optional voice duration in milliseconds.
+    pub duration_ms: Option<u64>,
+}
+
+/// Decoded message body.
+#[derive(Debug, Record)]
+pub struct MessageBodyInfo {
+    /// `text`, `image`, `file`, `voice`, `profile`, `reaction`, or `edit`.
+    pub kind: String,
+    /// Text content.
+    pub text: Option<String>,
+    /// Attachment metadata for media/file/voice messages.
+    pub attachment: Option<AttachmentInfo>,
+    /// Signed identity document for profile updates.
+    pub profile_doc: Option<Vec<u8>>,
+    /// Optional disappearing-message lifetime in milliseconds.
+    pub expires_in_ms: Option<u64>,
+    /// Optional burn-after-reading lifetime in milliseconds.
+    pub burn_after_read_ms: Option<u64>,
+    /// Syna ID of the quoted message's author as lowercase hex, when replying.
+    pub reply_sender_id_hex: Option<String>,
+    /// Short preview of the quoted message, when replying.
+    pub reply_preview: Option<String>,
+    /// Target message reference for reaction control messages.
+    pub reaction_target: Option<String>,
+    /// Emoji for reaction control messages.
+    pub reaction_emoji: Option<String>,
+    /// Target message reference for edit control messages.
+    pub edit_target: Option<String>,
+    /// Replacement text for edit control messages.
+    pub edit_text: Option<String>,
+}
+
+/// A group member.
+#[derive(Debug, Record)]
+pub struct GroupMemberInfo {
+    /// Member Syna ID as hex.
+    pub syna_id_hex: String,
+    /// `owner`, `admin`, or `member`.
+    pub role: String,
+    /// Join time in Unix milliseconds.
+    pub joined_at: u64,
+}
+
+/// Verified group membership information.
+#[derive(Debug, Record)]
+pub struct GroupInfo {
+    /// Group ID as hex.
+    pub group_id_hex: String,
+    /// Group name.
+    pub name: String,
+    /// Membership epoch.
+    pub epoch: u64,
+    /// Membership revision.
+    pub revision: u64,
+    /// Membership hash as hex.
+    pub membership_hash_hex: String,
+    /// Owner Syna ID as hex.
+    pub owner_id_hex: String,
+    /// Members.
+    pub members: Vec<GroupMemberInfo>,
+    /// Creation time.
+    pub created_at: u64,
+    /// Last update time.
+    pub updated_at: u64,
+    /// Group avatar ID as lowercase hex, when present.
+    pub avatar_id_hex: Option<String>,
+    /// SHA-256 of the exact group avatar bytes as lowercase hex, when present.
+    pub avatar_hash_hex: Option<String>,
+}
+
+/// A signed group state and the event that produced it.
+#[derive(Debug, Record)]
+pub struct GroupUpdate {
+    /// Canonical signed group state.
+    pub state: Vec<u8>,
+    /// Canonical signed event.
+    pub event: Vec<u8>,
+    /// Verified membership information.
+    pub info: GroupInfo,
+}
+
+/// Verified metadata for one historical group membership event.
+///
+/// Returned only after the event's Ed25519 signature, group binding, and the
+/// server's actor label have been verified against the signed actor.
+#[derive(Debug, Record)]
+pub struct GroupEventInfo {
+    /// Relay-assigned event sequence, greater than zero.
+    pub event_seq: u64,
+    /// Group ID as lowercase hex.
+    pub group_id_hex: String,
+    /// Stable action name: `create`, `add`, `remove`, `leave`, `update_name`,
+    /// `update_avatar`, or `transfer_owner`.
+    pub action: String,
+    /// Verified actor Syna ID as lowercase hex.
+    pub actor_id_hex: String,
+    /// Target member Syna ID as lowercase hex, for add/remove/leave.
+    pub target_id_hex: Option<String>,
+    /// `owner`, `admin`, or `member`, for create/add.
+    pub role: Option<String>,
+    /// Signed group name, for create/update-name; at most 64 Unicode scalars.
+    pub name: Option<String>,
+    /// Signed event time in Unix milliseconds.
+    pub timestamp: u64,
+    /// Server receipt time in Unix milliseconds.
+    pub created_at: u64,
+    /// Previous membership hash as lowercase hex.
+    pub previous_hash_hex: String,
+    /// Whether an update-avatar event carries an avatar (`false` clears it).
+    pub avatar_present: bool,
+    /// Membership epoch after the event.
+    pub epoch: u64,
+    /// Membership revision after the event.
+    pub revision: u64,
+}
+
+/// Verified server profile metadata.
+#[derive(Debug, Record)]
+pub struct ServerProfileInfo {
+    /// Server ID as lowercase hexadecimal.
+    pub server_id_hex: String,
+    /// Server display name.
+    pub name: String,
+    /// Server avatar identifier as lowercase hex, when present.
+    pub avatar_id_hex: Option<String>,
+    /// SHA-256 of the exact server avatar bytes as lowercase hex, when present.
+    pub avatar_hash_hex: Option<String>,
+    /// Signed monotonic profile version.
+    pub profile_version: u64,
+    /// Last update time in Unix milliseconds.
+    pub updated_at: u64,
+}
+
+/// A long-term identity held inside Rust.
+#[derive(Object)]
+pub struct LocalIdentity {
+    identity: Identity,
+    document: IdentityDoc,
+    signing_seed: [u8; 32],
+    dh_secret: [u8; 32],
+}
+
+impl Drop for LocalIdentity {
+    fn drop(&mut self) {
+        self.signing_seed.zeroize();
+        self.dh_secret.zeroize();
+    }
+}
+
+/// Encrypts an attachment for upload.
+#[uniffi::export]
+pub fn encrypt_blob(mut plaintext: Vec<u8>) -> Result<EncryptedBlobFfi, FfiError> {
+    let result = (|| {
+        let encrypted =
+            blob::encrypt(&plaintext).map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(EncryptedBlobFfi {
+            key: encrypted.key.to_vec(),
+            nonce_prefix: encrypted.nonce_prefix.to_vec(),
+            ciphertext: encrypted.ciphertext.clone(),
+            plaintext_sha256: encrypted.plaintext_sha256.to_vec(),
+            plaintext_size: encrypted.plaintext_size,
+            ciphertext_size: encrypted.ciphertext.len() as u64,
+        })
+    })();
+    plaintext.zeroize();
+    result
+}
+
+/// Decrypts and verifies a downloaded attachment.
+#[uniffi::export]
+pub fn decrypt_blob(
+    ciphertext: Vec<u8>,
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    plaintext_size: u64,
+    expected_sha256: Vec<u8>,
+) -> Result<Vec<u8>, FfiError> {
+    let key = take_blob_key(key)?;
+    let nonce_prefix = fixed_array::<BLOB_NONCE_PREFIX_BYTES>(&nonce_prefix, "blob nonce prefix")?;
+    let expected_sha256 = fixed_array::<32>(&expected_sha256, "blob SHA-256")?;
+    let plaintext = blob::decrypt(&ciphertext, &key, &nonce_prefix, plaintext_size)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if crypto::sha256(&plaintext) != expected_sha256 {
+        return Err(FfiError::protocol("attachment plaintext hash mismatch"));
+    }
+    Ok(plaintext)
+}
+
+fn take_blob_key(mut bytes: Vec<u8>) -> Result<[u8; BLOB_KEY_BYTES], FfiError> {
+    let key = fixed_array::<BLOB_KEY_BYTES>(&bytes, "blob key");
+    bytes.zeroize();
+    key
+}
+
+/// Encrypts one 256 KiB blob chunk (the final chunk may be shorter).
+///
+/// `plaintext` must be exactly the length implied by `chunk_index` and
+/// `plaintext_size`. The wire format matches [`encrypt_blob`].
+#[uniffi::export]
+pub fn encrypt_blob_chunk(
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    chunk_index: u64,
+    plaintext_size: u64,
+    mut plaintext: Vec<u8>,
+) -> Result<Vec<u8>, FfiError> {
+    let result = (|| {
+        let key = take_blob_key(key)?;
+        let nonce_prefix =
+            fixed_array::<BLOB_NONCE_PREFIX_BYTES>(&nonce_prefix, "blob nonce prefix")?;
+        blob::encrypt_chunk(&key, &nonce_prefix, chunk_index, plaintext_size, &plaintext)
+            .map_err(blob_error)
+    })();
+    plaintext.zeroize();
+    result
+}
+
+/// Decrypts one independently sealed blob chunk.
+///
+/// Chunks may be decrypted in any order; `ciphertext` must match the length
+/// implied by `chunk_index` and `plaintext_size`.
+#[uniffi::export]
+pub fn decrypt_blob_chunk(
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    chunk_index: u64,
+    plaintext_size: u64,
+    ciphertext: Vec<u8>,
+) -> Result<Vec<u8>, FfiError> {
+    let key = take_blob_key(key)?;
+    let nonce_prefix = fixed_array::<BLOB_NONCE_PREFIX_BYTES>(&nonce_prefix, "blob nonce prefix")?;
+    blob::decrypt_chunk(
+        &key,
+        &nonce_prefix,
+        chunk_index,
+        plaintext_size,
+        &ciphertext,
+    )
+    .map_err(blob_error)
+}
+
+/// Returns the expected ciphertext size for a plaintext attachment size.
+#[uniffi::export]
+#[must_use]
+pub fn blob_ciphertext_size(plaintext_size: u64) -> u64 {
+    blob::ciphertext_size(plaintext_size)
+}
+
+/// Returns the number of 256 KiB chunks for a plaintext attachment size.
+#[uniffi::export]
+#[must_use]
+pub fn blob_chunk_count(plaintext_size: u64) -> u64 {
+    blob::chunk_count(plaintext_size)
+}
+
+/// Incremental blob encryption held inside Rust.
+///
+/// Feed arbitrary byte slices and write each returned ciphertext chunk in
+/// order, then call [`finish`](Self::finish) for the key, nonce prefix, and
+/// plaintext digest. Memory stays bounded by one 256 KiB plaintext chunk.
+#[derive(Object)]
+pub struct BlobEncryptSession {
+    inner: Mutex<Option<blob::BlobEncryptor>>,
+}
+
+#[uniffi::export]
+impl BlobEncryptSession {
+    /// Starts a session for a known plaintext size (at most 100 MiB).
+    #[uniffi::constructor]
+    pub fn new(plaintext_size: u64) -> Result<Arc<Self>, FfiError> {
+        let encryptor = blob::BlobEncryptor::new(plaintext_size).map_err(blob_error)?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(Some(encryptor)),
+        }))
+    }
+
+    /// Feeds plaintext and returns every chunk completed by this call.
+    pub fn feed(&self, mut data: Vec<u8>) -> Result<Vec<BlobChunkFfi>, FfiError> {
+        let result = (|| {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| FfiError::protocol("blob encrypt session lock poisoned"))?;
+            let encryptor = guard
+                .as_mut()
+                .ok_or_else(|| FfiError::protocol("blob encrypt session is already finished"))?;
+            encryptor
+                .feed(&data)
+                .map(|chunks| {
+                    chunks
+                        .into_iter()
+                        .map(|chunk| BlobChunkFfi {
+                            index: chunk.index,
+                            ciphertext: chunk.ciphertext,
+                        })
+                        .collect()
+                })
+                .map_err(blob_error)
+        })();
+        data.zeroize();
+        result
+    }
+
+    /// Finishes the stream and returns the key material and plaintext digest.
+    pub fn finish(&self) -> Result<BlobEncryptionFfi, FfiError> {
+        let encryptor = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("blob encrypt session lock poisoned"))?
+            .take()
+            .ok_or_else(|| FfiError::protocol("blob encrypt session is already finished"))?;
+        let mut finish = encryptor.finish().map_err(blob_error)?;
+        let final_chunk = finish.final_chunk.take().map(|chunk| BlobChunkFfi {
+            index: chunk.index,
+            ciphertext: chunk.ciphertext,
+        });
+        Ok(BlobEncryptionFfi {
+            key: finish.key.to_vec(),
+            nonce_prefix: finish.nonce_prefix.to_vec(),
+            plaintext_sha256: finish.plaintext_sha256.to_vec(),
+            plaintext_size: finish.plaintext_size,
+            ciphertext_size: finish.ciphertext_size(),
+            final_chunk,
+        })
+    }
+}
+
+/// Incremental blob decryption held inside Rust.
+///
+/// Call [`decrypt`](Self::decrypt) for each chunk in order, then
+/// [`finish`](Self::finish) to verify the total plaintext size and SHA-256.
+#[derive(Object)]
+pub struct BlobDecryptSession {
+    inner: Mutex<Option<blob::BlobDecryptor>>,
+}
+
+#[uniffi::export]
+impl BlobDecryptSession {
+    /// Starts a session from the descriptor key, nonce prefix, and size.
+    #[uniffi::constructor]
+    pub fn new(
+        key: Vec<u8>,
+        nonce_prefix: Vec<u8>,
+        plaintext_size: u64,
+    ) -> Result<Arc<Self>, FfiError> {
+        let key = take_blob_key(key)?;
+        let nonce_prefix =
+            fixed_array::<BLOB_NONCE_PREFIX_BYTES>(&nonce_prefix, "blob nonce prefix")?;
+        let decryptor =
+            blob::BlobDecryptor::new(&key, &nonce_prefix, plaintext_size).map_err(blob_error)?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(Some(decryptor)),
+        }))
+    }
+
+    /// Verifies and decrypts the next chunk in order.
+    pub fn decrypt(&self, chunk_index: u64, ciphertext: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("blob decrypt session lock poisoned"))?;
+        let decryptor = guard
+            .as_mut()
+            .ok_or_else(|| FfiError::protocol("blob decrypt session is already finished"))?;
+        if decryptor.next_index() != chunk_index {
+            return Err(FfiError::input(format!(
+                "expected blob chunk {}, got {chunk_index}",
+                decryptor.next_index()
+            )));
+        }
+        decryptor.decrypt_next(&ciphertext).map_err(blob_error)
+    }
+
+    /// Verifies the stream length and expected plaintext SHA-256.
+    pub fn finish(&self, expected_sha256: Vec<u8>) -> Result<(), FfiError> {
+        let expected_sha256 = fixed_array::<32>(&expected_sha256, "blob SHA-256")?;
+        let decryptor = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("blob decrypt session lock poisoned"))?
+            .take()
+            .ok_or_else(|| FfiError::protocol("blob decrypt session is already finished"))?;
+        decryptor.finish(&expected_sha256).map_err(blob_error)
+    }
+}
+
+fn blob_error(error: blob::BlobError) -> FfiError {
+    FfiError::protocol(error.to_string())
+}
+
+/// Encodes a text message body.
+#[uniffi::export]
+pub fn encode_text_message(
+    text: String,
+    expires_in_ms: Option<u64>,
+    burn_after_read_ms: Option<u64>,
+    reply_sender_id_hex: Option<String>,
+    reply_preview: Option<String>,
+) -> Result<Vec<u8>, FfiError> {
+    let reply = parse_reply(reply_sender_id_hex, reply_preview)?;
+    MessageBody::text(&text)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .with_expiry(expires_in_ms)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .with_burn_after_read(burn_after_read_ms)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .with_reply(reply)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Encodes a signed profile update.
+#[uniffi::export]
+pub fn encode_profile_update(identity_doc: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+    MessageBody::profile(identity_doc)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Encodes an encrypted emoji reaction control body.
+///
+/// `target` is the stable message reference (`protocolId` for 1:1 chats and
+/// `mls:<groupIdHex>:<seq>` for MLS groups). `emoji` must be one of the
+/// protocol allow-list values.
+#[uniffi::export]
+pub fn encode_reaction_message(target: String, emoji: String) -> Result<Vec<u8>, FfiError> {
+    MessageBody::reaction(&target, &emoji)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Encodes an encrypted text-edit control body.
+///
+/// `target` is the stable message reference (`protocolId` for 1:1 chats and
+/// `mls:<groupIdHex>:<seq>` for MLS groups). `text` is the replacement text and
+/// uses the normal text-body limits (8,000 Unicode scalars / 16,000 UTF-8
+/// bytes). The body never carries attachments, replies, expiry, or burn fields.
+#[uniffi::export]
+pub fn encode_edit_message(target: String, text: String) -> Result<Vec<u8>, FfiError> {
+    MessageBody::edit(&target, &text)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Reports the kind of a canonical message body without validating its fields.
+///
+/// Returns `None` for legacy raw text or non-CBOR input. A canonical body whose
+/// kind or version is newer than this build returns a stable name (or
+/// `"unknown"`), which lets receivers drop an unsupported control body instead
+/// of displaying its bytes as text.
+#[uniffi::export]
+pub fn message_body_kind(bytes: Vec<u8>) -> Option<String> {
+    let value = syna_core::cbor::decode(&bytes).ok()?;
+    let kind = syna_core::cbor::require_uint(&value, 2).ok()?;
+    Some(
+        MessageKind::from_u64(kind)
+            .map(|kind| kind.as_str().to_owned())
+            .unwrap_or_else(|_| "unknown".to_owned()),
+    )
+}
+
+/// Encodes an attachment message body.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_attachment_message(
+    kind: String,
+    blob_id: Vec<u8>,
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    plaintext_size: u64,
+    ciphertext_size: u64,
+    plaintext_sha256: Vec<u8>,
+    mime: String,
+    file_name: Option<String>,
+    duration_ms: Option<u64>,
+    expires_in_ms: Option<u64>,
+    burn_after_read_ms: Option<u64>,
+    reply_sender_id_hex: Option<String>,
+    reply_preview: Option<String>,
+) -> Result<Vec<u8>, FfiError> {
+    let kind = MessageKind::parse(&kind).map_err(|error| FfiError::input(error.to_string()))?;
+    let reply = parse_reply(reply_sender_id_hex, reply_preview)?;
+    let attachment = AttachmentDescriptor {
+        blob_id: fixed_array::<16>(&blob_id, "blob ID")?,
+        key: fixed_array::<BLOB_KEY_BYTES>(&key, "blob key")?,
+        nonce_prefix: fixed_array::<BLOB_NONCE_PREFIX_BYTES>(&nonce_prefix, "blob nonce prefix")?,
+        plaintext_size,
+        ciphertext_size,
+        plaintext_sha256: fixed_array::<32>(&plaintext_sha256, "blob SHA-256")?,
+        mime,
+        file_name,
+        duration_ms,
+    };
+    MessageBody::attachment(kind, attachment)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .with_expiry(expires_in_ms)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .with_burn_after_read(burn_after_read_ms)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .with_reply(reply)
+        .map_err(|error| FfiError::input(error.to_string()))?
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Decodes a message body. Returns a protocol error for legacy raw text.
+#[uniffi::export]
+pub fn decode_message_body(bytes: Vec<u8>) -> Result<MessageBodyInfo, FfiError> {
+    let body =
+        MessageBody::from_bytes(&bytes).map_err(|error| FfiError::protocol(error.to_string()))?;
+    let attachment = body.attachment.as_ref().map(|attachment| AttachmentInfo {
+        blob_id: attachment.blob_id.to_vec(),
+        key: attachment.key.to_vec(),
+        nonce_prefix: attachment.nonce_prefix.to_vec(),
+        plaintext_size: attachment.plaintext_size,
+        ciphertext_size: attachment.ciphertext_size,
+        plaintext_sha256: attachment.plaintext_sha256.to_vec(),
+        mime: attachment.mime.clone(),
+        file_name: attachment.file_name.clone(),
+        duration_ms: attachment.duration_ms,
+    });
+    Ok(MessageBodyInfo {
+        kind: body.kind.as_str().to_owned(),
+        text: body.text,
+        attachment,
+        profile_doc: body.profile,
+        expires_in_ms: body.expires_in_ms,
+        burn_after_read_ms: body.burn_after_read_ms,
+        reply_sender_id_hex: body.reply.as_ref().map(|reply| hex(&reply.sender)),
+        reply_preview: body.reply.map(|reply| reply.preview),
+        reaction_target: body.reaction_target,
+        reaction_emoji: body.reaction_emoji,
+        edit_target: body.edit_target,
+        edit_text: body.edit_text,
+    })
+}
+
+/// Creates a new group owned by this identity.
+#[uniffi::export]
+pub fn create_group(
+    identity: Arc<LocalIdentity>,
+    name: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let group_id = GroupId::generate().map_err(|error| FfiError::crypto(error.to_string()))?;
+    let mut event = GroupEvent::create(group_id, name, identity.identity.syna_id(), now_ms)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    event
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    let membership = GroupMembership::from_create(&event)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = membership
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    group_update(&state, &event)
+}
+
+/// Adds an ordinary member to a group. Owner or admin only; an admin may not
+/// add another admin.
+#[uniffi::export]
+pub fn add_group_member(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    member_syna_id_hex: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let (previous, role) = parse_managed_group_state(&identity, &state_bytes)?;
+    let current = &previous.membership;
+    let member = parse_syna_id(&member_syna_id_hex)?;
+    let hash = current
+        .membership_hash()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let mut event = GroupEvent::add(
+        current.group_id,
+        current.epoch.saturating_add(1),
+        current.revision.saturating_add(1),
+        identity.identity.syna_id(),
+        member,
+        GroupRole::Member,
+        hash,
+        now_ms,
+    )
+    .map_err(|error| FfiError::input(error.to_string()))?;
+    event
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    let updated = current
+        .apply_event(&event)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = sign_management_successor(&updated, role, &identity.identity, &event)?;
+    group_update(&state, &event)
+}
+
+/// Removes a member from a group. Owner or admin only; an admin may remove
+/// only an ordinary member and never the owner or another admin.
+#[uniffi::export]
+pub fn remove_group_member(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    member_syna_id_hex: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let (previous, role) = parse_managed_group_state(&identity, &state_bytes)?;
+    let current = &previous.membership;
+    let member = parse_syna_id(&member_syna_id_hex)?;
+    let hash = current
+        .membership_hash()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let mut event = GroupEvent::remove(
+        current.group_id,
+        current.epoch.saturating_add(1),
+        current.revision.saturating_add(1),
+        identity.identity.syna_id(),
+        member,
+        hash,
+        now_ms,
+    )
+    .map_err(|error| FfiError::input(error.to_string()))?;
+    event
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    let updated = current
+        .apply_event(&event)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = sign_management_successor(&updated, role, &identity.identity, &event)?;
+    group_update(&state, &event)
+}
+
+/// Promotes or demotes a current member. Owner only.
+///
+/// `role` is `admin` or `member`; ownership moves only through
+/// [`transfer_group_owner`]. The owner signs both the role-change event and the
+/// ordinary owner-signed successor state.
+#[uniffi::export]
+pub fn set_group_member_role(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    member_syna_id_hex: String,
+    role: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let member = parse_syna_id(&member_syna_id_hex)?;
+    let role = match role.trim().to_ascii_lowercase().as_str() {
+        "admin" => GroupRole::Admin,
+        "member" => GroupRole::Member,
+        _ => return Err(FfiError::input("role must be admin or member")),
+    };
+    let update = syna_core::group::set_group_member_role(
+        &identity.identity,
+        &state_bytes,
+        member,
+        role,
+        now_ms,
+    )
+    .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_update(&update.state, &update.event)
+}
+
+/// Transfers group ownership to another current member. Owner only.
+///
+/// The outgoing owner signs both the `transfer_owner` event and the successor
+/// state, in which the target is owner and the caller is admin. Clients verify
+/// the result with [`verify_group_transfer_update`]. The caller must be the
+/// current owner and `state_bytes` must be signed by the caller; after a
+/// transfer, the new owner re-signs the trusted successor state with
+/// [`repair_owned_group_state`] before performing further owner actions.
+#[uniffi::export]
+pub fn transfer_group_owner(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    target_syna_id_hex: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let target = parse_syna_id(&target_syna_id_hex)?;
+    let update =
+        syna_core::group::transfer_group_owner(&identity.identity, &state_bytes, target, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_update(&update.state, &update.event)
+}
+
+/// Leaves a group as the local identity. Owners may leave only when alone.
+#[uniffi::export]
+pub fn leave_group(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let update = syna_core::group::leave_group(&identity.identity, &state_bytes, now_ms)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_update(&update.state, &update.event)
+}
+
+/// Re-signs trusted group state with the owner key after a member-signed leave.
+///
+/// The owner must be the current owner in the decoded state. The current state
+/// signature is not verified, so `state_bytes` must come from a trusted source
+/// such as the server's stored group state. The returned update contains a
+/// no-op name event and successor state, both signed by the owner.
+#[uniffi::export]
+pub fn repair_owned_group_state(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let update =
+        syna_core::group::repair_owned_group_state(&identity.identity, &state_bytes, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_update(&update.state, &update.event)
+}
+
+/// Renames a group. Owner or admin only.
+#[uniffi::export]
+pub fn rename_group(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    name: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let (previous, role) = parse_managed_group_state(&identity, &state_bytes)?;
+    let current = &previous.membership;
+    let hash = current
+        .membership_hash()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let mut event = GroupEvent::update_name(
+        current.group_id,
+        current.epoch,
+        current.revision.saturating_add(1),
+        identity.identity.syna_id(),
+        name,
+        hash,
+        now_ms,
+    )
+    .map_err(|error| FfiError::input(error.to_string()))?;
+    event
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    let updated = current
+        .apply_event(&event)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = sign_management_successor(&updated, role, &identity.identity, &event)?;
+    group_update(&state, &event)
+}
+
+/// Sets or replaces the group avatar reference. Owner or admin only.
+#[uniffi::export]
+pub fn update_group_avatar(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    avatar_id_hex: String,
+    avatar_hash_hex: String,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let id = fixed_array::<16>(&decode_hex(&avatar_id_hex)?, "avatar ID")?;
+    let hash = fixed_array::<32>(&decode_hex(&avatar_hash_hex)?, "avatar hash")?;
+    if hash == [0_u8; 32] {
+        return Err(FfiError::input("avatar hash must not be all zero"));
+    }
+    apply_group_avatar_update(identity, state_bytes, Some(AvatarRef { id, hash }), now_ms)
+}
+
+/// Clears the group avatar reference. Owner or admin only.
+#[uniffi::export]
+pub fn clear_group_avatar(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    apply_group_avatar_update(identity, state_bytes, None, now_ms)
+}
+
+fn apply_group_avatar_update(
+    identity: Arc<LocalIdentity>,
+    state_bytes: Vec<u8>,
+    avatar: Option<AvatarRef>,
+    now_ms: u64,
+) -> Result<GroupUpdate, FfiError> {
+    let (previous, role) = parse_managed_group_state(&identity, &state_bytes)?;
+    let current = &previous.membership;
+    let previous_hash = current
+        .membership_hash()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let mut event = GroupEvent::update_avatar(
+        current.group_id,
+        current.epoch,
+        current.revision.saturating_add(1),
+        identity.identity.syna_id(),
+        avatar,
+        previous_hash,
+        now_ms,
+    )
+    .map_err(|error| FfiError::input(error.to_string()))?;
+    event
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    let updated = current
+        .apply_event(&event)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = sign_management_successor(&updated, role, &identity.identity, &event)?;
+    group_update(&state, &event)
+}
+
+/// Returns the owner Syna ID encoded in a structurally valid group state.
+///
+/// This does not verify the state signature; callers use it only to locate the
+/// owner's prekey bundle before calling [`verify_group_state`].
+#[uniffi::export]
+pub fn group_state_owner_id(state_bytes: Vec<u8>) -> Result<String, FfiError> {
+    let state = SignedGroupState::from_bytes(&state_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let owner = state
+        .membership
+        .owner()
+        .ok_or_else(|| FfiError::protocol("group has no owner"))?;
+    Ok(owner.syna_id.to_hex())
+}
+
+/// Verifies a signed group state with the owner's signing public key.
+#[uniffi::export]
+pub fn verify_group_state(
+    state_bytes: Vec<u8>,
+    owner_signing_public: Vec<u8>,
+) -> Result<GroupInfo, FfiError> {
+    let owner_public = fixed_array::<32>(&owner_signing_public, "owner signing key")?;
+    let state = SignedGroupState::from_bytes(&state_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    state
+        .verify(&owner_public)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&state.membership)
+}
+
+/// Verifies one historical signed group event from the relay event history.
+///
+/// The event must be canonical CBOR, belong to `group_id_hex`, carry the same
+/// actor that the relay labels it with, and verify against
+/// `event_actor_public`. This is metadata only; no plaintext is involved.
+#[uniffi::export]
+pub fn decode_group_event_info(
+    event_seq: u64,
+    created_at: u64,
+    event: Vec<u8>,
+    group_id_hex: String,
+    event_actor: String,
+    event_actor_public: Vec<u8>,
+) -> Result<GroupEventInfo, FfiError> {
+    let group_id = parse_group_id(&group_id_hex)?;
+    let actor = parse_syna_id(&event_actor)?;
+    let actor_public = fixed_array::<32>(&event_actor_public, "event actor public key")?;
+    let info = CoreGroupEventInfo::verify(event_seq, group_id, &event, actor, &actor_public)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(GroupEventInfo {
+        event_seq: info.event_seq,
+        group_id_hex: info.group_id.to_hex(),
+        action: info.action.as_str().to_owned(),
+        actor_id_hex: info.actor.to_hex(),
+        target_id_hex: info.member.map(|member| member.to_hex()),
+        role: info.role.map(|role| role.as_str().to_owned()),
+        name: info.name,
+        timestamp: info.timestamp,
+        created_at,
+        previous_hash_hex: hex(&info.previous_hash),
+        avatar_present: info.has_avatar,
+        epoch: info.epoch,
+        revision: info.revision,
+    })
+}
+
+/// Verifies an ownership-transfer update against the preceding signed state.
+///
+/// `previous_owner_public` is the outgoing owner's Ed25519 signing key. Both
+/// the transfer event and the successor state must be signed by that key, the
+/// event must move the group from `previous_state` to exactly `state`, and the
+/// successor must name the target as owner and the outgoing owner as admin.
+#[uniffi::export]
+pub fn verify_group_transfer_update(
+    previous_state: Vec<u8>,
+    state: Vec<u8>,
+    event: Vec<u8>,
+    previous_owner_public: Vec<u8>,
+) -> Result<GroupInfo, FfiError> {
+    let previous = SignedGroupState::from_bytes(&previous_state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = SignedGroupState::from_bytes(&state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let event =
+        GroupEvent::from_bytes(&event).map_err(|error| FfiError::protocol(error.to_string()))?;
+    let previous_owner_public =
+        fixed_array::<32>(&previous_owner_public, "previous owner signing key")?;
+    if SynaId::from_public_key(&previous_owner_public) != event.actor {
+        return Err(FfiError::protocol(
+            "previous owner signing key does not match transfer event actor",
+        ));
+    }
+    let update = syna_core::group::GroupUpdate { state, event };
+    update
+        .verify_transfer(&previous, &previous_owner_public)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&update.state.membership)
+}
+
+/// Verifies an admin-signed group update against the preceding signed state.
+///
+/// `admin_public` is the signing admin's Ed25519 key. Both the event and the
+/// successor state must be signed by that key, the actor must be an admin in
+/// `previous_state`, the successor must keep the same owner, and the event must
+/// move the group to exactly `state`. Admin policy limits are enforced during
+/// event application.
+#[uniffi::export]
+pub fn verify_group_admin_update(
+    previous_state: Vec<u8>,
+    state: Vec<u8>,
+    event: Vec<u8>,
+    admin_public: Vec<u8>,
+) -> Result<GroupInfo, FfiError> {
+    let previous = SignedGroupState::from_bytes(&previous_state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = SignedGroupState::from_bytes(&state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let event =
+        GroupEvent::from_bytes(&event).map_err(|error| FfiError::protocol(error.to_string()))?;
+    let admin_public = fixed_array::<32>(&admin_public, "admin signing key")?;
+    if SynaId::from_public_key(&admin_public) != event.actor {
+        return Err(FfiError::protocol(
+            "admin signing key does not match the group event actor",
+        ));
+    }
+    let update = syna_core::group::GroupUpdate { state, event };
+    update
+        .verify_admin(&previous, &admin_public)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&update.state.membership)
+}
+
+/// Verifies an admin-signed state without a preceding local state.
+///
+/// This is the bootstrap path for a member added by an admin. It checks the
+/// event and state signatures, the delegated action set, the signer's admin
+/// role, the event's group/epoch/revision binding, and that the event matches
+/// the successor state: an added target is present with the event role and
+/// join time, a removed target is absent, and a rename/avatar change matches.
+///
+/// `local_syna_id_hex` is the caller's own Syna ID. When supplied, it must be
+/// a successor member, and an `add` event must name it as the target. When
+/// `expected_owner_id_hex` is supplied, the successor owner must equal it, so
+/// a malicious relay cannot substitute a different owner. Pass `None` only
+/// when the caller cannot know the value; the result is then weaker bootstrap
+/// evidence because the remaining roster and non-action fields are not
+/// authenticated without a predecessor. Clients with a trusted previous state
+/// must use [`verify_group_admin_update`] instead.
+#[uniffi::export(default(local_syna_id_hex = None, expected_owner_id_hex = None))]
+pub fn verify_group_admin_state(
+    state: Vec<u8>,
+    event: Vec<u8>,
+    admin_public: Vec<u8>,
+    local_syna_id_hex: Option<String>,
+    expected_owner_id_hex: Option<String>,
+) -> Result<GroupInfo, FfiError> {
+    let state = SignedGroupState::from_bytes(&state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let event =
+        GroupEvent::from_bytes(&event).map_err(|error| FfiError::protocol(error.to_string()))?;
+    let admin_public = fixed_array::<32>(&admin_public, "admin signing key")?;
+    if SynaId::from_public_key(&admin_public) != event.actor {
+        return Err(FfiError::protocol(
+            "admin signing key does not match the group event actor",
+        ));
+    }
+    let local_member = local_syna_id_hex
+        .as_deref()
+        .map(parse_syna_id)
+        .transpose()?;
+    let expected_owner = expected_owner_id_hex
+        .as_deref()
+        .map(parse_syna_id)
+        .transpose()?;
+    let update = syna_core::group::GroupUpdate { state, event };
+    update
+        .verify_admin_state_with_context(&admin_public, expected_owner, local_member)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&update.state.membership)
+}
+
+/// Verifies a member-initiated leave update against the preceding signed state.
+///
+/// `actor_public` is the leaving member's Ed25519 signing key. Both the leave
+/// event and the successor state must be signed by that key, and applying the
+/// event to `previous_state` must yield exactly `state`.
+#[uniffi::export]
+pub fn verify_group_leave_update(
+    previous_state: Vec<u8>,
+    state: Vec<u8>,
+    event: Vec<u8>,
+    actor_public: Vec<u8>,
+) -> Result<GroupInfo, FfiError> {
+    let previous = SignedGroupState::from_bytes(&previous_state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let state = SignedGroupState::from_bytes(&state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let event =
+        GroupEvent::from_bytes(&event).map_err(|error| FfiError::protocol(error.to_string()))?;
+    let actor_public = fixed_array::<32>(&actor_public, "actor signing key")?;
+    if SynaId::from_public_key(&actor_public) != event.actor {
+        return Err(FfiError::protocol(
+            "actor signing key does not match leave event actor",
+        ));
+    }
+    let update = syna_core::group::GroupUpdate { state, event };
+    update
+        .verify_leave(&previous, &actor_public)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&update.state.membership)
+}
+
+/// Creates a fresh identity and self-signed identity document.
+#[uniffi::export]
+pub fn create_local_identity(
+    display_name: String,
+    now_ms: u64,
+) -> Result<Arc<LocalIdentity>, FfiError> {
+    let signing_seed =
+        crypto::random_bytes::<32>().map_err(|error| FfiError::crypto(error.to_string()))?;
+    let dh_secret =
+        crypto::random_bytes::<32>().map_err(|error| FfiError::crypto(error.to_string()))?;
+    let identity = Identity::from_secrets(signing_seed, dh_secret);
+    let document = identity
+        .document(&display_name, None, 0, now_ms)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    Ok(Arc::new(LocalIdentity {
+        identity,
+        document,
+        signing_seed,
+        dh_secret,
+    }))
+}
+
+/// Restores an identity from the encrypted local store.
+#[uniffi::export]
+pub fn restore_local_identity(
+    signing_seed: Vec<u8>,
+    dh_secret: Vec<u8>,
+    identity_doc: Vec<u8>,
+) -> Result<Arc<LocalIdentity>, FfiError> {
+    let signing_seed = fixed_secret(&signing_seed, "signing seed")?;
+    let dh_secret = fixed_secret(&dh_secret, "DH secret")?;
+    let identity = Identity::from_secrets(signing_seed, dh_secret);
+    let document = IdentityDoc::from_bytes(&identity_doc)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    document
+        .verify()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if document.version != IDENTITY_DOC_VERSION
+        || document.signing_public != identity.signing_public()
+        || document.dh_public != identity.dh_public()
+    {
+        return Err(FfiError::protocol(
+            "identity document does not match stored secrets",
+        ));
+    }
+    Ok(Arc::new(LocalIdentity {
+        identity,
+        document,
+        signing_seed,
+        dh_secret,
+    }))
+}
+
+/// Verifies and describes a prekey bundle returned by the server.
+#[uniffi::export]
+pub fn verify_prekey_bundle(
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+) -> Result<PeerInfo, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let document = bundle
+        .verify(&server_id, now_ms)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(PeerInfo {
+        syna_id_hex: bundle.syna_id.to_hex(),
+        syna_id_human: bundle.syna_id.to_human(),
+        display_name: document.display_name,
+        signing_public: document.signing_public.to_vec(),
+        avatar_id: document.avatar.map(|avatar| avatar.id.to_vec()),
+        avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
+        profile_version: document.profile_version,
+    })
+}
+
+/// Accepts either a human Syna ID or a 32-character server ID and returns hex.
+#[uniffi::export]
+pub fn normalize_syna_id(input: String) -> Result<String, FfiError> {
+    if let Ok(id) = SynaId::from_hex(input.trim()) {
+        return Ok(id.to_hex());
+    }
+    SynaId::from_human(input.trim())
+        .map(|id| id.to_hex())
+        .map_err(|_| FfiError::input("invalid Syna ID"))
+}
+
+/// Returns the human form of a hex Syna ID.
+#[uniffi::export]
+pub fn syna_id_human(syna_id_hex: String) -> Result<String, FfiError> {
+    Ok(parse_syna_id(&syna_id_hex)?.to_human())
+}
+
+/// Verifies and describes a signed identity document.
+#[uniffi::export]
+pub fn verify_identity_doc(identity_doc: Vec<u8>) -> Result<PeerInfo, FfiError> {
+    let document = IdentityDoc::from_bytes(&identity_doc)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    document
+        .verify()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(PeerInfo {
+        syna_id_hex: document.syna_id().to_hex(),
+        syna_id_human: document.syna_id().to_human(),
+        display_name: document.display_name,
+        signing_public: document.signing_public.to_vec(),
+        avatar_id: document.avatar.map(|avatar| avatar.id.to_vec()),
+        avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
+        profile_version: document.profile_version,
+    })
+}
+
+/// Derives the 12-group safety number for two signing public keys.
+#[uniffi::export]
+pub fn safety_number(
+    first_signing_public: Vec<u8>,
+    second_signing_public: Vec<u8>,
+) -> Result<String, FfiError> {
+    let first = fixed_array::<32>(&first_signing_public, "first signing key")?;
+    let second = fixed_array::<32>(&second_signing_public, "second signing key")?;
+    safety::safety_number(&first, &second).map_err(|error| FfiError::crypto(error.to_string()))
+}
+
+/// Verifies a signed server hello returned by `GET /v1/server`.
+#[uniffi::export]
+pub fn verify_server_hello(
+    server_pub: Vec<u8>,
+    server_id: Vec<u8>,
+    nonce: Vec<u8>,
+    tls_fingerprint_hex: String,
+    signature: Vec<u8>,
+) -> Result<(), FfiError> {
+    let server_pub = fixed_array::<32>(&server_pub, "server public key")?;
+    let server_id = fixed_array::<16>(&server_id, "server ID")?;
+    let nonce = fixed_array::<32>(&nonce, "server nonce")?;
+    let fingerprint_bytes = decode_hex(&tls_fingerprint_hex)?;
+    let tls_fingerprint = fixed_array::<32>(&fingerprint_bytes, "TLS fingerprint")?;
+    let signature = fixed_array::<64>(&signature, "server hello signature")?;
+    ServerHello {
+        server_id: &server_id,
+        server_pub: &server_pub,
+        nonce: &nonce,
+        tls_fingerprint: Some(&tls_fingerprint),
+    }
+    .verify(&signature)
+    .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Verifies a signed server profile with the server's pinned Ed25519 key.
+#[uniffi::export]
+pub fn verify_server_profile(
+    profile_bytes: Vec<u8>,
+    server_pub: Vec<u8>,
+) -> Result<ServerProfileInfo, FfiError> {
+    let server_pub = fixed_array::<32>(&server_pub, "server public key")?;
+    let profile = ServerProfile::from_bytes(&profile_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    profile
+        .verify(&server_pub)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(ServerProfileInfo {
+        server_id_hex: hex(&profile.server_id),
+        name: profile.name,
+        avatar_id_hex: profile.avatar.map(|avatar| hex(&avatar.id)),
+        avatar_hash_hex: profile.avatar.map(|avatar| hex(&avatar.hash)),
+        profile_version: profile.profile_version,
+        updated_at: profile.updated_at,
+    })
+}
+
+/// Extracts routing metadata from an envelope and verifies an initiator's
+/// identity document when present.
+#[uniffi::export]
+pub fn inspect_envelope(envelope_bytes: Vec<u8>) -> Result<EnvelopeInfo, FfiError> {
+    use syna_core::envelope::EnvelopeType;
+
+    let envelope = Envelope::from_bytes(&envelope_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let header = &envelope.header;
+    let mut sender_display_name = None;
+    let mut sender_signing_public = None;
+    let mut sender_avatar_id = None;
+    let mut sender_avatar_hash = None;
+    let mut sender_profile_version = None;
+    if let Some(handshake) = &header.handshake {
+        let document = IdentityDoc::from_bytes(&handshake.identity_doc)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        document
+            .verify()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if document.syna_id() != header.sender {
+            return Err(FfiError::protocol(
+                "handshake identity does not match sender",
+            ));
+        }
+        sender_display_name = Some(document.display_name);
+        sender_signing_public = Some(document.signing_public.to_vec());
+        sender_avatar_id = document.avatar.map(|avatar| avatar.id.to_vec());
+        sender_avatar_hash = document.avatar.map(|avatar| avatar.hash.to_vec());
+        sender_profile_version = Some(document.profile_version);
+    }
+    let kind = match header.kind {
+        EnvelopeType::Init => "init",
+        EnvelopeType::Ratchet => "ratchet",
+        EnvelopeType::Receipt => "receipt",
+        EnvelopeType::Typing => "typing",
+        EnvelopeType::GroupInvite => "group_invite",
+    };
+    Ok(EnvelopeInfo {
+        kind: kind.to_owned(),
+        sender_id_hex: header.sender.to_hex(),
+        recipient_id_hex: header.recipient.to_hex(),
+        message_id_hex: hex(header.message_id.as_bytes()),
+        session_id_hex: header.session_id.map(|id| hex(&id)),
+        group_id_hex: header.group_id.map(|id| hex(&id)),
+        group_epoch: header.group_epoch,
+        membership_hash_hex: header.membership_hash.map(|id| hex(&id)),
+        sender_display_name,
+        sender_signing_public,
+        sender_avatar_id,
+        sender_avatar_hash,
+        sender_profile_version,
+        uses_one_time_prekey: header
+            .handshake
+            .as_ref()
+            .is_some_and(|handshake| handshake.one_time_prekey_id.is_some()),
+    })
+}
+
+#[uniffi::export]
+impl LocalIdentity {
+    /// Ed25519 public key bytes.
+    #[must_use]
+    pub fn signing_public(&self) -> Vec<u8> {
+        self.identity.signing_public().to_vec()
+    }
+
+    /// Human-readable Syna ID.
+    #[must_use]
+    pub fn syna_id_human(&self) -> String {
+        self.document.syna_id().to_human()
+    }
+
+    /// Hex Syna ID used by the server API.
+    #[must_use]
+    pub fn syna_id_hex(&self) -> String {
+        self.document.syna_id().to_hex()
+    }
+
+    /// Current display name.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        self.document.display_name.clone()
+    }
+
+    /// Canonical signed identity document.
+    pub fn identity_doc(&self) -> Result<Vec<u8>, FfiError> {
+        self.document
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Exports secrets for the encrypted at-rest store.
+    ///
+    /// Kotlin must immediately encrypt the result and zero the buffers.
+    pub fn secrets_for_storage(&self) -> Result<IdentitySecrets, FfiError> {
+        Ok(IdentitySecrets {
+            signing_seed: self.signing_seed.to_vec(),
+            dh_secret: self.dh_secret.to_vec(),
+            identity_doc: self.identity_doc()?,
+        })
+    }
+
+    /// Creates a signed prekey and one-time prekey bound to a server.
+    pub fn create_prekeys(
+        &self,
+        server_id_hex: String,
+        signed_prekey_id: u32,
+        one_time_prekey_id: u32,
+        now_ms: u64,
+        signed_prekey_ttl_ms: u64,
+    ) -> Result<PreKeyMaterial, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let expires_at = now_ms
+            .checked_add(signed_prekey_ttl_ms)
+            .ok_or_else(|| FfiError::input("prekey expiry overflow"))?;
+        let signed_prekey =
+            SignedPreKeyRecord::create(&self.identity, signed_prekey_id, now_ms, expires_at)
+                .map_err(|error| FfiError::crypto(error.to_string()))?;
+        let one_time_prekey = OneTimePreKeyRecord::create(&self.identity, one_time_prekey_id)
+            .map_err(|error| FfiError::crypto(error.to_string()))?;
+        let bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: self.document.syna_id(),
+            device_id: V1_DEVICE_ID,
+            identity_doc: self
+                .document
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+            signed_prekey: signed_prekey.public.clone(),
+            one_time_prekey: Some(one_time_prekey.public.clone()),
+            server_id,
+        };
+        let mut signed_secret = signed_prekey.secret_bytes();
+        let mut one_time_secret = one_time_prekey.secret_bytes();
+        let material = PreKeyMaterial {
+            bundle: bundle
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+            signed_prekey_id,
+            signed_prekey_secret: signed_secret.to_vec(),
+            one_time_prekey_id: Some(one_time_prekey_id),
+            one_time_prekey_secret: Some(one_time_secret.to_vec()),
+        };
+        signed_secret.zeroize();
+        one_time_secret.zeroize();
+        Ok(material)
+    }
+
+    /// Returns a new identity object with a replaced signed avatar reference.
+    pub fn update_avatar(
+        &self,
+        avatar_id: Vec<u8>,
+        avatar_hash: Vec<u8>,
+    ) -> Result<Arc<LocalIdentity>, FfiError> {
+        self.replace_document(Some(avatar_id), Some(avatar_hash))
+    }
+
+    /// Returns a new identity object with the avatar removed.
+    pub fn clear_avatar(&self) -> Result<Arc<LocalIdentity>, FfiError> {
+        self.replace_document(None, None)
+    }
+
+    fn replace_document(
+        &self,
+        avatar_id: Option<Vec<u8>>,
+        avatar_hash: Option<Vec<u8>>,
+    ) -> Result<Arc<LocalIdentity>, FfiError> {
+        let avatar = match (avatar_id, avatar_hash) {
+            (Some(id), Some(hash)) => Some(syna_core::identity::AvatarRef {
+                id: id
+                    .try_into()
+                    .map_err(|_| FfiError::input("avatar ID must be 16 bytes"))?,
+                hash: hash
+                    .try_into()
+                    .map_err(|_| FfiError::input("avatar hash must be 32 bytes"))?,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(FfiError::input(
+                    "avatar ID and hash must be provided together",
+                ));
+            }
+        };
+        let document = self
+            .identity
+            .document(
+                &self.document.display_name,
+                avatar,
+                self.document.profile_version.saturating_add(1),
+                self.document.created_at,
+            )
+            .map_err(|error| FfiError::input(error.to_string()))?;
+        Ok(Arc::new(LocalIdentity {
+            identity: Identity::from_secrets(self.signing_seed, self.dh_secret),
+            document,
+            signing_seed: self.signing_seed,
+            dh_secret: self.dh_secret,
+        }))
+    }
+
+    /// Returns a new identity object with a renamed signed profile.
+    pub fn rename(&self, display_name: String) -> Result<Arc<LocalIdentity>, FfiError> {
+        let document = self
+            .identity
+            .document(
+                &display_name,
+                self.document.avatar,
+                self.document.profile_version.saturating_add(1),
+                self.document.created_at,
+            )
+            .map_err(|error| FfiError::input(error.to_string()))?;
+        Ok(Arc::new(LocalIdentity {
+            identity: Identity::from_secrets(self.signing_seed, self.dh_secret),
+            document,
+            signing_seed: self.signing_seed,
+            dh_secret: self.dh_secret,
+        }))
+    }
+
+    /// Rebinds an existing prekey bundle to the current signed identity document.
+    pub fn rebuild_prekey_bundle(
+        &self,
+        bundle_bytes: Vec<u8>,
+        server_id_hex: String,
+    ) -> Result<Vec<u8>, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let mut bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if bundle.syna_id != self.document.syna_id() || bundle.server_id != server_id {
+            return Err(FfiError::protocol(
+                "prekey bundle does not match this identity",
+            ));
+        }
+        bundle.identity_doc = self
+            .document
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        bundle
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Signs the server authentication transcript.
+    pub fn sign_auth(
+        &self,
+        server_id_hex: String,
+        server_nonce: Vec<u8>,
+        client_nonce: Vec<u8>,
+        tls_exporter: Vec<u8>,
+    ) -> Result<Vec<u8>, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let server_nonce = fixed_array::<32>(&server_nonce, "server nonce")?;
+        let client_nonce = fixed_array::<32>(&client_nonce, "client nonce")?;
+        let tls_exporter = fixed_array::<32>(&tls_exporter, "TLS exporter")?;
+        let transcript = AuthTranscript {
+            server_id: &server_id,
+            syna_id: &self.document.syna_id(),
+            device_id: V1_DEVICE_ID,
+            server_nonce: &server_nonce,
+            client_nonce: &client_nonce,
+            tls_exporter: &tls_exporter,
+        };
+        Ok(transcript
+            .sign(&self.identity)
+            .map_err(|error| FfiError::crypto(error.to_string()))?
+            .to_vec())
+    }
+
+    /// Signs the canonical account-deletion transcript.
+    ///
+    /// The server requires this signature in addition to the bearer token so a
+    /// stolen token alone cannot destroy the identity.
+    pub fn sign_deletion(
+        &self,
+        server_id_hex: String,
+        nonce: Vec<u8>,
+        timestamp: u64,
+        action: String,
+    ) -> Result<Vec<u8>, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let nonce = fixed_array::<32>(&nonce, "deletion nonce")?;
+        let transcript = DeletionTranscript {
+            server_id: &server_id,
+            syna_id: &self.document.syna_id(),
+            nonce: &nonce,
+            timestamp,
+            action: &action,
+        };
+        Ok(transcript
+            .sign(&self.identity)
+            .map_err(|error| FfiError::crypto(error.to_string()))?
+            .to_vec())
+    }
+}
+
+/// A live ratchet session held inside Rust.
+#[derive(Object)]
+pub struct RatchetSession {
+    inner: Mutex<Session>,
+}
+
+#[uniffi::export]
+impl RatchetSession {
+    /// Restores a session from a snapshot produced by `state_bytes`.
+    #[uniffi::constructor]
+    pub fn from_state_bytes(bytes: Vec<u8>) -> Result<Arc<Self>, FfiError> {
+        let session = Session::from_state_bytes(&bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(session),
+        }))
+    }
+
+    /// Encrypts a payload and returns a canonical RATCHET envelope.
+    pub fn encrypt(&self, payload: Vec<u8>, now_ms: u64) -> Result<Vec<u8>, FfiError> {
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .encrypt(&payload, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Decrypts a canonical RATCHET envelope.
+    pub fn decrypt(&self, envelope_bytes: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+        let envelope = Envelope::from_bytes(&envelope_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .decrypt(&envelope)
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Encrypts a pairwise group message with authenticated group routing.
+    pub fn encrypt_group(
+        &self,
+        payload: Vec<u8>,
+        group_id_hex: String,
+        group_epoch: u64,
+        membership_hash_hex: String,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, FfiError> {
+        let group_id = parse_group_id(&group_id_hex)?;
+        let hash_bytes = decode_hex(&membership_hash_hex)?;
+        let membership_hash = fixed_array::<32>(&hash_bytes, "membership hash")?;
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .encrypt_group(&payload, group_id, group_epoch, membership_hash, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Encrypts an empty typing notification.
+    pub fn encrypt_typing(&self, now_ms: u64) -> Result<Vec<u8>, FfiError> {
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .encrypt_typing(now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Encrypts a read receipt for the given 16-byte message IDs.
+    pub fn encrypt_receipt(
+        &self,
+        message_ids: Vec<Vec<u8>>,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, FfiError> {
+        let mut ids = Vec::with_capacity(message_ids.len());
+        for id in message_ids {
+            let bytes = fixed_array::<16>(&id, "message ID")?;
+            ids.push(MessageId::from_bytes(bytes));
+        }
+        let receipt = Receipt::new(ids).map_err(|error| FfiError::protocol(error.to_string()))?;
+        let payload = receipt
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .encrypt_receipt(&payload, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Decrypts a receipt envelope and returns its 16-byte message IDs.
+    pub fn decrypt_receipt(&self, envelope_bytes: Vec<u8>) -> Result<Vec<Vec<u8>>, FfiError> {
+        let envelope = Envelope::from_bytes(&envelope_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if envelope.header.kind != syna_core::envelope::EnvelopeType::Receipt {
+            return Err(FfiError::protocol("envelope is not a receipt"));
+        }
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        let plaintext = session
+            .decrypt(&envelope)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let receipt = Receipt::from_bytes(&plaintext)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(receipt
+            .message_ids
+            .into_iter()
+            .map(|id| id.as_bytes().to_vec())
+            .collect())
+    }
+
+    /// Returns a secret snapshot for encrypted at-rest storage.
+    pub fn state_bytes(&self) -> Result<Vec<u8>, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .to_state_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Peer Syna ID as hex.
+    pub fn peer_id_hex(&self) -> Result<String, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        Ok(session.peer_id().to_hex())
+    }
+
+    /// Session ID as hex.
+    pub fn session_id_hex(&self) -> Result<String, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        Ok(hex(&session.session_id()))
+    }
+
+    /// Returns whether an envelope belongs to this session.
+    pub fn matches_envelope(&self, envelope_bytes: Vec<u8>) -> Result<bool, FfiError> {
+        let envelope = Envelope::from_bytes(&envelope_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        Ok(envelope.header.session_id == Some(session.session_id())
+            && envelope.header.sender == session.peer_id())
+    }
+}
+
+/// Initiates a 1:1 session and returns the SESSION_INIT envelope to send.
+#[uniffi::export]
+pub fn initiate_session(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+) -> Result<Arc<Initiation>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let initiation = session::initiate(
+        &identity.identity,
+        &identity.document,
+        &bundle,
+        &server_id,
+        now_ms,
+    )
+    .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(Arc::new(Initiation {
+        session: Arc::new(RatchetSession {
+            inner: Mutex::new(initiation.session),
+        }),
+        envelope: initiation
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        peer_id_hex: bundle.syna_id.to_hex(),
+    }))
+}
+
+/// The result of initiating a session.
+#[derive(Object)]
+pub struct Initiation {
+    session: Arc<RatchetSession>,
+    envelope: Vec<u8>,
+    peer_id_hex: String,
+}
+
+#[uniffi::export]
+impl Initiation {
+    /// The established sending session.
+    #[must_use]
+    pub fn session(&self) -> Arc<RatchetSession> {
+        self.session.clone()
+    }
+
+    /// Canonical SESSION_INIT envelope bytes.
+    #[must_use]
+    pub fn envelope(&self) -> Vec<u8> {
+        self.envelope.clone()
+    }
+
+    /// Peer Syna ID as hex.
+    #[must_use]
+    pub fn peer_id_hex(&self) -> String {
+        self.peer_id_hex.clone()
+    }
+}
+
+/// Accepts a SESSION_INIT envelope using locally stored prekeys.
+#[uniffi::export]
+pub fn accept_session(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+    initiation_envelope: Vec<u8>,
+    now_ms: u64,
+) -> Result<Arc<RatchetSession>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if bundle.syna_id != identity.document.syna_id() {
+        return Err(FfiError::protocol(
+            "prekey bundle belongs to another identity",
+        ));
+    }
+    let expected_doc = identity
+        .document
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if bundle.identity_doc != expected_doc || bundle.server_id != server_id {
+        return Err(FfiError::protocol(
+            "prekey bundle does not match local identity",
+        ));
+    }
+    let envelope = Envelope::from_bytes(&initiation_envelope)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let handshake = envelope
+        .header
+        .handshake
+        .as_ref()
+        .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
+    if handshake.signed_prekey_id != bundle.signed_prekey.id {
+        return Err(FfiError::protocol("unknown signed prekey"));
+    }
+    let mut spk_secret = fixed_secret(&signed_prekey_secret, "signed prekey secret")?;
+    let signed_prekey = SignedPreKeyRecord::restore(bundle.signed_prekey.clone(), &spk_secret)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    spk_secret.zeroize();
+
+    let one_time_prekey = match handshake.one_time_prekey_id {
+        None => None,
+        Some(id) => {
+            let public = bundle
+                .one_time_prekey
+                .as_ref()
+                .filter(|prekey| prekey.id == id)
+                .ok_or_else(|| FfiError::protocol("unknown one-time prekey"))?;
+            let secret = one_time_prekey_secret
+                .as_deref()
+                .ok_or_else(|| FfiError::input("one-time prekey secret is required"))?;
+            let mut secret = fixed_secret(secret, "one-time prekey secret")?;
+            let record = OneTimePreKeyRecord::restore(public.clone(), &secret)
+                .map_err(|error| FfiError::protocol(error.to_string()))?;
+            secret.zeroize();
+            Some(record)
+        }
+    };
+    if one_time_prekey.is_none() && one_time_prekey_secret.is_some() {
+        return Err(FfiError::input("unexpected one-time prekey secret"));
+    }
+    let session = session::accept(
+        &identity.identity,
+        &identity.document,
+        &signed_prekey,
+        one_time_prekey.as_ref(),
+        &envelope,
+        &server_id,
+        now_ms,
+    )
+    .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(Arc::new(RatchetSession {
+        inner: Mutex::new(session),
+    }))
+}
+
+fn parse_group_id(value: &str) -> Result<GroupId, FfiError> {
+    GroupId::from_hex(value).map_err(|_| FfiError::input("invalid group ID"))
+}
+
+/// Trusts a locally synced group state and returns it with the local role.
+///
+/// Owner-signed states are verified against the owner key as before. An admin
+/// may hold an owner-signed state or one signed by another admin; the FFI has
+/// no signer public key for that predecessor, so it validates structure and
+/// the local role while the server verifies the full signed transition.
+fn parse_managed_group_state(
+    identity: &LocalIdentity,
+    state_bytes: &[u8],
+) -> Result<(SignedGroupState, GroupRole), FfiError> {
+    let state = SignedGroupState::from_bytes(state_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let role = state
+        .membership
+        .role_of(identity.identity.syna_id())
+        .ok_or_else(|| FfiError::protocol("local identity is not a group member"))?;
+    match role {
+        GroupRole::Owner => {
+            state
+                .verify(&identity.identity.signing_public())
+                .map_err(|error| FfiError::protocol(error.to_string()))?;
+        }
+        GroupRole::Admin => {
+            // A predecessor may be owner-signed or signed by another admin.
+            // Ignore a mismatch here; the caller must supply state obtained
+            // through verified sync and the server re-verifies the transition.
+        }
+        GroupRole::Member => {
+            return Err(FfiError::protocol(
+                "local identity is not a group owner or admin",
+            ));
+        }
+    }
+    Ok((state, role))
+}
+
+fn sign_management_successor(
+    updated: &GroupMembership,
+    role: GroupRole,
+    identity: &Identity,
+    event: &GroupEvent,
+) -> Result<SignedGroupState, FfiError> {
+    match role {
+        GroupRole::Owner => updated
+            .sign(identity)
+            .map_err(|error| FfiError::crypto(error.to_string())),
+        GroupRole::Admin => SignedGroupState::sign_admin(updated, identity, event)
+            .map_err(|error| FfiError::protocol(error.to_string())),
+        GroupRole::Member => Err(FfiError::protocol(
+            "local identity is not a group owner or admin",
+        )),
+    }
+}
+
+fn group_update(state: &SignedGroupState, event: &GroupEvent) -> Result<GroupUpdate, FfiError> {
+    Ok(GroupUpdate {
+        state: state
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        event: event
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        info: group_info(&state.membership)?,
+    })
+}
+
+fn group_info(membership: &GroupMembership) -> Result<GroupInfo, FfiError> {
+    let owner = membership
+        .owner()
+        .ok_or_else(|| FfiError::protocol("group has no owner"))?;
+    Ok(GroupInfo {
+        group_id_hex: membership.group_id.to_hex(),
+        name: membership.name.clone(),
+        epoch: membership.epoch,
+        revision: membership.revision,
+        membership_hash_hex: hex(&membership
+            .membership_hash()
+            .map_err(|error| FfiError::protocol(error.to_string()))?),
+        owner_id_hex: owner.syna_id.to_hex(),
+        members: membership
+            .members
+            .iter()
+            .map(|member| GroupMemberInfo {
+                syna_id_hex: member.syna_id.to_hex(),
+                role: match member.role {
+                    GroupRole::Owner => "owner",
+                    GroupRole::Admin => "admin",
+                    GroupRole::Member => "member",
+                }
+                .to_owned(),
+                joined_at: member.joined_at,
+            })
+            .collect(),
+        created_at: membership.created_at,
+        updated_at: membership.updated_at,
+        avatar_id_hex: membership.avatar.map(|avatar| hex(&avatar.id)),
+        avatar_hash_hex: membership.avatar.map(|avatar| hex(&avatar.hash)),
+    })
+}
+
+fn parse_server_id(value: &str) -> Result<[u8; 16], FfiError> {
+    let bytes = decode_hex(value)?;
+    fixed_array::<16>(&bytes, "server ID")
+}
+
+fn parse_syna_id(value: &str) -> Result<SynaId, FfiError> {
+    SynaId::from_hex(value.trim()).map_err(|_| FfiError::input("invalid Syna ID"))
+}
+
+fn parse_reply(
+    sender_id_hex: Option<String>,
+    preview: Option<String>,
+) -> Result<Option<ReplyRef>, FfiError> {
+    match (sender_id_hex, preview) {
+        (None, None) => Ok(None),
+        (Some(sender_id_hex), Some(preview)) => {
+            let sender = parse_syna_id(&sender_id_hex)?;
+            ReplyRef::new(*sender.as_bytes(), &preview)
+                .map(Some)
+                .map_err(|error| FfiError::input(error.to_string()))
+        }
+        _ => Err(FfiError::input(
+            "reply sender and reply preview must be provided together",
+        )),
+    }
+}
+
+fn fixed_array<const N: usize>(bytes: &[u8], label: &str) -> Result<[u8; N], FfiError> {
+    bytes
+        .try_into()
+        .map_err(|_| FfiError::input(format!("{label} must be {N} bytes")))
+}
+
+fn fixed_secret(bytes: &[u8], label: &str) -> Result<[u8; 32], FfiError> {
+    fixed_array::<32>(bytes, label)
+}
+
+fn decode_hex(value: &str) -> Result<Vec<u8>, FfiError> {
+    if !value.len().is_multiple_of(2) {
+        return Err(FfiError::input("hex value has an odd length"));
+    }
+    let mut output = Vec::with_capacity(value.len() / 2);
+    let bytes = value.as_bytes();
+    for pair in bytes.as_chunks::<2>().0 {
+        let high = hex_nibble(pair[0]).ok_or_else(|| FfiError::input("invalid hex value"))?;
+        let low = hex_nibble(pair[1]).ok_or_else(|| FfiError::input("invalid hex value"))?;
+        output.push((high << 4) | low);
+    }
+    Ok(output)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex(value: &[u8]) -> String {
+    let mut output = String::with_capacity(value.len() * 2);
+    for byte in value {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output
+}
+
+/// Encodes a byte slice as lowercase hexadecimal for Kotlin callers.
+#[uniffi::export]
+pub fn hex_encode(bytes: Vec<u8>) -> String {
+    hex(&bytes)
+}
+
+/// Decodes a lowercase or uppercase hexadecimal string.
+#[uniffi::export]
+pub fn hex_decode(value: String) -> Result<Vec<u8>, FfiError> {
+    decode_hex(&value)
+}
+
+/// Signs the canonical setup or invite admission transcript.
+///
+/// `mode` is `"setup"` or `"invite"`. Invite redemption passes the normalized
+/// 16-byte invite ID; setups pass `None`. `bundle_sha256` must be the SHA-256 of
+/// the exact canonical prekey-bundle bytes sent to the server.
+#[uniffi::export]
+pub fn sign_admission(
+    identity: Arc<LocalIdentity>,
+    server_id: Vec<u8>,
+    nonce: Vec<u8>,
+    mode: String,
+    invite_id: Option<Vec<u8>>,
+    bundle_sha256: Vec<u8>,
+) -> Result<Vec<u8>, FfiError> {
+    let server_id = fixed_array::<16>(&server_id, "server ID")?;
+    let nonce = fixed_array::<32>(&nonce, "admission nonce")?;
+    let bundle_sha256 = fixed_array::<32>(&bundle_sha256, "bundle SHA-256")?;
+    let mode = match mode.as_str() {
+        "setup" => AdmissionMode::Setup,
+        "invite" => AdmissionMode::Invite,
+        _ => return Err(FfiError::input("admission mode must be setup or invite")),
+    };
+    let invite_id = invite_id
+        .map(|invite_id| fixed_array::<16>(&invite_id, "invite ID"))
+        .transpose()?;
+    let transcript = AdmissionTranscript {
+        server_id: &server_id,
+        nonce: &nonce,
+        mode,
+        invite_id: invite_id.as_ref(),
+        bundle_sha256: &bundle_sha256,
+    };
+    Ok(transcript
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?
+        .to_vec())
+}
+
+/// Signs the canonical server-owner transfer transcript.
+///
+/// `server_id_hex` is the pinned 16-byte server ID, `to_hex` is the target
+/// Syna ID, and `nonce_hex` is a fresh 32-byte client nonce. The returned
+/// signature is lowercase hexadecimal. Group-owner transfer is a separate
+/// protocol and is not covered by this transcript.
+#[uniffi::export]
+pub fn sign_owner_transfer(
+    identity: Arc<LocalIdentity>,
+    server_id_hex: String,
+    to_hex: String,
+    timestamp: u64,
+    nonce_hex: String,
+) -> Result<String, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let to = parse_syna_id(&to_hex)?;
+    let from = identity.document.syna_id();
+    if to == from {
+        return Err(FfiError::input(
+            "owner transfer target must be another identity",
+        ));
+    }
+    let nonce = fixed_array::<32>(&decode_hex(&nonce_hex)?, "owner-transfer nonce")?;
+    let transcript = OwnerTransferTranscript {
+        server_id: &server_id,
+        from: &from,
+        to: &to,
+        timestamp,
+        nonce: &nonce,
+    };
+    let signature = transcript
+        .sign(&identity.identity)
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+    Ok(hex(&signature))
+}
+
+/// The commit and Welcome produced by adding MLS members.
+#[derive(Debug, Record)]
+pub struct MlsAddResultFfi {
+    /// TLS-serialized MLS commit for existing members.
+    pub commit: Vec<u8>,
+    /// TLS-serialized MLS Welcome for newly added members.
+    pub welcome: Vec<u8>,
+}
+
+/// The result of processing an inbound MLS message.
+#[derive(Debug, Record)]
+pub struct MlsProcessedFfi {
+    /// Application plaintext, when the message was an application message.
+    pub application: Option<Vec<u8>>,
+    /// Whether merging the message advanced the group epoch.
+    pub epoch_advanced: bool,
+    /// MLS-authenticated sender Syna ID, when the message came from a member.
+    pub sender: Option<Vec<u8>>,
+}
+
+/// A commit that must be delivered to the remaining group members.
+#[derive(Debug, Record)]
+pub struct MlsCommitResultFfi {
+    /// TLS-serialized commit for existing members.
+    pub commit: Vec<u8>,
+}
+
+/// Maximum size of an MLS Welcome accepted from the network.
+const MLS_MAX_WELCOME_BYTES: usize = 1024 * 1024;
+
+/// Maximum size of an inbound MLS message accepted from the network.
+const MLS_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// Maximum number of key packages accepted by one add operation.
+const MLS_MAX_KEY_PACKAGES: usize = 100;
+
+/// Maximum size of a single serialized key package.
+const MLS_MAX_KEY_PACKAGE_BYTES: usize = 64 * 1024;
+
+/// An MLS client holding group state inside Rust.
+///
+/// Kotlin callers share one handle per device. The internal mutex serializes
+/// group mutations; poisoning surfaces as a protocol error from fallible
+/// methods, while the infallible getters return empty values.
+#[derive(Object)]
+pub struct MlsHandle {
+    inner: Mutex<MlsClient>,
+}
+
+impl MlsHandle {
+    fn lock(&self) -> Result<MutexGuard<'_, MlsClient>, FfiError> {
+        self.inner
+            .lock()
+            .map_err(|_| FfiError::protocol("MLS state lock poisoned"))
+    }
+}
+
+#[uniffi::export]
+impl MlsHandle {
+    /// Creates an empty MLS client with fresh in-memory storage.
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(MlsClient::new()),
+        })
+    }
+
+    /// Creates a TLS-serialized KeyPackage for the identity.
+    pub fn create_key_package(&self, identity: Arc<LocalIdentity>) -> Result<Vec<u8>, FfiError> {
+        let client = self.lock()?;
+        client
+            .create_key_package(&identity.identity)
+            .map_err(mls_error)
+    }
+
+    /// Creates a new group with a 16-byte group ID and selects it.
+    pub fn create_group(
+        &self,
+        identity: Arc<LocalIdentity>,
+        group_id: Vec<u8>,
+    ) -> Result<(), FfiError> {
+        let group_id = mls_group_id(&group_id)?;
+        let mut client = self.lock()?;
+        client
+            .create_group(&identity.identity, group_id)
+            .map_err(mls_error)
+    }
+
+    /// Adds members from TLS-serialized key packages to the active group.
+    ///
+    /// The owner's pending commit is merged immediately. The returned commit
+    /// must be delivered to existing members and the Welcome to the new ones.
+    pub fn add_members(
+        &self,
+        identity: Arc<LocalIdentity>,
+        key_packages: Vec<Vec<u8>>,
+    ) -> Result<MlsAddResultFfi, FfiError> {
+        if key_packages.len() > MLS_MAX_KEY_PACKAGES {
+            return Err(FfiError::input(format!(
+                "at most {MLS_MAX_KEY_PACKAGES} key packages are allowed"
+            )));
+        }
+        for key_package in &key_packages {
+            ensure_mls_size(key_package, MLS_MAX_KEY_PACKAGE_BYTES, "key package")?;
+        }
+        let mut client = self.lock()?;
+        let result = client
+            .add_members(&identity.identity, &key_packages)
+            .map_err(mls_error)?;
+        Ok(MlsAddResultFfi {
+            commit: result.commit,
+            welcome: result.welcome,
+        })
+    }
+
+    /// Removes one or more members from the active group.
+    ///
+    /// Any current member may author the commit; removing the local identity is
+    /// rejected and must use a self-remove proposal instead.
+    pub fn remove_members(
+        &self,
+        identity: Arc<LocalIdentity>,
+        member_ids: Vec<Vec<u8>>,
+    ) -> Result<MlsCommitResultFfi, FfiError> {
+        if member_ids.len() > MLS_MAX_KEY_PACKAGES {
+            return Err(FfiError::input("too many MLS members requested"));
+        }
+        for member in &member_ids {
+            if member.len() != 16 {
+                return Err(FfiError::input("MLS member IDs must be 16 bytes"));
+            }
+        }
+        let mut client = self.lock()?;
+        let result = client
+            .remove_members(&identity.identity, &member_ids)
+            .map_err(mls_error)?;
+        Ok(MlsCommitResultFfi {
+            commit: result.commit,
+        })
+    }
+
+    /// Creates a self-removal proposal for another member to commit.
+    pub fn propose_self_remove(&self, identity: Arc<LocalIdentity>) -> Result<Vec<u8>, FfiError> {
+        let mut client = self.lock()?;
+        client
+            .propose_self_remove(&identity.identity)
+            .map_err(mls_error)
+    }
+
+    /// Commits all pending proposals and returns the commit for the group.
+    pub fn commit_pending_proposals(
+        &self,
+        identity: Arc<LocalIdentity>,
+    ) -> Result<MlsCommitResultFfi, FfiError> {
+        let mut client = self.lock()?;
+        let result = client
+            .commit_pending_proposals(&identity.identity)
+            .map_err(mls_error)?;
+        Ok(MlsCommitResultFfi {
+            commit: result.commit,
+        })
+    }
+
+    /// Deletes local MLS state for a group (leave/re-add cleanup).
+    pub fn forget_group(&self, group_id: Vec<u8>) -> Result<(), FfiError> {
+        let group_id = mls_group_id(&group_id)?;
+        let mut client = self.lock()?;
+        client.forget_group(group_id).map_err(mls_error)
+    }
+
+    /// Joins a group from a TLS-serialized Welcome and selects it.
+    pub fn join_from_welcome(
+        &self,
+        identity: Arc<LocalIdentity>,
+        welcome: Vec<u8>,
+    ) -> Result<(), FfiError> {
+        ensure_mls_size(&welcome, MLS_MAX_WELCOME_BYTES, "MLS welcome")?;
+        let mut client = self.lock()?;
+        client
+            .join_from_welcome(&identity.identity, &welcome)
+            .map_err(mls_error)
+    }
+
+    /// Encrypts an application payload in the active group.
+    pub fn create_message(
+        &self,
+        identity: Arc<LocalIdentity>,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, FfiError> {
+        let mut client = self.lock()?;
+        client
+            .create_message(&identity.identity, &payload)
+            .map_err(mls_error)
+    }
+
+    /// Processes an inbound MLS message for the given group.
+    pub fn process_message_for_group(
+        &self,
+        group_id: Vec<u8>,
+        message: Vec<u8>,
+    ) -> Result<MlsProcessedFfi, FfiError> {
+        let group_id = mls_group_id(&group_id)?;
+        ensure_mls_size(&message, MLS_MAX_MESSAGE_BYTES, "MLS message")?;
+        let mut client = self.lock()?;
+        let processed = client
+            .process_message_for_group(group_id, &message)
+            .map_err(mls_error)?;
+        Ok(MlsProcessedFfi {
+            application: processed.application,
+            epoch_advanced: processed.epoch_advanced,
+            sender: processed.sender,
+        })
+    }
+
+    /// Processes an inbound MLS message and enforces the owner-only commit
+    /// policy against the signed group owner's Syna ID.
+    pub fn process_message_for_group_authorized(
+        &self,
+        group_id: Vec<u8>,
+        message: Vec<u8>,
+        commit_owner: Vec<u8>,
+    ) -> Result<MlsProcessedFfi, FfiError> {
+        let group_id = mls_group_id(&group_id)?;
+        let owner = fixed_array::<16>(&commit_owner, "commit owner")?;
+        ensure_mls_size(&message, MLS_MAX_MESSAGE_BYTES, "MLS message")?;
+        let mut client = self.lock()?;
+        let processed = client
+            .process_message_for_group_authorized(group_id, &message, &owner)
+            .map_err(mls_error)?;
+        Ok(MlsProcessedFfi {
+            application: processed.application,
+            epoch_advanced: processed.epoch_advanced,
+            sender: processed.sender,
+        })
+    }
+
+    /// Processes an inbound MLS message and allows commits from any of the
+    /// supplied signed group managers (owner and admins).
+    pub fn process_message_for_group_authorized_members(
+        &self,
+        group_id: Vec<u8>,
+        message: Vec<u8>,
+        commit_members: Vec<Vec<u8>>,
+    ) -> Result<MlsProcessedFfi, FfiError> {
+        let group_id = mls_group_id(&group_id)?;
+        let authorized = commit_members
+            .iter()
+            .map(|member| fixed_array::<16>(member, "commit member").map(|id| id.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        ensure_mls_size(&message, MLS_MAX_MESSAGE_BYTES, "MLS message")?;
+        let mut client = self.lock()?;
+        let processed = client
+            .process_message_for_group_authorized_members(group_id, &message, &authorized)
+            .map_err(mls_error)?;
+        Ok(MlsProcessedFfi {
+            application: processed.application,
+            epoch_advanced: processed.epoch_advanced,
+            sender: processed.sender,
+        })
+    }
+
+    /// Selects an existing group as the active group.
+    pub fn select_group(&self, group_id: Vec<u8>) -> Result<(), FfiError> {
+        let group_id = mls_group_id(&group_id)?;
+        let mut client = self.lock()?;
+        client.select_group(group_id).map_err(mls_error)
+    }
+
+    /// Returns all group IDs in lexicographic order.
+    ///
+    /// Returns an empty list when the internal lock is poisoned.
+    pub fn groups(&self) -> Vec<Vec<u8>> {
+        match self.inner.lock() {
+            Ok(client) => client.groups().into_iter().map(|id| id.to_vec()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Returns the active group ID, if any.
+    ///
+    /// Returns `None` when the internal lock is poisoned.
+    pub fn active_group(&self) -> Option<Vec<u8>> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|client| client.active_group().map(|id| id.to_vec()))
+    }
+
+    /// Returns the current epoch of the active group.
+    pub fn epoch(&self) -> Result<u64, FfiError> {
+        let client = self.lock()?;
+        client.epoch().map_err(mls_error)
+    }
+
+    /// Returns the credential identity of every member of the active group.
+    pub fn members(&self) -> Result<Vec<Vec<u8>>, FfiError> {
+        let client = self.lock()?;
+        client.members().map_err(mls_error)
+    }
+
+    /// Returns the number of stored KeyPackages.
+    ///
+    /// Returns zero when the internal lock is poisoned.
+    pub fn key_package_count(&self) -> u32 {
+        match self.inner.lock() {
+            Ok(client) => u32::try_from(client.key_package_count()).unwrap_or(u32::MAX),
+            Err(_) => 0,
+        }
+    }
+
+    /// Exports the complete MLS state as a secret snapshot.
+    ///
+    /// The snapshot contains private key material. Kotlin must encrypt it
+    /// before writing it to durable storage.
+    pub fn export_state(&self) -> Result<Vec<u8>, FfiError> {
+        let client = self.lock()?;
+        client.export_state().map_err(mls_error)
+    }
+}
+
+/// Restores an MLS client from a snapshot produced by [`MlsHandle::export_state`].
+#[uniffi::export]
+pub fn mls_import_state(state: Vec<u8>) -> Result<Arc<MlsHandle>, FfiError> {
+    let client = MlsClient::import_state(&state).map_err(mls_error)?;
+    Ok(Arc::new(MlsHandle {
+        inner: Mutex::new(client),
+    }))
+}
+
+fn mls_group_id(bytes: &[u8]) -> Result<[u8; 16], FfiError> {
+    fixed_array::<16>(bytes, "group ID")
+}
+
+fn ensure_mls_size(bytes: &[u8], max: usize, label: &str) -> Result<(), FfiError> {
+    if bytes.len() > max {
+        return Err(FfiError::input(format!(
+            "{label} must be at most {max} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn mls_error(error: MlsError) -> FfiError {
+    match error {
+        MlsError::UnsupportedStateVersion(version) => {
+            FfiError::protocol(format!("unsupported MLS state version {version}"))
+        }
+        MlsError::MissingGroup => FfiError::protocol("no MLS group is loaded"),
+        MlsError::MalformedState => FfiError::protocol("malformed MLS state"),
+        MlsError::UnexpectedMessage => FfiError::protocol("unexpected MLS message type"),
+        MlsError::UnauthorizedCommit => {
+            FfiError::protocol("MLS commit is not authorized by the group owner")
+        }
+        MlsError::IdentityMismatch => {
+            FfiError::protocol("MLS identity does not match the group credential")
+        }
+        MlsError::MemberNotFound => FfiError::input("MLS member is not in the active group"),
+        MlsError::EmptyMemberList => FfiError::input("MLS member list is empty"),
+        MlsError::DuplicateMember => FfiError::input("MLS member list contains duplicates"),
+        MlsError::CannotRemoveSelf => {
+            FfiError::input("use a self-remove proposal instead of removing yourself")
+        }
+        MlsError::OpenMls(_) | MlsError::Tls(_) | MlsError::Storage(_) | MlsError::Cbor(_) => {
+            FfiError::protocol("MLS operation failed")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_000_000;
+
+    fn server_hex() -> String {
+        hex(&[9_u8; 16])
+    }
+
+    fn identity(name: &str) -> Arc<LocalIdentity> {
+        create_local_identity(name.to_owned(), NOW).unwrap()
+    }
+
+    #[test]
+    fn identity_restore_round_trip() {
+        let identity = identity("Mei");
+        let secrets = identity.secrets_for_storage().unwrap();
+        let restored = restore_local_identity(
+            secrets.signing_seed,
+            secrets.dh_secret,
+            secrets.identity_doc,
+        )
+        .unwrap();
+        assert_eq!(restored.syna_id_hex(), identity.syna_id_hex());
+        assert_eq!(restored.syna_id_human(), identity.syna_id_human());
+        assert!(restored.syna_id_human().starts_with("syna:"));
+    }
+
+    #[test]
+    fn admission_bridge_signs_and_validates_inputs() {
+        let identity = identity("Admission");
+        let server_id = [7_u8; 16];
+        let nonce = [8_u8; 32];
+        let invite_id = [9_u8; 16];
+        let bundle_sha256 = [10_u8; 32];
+
+        let signature = sign_admission(
+            identity.clone(),
+            server_id.to_vec(),
+            nonce.to_vec(),
+            "invite".to_owned(),
+            Some(invite_id.to_vec()),
+            bundle_sha256.to_vec(),
+        )
+        .unwrap();
+        assert_eq!(signature.len(), 64);
+        let public: [u8; 32] = identity.signing_public().try_into().unwrap();
+        let signature: [u8; 64] = signature.try_into().unwrap();
+        AdmissionTranscript {
+            server_id: &server_id,
+            nonce: &nonce,
+            mode: AdmissionMode::Invite,
+            invite_id: Some(&invite_id),
+            bundle_sha256: &bundle_sha256,
+        }
+        .verify(&public, &signature)
+        .unwrap();
+
+        let setup_signature = sign_admission(
+            identity.clone(),
+            server_id.to_vec(),
+            nonce.to_vec(),
+            "setup".to_owned(),
+            None,
+            bundle_sha256.to_vec(),
+        )
+        .unwrap();
+        assert_eq!(setup_signature.len(), 64);
+        assert!(
+            sign_admission(
+                identity.clone(),
+                vec![0_u8; 15],
+                nonce.to_vec(),
+                "setup".to_owned(),
+                None,
+                bundle_sha256.to_vec(),
+            )
+            .is_err()
+        );
+        assert!(
+            sign_admission(
+                identity.clone(),
+                server_id.to_vec(),
+                vec![0_u8; 31],
+                "setup".to_owned(),
+                None,
+                bundle_sha256.to_vec(),
+            )
+            .is_err()
+        );
+        assert!(
+            sign_admission(
+                identity.clone(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                "unknown".to_owned(),
+                None,
+                bundle_sha256.to_vec(),
+            )
+            .is_err()
+        );
+        assert!(
+            sign_admission(
+                identity,
+                server_id.to_vec(),
+                nonce.to_vec(),
+                "invite".to_owned(),
+                Some(vec![0_u8; 15]),
+                bundle_sha256.to_vec(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ffi_handshake_and_state_round_trip() {
+        let alice = identity("Alice")
+            .update_avatar(vec![3_u8; 16], vec![4_u8; 32])
+            .unwrap();
+        let bob = identity("Bob");
+        let bob_prekeys = bob.create_prekeys(server_hex(), 1, 2, NOW, 60_000).unwrap();
+        let peer = verify_prekey_bundle(bob_prekeys.bundle.clone(), server_hex(), NOW).unwrap();
+        assert_eq!(peer.display_name, "Bob");
+        assert_eq!(peer.syna_id_hex, bob.syna_id_hex());
+        assert_eq!(peer.profile_version, 0);
+
+        let initiation =
+            initiate_session(alice.clone(), bob_prekeys.bundle.clone(), server_hex(), NOW).unwrap();
+        let info = inspect_envelope(initiation.envelope()).unwrap();
+        assert_eq!(info.kind, "init");
+        assert_eq!(info.sender_id_hex, alice.syna_id_hex());
+        assert_eq!(info.sender_display_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            info.sender_avatar_id.as_deref(),
+            Some([3_u8; 16].as_slice())
+        );
+        assert_eq!(
+            info.sender_avatar_hash.as_deref(),
+            Some([4_u8; 32].as_slice())
+        );
+        assert!(info.uses_one_time_prekey);
+        let bob_session = accept_session(
+            bob.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            bob_prekeys.signed_prekey_secret,
+            bob_prekeys.one_time_prekey_secret,
+            initiation.envelope(),
+            NOW,
+        )
+        .unwrap();
+        let alice_session = initiation.session();
+        let message = alice_session.encrypt(b"hello".to_vec(), NOW).unwrap();
+        assert_eq!(bob_session.decrypt(message).unwrap(), b"hello");
+        let reply = bob_session.encrypt(b"hi".to_vec(), NOW).unwrap();
+        assert_eq!(alice_session.decrypt(reply).unwrap(), b"hi");
+
+        let snapshot = alice_session.state_bytes().unwrap();
+        let restored = RatchetSession::from_state_bytes(snapshot).unwrap();
+        assert_eq!(restored.peer_id_hex().unwrap(), bob.syna_id_hex());
+        assert_eq!(
+            restored.session_id_hex().unwrap(),
+            alice_session.session_id_hex().unwrap()
+        );
+        let next = restored.encrypt(b"after restart".to_vec(), NOW).unwrap();
+        assert_eq!(bob_session.decrypt(next).unwrap(), b"after restart");
+    }
+
+    #[test]
+    fn spk_only_bundle_still_handshakes() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let bob_prekeys = bob.create_prekeys(server_hex(), 3, 4, NOW, 60_000).unwrap();
+        let mut bundle = PreKeyBundle::from_bytes(&bob_prekeys.bundle).unwrap();
+        bundle.one_time_prekey = None;
+        let bundle_bytes = bundle.to_bytes().unwrap();
+        let initiation = initiate_session(alice, bundle_bytes, server_hex(), NOW).unwrap();
+        let bob_session = accept_session(
+            bob,
+            bob_prekeys.bundle,
+            server_hex(),
+            bob_prekeys.signed_prekey_secret,
+            None,
+            initiation.envelope(),
+            NOW,
+        )
+        .unwrap();
+        let message = initiation
+            .session()
+            .encrypt(b"spk only".to_vec(), NOW)
+            .unwrap();
+        assert_eq!(bob_session.decrypt(message).unwrap(), b"spk only");
+    }
+
+    #[test]
+    fn safety_number_bridge_is_symmetric() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let first = safety_number(alice.signing_public(), bob.signing_public()).unwrap();
+        let second = safety_number(bob.signing_public(), alice.signing_public()).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.split(' ').count(), 12);
+    }
+
+    #[test]
+    fn server_hello_bridge_verifies() {
+        let server = crypto::Ed25519KeyPair::generate().unwrap();
+        let server_id = [4_u8; 16];
+        let nonce = [5_u8; 32];
+        let fingerprint = [6_u8; 32];
+        let hello = ServerHello {
+            server_id: &server_id,
+            server_pub: &server.public_bytes(),
+            nonce: &nonce,
+            tls_fingerprint: Some(&fingerprint),
+        };
+        let payload = hello.signing_bytes().unwrap();
+        let signature = server.sign(&crypto::domain_separator("server-hello", &payload));
+        verify_server_hello(
+            server.public_bytes().to_vec(),
+            server_id.to_vec(),
+            nonce.to_vec(),
+            hex(&fingerprint),
+            signature.to_vec(),
+        )
+        .unwrap();
+        assert!(
+            verify_server_hello(
+                server.public_bytes().to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&[7_u8; 32]),
+                signature.to_vec(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn server_profile_bridge_verifies() {
+        use syna_core::identity::AvatarRef;
+        use syna_core::server_identity::ServerIdentity;
+
+        let server = ServerIdentity::from_seed(&[7_u8; 32]);
+        let mut profile = ServerProfile::new(
+            server.server_id(),
+            "Syna",
+            Some(AvatarRef {
+                id: [3_u8; 16],
+                hash: [4_u8; 32],
+            }),
+            3,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        profile.sign(&server).unwrap();
+        let bytes = profile.to_bytes().unwrap();
+        let info = verify_server_profile(bytes.clone(), server.public_bytes().to_vec()).unwrap();
+        assert_eq!(info.server_id_hex, hex(&server.server_id()));
+        assert_eq!(info.name, "Syna");
+        assert_eq!(
+            info.avatar_id_hex.as_deref(),
+            Some("03".repeat(16).as_str())
+        );
+        assert_eq!(
+            info.avatar_hash_hex.as_deref(),
+            Some("04".repeat(32).as_str())
+        );
+        assert_eq!(info.profile_version, 3);
+        assert_eq!(info.updated_at, 1_700_000_000_000);
+        assert!(verify_server_profile(bytes, vec![0_u8; 32]).is_err());
+    }
+
+    #[test]
+    fn receipt_bridge_round_trips() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let bob_prekeys = bob
+            .create_prekeys(server_hex(), 21, 22, NOW, 60_000)
+            .unwrap();
+        let initiation =
+            initiate_session(alice, bob_prekeys.bundle.clone(), server_hex(), NOW).unwrap();
+        let alice_session = initiation.session();
+        let bob_session = accept_session(
+            bob,
+            bob_prekeys.bundle,
+            server_hex(),
+            bob_prekeys.signed_prekey_secret,
+            bob_prekeys.one_time_prekey_secret,
+            initiation.envelope(),
+            NOW,
+        )
+        .unwrap();
+        let message_id = vec![0x42_u8; 16];
+        let envelope = alice_session
+            .encrypt_receipt(vec![message_id.clone()], NOW)
+            .unwrap();
+        let ids = bob_session.decrypt_receipt(envelope).unwrap();
+        assert_eq!(ids, vec![message_id]);
+    }
+
+    #[test]
+    fn profile_update_bridge() {
+        let identity = identity("Mei");
+        let renamed = identity.rename("Mei Chen".to_owned()).unwrap();
+        assert_eq!(renamed.display_name(), "Mei Chen");
+        let doc = renamed.identity_doc().unwrap();
+        let decoded = decode_message_body(encode_profile_update(doc).unwrap()).unwrap();
+        assert_eq!(decoded.kind, "profile");
+        assert!(decoded.profile_doc.is_some());
+        let prekeys = identity
+            .create_prekeys(server_hex(), 41, 42, NOW, 60_000)
+            .unwrap();
+        assert!(renamed.update_avatar(vec![7; 15], vec![9; 32]).is_err());
+        assert!(renamed.update_avatar(vec![7; 16], vec![9; 31]).is_err());
+        let with_avatar = renamed.update_avatar(vec![7; 16], vec![9; 32]).unwrap();
+        let avatar_doc = verify_identity_doc(with_avatar.identity_doc().unwrap()).unwrap();
+        assert_eq!(avatar_doc.avatar_id.as_deref(), Some([7_u8; 16].as_slice()));
+        assert_eq!(avatar_doc.profile_version, 2);
+        assert_eq!(
+            avatar_doc.avatar_hash.as_deref(),
+            Some([9_u8; 32].as_slice())
+        );
+        let cleared = with_avatar.clear_avatar().unwrap();
+        assert!(
+            verify_identity_doc(cleared.identity_doc().unwrap())
+                .unwrap()
+                .avatar_id
+                .is_none()
+        );
+        let rebuilt = with_avatar
+            .rebuild_prekey_bundle(prekeys.bundle, server_hex())
+            .unwrap();
+        let bundle = PreKeyBundle::from_bytes(&rebuilt).unwrap();
+        assert_eq!(
+            IdentityDoc::from_bytes(&bundle.identity_doc)
+                .unwrap()
+                .display_name,
+            "Mei Chen"
+        );
+    }
+
+    #[test]
+    fn group_bridge_creates_and_updates() {
+        let owner = identity("Owner");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Core Team".to_owned(), NOW).unwrap();
+        assert_eq!(created.info.members.len(), 1);
+        assert_eq!(created.info.members[0].role, "owner");
+        let added =
+            add_group_member(owner.clone(), created.state, member.syna_id_hex(), NOW + 1).unwrap();
+        assert_eq!(added.info.members.len(), 2);
+        assert_eq!(added.info.epoch, 1);
+        let verified = verify_group_state(added.state.clone(), owner.signing_public()).unwrap();
+        assert_eq!(verified.name, "Core Team");
+        let renamed =
+            rename_group(owner.clone(), added.state, "Renamed".to_owned(), NOW + 2).unwrap();
+        assert_eq!(renamed.info.name, "Renamed");
+        let avatar = update_group_avatar(
+            owner.clone(),
+            renamed.state,
+            "42".repeat(16),
+            "77".repeat(32),
+            NOW + 3,
+        )
+        .unwrap();
+        assert_eq!(
+            avatar.info.avatar_id_hex.as_deref(),
+            Some("42424242424242424242424242424242")
+        );
+        assert_eq!(
+            avatar.info.avatar_hash_hex.as_deref(),
+            Some("7777777777777777777777777777777777777777777777777777777777777777")
+        );
+        assert_eq!(avatar.info.revision, renamed.info.revision + 1);
+        let verified = verify_group_state(avatar.state.clone(), owner.signing_public()).unwrap();
+        assert_eq!(verified.avatar_id_hex, avatar.info.avatar_id_hex);
+        let cleared = clear_group_avatar(owner, avatar.state, NOW + 4).unwrap();
+        assert!(cleared.info.avatar_id_hex.is_none());
+        assert!(cleared.info.avatar_hash_hex.is_none());
+    }
+
+    #[test]
+    fn group_admin_bridge_changes_roles_and_signs_admin_updates() {
+        let owner = identity("Owner");
+        let admin = identity("Admin");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Delegated".to_owned(), NOW).unwrap();
+        let added =
+            add_group_member(owner.clone(), created.state, admin.syna_id_hex(), NOW + 1).unwrap();
+        let promoted = set_group_member_role(
+            owner.clone(),
+            added.state.clone(),
+            admin.syna_id_hex(),
+            "admin".to_owned(),
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(
+            promoted
+                .info
+                .members
+                .iter()
+                .find(|entry| entry.syna_id_hex == admin.syna_id_hex())
+                .map(|entry| entry.role.as_str()),
+            Some("admin")
+        );
+        assert_eq!(
+            promoted
+                .info
+                .members
+                .iter()
+                .find(|entry| entry.syna_id_hex == owner.syna_id_hex())
+                .map(|entry| entry.role.as_str()),
+            Some("owner")
+        );
+        verify_group_state(promoted.state.clone(), owner.signing_public()).unwrap();
+
+        // Only the owner may change roles.
+        assert!(
+            set_group_member_role(
+                admin.clone(),
+                promoted.state.clone(),
+                member.syna_id_hex(),
+                "admin".to_owned(),
+                NOW + 3,
+            )
+            .is_err()
+        );
+        assert!(
+            set_group_member_role(
+                owner.clone(),
+                promoted.state.clone(),
+                admin.syna_id_hex(),
+                "owner".to_owned(),
+                NOW + 3,
+            )
+            .is_err()
+        );
+
+        // Add a second admin before the admin update so remove policy can be
+        // exercised against an admin-signed successor.
+        let second = identity("Second Admin");
+        let with_second = add_group_member(
+            owner.clone(),
+            promoted.state.clone(),
+            second.syna_id_hex(),
+            NOW + 3,
+        )
+        .unwrap();
+        let second_admin = set_group_member_role(
+            owner.clone(),
+            with_second.state,
+            second.syna_id_hex(),
+            "admin".to_owned(),
+            NOW + 4,
+        )
+        .unwrap();
+
+        // An admin may add an ordinary member and signs the successor state.
+        let admin_added = add_group_member(
+            admin.clone(),
+            second_admin.state.clone(),
+            member.syna_id_hex(),
+            NOW + 5,
+        )
+        .unwrap();
+        let verified = verify_group_admin_update(
+            second_admin.state.clone(),
+            admin_added.state.clone(),
+            admin_added.event.clone(),
+            admin.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(verified.members.len(), 4);
+        assert_eq!(
+            verified
+                .members
+                .iter()
+                .find(|entry| entry.syna_id_hex == admin.syna_id_hex())
+                .map(|entry| entry.role.as_str()),
+            Some("admin")
+        );
+        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert!(verify_group_state(admin_added.state.clone(), owner.signing_public()).is_err());
+        let bootstrapped = verify_group_admin_state(
+            admin_added.state.clone(),
+            admin_added.event.clone(),
+            admin.signing_public(),
+            Some(member.syna_id_hex()),
+            Some(owner.syna_id_hex()),
+        )
+        .unwrap();
+        assert_eq!(bootstrapped.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(bootstrapped.members.len(), 4);
+        assert!(
+            verify_group_admin_state(
+                admin_added.state.clone(),
+                admin_added.event.clone(),
+                admin.signing_public(),
+                Some(second.syna_id_hex()),
+                Some(owner.syna_id_hex()),
+            )
+            .is_err()
+        );
+        assert!(
+            verify_group_admin_state(
+                admin_added.state.clone(),
+                admin_added.event.clone(),
+                admin.signing_public(),
+                Some(member.syna_id_hex()),
+                Some(admin.syna_id_hex()),
+            )
+            .is_err()
+        );
+
+        // The wrong admin key, ordinary owner key, or tampered event fails.
+        assert!(
+            verify_group_admin_update(
+                second_admin.state.clone(),
+                admin_added.state.clone(),
+                admin_added.event.clone(),
+                owner.signing_public(),
+            )
+            .is_err()
+        );
+        let mut tampered_event = admin_added.event.clone();
+        *tampered_event.last_mut().unwrap() ^= 1;
+        assert!(
+            verify_group_admin_update(
+                second_admin.state.clone(),
+                admin_added.state.clone(),
+                tampered_event,
+                admin.signing_public(),
+            )
+            .is_err()
+        );
+
+        // The admin may rename; the resulting state still names the owner.
+        let renamed = rename_group(
+            admin.clone(),
+            admin_added.state.clone(),
+            "Admin Renamed".to_owned(),
+            NOW + 6,
+        )
+        .unwrap();
+        let verified = verify_group_admin_update(
+            admin_added.state.clone(),
+            renamed.state,
+            renamed.event,
+            admin.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(verified.name, "Admin Renamed");
+        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+
+        // An admin cannot remove another admin or the owner.
+        assert!(
+            remove_group_member(
+                admin.clone(),
+                admin_added.state.clone(),
+                second.syna_id_hex(),
+                NOW + 6,
+            )
+            .is_err()
+        );
+        assert!(
+            remove_group_member(
+                admin.clone(),
+                admin_added.state,
+                owner.syna_id_hex(),
+                NOW + 6,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn group_owner_transfer_bridge_verifies_transition() {
+        let owner = identity("Owner");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Core Team".to_owned(), NOW).unwrap();
+        let added = add_group_member(
+            owner.clone(),
+            created.state.clone(),
+            member.syna_id_hex(),
+            NOW + 1,
+        )
+        .unwrap();
+
+        let transfer = transfer_group_owner(
+            owner.clone(),
+            added.state.clone(),
+            member.syna_id_hex(),
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(transfer.info.owner_id_hex, member.syna_id_hex());
+        assert_eq!(transfer.info.epoch, added.info.epoch + 1);
+        assert_eq!(transfer.info.revision, added.info.revision + 1);
+        assert_eq!(transfer.info.members.len(), 2);
+        assert_eq!(
+            transfer
+                .info
+                .members
+                .iter()
+                .find(|entry| entry.syna_id_hex == owner.syna_id_hex())
+                .map(|entry| entry.role.as_str()),
+            Some("admin")
+        );
+        assert_eq!(
+            transfer
+                .info
+                .members
+                .iter()
+                .find(|entry| entry.syna_id_hex == member.syna_id_hex())
+                .map(|entry| entry.role.as_str()),
+            Some("owner")
+        );
+
+        let verified = verify_group_transfer_update(
+            added.state.clone(),
+            transfer.state.clone(),
+            transfer.event.clone(),
+            owner.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(verified.owner_id_hex, member.syna_id_hex());
+        assert_eq!(
+            verified.membership_hash_hex,
+            transfer.info.membership_hash_hex
+        );
+
+        // The successor is not a normal owner-signed state, so the ordinary
+        // verifier still rejects it for either owner key.
+        assert!(verify_group_state(transfer.state.clone(), member.signing_public()).is_err());
+        assert!(verify_group_state(transfer.state.clone(), owner.signing_public()).is_err());
+
+        // Wrong previous owner key is rejected.
+        assert!(
+            verify_group_transfer_update(
+                added.state.clone(),
+                transfer.state.clone(),
+                transfer.event.clone(),
+                member.signing_public(),
+            )
+            .is_err()
+        );
+
+        // Tampering with either half of the update is rejected.
+        let mut tampered_state = transfer.state.clone();
+        *tampered_state.last_mut().unwrap() ^= 1;
+        assert!(
+            verify_group_transfer_update(
+                added.state.clone(),
+                tampered_state,
+                transfer.event.clone(),
+                owner.signing_public(),
+            )
+            .is_err()
+        );
+        let mut tampered_event = transfer.event.clone();
+        *tampered_event.last_mut().unwrap() ^= 1;
+        assert!(
+            verify_group_transfer_update(
+                added.state.clone(),
+                transfer.state.clone(),
+                tampered_event,
+                owner.signing_public(),
+            )
+            .is_err()
+        );
+
+        // The outgoing owner can no longer transfer; the new owner can.
+        assert!(
+            transfer_group_owner(
+                owner.clone(),
+                transfer.state.clone(),
+                member.syna_id_hex(),
+                NOW + 3,
+            )
+            .is_err()
+        );
+        // The successor of a transfer is signed by the outgoing owner, not by
+        // the new owner. The new owner re-signs the trusted state before
+        // performing further owner actions, matching the repository sync flow.
+        let repaired =
+            repair_owned_group_state(member.clone(), transfer.state.clone(), NOW + 4).unwrap();
+        assert_eq!(repaired.info.owner_id_hex, member.syna_id_hex());
+        verify_group_state(repaired.state.clone(), member.signing_public()).unwrap();
+        let back = transfer_group_owner(
+            member.clone(),
+            repaired.state.clone(),
+            owner.syna_id_hex(),
+            NOW + 5,
+        )
+        .unwrap();
+        verify_group_transfer_update(
+            repaired.state.clone(),
+            back.state.clone(),
+            back.event.clone(),
+            member.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(back.info.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            back.info
+                .members
+                .iter()
+                .find(|entry| entry.syna_id_hex == member.syna_id_hex())
+                .map(|entry| entry.role.as_str()),
+            Some("admin")
+        );
+    }
+
+    #[test]
+    fn group_leave_bridge_verifies_member_leave() {
+        let owner = identity("Owner");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Core Team".to_owned(), NOW).unwrap();
+        let added =
+            add_group_member(owner.clone(), created.state, member.syna_id_hex(), NOW + 1).unwrap();
+        let left = leave_group(member.clone(), added.state.clone(), NOW + 2).unwrap();
+
+        let verified = verify_group_leave_update(
+            added.state.clone(),
+            left.state.clone(),
+            left.event.clone(),
+            member.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(verified.epoch, added.info.epoch + 1);
+        assert_eq!(verified.members.len(), 1);
+        assert_eq!(verified.members[0].syna_id_hex, owner.syna_id_hex());
+        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(verified.membership_hash_hex, left.info.membership_hash_hex);
+
+        let mut tampered_state = left.state.clone();
+        *tampered_state.last_mut().unwrap() ^= 0x01;
+        assert!(
+            verify_group_leave_update(
+                added.state.clone(),
+                tampered_state,
+                left.event.clone(),
+                member.signing_public(),
+            )
+            .is_err()
+        );
+
+        let mut tampered_event = left.event.clone();
+        *tampered_event.last_mut().unwrap() ^= 0x01;
+        assert!(
+            verify_group_leave_update(
+                added.state.clone(),
+                left.state.clone(),
+                tampered_event,
+                member.signing_public(),
+            )
+            .is_err()
+        );
+
+        assert!(
+            verify_group_leave_update(added.state, left.state, left.event, owner.signing_public(),)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn group_event_history_bridge_verifies_actor_and_fields() {
+        let owner = identity("Owner");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Core Team".to_owned(), NOW).unwrap();
+        let info = decode_group_event_info(
+            1,
+            NOW + 10,
+            created.event.clone(),
+            created.info.group_id_hex.clone(),
+            owner.syna_id_hex(),
+            owner.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(info.event_seq, 1);
+        assert_eq!(info.group_id_hex, created.info.group_id_hex);
+        assert_eq!(info.action, "create");
+        assert_eq!(info.actor_id_hex, owner.syna_id_hex());
+        assert_eq!(info.target_id_hex, Some(owner.syna_id_hex()));
+        assert_eq!(info.role.as_deref(), Some("owner"));
+        assert_eq!(info.name.as_deref(), Some("Core Team"));
+        assert_eq!(info.created_at, NOW + 10);
+        assert!(!info.avatar_present);
+        assert_eq!(info.timestamp, NOW);
+
+        let added =
+            add_group_member(owner.clone(), created.state, member.syna_id_hex(), NOW + 1).unwrap();
+        let info = decode_group_event_info(
+            2,
+            NOW + 11,
+            added.event.clone(),
+            added.info.group_id_hex.clone(),
+            owner.syna_id_hex(),
+            owner.signing_public(),
+        )
+        .unwrap();
+        assert_eq!(info.action, "add");
+        assert_eq!(info.target_id_hex, Some(member.syna_id_hex()));
+        assert_eq!(info.role.as_deref(), Some("member"));
+
+        assert!(
+            decode_group_event_info(
+                2,
+                NOW + 11,
+                added.event.clone(),
+                added.info.group_id_hex.clone(),
+                member.syna_id_hex(),
+                member.signing_public(),
+            )
+            .is_err(),
+            "the server actor label and public key must match the signed actor"
+        );
+
+        let mut tampered = created.event;
+        *tampered.last_mut().unwrap() ^= 0x01;
+        assert!(
+            decode_group_event_info(
+                1,
+                NOW + 10,
+                tampered,
+                created.info.group_id_hex,
+                owner.syna_id_hex(),
+                owner.signing_public(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn group_repair_bridge_recovers_after_member_leave() {
+        let owner = identity("Owner");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Core Team".to_owned(), NOW).unwrap();
+        let added =
+            add_group_member(owner.clone(), created.state, member.syna_id_hex(), NOW + 1).unwrap();
+        let left = leave_group(member.clone(), added.state, NOW + 2).unwrap();
+
+        assert!(
+            rename_group(
+                owner.clone(),
+                left.state.clone(),
+                "Renamed".to_owned(),
+                NOW + 3
+            )
+            .is_err(),
+            "owner actions must fail on a member-signed state"
+        );
+
+        let repaired =
+            repair_owned_group_state(owner.clone(), left.state.clone(), NOW + 4).unwrap();
+        let verified = verify_group_state(repaired.state.clone(), owner.signing_public()).unwrap();
+        assert_eq!(verified.name, "Core Team");
+        assert_eq!(verified.epoch, left.info.epoch);
+        assert_eq!(verified.revision, left.info.revision + 1);
+        assert_eq!(verified.members.len(), 1);
+        assert_eq!(verified.members[0].syna_id_hex, owner.syna_id_hex());
+        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            verified.membership_hash_hex,
+            repaired.info.membership_hash_hex
+        );
+
+        let renamed =
+            rename_group(owner.clone(), repaired.state, "Renamed".to_owned(), NOW + 5).unwrap();
+        assert_eq!(renamed.info.name, "Renamed");
+        assert_eq!(renamed.info.revision, verified.revision + 1);
+
+        assert!(
+            repair_owned_group_state(member, left.state, NOW + 6).is_err(),
+            "a non-owner cannot repair state"
+        );
+    }
+
+    #[test]
+    fn blob_and_message_body_bridge() {
+        let plaintext = b"hello attachment".to_vec();
+        let encrypted = encrypt_blob(plaintext.clone()).unwrap();
+        let decrypted = decrypt_blob(
+            encrypted.ciphertext.clone(),
+            encrypted.key.clone(),
+            encrypted.nonce_prefix.clone(),
+            encrypted.plaintext_size,
+            encrypted.plaintext_sha256.clone(),
+        )
+        .unwrap();
+        assert_eq!(decrypted, plaintext);
+
+        let sender = "11".repeat(16);
+        let body = encode_attachment_message(
+            "image".to_owned(),
+            vec![3_u8; 16],
+            encrypted.key,
+            encrypted.nonce_prefix,
+            encrypted.plaintext_size,
+            encrypted.ciphertext_size,
+            encrypted.plaintext_sha256,
+            "image/png".to_owned(),
+            Some("photo.png".to_owned()),
+            None,
+            None,
+            Some(30_000),
+            Some(sender.clone()),
+            Some("quoted photo".to_owned()),
+        )
+        .unwrap();
+        let decoded = decode_message_body(body).unwrap();
+        assert_eq!(decoded.kind, "image");
+        assert_eq!(decoded.burn_after_read_ms, Some(30_000));
+        assert_eq!(decoded.expires_in_ms, None);
+        assert_eq!(
+            decoded.reply_sender_id_hex.as_deref(),
+            Some(sender.as_str())
+        );
+        assert_eq!(decoded.reply_preview.as_deref(), Some("quoted photo"));
+        assert_eq!(
+            decoded.attachment.unwrap().file_name.as_deref(),
+            Some("photo.png")
+        );
+
+        let text = decode_message_body(
+            encode_text_message("hello".to_owned(), None, Some(8_000), None, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(text.kind, "text");
+        assert_eq!(text.text.as_deref(), Some("hello"));
+        assert_eq!(text.burn_after_read_ms, Some(8_000));
+        let reply = decode_message_body(
+            encode_text_message(
+                "reply".to_owned(),
+                None,
+                None,
+                Some(sender.clone()),
+                Some("quoted".to_owned()),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply.reply_sender_id_hex.as_deref(), Some(sender.as_str()));
+        assert_eq!(reply.reply_preview.as_deref(), Some("quoted"));
+        assert!(
+            encode_text_message(
+                "reply".to_owned(),
+                None,
+                None,
+                Some(sender),
+                Some("x".repeat(201)),
+            )
+            .is_err()
+        );
+        assert!(
+            encode_text_message("hello".to_owned(), Some(60_000), Some(30_000), None, None)
+                .is_err()
+        );
+        assert!(encode_text_message("hello".to_owned(), None, Some(9_000), None, None).is_err());
+    }
+
+    #[test]
+    fn streaming_blob_sessions_round_trip_and_reject_bad_input() {
+        let plaintext: Vec<u8> = (0..300_000).map(|index| (index % 241) as u8).collect();
+        let session = BlobEncryptSession::new(plaintext.len() as u64).unwrap();
+        let mut ciphertext = Vec::new();
+        for piece in plaintext.chunks(37_111) {
+            for chunk in session.feed(piece.to_vec()).unwrap() {
+                assert!(chunk.index as usize * 256 * 1024 <= plaintext.len());
+                ciphertext.extend_from_slice(&chunk.ciphertext);
+            }
+        }
+        let finish = session.finish().unwrap();
+        if let Some(chunk) = finish.final_chunk.as_ref() {
+            ciphertext.extend_from_slice(&chunk.ciphertext);
+        }
+        assert_eq!(ciphertext.len() as u64, finish.ciphertext_size);
+        assert_eq!(
+            finish.ciphertext_size,
+            blob_ciphertext_size(finish.plaintext_size)
+        );
+        assert_eq!(finish.plaintext_sha256.len(), 32);
+        assert!(session.feed(vec![0]).is_err());
+        assert!(session.finish().is_err());
+
+        let decrypt = BlobDecryptSession::new(
+            finish.key.clone(),
+            finish.nonce_prefix.clone(),
+            finish.plaintext_size,
+        )
+        .unwrap();
+        let mut offset = 0usize;
+        let mut plain_offset = 0usize;
+        let mut decrypted = Vec::new();
+        let count = blob_chunk_count(finish.plaintext_size);
+        for index in 0..count {
+            let plain_len = if index + 1 == count {
+                finish.plaintext_size as usize - plain_offset
+            } else {
+                256 * 1024
+            };
+            let cipher_len = plain_len + 16;
+            let plain = decrypt
+                .decrypt(index, ciphertext[offset..offset + cipher_len].to_vec())
+                .unwrap();
+            decrypted.extend_from_slice(&plain);
+            offset += cipher_len;
+            plain_offset += plain_len;
+        }
+        decrypt.finish(finish.plaintext_sha256.clone()).unwrap();
+        assert_eq!(decrypted, plaintext);
+
+        let chunk = ciphertext[..16 + 10].to_vec();
+        let mut tampered = chunk.clone();
+        tampered[0] ^= 1;
+        assert!(
+            decrypt_blob_chunk(
+                finish.key.clone(),
+                finish.nonce_prefix.clone(),
+                0,
+                finish.plaintext_size,
+                tampered,
+            )
+            .is_err()
+        );
+        assert!(
+            decrypt_blob_chunk(
+                finish.key.clone(),
+                finish.nonce_prefix.clone(),
+                1,
+                finish.plaintext_size,
+                chunk,
+            )
+            .is_err()
+        );
+        let mut wrong_key = finish.key.clone();
+        wrong_key[0] ^= 1;
+        assert!(
+            decrypt_blob_chunk(
+                wrong_key,
+                finish.nonce_prefix.clone(),
+                0,
+                finish.plaintext_size,
+                ciphertext[..16 + 10].to_vec(),
+            )
+            .is_err()
+        );
+
+        let empty = BlobEncryptSession::new(0).unwrap().finish().unwrap();
+        assert!(empty.final_chunk.is_none());
+        assert_eq!(empty.ciphertext_size, 0);
+        let empty_decrypt = BlobDecryptSession::new(empty.key, empty.nonce_prefix, 0).unwrap();
+        empty_decrypt.finish(empty.plaintext_sha256).unwrap();
+    }
+
+    #[test]
+    fn reaction_body_bridge_and_kind_peek() {
+        let target = format!("mls:{}:12", "ab".repeat(16));
+        let encoded = encode_reaction_message(target.clone(), "❤️".to_owned()).unwrap();
+        let decoded = decode_message_body(encoded.clone()).unwrap();
+        assert_eq!(decoded.kind, "reaction");
+        assert_eq!(decoded.reaction_target.as_deref(), Some(target.as_str()));
+        assert_eq!(decoded.reaction_emoji.as_deref(), Some("❤️"));
+        assert!(decoded.text.is_none());
+        assert_eq!(message_body_kind(encoded).as_deref(), Some("reaction"));
+        let protocol_id = "34".repeat(16);
+        let encoded = encode_reaction_message(protocol_id.clone(), "👍".to_owned()).unwrap();
+        let decoded = decode_message_body(encoded).unwrap();
+        assert_eq!(
+            decoded.reaction_target.as_deref(),
+            Some(protocol_id.as_str())
+        );
+        assert_eq!(decoded.reaction_emoji.as_deref(), Some("👍"));
+
+        assert!(encode_reaction_message("".to_owned(), "👍".to_owned()).is_err());
+        assert!(encode_reaction_message(protocol_id.clone(), "😀".to_owned()).is_err());
+        assert!(encode_reaction_message("x".repeat(97), "👍".to_owned()).is_err());
+        assert_eq!(
+            message_body_kind(b"legacy plaintext".to_vec()).as_deref(),
+            None
+        );
+    }
+
+    #[test]
+    fn edit_body_bridge_and_kind_peek() {
+        let target = format!("mls:{}:12", "ab".repeat(16));
+        let encoded = encode_edit_message(target.clone(), "fixed typo".to_owned()).unwrap();
+        let decoded = decode_message_body(encoded.clone()).unwrap();
+        assert_eq!(decoded.kind, "edit");
+        assert_eq!(decoded.edit_target.as_deref(), Some(target.as_str()));
+        assert_eq!(decoded.edit_text.as_deref(), Some("fixed typo"));
+        assert!(decoded.text.is_none());
+        assert!(decoded.attachment.is_none());
+        assert!(decoded.reply_sender_id_hex.is_none());
+        assert_eq!(message_body_kind(encoded).as_deref(), Some("edit"));
+
+        let protocol_id = "34".repeat(16);
+        let encoded = encode_edit_message(protocol_id.clone(), "direct edit".to_owned()).unwrap();
+        let decoded = decode_message_body(encoded).unwrap();
+        assert_eq!(decoded.edit_target.as_deref(), Some(protocol_id.as_str()));
+        assert_eq!(decoded.edit_text.as_deref(), Some("direct edit"));
+
+        assert!(encode_edit_message("".to_owned(), "text".to_owned()).is_err());
+        assert!(encode_edit_message(protocol_id.clone(), String::new()).is_err());
+        assert!(encode_edit_message(protocol_id.clone(), "x".repeat(8_001)).is_err());
+        assert!(encode_edit_message(protocol_id, "é".repeat(8_001)).is_err());
+        assert!(encode_edit_message("x".repeat(97), "text".to_owned()).is_err());
+    }
+
+    #[test]
+    fn auth_signature_verifies() {
+        let identity = identity("Alice");
+        let server_id = [9_u8; 16];
+        let nonce_s = [1_u8; 32];
+        let nonce_c = [2_u8; 32];
+        let signature = identity
+            .sign_auth(
+                hex(&server_id),
+                nonce_s.to_vec(),
+                nonce_c.to_vec(),
+                vec![0_u8; 32],
+            )
+            .unwrap();
+        let signature: [u8; 64] = signature.try_into().unwrap();
+        let transcript = AuthTranscript {
+            server_id: &server_id,
+            syna_id: &SynaId::from_hex(&identity.syna_id_hex()).unwrap(),
+            device_id: 0,
+            server_nonce: &nonce_s,
+            client_nonce: &nonce_c,
+            tls_exporter: &[0_u8; 32],
+        };
+        let public = identity.signing_public();
+        transcript
+            .verify(public.as_slice().try_into().unwrap(), &signature)
+            .unwrap();
+    }
+
+    #[test]
+    fn owner_transfer_bridge_signs_and_validates_inputs() {
+        let owner = identity("Owner Transfer");
+        let target = identity("Target Transfer");
+        let server_id = [0x11_u8; 16];
+        let nonce = [0x22_u8; 32];
+
+        let signature_hex = sign_owner_transfer(
+            owner.clone(),
+            hex(&server_id),
+            target.syna_id_hex(),
+            NOW,
+            hex(&nonce),
+        )
+        .unwrap();
+        assert_eq!(signature_hex.len(), 128);
+        let signature: [u8; 64] = decode_hex(&signature_hex)
+            .unwrap()
+            .try_into()
+            .expect("64-byte signature");
+        let from = SynaId::from_hex(&owner.syna_id_hex()).unwrap();
+        let to = SynaId::from_hex(&target.syna_id_hex()).unwrap();
+        let transcript = OwnerTransferTranscript {
+            server_id: &server_id,
+            from: &from,
+            to: &to,
+            timestamp: NOW,
+            nonce: &nonce,
+        };
+        let public: [u8; 32] = owner.signing_public().try_into().expect("32-byte key");
+        transcript.verify(&public, &signature).unwrap();
+
+        assert!(
+            sign_owner_transfer(
+                owner.clone(),
+                hex(&server_id),
+                owner.syna_id_hex(),
+                NOW,
+                hex(&nonce),
+            )
+            .is_err(),
+            "self-transfer must be refused"
+        );
+        assert!(
+            sign_owner_transfer(
+                owner.clone(),
+                "00".to_owned(),
+                target.syna_id_hex(),
+                NOW,
+                hex(&nonce),
+            )
+            .is_err()
+        );
+        let mut short_nonce = nonce.to_vec();
+        short_nonce.pop();
+        assert!(
+            sign_owner_transfer(
+                owner.clone(),
+                hex(&server_id),
+                target.syna_id_hex(),
+                NOW,
+                hex(&short_nonce),
+            )
+            .is_err()
+        );
+        assert!(
+            sign_owner_transfer(
+                owner,
+                hex(&server_id),
+                target.syna_id_hex(),
+                NOW,
+                "zz".to_owned(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ids_normalize_both_forms() {
+        let identity = identity("Mei");
+        let human = identity.syna_id_human();
+        assert_eq!(normalize_syna_id(human).unwrap(), identity.syna_id_hex());
+        assert_eq!(
+            normalize_syna_id(identity.syna_id_hex()).unwrap(),
+            identity.syna_id_hex()
+        );
+        assert!(normalize_syna_id("not-an-id".to_owned()).is_err());
+    }
+
+    struct MlsPair {
+        alice: Arc<LocalIdentity>,
+        bob: Arc<LocalIdentity>,
+        alice_handle: Arc<MlsHandle>,
+        bob_handle: Arc<MlsHandle>,
+        group_id: [u8; 16],
+    }
+
+    fn mls_pair() -> MlsPair {
+        let alice = identity("Alice MLS");
+        let bob = identity("Bob MLS");
+        let alice_handle = MlsHandle::new();
+        let bob_handle = MlsHandle::new();
+        let bob_package = bob_handle.create_key_package(bob.clone()).unwrap();
+        assert!(bob_handle.key_package_count() > 0);
+        let group_id = [0x42_u8; 16];
+        alice_handle
+            .create_group(alice.clone(), group_id.to_vec())
+            .unwrap();
+        let added = alice_handle
+            .add_members(alice.clone(), vec![bob_package])
+            .unwrap();
+        bob_handle
+            .join_from_welcome(bob.clone(), added.welcome)
+            .unwrap();
+        MlsPair {
+            alice,
+            bob,
+            alice_handle,
+            bob_handle,
+            group_id,
+        }
+    }
+
+    #[test]
+    fn mls_group_round_trips_application_messages() {
+        let pair = mls_pair();
+        assert_eq!(pair.alice_handle.groups(), vec![pair.group_id.to_vec()]);
+        assert_eq!(
+            pair.alice_handle.active_group(),
+            Some(pair.group_id.to_vec())
+        );
+        assert_eq!(pair.bob_handle.groups(), vec![pair.group_id.to_vec()]);
+        assert_eq!(pair.bob_handle.active_group(), Some(pair.group_id.to_vec()));
+        assert_eq!(pair.alice_handle.epoch().unwrap(), 1);
+        assert_eq!(pair.bob_handle.epoch().unwrap(), 1);
+
+        let alice_id = decode_hex(&pair.alice.syna_id_hex()).unwrap();
+        let bob_id = decode_hex(&pair.bob.syna_id_hex()).unwrap();
+        let members = pair.alice_handle.members().unwrap();
+        assert_eq!(members.len(), 2);
+        assert!(members.contains(&alice_id));
+        assert!(members.contains(&bob_id));
+
+        let message = pair
+            .alice_handle
+            .create_message(pair.alice.clone(), b"hello MLS".to_vec())
+            .unwrap();
+        let processed = pair
+            .bob_handle
+            .process_message_for_group(pair.group_id.to_vec(), message)
+            .unwrap();
+        assert_eq!(
+            processed.application.as_deref(),
+            Some(b"hello MLS".as_slice())
+        );
+        assert!(!processed.epoch_advanced);
+
+        let reply = pair
+            .bob_handle
+            .create_message(pair.bob.clone(), b"hi Alice".to_vec())
+            .unwrap();
+        let processed = pair
+            .alice_handle
+            .process_message_for_group(pair.group_id.to_vec(), reply)
+            .unwrap();
+        assert_eq!(
+            processed.application.as_deref(),
+            Some(b"hi Alice".as_slice())
+        );
+        assert!(!processed.epoch_advanced);
+    }
+
+    #[test]
+    fn mls_state_export_import_preserves_group_and_messages() {
+        let pair = mls_pair();
+        let first = pair
+            .alice_handle
+            .create_message(pair.alice.clone(), b"before export".to_vec())
+            .unwrap();
+        let processed = pair
+            .bob_handle
+            .process_message_for_group(pair.group_id.to_vec(), first)
+            .unwrap();
+        assert_eq!(
+            processed.application.as_deref(),
+            Some(b"before export".as_slice())
+        );
+        let pending = pair
+            .alice_handle
+            .create_message(pair.alice.clone(), b"pending export".to_vec())
+            .unwrap();
+
+        let alice_restored = mls_import_state(pair.alice_handle.export_state().unwrap()).unwrap();
+        let bob_restored = mls_import_state(pair.bob_handle.export_state().unwrap()).unwrap();
+
+        assert_eq!(alice_restored.groups(), vec![pair.group_id.to_vec()]);
+        assert_eq!(alice_restored.active_group(), Some(pair.group_id.to_vec()));
+        assert_eq!(bob_restored.groups(), vec![pair.group_id.to_vec()]);
+        assert_eq!(bob_restored.active_group(), Some(pair.group_id.to_vec()));
+        assert_eq!(alice_restored.members().unwrap().len(), 2);
+        assert_eq!(bob_restored.epoch().unwrap(), 1);
+
+        let processed = bob_restored
+            .process_message_for_group(pair.group_id.to_vec(), pending)
+            .unwrap();
+        assert_eq!(
+            processed.application.as_deref(),
+            Some(b"pending export".as_slice())
+        );
+
+        let reply = bob_restored
+            .create_message(pair.bob.clone(), b"bob after export".to_vec())
+            .unwrap();
+        let processed = alice_restored
+            .process_message_for_group(pair.group_id.to_vec(), reply)
+            .unwrap();
+        assert_eq!(
+            processed.application.as_deref(),
+            Some(b"bob after export".as_slice())
+        );
+    }
+
+    #[test]
+    fn mls_rejects_tampered_welcome_and_application_message() {
+        let alice = identity("Alice MLS");
+        let bob = identity("Bob MLS");
+        let alice_handle = MlsHandle::new();
+        let bob_handle = MlsHandle::new();
+        let group_id = [0x5a_u8; 16];
+        let bob_package = bob_handle.create_key_package(bob.clone()).unwrap();
+        alice_handle
+            .create_group(alice.clone(), group_id.to_vec())
+            .unwrap();
+        let added = alice_handle.add_members(alice, vec![bob_package]).unwrap();
+        let mut tampered_welcome = added.welcome;
+        *tampered_welcome.last_mut().unwrap() ^= 0x01;
+        assert!(bob_handle.join_from_welcome(bob, tampered_welcome).is_err());
+        assert!(bob_handle.groups().is_empty());
+
+        let pair = mls_pair();
+        let message = pair
+            .alice_handle
+            .create_message(pair.alice.clone(), b"tamper me".to_vec())
+            .unwrap();
+        let mut tampered_message = message;
+        *tampered_message.last_mut().unwrap() ^= 0x01;
+        assert!(
+            pair.bob_handle
+                .process_message_for_group(pair.group_id.to_vec(), tampered_message)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn mls_rejects_invalid_group_and_oversized_inputs() {
+        let handle = MlsHandle::new();
+        let identity = identity("Limits MLS");
+        assert!(
+            handle
+                .create_group(identity.clone(), vec![0_u8; 15])
+                .is_err()
+        );
+        assert!(
+            handle
+                .create_group(identity.clone(), vec![0_u8; 17])
+                .is_err()
+        );
+        assert!(handle.select_group(vec![0_u8; 15]).is_err());
+        assert!(
+            handle
+                .process_message_for_group(vec![0_u8; 15], vec![1_u8])
+                .is_err()
+        );
+        assert!(
+            handle
+                .process_message_for_group(
+                    [0_u8; 16].to_vec(),
+                    vec![0_u8; MLS_MAX_MESSAGE_BYTES + 1],
+                )
+                .is_err()
+        );
+        assert!(
+            handle
+                .join_from_welcome(identity.clone(), vec![0_u8; MLS_MAX_WELCOME_BYTES + 1])
+                .is_err()
+        );
+        assert!(
+            handle
+                .add_members(
+                    identity.clone(),
+                    vec![vec![0_u8; 1]; MLS_MAX_KEY_PACKAGES + 1]
+                )
+                .is_err()
+        );
+        let mut packages = vec![vec![0_u8; 1]; MLS_MAX_KEY_PACKAGES];
+        packages[0] = vec![0_u8; MLS_MAX_KEY_PACKAGE_BYTES + 1];
+        assert!(handle.add_members(identity, packages).is_err());
+    }
+}

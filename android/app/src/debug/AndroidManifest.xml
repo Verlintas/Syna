@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Development builds may talk to a local plain-HTTP relay; release builds may not. -->
+    <application
+        android:usesCleartextTraffic="true"
+        tools:replace="android:usesCleartextTraffic">
+
+        <!-- Separate-process writer for the SIGKILL last-good snapshot test.
+             The type is never used (this service never calls startForeground);
+             it keeps the ForegroundServiceType lint check quiet when lint looks
+             at the debug overlay without the main manifest's other services. -->
+        <service
+            android:name=".data.StateCrashWriterService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:process=":state_crash" />
+    </application>
+</manifest>

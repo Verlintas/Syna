@@ -1,0 +1,25 @@
+[package]
+name = "syna-ffi"
+description = "UniFFI bridge between the Syna Rust core and the Android client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "LicenseRef-Syna-Source-Available-1.0"
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+syna-core = { path = "../core" }
+thiserror = "2"
+uniffi = "0.33"
+zeroize = { version = "1", features = ["derive"] }
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

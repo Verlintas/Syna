@@ -1,0 +1,300 @@
+//! Server-visible avatar upload and fetch.
+//!
+//! Avatars are not end-to-end encrypted metadata. The server stores one image
+//! per identity, keyed by a random avatar ID. Authenticated users can fetch an
+//! avatar; clients verify the hash carried in the signed identity document.
+
+use super::{ApiError, AppState, authenticate_bearer, now_ms, parse_group_id, parse_syna_id};
+use crate::store;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header::CONTENT_TYPE};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use syna_core::crypto;
+use tokio::io::AsyncWriteExt;
+
+pub(super) const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub(super) struct AvatarResponse {
+    avatar_id: String,
+    avatar_hash: String,
+    mime: String,
+}
+
+pub(super) async fn upload_avatar(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<AvatarResponse>, ApiError> {
+    let caller = authenticate_bearer(&state, &headers)?;
+    if body.is_empty() || body.len() > MAX_AVATAR_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "avatar_too_large",
+            "avatar must be between 1 byte and 2 MiB",
+        ));
+    }
+    let mime = sniff_image_mime(&body).ok_or_else(|| {
+        ApiError::bad_request("invalid_avatar", "avatar must be JPEG, PNG, or WebP")
+    })?;
+    let avatar_id =
+        crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
+    let avatar_id = super::hex_encode(&avatar_id);
+    let hash = crypto::sha256(&body);
+    write_avatar_file(&state.avatar_dir, &avatar_id, &body).await?;
+    let previous = {
+        let db = state.db()?;
+        store::replace_avatar(&db, caller, &avatar_id, &hash, mime, now_ms())
+            .map_err(ApiError::from_store)?
+    };
+    if let Some(previous) = previous
+        && previous != avatar_id
+    {
+        let path = avatar_path(&state.avatar_dir, &previous)?;
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored avatar");
+    Ok(Json(AvatarResponse {
+        avatar_id,
+        avatar_hash: super::hex_encode(&hash),
+        mime: mime.to_owned(),
+    }))
+}
+
+pub(super) async fn fetch_avatar(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((syna_id, avatar_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let _caller = authenticate_bearer(&state, &headers)?;
+    let owner = parse_syna_id(&syna_id)?;
+    let avatar = {
+        let db = state.db()?;
+        store::avatar_for(&db, owner)
+            .map_err(ApiError::from_store)?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no avatar"))?
+    };
+    if avatar.avatar_id != avatar_id {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no avatar",
+        ));
+    }
+    let path = avatar_path(&state.avatar_dir, &avatar.avatar_id)?;
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| ApiError::internal("avatar data is unavailable"))?;
+    if crypto::sha256(&bytes) != avatar.hash.as_slice() {
+        return Err(ApiError::internal("stored avatar hash does not match"));
+    }
+    let mut response = ([(CONTENT_TYPE, avatar.mime)], bytes).into_response();
+    response.headers_mut().insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
+}
+
+pub(super) async fn delete_avatar(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let caller = authenticate_bearer(&state, &headers)?;
+    let previous = {
+        let db = state.db()?;
+        store::remove_avatar(&db, caller).map_err(ApiError::from_store)?
+    };
+    if let Some(previous) = previous {
+        let path = avatar_path(&state.avatar_dir, &previous)?;
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn upload_group_avatar(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<AvatarResponse>, ApiError> {
+    let caller = authenticate_bearer(&state, &headers)?;
+    let group_id = parse_group_id(&group_id)?;
+    {
+        let db = state.db()?;
+        let role = store::group_member_role(&db, group_id, caller)
+            .map_err(ApiError::from_store)?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "group not found"))?;
+        if !role.can_manage() {
+            return Err(ApiError::forbidden(
+                "only the group owner or an admin can upload a group avatar",
+            ));
+        }
+    }
+    if body.is_empty() || body.len() > MAX_AVATAR_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "avatar_too_large",
+            "avatar must be between 1 byte and 2 MiB",
+        ));
+    }
+    let mime = sniff_image_mime(&body).ok_or_else(|| {
+        ApiError::bad_request("invalid_avatar", "avatar must be JPEG, PNG, or WebP")
+    })?;
+    let avatar_id =
+        crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
+    let avatar_id = super::hex_encode(&avatar_id);
+    let hash = crypto::sha256(&body);
+    write_avatar_file(&group_avatar_dir(&state), &avatar_id, &body).await?;
+    {
+        let db = state.db()?;
+        store::insert_group_avatar(&db, &avatar_id, group_id, caller, &hash, mime, now_ms())
+            .map_err(ApiError::from_store)?;
+    }
+    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), %group_id, "stored group avatar");
+    Ok(Json(AvatarResponse {
+        avatar_id,
+        avatar_hash: super::hex_encode(&hash),
+        mime: mime.to_owned(),
+    }))
+}
+
+pub(super) async fn fetch_group_avatar(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((group_id, avatar_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let caller = authenticate_bearer(&state, &headers)?;
+    let group_id = parse_group_id(&group_id)?;
+    let stored = {
+        let db = state.db()?;
+        if store::group_member_role(&db, group_id, caller)
+            .map_err(ApiError::from_store)?
+            .is_none()
+        {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "group not found",
+            ));
+        }
+        store::group_avatar_for(&db, group_id, &avatar_id)
+            .map_err(ApiError::from_store)?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no avatar"))?
+    };
+    let path = avatar_path(&group_avatar_dir(&state), &stored.avatar_id)?;
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| ApiError::internal("avatar data is unavailable"))?;
+    if crypto::sha256(&bytes) != stored.hash.as_slice() {
+        return Err(ApiError::internal("stored avatar hash does not match"));
+    }
+    let mut response = ([(CONTENT_TYPE, stored.mime)], bytes).into_response();
+    response.headers_mut().insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
+}
+
+fn group_avatar_dir(state: &AppState) -> PathBuf {
+    state.avatar_dir.join("groups")
+}
+
+pub(super) async fn write_avatar_file(
+    directory: &FilePath,
+    avatar_id: &str,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    tokio::fs::create_dir_all(directory)
+        .await
+        .map_err(|_| ApiError::internal("avatar directory is unavailable"))?;
+    let path = avatar_path(directory, avatar_id)?;
+    let temporary = directory.join(format!("{avatar_id}.tmp"));
+    let mut file = tokio::fs::File::create(&temporary)
+        .await
+        .map_err(|_| ApiError::internal("avatar storage is unavailable"))?;
+    file.write_all(bytes)
+        .await
+        .map_err(|_| ApiError::internal("avatar write failed"))?;
+    file.flush()
+        .await
+        .map_err(|_| ApiError::internal("avatar flush failed"))?;
+    file.sync_all()
+        .await
+        .map_err(|_| ApiError::internal("avatar sync failed"))?;
+    drop(file);
+    tokio::fs::rename(&temporary, &path)
+        .await
+        .map_err(|_| ApiError::internal("avatar commit failed"))?;
+    Ok(())
+}
+
+pub(super) fn avatar_path(directory: &FilePath, avatar_id: &str) -> Result<PathBuf, ApiError> {
+    if avatar_id.len() != 32 || !avatar_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ApiError::internal("invalid avatar identifier"));
+    }
+    Ok(directory.join(avatar_id))
+}
+
+pub(super) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+#[allow(dead_code)]
+fn now_ms_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatar_path_rejects_traversal_and_wrong_lengths() {
+        let directory = FilePath::new("/tmp/syna-avatars");
+        assert!(avatar_path(directory, "ab").is_err());
+        assert!(avatar_path(directory, &"a".repeat(33)).is_err());
+        assert!(avatar_path(directory, &("../".repeat(10))).is_err());
+        assert!(avatar_path(directory, &"zz".repeat(16)).is_err());
+        assert_eq!(
+            avatar_path(directory, &"ab".repeat(16)).unwrap(),
+            directory.join("ab".repeat(16))
+        );
+    }
+
+    #[test]
+    fn image_signature_sniffing_accepts_only_supported_formats() {
+        assert_eq!(
+            sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0x00]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            sniff_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some("image/png")
+        );
+        assert_eq!(
+            sniff_image_mime(b"RIFF\x0c\x00\x00\x00WEBPVP8 "),
+            Some("image/webp")
+        );
+        assert_eq!(sniff_image_mime(b"<svg></svg>"), None);
+        assert_eq!(sniff_image_mime(b""), None);
+    }
+}

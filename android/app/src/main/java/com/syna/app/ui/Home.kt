@@ -1,0 +1,3680 @@
+package com.syna.app.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import android.Manifest
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings as AndroidSettings
+import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.syna.app.BuildConfig
+import com.syna.app.data.ChatMessage
+import com.syna.app.data.Contact
+import com.syna.app.data.CreatedInvite
+import com.syna.app.data.GroupInviteEntry
+import com.syna.app.data.GroupInviteRedemption
+import com.syna.app.data.InviteSummary
+import com.syna.app.data.MessageSearchHit
+import com.syna.app.data.MessageStatus
+import com.syna.app.data.searchMessages
+import com.syna.app.data.Settings
+import com.syna.app.data.UiSnapshot
+import com.syna.app.data.contactFor
+import com.syna.app.data.displayNameFor
+import com.syna.app.data.groupFor
+import com.syna.app.data.isConversationPinned
+import com.syna.app.data.isGroupConversation
+import com.syna.app.data.isMutedNow
+import com.syna.app.data.lastMessageFor
+import com.syna.app.data.draftPreviewFor
+import com.syna.app.data.MAX_CONTACT_NICKNAME_SCALARS
+import com.syna.app.data.nicknameFor
+import com.syna.app.data.togglePinnedConversation
+import com.syna.app.data.unreadCount
+import com.syna.app.data.visibleContacts
+import com.syna.app.data.withContactNickname
+import com.syna.app.data.ServerSummary
+import com.syna.app.data.serverSummaries
+import com.syna.app.data.SetupLink
+import com.syna.app.data.isHex32
+import com.syna.app.data.parseGroupInviteEntry
+import com.syna.app.data.parseSetupLink
+import kotlinx.coroutines.launch
+
+@Composable
+fun HomeScreen(
+    snapshot: UiSnapshot,
+    tab: Int,
+    onTabSelected: (Int) -> Unit,
+    onOpenChat: (String) -> Unit,
+    onOpenMessage: (String, String) -> Unit,
+    onRemoveServer: suspend (String) -> Unit,
+    onSetArchived: suspend (String, Boolean) -> Unit,
+    onAddContact: suspend (String) -> String,
+    onCreateGroup: suspend (String, List<String>) -> String,
+    onJoinGroup: suspend (String, String?) -> GroupInviteRedemption,
+    onDeleteContact: suspend (String) -> Unit,
+    onUpdateName: suspend (String) -> Unit,
+    onUpdateAvatar: suspend (Uri) -> Unit,
+    onUpdateServerName: suspend (String) -> Unit,
+    onUpdateServerAvatar: suspend (Uri) -> Unit,
+    onClearServerAvatar: suspend () -> Unit,
+    onSetBackgroundSync: suspend (Boolean) -> Unit,
+    onClearAvatar: suspend () -> Unit,
+    onReconnect: () -> Unit,
+    onSwitchServer: suspend (String) -> Unit,
+    onAddServer: suspend (String, String, Boolean, String?, String?, Boolean) -> Unit,
+    onSetServerBackgroundSync: suspend (String, Boolean) -> Unit,
+    onCreateInvite: suspend () -> CreatedInvite,
+    onListInvites: suspend () -> List<InviteSummary>,
+    onRevokeInvite: suspend (String) -> Unit,
+    onListBans: suspend () -> List<com.syna.app.data.BannedUser>,
+    onCreateBan: suspend (String, String?) -> Unit,
+    onUnban: suspend (String) -> Unit,
+    onTransferOwnership: suspend (String) -> Unit,
+    onUpdateSettings: (Settings) -> Unit,
+    onReset: suspend () -> Unit,
+    onDismissMessage: () -> Unit,
+) {
+    val state = snapshot.state
+    val scope = rememberCoroutineScope()
+    var serverMenu by remember { mutableStateOf(false) }
+    var showServerSheet by remember { mutableStateOf(false) }
+    var showIdentitySheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showWallpaperSheet by remember { mutableStateOf(false) }
+    var showSecuritySheet by remember { mutableStateOf(false) }
+    var showAboutSheet by remember { mutableStateOf(false) }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showJoinGroupSheet by remember { mutableStateOf(false) }
+    var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var showAddServerSheet by remember { mutableStateOf(false) }
+    var showServersSheet by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val snackbar = remember { SnackbarHostState() }
+
+    BackHandler(enabled = searchOpen) { searchOpen = false }
+
+    LaunchedEffect(snapshot.error, snapshot.notice) {
+        val message = snapshot.error ?: snapshot.notice
+        if (message != null) {
+            snackbar.showSnackbar(message)
+            onDismissMessage()
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            SynaBottomBar(selected = tab, onSelected = { selected ->
+                searchOpen = false
+                onTabSelected(selected)
+            })
+        },
+    ) { padding ->
+        SynaBackdrop(
+            pattern = state.settings.pattern,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                HomeHeader(
+                    snapshot = snapshot,
+                    serverMenu = serverMenu,
+                    onServerMenuChange = { serverMenu = it },
+                    serverSummaries = state.serverSummaries(),
+                    onSwitchServer = { id ->
+                        scope.launch { runCatching { onSwitchServer(id) } }
+                    },
+                    onAddServer = { showAddServerSheet = true },
+                    onManageServers = { showServersSheet = true },
+                    onOpenServer = { showServerSheet = true },
+                    onReconnect = onReconnect,
+                    onSearch = {
+                        searchQuery = ""
+                        searchOpen = true
+                    },
+                    onAdd = { showAddSheet = true },
+                    onNewGroup = { showCreateGroupSheet = true },
+                )
+                AnimatedContent(
+                    targetState = when {
+                        searchOpen -> "search"
+                        tab == 0 -> "chats"
+                        tab == 1 -> "contacts"
+                        else -> "profile"
+                    },
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "home-tab",
+                ) { target ->
+                    when (target) {
+                        "search" -> SearchPage(
+                            snapshot = snapshot,
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            onClose = { searchOpen = false },
+                            onOpenChat = onOpenChat,
+                            onOpenMessage = onOpenMessage,
+                        )
+                        "chats" -> ChatsTab(
+                            snapshot = snapshot,
+                            onOpenChat = onOpenChat,
+                            onAddContact = { showAddSheet = true },
+                            onCreateGroup = { showCreateGroupSheet = true },
+                            onReconnect = onReconnect,
+                            onSetArchived = onSetArchived,
+                            onUpdateSettings = onUpdateSettings,
+                            onShowNotice = { message ->
+                                scope.launch { snackbar.showSnackbar(message) }
+                            },
+                        )
+                        "contacts" -> ContactsTab(
+                            snapshot = snapshot,
+                            onOpenChat = onOpenChat,
+                            onAddContact = { showAddSheet = true },
+                            onShowIdentity = { showIdentitySheet = true },
+                            onDeleteContact = onDeleteContact,
+                        )
+                        else -> ProfileTab(
+                            snapshot = snapshot,
+                            onUpdateName = onUpdateName,
+                            onUpdateAvatar = onUpdateAvatar,
+                            onClearAvatar = onClearAvatar,
+                            onShowIdentity = { showIdentitySheet = true },
+                            onShowServer = { showServerSheet = true },
+                            onShowSettings = { showSettingsSheet = true },
+                            onShowWallpaper = { showWallpaperSheet = true },
+                            onShowSecurity = { showSecuritySheet = true },
+                            onShowAbout = { showAboutSheet = true },
+                            onReset = { showResetDialog = true },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showIdentitySheet) {
+        IdentitySheet(
+            name = snapshot.identityName,
+            synaIdHuman = snapshot.identityHuman,
+            avatarPath = snapshot.identityAvatarPath,
+            onDismiss = { showIdentitySheet = false },
+        )
+    }
+    if (showServersSheet) {
+        ServersSheet(
+            snapshot = snapshot,
+            onDismiss = { showServersSheet = false },
+            onSwitchServer = onSwitchServer,
+            onSetBackgroundSync = onSetServerBackgroundSync,
+            onRemoveServer = onRemoveServer,
+            onAddServer = {
+                showServersSheet = false
+                showAddServerSheet = true
+            },
+        )
+    }
+    if (showAddServerSheet) {
+        AddServerSheet(
+            snapshot = snapshot,
+            onDismiss = { showAddServerSheet = false },
+            onConnect = onAddServer,
+        )
+    }
+    if (showServerSheet) {
+        ServerDetailsSheet(
+            snapshot = snapshot,
+            onDismiss = { showServerSheet = false },
+            onReconnect = {
+                showServerSheet = false
+                onReconnect()
+            },
+            onUpdateServerName = onUpdateServerName,
+            onUpdateServerAvatar = onUpdateServerAvatar,
+            onClearServerAvatar = onClearServerAvatar,
+            onSetBackgroundSync = onSetBackgroundSync,
+            onCreateInvite = onCreateInvite,
+            onListInvites = onListInvites,
+            onRevokeInvite = onRevokeInvite,
+            onListBans = onListBans,
+            onCreateBan = onCreateBan,
+            onUnban = onUnban,
+            onTransferOwnership = onTransferOwnership,
+        )
+    }
+    if (showSettingsSheet) {
+        SettingsSheet(
+            settings = state.settings,
+            onSettingsChange = onUpdateSettings,
+            onDismiss = { showSettingsSheet = false },
+        )
+    }
+    if (showWallpaperSheet) {
+        WallpaperSheet(
+            settings = state.settings,
+            onSettingsChange = onUpdateSettings,
+            onDismiss = { showWallpaperSheet = false },
+        )
+    }
+    if (showSecuritySheet) {
+        InfoSheet(
+            title = "Security",
+            onDismiss = { showSecuritySheet = false },
+        ) {
+            SecurityContent(snapshot = snapshot)
+        }
+    }
+    if (showAboutSheet) {
+        InfoSheet(
+            title = "About Syna",
+            onDismiss = { showAboutSheet = false },
+        ) {
+            AboutContent()
+        }
+    }
+    if (showCreateGroupSheet) {
+        CreateGroupSheet(
+            snapshot = snapshot,
+            onDismiss = { showCreateGroupSheet = false },
+            onCreate = { name, members ->
+                val groupId = onCreateGroup(name, members)
+                showCreateGroupSheet = false
+                onOpenChat(groupId)
+            },
+        )
+    }
+    if (showAddSheet) {
+        AddContactSheet(
+            onDismiss = { showAddSheet = false },
+            onAdd = { input ->
+                val peerId = onAddContact(input)
+                showAddSheet = false
+                onOpenChat(peerId)
+            },
+            onJoinGroup = {
+                showAddSheet = false
+                showJoinGroupSheet = true
+            },
+        )
+    }
+    if (showJoinGroupSheet) {
+        JoinGroupSheet(
+            snapshot = snapshot,
+            onDismiss = { showJoinGroupSheet = false },
+            onJoin = onJoinGroup,
+        )
+    }
+    if (showResetDialog) {
+        ResetDialog(
+            serverName = state.serverName.ifBlank { "this server" },
+            onDismiss = { showResetDialog = false },
+            onReset = onReset,
+        )
+    }
+}
+
+@Composable
+private fun SynaBottomBar(selected: Int, onSelected: (Int) -> Unit) {
+    val visuals = LocalSynaVisuals.current
+    Surface(
+        color = visuals.surface.copy(alpha = 0.98f),
+        border = BorderStroke(0.5.dp, visuals.outline.copy(alpha = 0.65f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(62.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BottomNavItem(
+                icon = Icons.Outlined.ChatBubbleOutline,
+                label = "Chats",
+                selected = selected == 0,
+                onClick = { onSelected(0) },
+                modifier = Modifier.weight(1f),
+            )
+            BottomNavItem(
+                icon = Icons.Outlined.PeopleOutline,
+                label = "Contacts",
+                selected = selected == 1,
+                onClick = { onSelected(1) },
+                modifier = Modifier.weight(1f),
+            )
+            BottomNavItem(
+                icon = Icons.Outlined.PersonOutline,
+                label = "Profile",
+                selected = selected == 2,
+                onClick = { onSelected(2) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomNavItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalSynaVisuals.current
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) visuals.accent else visuals.mutedText,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) visuals.accent else visuals.mutedText,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun HomeHeader(
+    snapshot: UiSnapshot,
+    serverMenu: Boolean,
+    onServerMenuChange: (Boolean) -> Unit,
+    serverSummaries: List<ServerSummary>,
+    onSwitchServer: (String) -> Unit,
+    onAddServer: () -> Unit,
+    onManageServers: () -> Unit,
+    onOpenServer: () -> Unit,
+    onReconnect: () -> Unit,
+    onSearch: () -> Unit,
+    onAdd: () -> Unit,
+    onNewGroup: () -> Unit,
+) {
+    val context = LocalContext.current
+    val state = snapshot.state
+    val visuals = LocalSynaVisuals.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            ServerChip(
+                serverName = state.serverName,
+                connected = snapshot.connected,
+                avatarPath = state.serverAvatarPath,
+                onClick = { onServerMenuChange(true) },
+            )
+            DropdownMenu(
+                expanded = serverMenu,
+                onDismissRequest = { onServerMenuChange(false) },
+                containerColor = visuals.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 16.dp,
+                border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.75f)),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.width(286.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ServerAvatar(size = 40.dp, connected = snapshot.connected, avatarPath = state.serverAvatarPath)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = state.serverName.ifBlank { "Syna server" },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = when {
+                                !snapshot.connected -> "Offline"
+                                state.serverRole == "owner" -> "Owner · connected"
+                                else -> "Member · connected"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (snapshot.connected) visuals.accent else visuals.mutedText,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                    }
+                }
+                if (serverSummaries.size > 1) {
+                    HorizontalDivider(color = visuals.outline.copy(alpha = 0.5f))
+                    Text(
+                        "SWITCH SERVER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = visuals.mutedText,
+                        modifier = Modifier.padding(start = 18.dp, top = 8.dp, bottom = 2.dp),
+                    )
+                    serverSummaries.forEach { server ->
+                        ServerMenuItem(
+                            icon = if (server.active) Icons.Outlined.Check else Icons.Outlined.Public,
+                            text = buildString {
+                                append(server.name.ifBlank { server.url })
+                                if (server.active) append(" · active")
+                                if (server.unread > 0) append(" · ${server.unread} new")
+                            },
+                            onClick = {
+                                onServerMenuChange(false)
+                                if (!server.active) onSwitchServer(server.id)
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(color = visuals.outline.copy(alpha = 0.5f))
+                ServerMenuItem(
+                    icon = Icons.Outlined.Add,
+                    text = "Add server",
+                    onClick = {
+                        onServerMenuChange(false)
+                        onAddServer()
+                    },
+                )
+                ServerMenuItem(
+                    icon = Icons.Outlined.Public,
+                    text = "Manage servers",
+                    onClick = {
+                        onServerMenuChange(false)
+                        onManageServers()
+                    },
+                )
+                ServerMenuItem(
+                    icon = Icons.Outlined.Info,
+                    text = "Server details",
+                    onClick = {
+                        onServerMenuChange(false)
+                        onOpenServer()
+                    },
+                )
+                ServerMenuItem(
+                    icon = Icons.Outlined.ContentCopy,
+                    text = "Copy fingerprint",
+                    onClick = {
+                        onServerMenuChange(false)
+                        copyText(context, "Server fingerprint", state.serverFingerprintHex)
+                    },
+                )
+                if (!snapshot.connected) {
+                    ServerMenuItem(
+                        icon = Icons.Outlined.Refresh,
+                        text = "Reconnect",
+                        onClick = {
+                            onServerMenuChange(false)
+                            onReconnect()
+                        },
+                    )
+                }
+                Text(
+                    text = "Each server keeps its own contacts, groups, and messages.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = visuals.mutedText.copy(alpha = 0.85f),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        HeaderIconButton(
+            icon = Icons.Outlined.Search,
+            contentDescription = "Search",
+            onClick = onSearch,
+        )
+        Spacer(Modifier.width(2.dp))
+        HeaderIconButton(
+            icon = Icons.Outlined.GroupAdd,
+            contentDescription = "New group",
+            onClick = onNewGroup,
+        )
+        Spacer(Modifier.width(2.dp))
+        HeaderIconButton(
+            icon = Icons.Outlined.Add,
+            contentDescription = "Add contact",
+            onClick = onAdd,
+        )
+    }
+}
+
+@Composable
+private fun ServerMenuItem(icon: ImageVector, text: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = LocalSynaVisuals.current.mutedText,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(text = text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun PageTitle(title: String, count: Int? = null, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.headingSemantics(),
+        )
+        Spacer(Modifier.weight(1f))
+        if (count != null) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LocalSynaVisuals.current.mutedText,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsTab(
+    snapshot: UiSnapshot,
+    onOpenChat: (String) -> Unit,
+    onAddContact: () -> Unit,
+    onCreateGroup: () -> Unit,
+    onReconnect: () -> Unit,
+    onSetArchived: suspend (String, Boolean) -> Unit,
+    onUpdateSettings: (Settings) -> Unit,
+    onShowNotice: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val state = snapshot.state
+    val peers = remember(state.contacts, state.groups, state.messages) {
+        (
+            state.visibleContacts().map { it.synaIdHex } +
+                state.groups.map { it.groupIdHex } +
+                state.messages.map { it.peerIdHex }
+            ).distinct()
+    }
+    val withMessages = peers
+        .mapNotNull { peer -> state.lastMessageFor(peer)?.let { peer to it } }
+        .sortedByDescending { it.second.timestamp }
+    val withoutMessages = peers
+        .filter { state.lastMessageFor(it) == null }
+        .sortedBy { state.displayNameFor(it).lowercase() }
+    val conversations = withMessages + withoutMessages.map { it to null }
+    val archivedIds = state.archivedPeerIds.toSet()
+    val activeConversations = conversations.filterNot { it.first in archivedIds }
+    val archivedConversations = conversations.filter { it.first in archivedIds }
+    var archivedOpen by remember { mutableStateOf(false) }
+    var nicknameTarget by remember { mutableStateOf<String?>(null) }
+    var chatFilter by rememberSaveable { mutableStateOf(0) }
+    val filteredConversations = when (chatFilter) {
+        1 -> activeConversations.filter { state.unreadCount(it.first) > 0 }
+        2 -> activeConversations.filter { state.isGroupConversation(it.first) }
+        else -> activeConversations
+    }
+    // Stable partition: pinned chats come first, and each group keeps the
+    // existing timestamp/name order produced above.
+    val orderedConversations = filteredConversations
+        .filter { state.settings.isConversationPinned(state.serverIdHex, it.first) } +
+        filteredConversations.filterNot {
+            state.settings.isConversationPinned(state.serverIdHex, it.first)
+        }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Spacer(Modifier.height(6.dp))
+            PageTitle("Chats", if (chatFilter == 0) activeConversations.size else filteredConversations.size)
+            Spacer(Modifier.height(18.dp))
+            if (snapshot.syncError != null && snapshot.serverReady) {
+                InlineNotice(
+                    text = snapshot.syncError,
+                    action = "Retry",
+                    onAction = onReconnect,
+                    tone = NoticeTone.WARNING,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            val chipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = LocalSynaVisuals.current.accent.copy(alpha = 0.18f),
+                selectedLabelColor = LocalSynaVisuals.current.accent,
+                labelColor = LocalSynaVisuals.current.mutedText,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("All", "Unread", "Groups").forEachIndexed { index, label ->
+                    FilterChip(
+                        selected = chatFilter == index,
+                        onClick = { chatFilter = index },
+                        label = { Text(label) },
+                        colors = chipColors,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (activeConversations.isEmpty() && archivedConversations.isEmpty()) {
+                EmptyChats(onAddContact = onAddContact, modifier = Modifier.weight(1f))
+            } else if (filteredConversations.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        when (chatFilter) {
+                            1 -> "No unread conversations."
+                            2 -> "No group conversations."
+                            else -> "No conversations."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalSynaVisuals.current.mutedText,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                if (filteredConversations.isNotEmpty()) {
+                    SectionLabel(
+                        text = "Conversations",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 100.dp),
+                ) {
+                    items(orderedConversations, key = { it.first }) { (peerId, message) ->
+                        val group = state.isGroupConversation(peerId)
+                        val contact = state.contactFor(peerId)
+                        val nickname = if (contact != null && !group) {
+                            state.settings.nicknameFor(state.serverIdHex, peerId)
+                        } else {
+                            null
+                        }
+                        ConversationRow(
+                            name = state.displayNameFor(peerId),
+                            peerId = peerId,
+                            lastMessage = message,
+                            unread = state.unreadCount(peerId),
+                            verified = contact?.verified == true,
+                            muted = state.isMutedNow(peerId),
+                            group = group,
+                            avatarPath = if (group) {
+                                state.groupFor(peerId)?.avatarPath.orEmpty()
+                            } else {
+                                contact?.avatarPath.orEmpty()
+                            },
+                            draft = state.draftsByPeer[peerId],
+                            pinned = state.settings.isConversationPinned(state.serverIdHex, peerId),
+                            onClick = { onOpenChat(peerId) },
+                            onTogglePinned = {
+                                onUpdateSettings(
+                                    state.settings.togglePinnedConversation(
+                                        state.serverIdHex,
+                                        peerId,
+                                    ),
+                                )
+                            },
+                            onSetNickname = if (contact != null && !group) {
+                                { nicknameTarget = peerId }
+                            } else {
+                                null
+                            },
+                            onClearNickname = if (nickname != null) {
+                                {
+                                    state.settings
+                                        .withContactNickname(state.serverIdHex, peerId, "")
+                                        .getOrNull()
+                                        ?.let { updated ->
+                                            onUpdateSettings(updated)
+                                            onShowNotice("Nickname cleared.")
+                                        }
+                                }
+                            } else {
+                                null
+                            },
+                            onShareContact = if (contact != null && !group) {
+                                {
+                                    val shared = shareContactIntent(
+                                        context,
+                                        state.displayNameFor(peerId),
+                                        contact.synaIdHuman,
+                                    )
+                                    if (!shared) onShowNotice("Could not share contact")
+                                }
+                            } else {
+                                null
+                            },
+                            onArchive = {
+                                scope.launch { runCatching { onSetArchived(peerId, true) } }
+                            },
+                        )
+                    }
+                    if (archivedConversations.isNotEmpty()) {
+                        item(key = "__archived__") {
+                            Spacer(Modifier.height(10.dp))
+                            ArchivedChatsRow(
+                                count = archivedConversations.size,
+                                onClick = { archivedOpen = true },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        FloatingAddButton(
+            onClick = onAddContact,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 18.dp),
+        )
+    }
+    nicknameTarget
+        ?.takeIf { peerId ->
+            state.contactFor(peerId) != null && !state.isGroupConversation(peerId)
+        }
+        ?.let { peerId ->
+            val contactName = state.contactFor(peerId)
+                ?.displayName
+                ?.takeIf { it.isNotBlank() }
+                ?: "this contact"
+            ContactNicknameDialog(
+                contactName = contactName,
+                currentNickname = state.settings
+                    .nicknameFor(state.serverIdHex, peerId)
+                    .orEmpty(),
+                onDismiss = { nicknameTarget = null },
+                onSave = { nickname ->
+                    state.settings
+                        .withContactNickname(state.serverIdHex, peerId, nickname)
+                        .fold(
+                            onSuccess = { updated ->
+                                onUpdateSettings(updated)
+                                onShowNotice(
+                                    if (nickname.trim().isEmpty()) {
+                                        "Nickname cleared."
+                                    } else {
+                                        "Nickname saved."
+                                    },
+                                )
+                                nicknameTarget = null
+                                null
+                            },
+                            onFailure = { failure ->
+                                failure.message ?: "Nickname couldn't be saved."
+                            },
+                        )
+                },
+            )
+        }
+    if (archivedOpen) {
+        ArchivedChatsSheet(
+            snapshot = snapshot,
+            conversations = archivedConversations,
+            onOpenChat = { peerId ->
+                archivedOpen = false
+                onOpenChat(peerId)
+            },
+            onUnarchive = { peerId ->
+                scope.launch { runCatching { onSetArchived(peerId, false) } }
+            },
+            onDismiss = { archivedOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun ArchivedChatsRow(count: Int, onClick: () -> Unit) {
+    val visuals = LocalSynaVisuals.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = visuals.surface.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Open archived chats", onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Outlined.Archive,
+                contentDescription = null,
+                tint = visuals.mutedText,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = "Archived",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                color = visuals.mutedText,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArchivedChatsSheet(
+    snapshot: UiSnapshot,
+    conversations: List<Pair<String, ChatMessage?>>,
+    onOpenChat: (String) -> Unit,
+    onUnarchive: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val state = snapshot.state
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics(onDismiss)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+        ) {
+            Text(
+                "Archived chats",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "Archived chats stay encrypted and can still notify. Open one to unarchive it from Chat Info.",
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(12.dp))
+            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                items(conversations, key = { it.first }) { (peerId, message) ->
+                    ConversationRow(
+                        name = state.displayNameFor(peerId),
+                        peerId = peerId,
+                        lastMessage = message,
+                        unread = state.unreadCount(peerId),
+                        verified = state.contactFor(peerId)?.verified == true,
+                        muted = state.isMutedNow(peerId),
+                        group = state.isGroupConversation(peerId),
+                        avatarPath = if (state.isGroupConversation(peerId)) {
+                            state.groupFor(peerId)?.avatarPath.orEmpty()
+                        } else {
+                            state.contactFor(peerId)?.avatarPath.orEmpty()
+                        },
+                        draft = state.draftsByPeer[peerId],
+                        onClick = { onOpenChat(peerId) },
+                        onUnarchive = { onUnarchive(peerId) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationRow(
+    name: String,
+    peerId: String,
+    lastMessage: ChatMessage?,
+    unread: Int,
+    verified: Boolean,
+    muted: Boolean = false,
+    group: Boolean = false,
+    avatarPath: String? = null,
+    draft: String? = null,
+    pinned: Boolean = false,
+    onClick: () -> Unit,
+    onTogglePinned: (() -> Unit)? = null,
+    onSetNickname: (() -> Unit)? = null,
+    onClearNickname: (() -> Unit)? = null,
+    onShareContact: (() -> Unit)? = null,
+    onArchive: (() -> Unit)? = null,
+    onUnarchive: (() -> Unit)? = null,
+) {
+    val visuals = LocalSynaVisuals.current
+    val draftPreview = draft?.let { draftPreviewFor(it) }
+    var actionsOpen by remember { mutableStateOf(false) }
+    val hasActions = onTogglePinned != null || onSetNickname != null ||
+        onClearNickname != null || onShareContact != null || onArchive != null
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .combinedClickable(
+                    onClickLabel = "Open chat",
+                    onLongClickLabel = if (hasActions) "Conversation actions" else null,
+                    onLongClick = if (hasActions) {
+                        { actionsOpen = true }
+                    } else {
+                        null
+                    },
+                    onClick = onClick,
+                )
+                .padding(horizontal = 8.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (group) {
+                GroupAvatar(
+                    name = name,
+                    seed = peerId,
+                    size = 52.dp,
+                    avatarPath = avatarPath,
+                )
+            } else {
+                InitialAvatar(
+                    name = name,
+                    seed = peerId,
+                    size = 52.dp,
+                    avatarPath = avatarPath,
+                )
+            }
+            Spacer(Modifier.width(13.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (verified) {
+                        Spacer(Modifier.width(5.dp))
+                        BadgeCheck(
+                            color = BadgeGold,
+                            modifier = Modifier.size(13.dp),
+                            label = "Verified",
+                        )
+                    }
+                    if (pinned) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(
+                            Icons.Outlined.PushPin,
+                            contentDescription = "Pinned",
+                            tint = visuals.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (muted) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            Icons.Outlined.NotificationsOff,
+                            contentDescription = "Muted",
+                            tint = visuals.mutedText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    if (lastMessage != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = formatChatListTime(lastMessage.timestamp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = visuals.mutedText,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = draftPreview?.let { "Draft: $it" } ?: lastMessage?.let {
+                            val prefix = if (it.outgoing) "You: " else ""
+                            when {
+                                it.status == MessageStatus.FAILED -> "Not sent"
+                                it.kind == "image" -> prefix + "Photo"
+                                it.kind == "voice" -> prefix + "Voice message"
+                                it.attachment != null -> prefix + (it.attachment.fileName ?: "File")
+                                else -> prefix + it.text
+                            }
+                        } ?: "Start a conversation",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = when {
+                            draftPreview != null -> visuals.accent
+                            lastMessage?.status == MessageStatus.FAILED -> visuals.danger
+                            else -> visuals.mutedText
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onUnarchive != null) {
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(
+                            onClick = onUnarchive,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Unarchive,
+                                contentDescription = "Unarchive chat",
+                                tint = visuals.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (unread > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .background(visuals.accent, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (unread > 99) "99+" else unread.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = visuals.onAccent,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (hasActions) {
+            DropdownMenu(
+                expanded = actionsOpen,
+                onDismissRequest = { actionsOpen = false },
+                containerColor = visuals.surface,
+            ) {
+                if (onTogglePinned != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (pinned) "Unpin conversation" else "Pin conversation")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.PushPin,
+                                contentDescription = null,
+                                tint = visuals.accent,
+                            )
+                        },
+                        onClick = {
+                            actionsOpen = false
+                            onTogglePinned()
+                        },
+                    )
+                }
+                if (onSetNickname != null) {
+                    DropdownMenuItem(
+                        text = { Text("Set nickname") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = visuals.accent,
+                            )
+                        },
+                        onClick = {
+                            actionsOpen = false
+                            onSetNickname()
+                        },
+                    )
+                }
+                if (onClearNickname != null) {
+                    DropdownMenuItem(
+                        text = { Text("Clear nickname") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = visuals.mutedText,
+                            )
+                        },
+                        onClick = {
+                            actionsOpen = false
+                            onClearNickname()
+                        },
+                    )
+                }
+                if (onShareContact != null) {
+                    DropdownMenuItem(
+                        text = { Text("Share contact") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = null,
+                                tint = visuals.accent,
+                            )
+                        },
+                        onClick = {
+                            actionsOpen = false
+                            onShareContact()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+                if (onArchive != null) {
+                    DropdownMenuItem(
+                        text = { Text("Archive conversation") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Archive,
+                                contentDescription = null,
+                                tint = visuals.mutedText,
+                            )
+                        },
+                        onClick = {
+                            actionsOpen = false
+                            onArchive()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactNicknameDialog(
+    contactName: String,
+    currentNickname: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> String?,
+) {
+    val visuals = LocalSynaVisuals.current
+    var nickname by remember(currentNickname) { mutableStateOf(currentNickname) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scalarCount = nickname.codePointCount(0, nickname.length)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (currentNickname.isBlank()) "Set nickname" else "Edit nickname",
+                modifier = Modifier.headingSemantics(),
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = "Nicknames are local to this device. Only you see the name " +
+                        "you set for $contactName. They are never sent to the server or " +
+                        "used in safety numbers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = nickname,
+                    onValueChange = {
+                        nickname = it
+                        error = null
+                    },
+                    singleLine = true,
+                    label = { Text("Nickname") },
+                    isError = error != null,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    supportingText = {
+                        Text(
+                            text = "$scalarCount / $MAX_CONTACT_NICKNAME_SCALARS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (scalarCount > MAX_CONTACT_NICKNAME_SCALARS) {
+                                visuals.danger
+                            } else {
+                                visuals.mutedText
+                            },
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = error.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.danger,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (currentNickname.isNotBlank()) {
+                    TextButton(
+                        onClick = { onSave("")?.let { error = it } },
+                    ) {
+                        Text("Clear", color = visuals.danger)
+                    }
+                }
+                TextButton(
+                    onClick = { onSave(nickname)?.let { error = it } },
+                ) {
+                    Text("Save")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun FloatingAddButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val visuals = LocalSynaVisuals.current
+    val shape = RoundedCornerShape(17.dp)
+    Box(
+        modifier = modifier
+            .size(54.dp)
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                ambientColor = visuals.accent.copy(alpha = 0.55f),
+                spotColor = visuals.accent.copy(alpha = 0.65f),
+            )
+            .clip(shape)
+            .background(visuals.accent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Add,
+            contentDescription = "Add contact",
+            tint = visuals.onAccent,
+            modifier = Modifier.size(25.dp),
+        )
+    }
+}
+
+@Composable
+private fun EmptyChats(onAddContact: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(120.dp)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                LocalSynaVisuals.current.accent.copy(alpha = 0.16f),
+                                Color.Transparent,
+                            ),
+                        ),
+                        CircleShape,
+                    ),
+            )
+            BrandMark(size = 62.dp)
+        }
+        Spacer(Modifier.height(24.dp))
+        Text(
+            text = "No conversations yet",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = "Add someone by their Syna ID. Share yours from Contacts or Profile.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalSynaVisuals.current.mutedText,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Surface(
+            shape = RoundedCornerShape(15.dp),
+            color = LocalSynaVisuals.current.accent.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, LocalSynaVisuals.current.accent.copy(alpha = 0.28f)),
+            modifier = Modifier.clickable(onClick = onAddContact),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.Add,
+                    contentDescription = null,
+                    tint = LocalSynaVisuals.current.accent,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Add contact",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = LocalSynaVisuals.current.accent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactsTab(
+    snapshot: UiSnapshot,
+    onOpenChat: (String) -> Unit,
+    onAddContact: () -> Unit,
+    onShowIdentity: () -> Unit,
+    onDeleteContact: suspend (String) -> Unit,
+) {
+    val state = snapshot.state
+    val context = LocalContext.current
+    val visuals = LocalSynaVisuals.current
+    val scope = rememberCoroutineScope()
+    val contacts = state.visibleContacts()
+    var deleteTarget by remember { mutableStateOf<Contact?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Spacer(Modifier.height(6.dp))
+        PageTitle("Contacts", contacts.size)
+        Spacer(Modifier.height(16.dp))
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 26.dp),
+        ) {
+            item {
+                OwnIdCard(
+                    snapshot = snapshot,
+                    onShowIdentity = onShowIdentity,
+                    onCopy = { copyText(context, "Syna ID", snapshot.identityHuman) },
+                )
+                Spacer(Modifier.height(24.dp))
+                SectionLabel(text = "All contacts", trailing = contacts.size.toString())
+                Spacer(Modifier.height(6.dp))
+            }
+            if (contacts.isEmpty()) {
+                item { EmptyContacts(onAddContact = onAddContact) }
+            } else {
+                items(contacts, key = { it.synaIdHex }) { contact ->
+                    ContactRow(
+                        contact = contact,
+                        displayName = state.displayNameFor(contact.synaIdHex),
+                        blocked = contact.synaIdHex in state.blockedPeerIds,
+                        onClick = { onOpenChat(contact.synaIdHex) },
+                        onDelete = { deleteTarget = contact },
+                    )
+                }
+            }
+        }
+    }
+    deleteTarget?.let { contact ->
+        val deleteName = state.displayNameFor(contact.synaIdHex)
+        AlertDialog(
+            onDismissRequest = { if (!deleting) deleteTarget = null },
+            title = { Text("Delete $deleteName?") },
+            text = {
+                Text(
+                    "$deleteName and this device's 1:1 message history will be removed. " +
+                        "Their server identity and group memberships are unchanged. A hidden local " +
+                        "profile and encryption session stay so shared groups and later messages keep " +
+                        "working. This is not a block: they can message you again or be added again.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = visuals.mutedText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = {
+                        deleting = true
+                        scope.launch {
+                            try {
+                                onDeleteContact(contact.synaIdHex)
+                            } finally {
+                                deleting = false
+                                deleteTarget = null
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (deleting) "Deleting…" else "Delete",
+                        color = visuals.danger,
+                        modifier = if (deleting) Modifier.politeLiveRegion() else Modifier,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = { deleteTarget = null },
+                ) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun OwnIdCard(
+    snapshot: UiSnapshot,
+    onShowIdentity: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Show Syna ID", onClick = onShowIdentity),
+        shape = RoundedCornerShape(22.dp),
+        color = visuals.surface,
+        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.6f)),
+    ) {
+        Box {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.radialGradient(
+                            listOf(visuals.accent.copy(alpha = 0.10f), Color.Transparent),
+                            center = androidx.compose.ui.geometry.Offset(0f, 0f),
+                            radius = 700f,
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(visuals.accent.copy(alpha = 0.13f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.QrCode2,
+                        contentDescription = null,
+                        tint = visuals.accent,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+                Spacer(Modifier.width(13.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Your Syna ID",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = visuals.mutedText,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = snapshot.identityHuman,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onCopy),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.ContentCopy,
+                        contentDescription = "Copy Syna ID",
+                        tint = visuals.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactRow(
+    contact: Contact,
+    displayName: String = contact.displayName,
+    blocked: Boolean,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClickLabel = "Open chat", onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        InitialAvatar(
+            name = displayName,
+            seed = contact.synaIdHex,
+            size = 48.dp,
+            avatarPath = contact.avatarPath,
+        )
+        Spacer(Modifier.width(13.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (contact.verified) {
+                    Spacer(Modifier.width(5.dp))
+                    BadgeCheck(
+                        color = BadgeGold,
+                        modifier = Modifier.size(13.dp),
+                        label = "Verified",
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (blocked) "${contact.synaIdHuman} · Blocked" else contact.synaIdHuman,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (blocked) LocalSynaVisuals.current.danger else LocalSynaVisuals.current.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable { menuOpen = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = "Contact actions",
+                    tint = LocalSynaVisuals.current.mutedText,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = LocalSynaVisuals.current.surface,
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Delete contact", color = LocalSynaVisuals.current.danger) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = LocalSynaVisuals.current.danger,
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyContacts(onAddContact: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 44.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            Icons.Outlined.PeopleOutline,
+            contentDescription = null,
+            tint = LocalSynaVisuals.current.mutedText,
+            modifier = Modifier.size(34.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Your circle is empty",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = "Add a contact with the Syna ID they shared with you.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalSynaVisuals.current.mutedText,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(18.dp))
+        TextButton(onClick = onAddContact) {
+            Text("Add contact", color = LocalSynaVisuals.current.accent)
+        }
+    }
+}
+
+@Composable
+private fun ProfileTab(
+    snapshot: UiSnapshot,
+    onUpdateName: suspend (String) -> Unit,
+    onUpdateAvatar: suspend (Uri) -> Unit,
+    onClearAvatar: suspend () -> Unit,
+    onShowIdentity: () -> Unit,
+    onShowServer: () -> Unit,
+    onShowSettings: () -> Unit,
+    onShowWallpaper: () -> Unit,
+    onShowSecurity: () -> Unit,
+    onShowAbout: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val context = LocalContext.current
+    val state = snapshot.state
+    val scope = rememberCoroutineScope()
+    var showEditName by remember { mutableStateOf(false) }
+    var showRemoveAvatar by remember { mutableStateOf(false) }
+    var avatarBusy by remember { mutableStateOf(false) }
+    val avatarPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                avatarBusy = true
+                try {
+                    runCatching { onUpdateAvatar(uri) }
+                } finally {
+                    avatarBusy = false
+                }
+            }
+        }
+    }
+    val notificationsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED &&
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+    } else {
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Spacer(Modifier.height(6.dp))
+        PageTitle("Profile")
+        Spacer(Modifier.height(16.dp))
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+        ) {
+            item {
+                ProfileIdentityCard(
+                    snapshot = snapshot,
+                    onShowIdentity = onShowIdentity,
+                    onCopy = { copyText(context, "Syna ID", snapshot.identityHuman) },
+                    onEditName = { showEditName = true },
+                    onEditAvatar = {
+                        avatarPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onRemoveAvatar = { showRemoveAvatar = true },
+                    avatarBusy = avatarBusy,
+                )
+                Spacer(Modifier.height(14.dp))
+                ServerCard(snapshot = snapshot, onClick = onShowServer)
+                Spacer(Modifier.height(20.dp))
+                SectionLabel("Settings")
+                Spacer(Modifier.height(7.dp))
+                SectionCard {
+                    SettingRow(
+                        title = "Appearance",
+                        value = "${accentLabel(state.settings.accent)} · ${appearanceLabel(state.settings.appearance)}",
+                        icon = Icons.Outlined.WbSunny,
+                        onClick = onShowSettings,
+                        trailing = { Chevron() },
+                    )
+                    RowDivider()
+                    SettingRow(
+                        title = "Chat background",
+                        value = if (state.settings.wallpaperPath.isNotBlank()) "Custom photo" else wallpaperLabel(state.settings.wallpaper),
+                        icon = Icons.Outlined.Image,
+                        onClick = onShowWallpaper,
+                        trailing = { Chevron() },
+                    )
+                    RowDivider()
+                    SettingRow(
+                        title = "Notifications",
+                        value = if (notificationsEnabled) "On" else "Off",
+                        icon = Icons.Outlined.NotificationsNone,
+                        onClick = {
+                            val intent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        trailing = { Chevron() },
+                    )
+                    RowDivider()
+                    SettingRow(
+                        title = "Security",
+                        subtitle = "No recovery · no backup",
+                        icon = Icons.Outlined.Shield,
+                        onClick = onShowSecurity,
+                        trailing = { Chevron() },
+                    )
+                    RowDivider()
+                    SettingRow(
+                        title = "About Syna",
+                        value = "v${BuildConfig.VERSION_NAME}",
+                        icon = Icons.Outlined.Info,
+                        onClick = onShowAbout,
+                        trailing = { Chevron() },
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+                SectionLabel("Account")
+                Spacer(Modifier.height(7.dp))
+                SectionCard {
+                    SettingRow(
+                        title = "Reset account",
+                        subtitle = "Deletes your identity on this server and all local data",
+                        icon = Icons.Outlined.DeleteOutline,
+                        onClick = onReset,
+                        destructive = true,
+                        trailing = { Chevron() },
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = "No backup. This device is the only copy.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = visuals.mutedText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+    if (showEditName) {
+        EditNameDialog(
+            current = snapshot.identityName,
+            onDismiss = { showEditName = false },
+            onSave = onUpdateName,
+        )
+    }
+    if (showRemoveAvatar) {
+        AlertDialog(
+            onDismissRequest = { if (!avatarBusy) showRemoveAvatar = false },
+            title = { Text("Remove profile photo?") },
+            text = {
+                Text(
+                    "Contacts will see your initials after the signed profile update reaches them.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = visuals.mutedText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !avatarBusy,
+                    onClick = {
+                        scope.launch {
+                            avatarBusy = true
+                            try {
+                                runCatching { onClearAvatar() }
+                                showRemoveAvatar = false
+                            } finally {
+                                avatarBusy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text("Remove", color = visuals.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !avatarBusy,
+                    onClick = { showRemoveAvatar = false },
+                ) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(
+        color = LocalSynaVisuals.current.outline.copy(alpha = 0.45f),
+        modifier = Modifier.padding(start = 48.dp),
+    )
+}
+
+@Composable
+private fun EditNameDialog(
+    current: String,
+    onDismiss: () -> Unit,
+    onSave: suspend (String) -> Unit,
+) {
+    var name by remember { mutableStateOf(current) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Edit display name") },
+        text = {
+            Column {
+                Text(
+                    "Names are signed profile metadata and visible to your server and contacts. " +
+                        "Your Syna ID and keys do not change.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalSynaVisuals.current.mutedText,
+                )
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(50); error = null },
+                    singleLine = true,
+                    label = { Text("Display name") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        error.orEmpty(),
+                        color = LocalSynaVisuals.current.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank() && !busy,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        error = null
+                        try {
+                            onSave(name.trim())
+                            onDismiss()
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "The name could not be updated."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) {
+                if (busy) {
+                    Text("Saving…", modifier = Modifier.politeLiveRegion())
+                } else {
+                    Text("Save")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun ProfileIdentityCard(
+    snapshot: UiSnapshot,
+    onShowIdentity: () -> Unit,
+    onCopy: () -> Unit,
+    onEditName: () -> Unit,
+    onEditAvatar: () -> Unit,
+    onRemoveAvatar: () -> Unit,
+    avatarBusy: Boolean,
+) {
+    val visuals = LocalSynaVisuals.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Show Syna ID", onClick = onShowIdentity),
+        shape = RoundedCornerShape(24.dp),
+        color = visuals.surface,
+        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.6f)),
+    ) {
+        Box {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.radialGradient(
+                            listOf(visuals.accent.copy(alpha = 0.13f), Color.Transparent),
+                            center = androidx.compose.ui.geometry.Offset(540f, -100f),
+                            radius = 900f,
+                        ),
+                    ),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    InitialAvatar(
+                        name = snapshot.identityName,
+                        seed = snapshot.identityHex,
+                        size = 88.dp,
+                        ring = visuals.accent.copy(alpha = 0.9f),
+                        avatarPath = snapshot.identityAvatarPath,
+                        modifier = Modifier
+                            .clickable(enabled = !avatarBusy, onClick = onEditAvatar)
+                            .a11yLabel("Change profile photo"),
+                    )
+                    if (avatarBusy) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.45f),
+                            modifier = Modifier.size(88.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .a11yLabel("Updating profile photo")
+                                        .politeLiveRegion(),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(15.dp))
+                Text(
+                    text = snapshot.identityName.ifBlank { "You" },
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.headingSemantics(),
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = snapshot.identityHuman,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfilePill(
+                        text = "Share QR",
+                        primary = true,
+                        onClick = onShowIdentity,
+                    )
+                    ProfilePill(
+                        text = "Copy ID",
+                        primary = false,
+                        onClick = onCopy,
+                    )
+                    ProfilePill(
+                        text = "Edit name",
+                        primary = false,
+                        onClick = onEditName,
+                    )
+                    ProfilePill(
+                        text = "Photo",
+                        primary = false,
+                        onClick = onEditAvatar,
+                    )
+                }
+                if (snapshot.identityAvatarPath.isNotBlank()) {
+                    Spacer(Modifier.height(9.dp))
+                    Text(
+                        text = "Remove photo",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = visuals.mutedText,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onRemoveAvatar)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfilePill(text: String, primary: Boolean, onClick: () -> Unit) {
+    val visuals = LocalSynaVisuals.current
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (primary) visuals.accent.copy(alpha = 0.14f) else Color.Transparent,
+        border = BorderStroke(
+            1.dp,
+            if (primary) visuals.accent.copy(alpha = 0.4f) else visuals.outline.copy(alpha = 0.8f),
+        ),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (primary) visuals.accent else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun ServerCard(snapshot: UiSnapshot, onClick: () -> Unit) {
+    val state = snapshot.state
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Open server details", onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, LocalSynaVisuals.current.outline.copy(alpha = 0.55f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ServerAvatar(size = 42.dp, connected = snapshot.connected, avatarPath = state.serverAvatarPath)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.serverName.ifBlank { "Syna server" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = when {
+                        !snapshot.connected -> "Offline"
+                        state.serverRole == "owner" -> "Owner · connected"
+                        else -> "Member · connected"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalSynaVisuals.current.mutedText,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+            }
+            Chevron()
+        }
+    }
+}
+
+@Composable
+private fun SearchPage(
+    snapshot: UiSnapshot,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    onOpenChat: (String) -> Unit,
+    onOpenMessage: (String, String) -> Unit,
+) {
+    val state = snapshot.state
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val peers = (
+        state.visibleContacts().map { it.synaIdHex } +
+            state.groups.map { it.groupIdHex } +
+            state.messages.map { it.peerIdHex }
+        ).distinct()
+    val nameMatches = remember(query, state.contacts, state.groups, state.settings.contactNicknames) {
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            peers.filter { peer -> state.displayNameFor(peer).contains(query, ignoreCase = true) }
+        }
+    }
+    val messageHits = remember(query, state.messages) {
+        searchMessages(state.messages, query)
+    }
+    val hasResults = nameMatches.isNotEmpty() || messageHits.isNotEmpty()
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HeaderIconButton(
+                icon = Icons.Outlined.Close,
+                contentDescription = "Close search",
+                onClick = onClose,
+            )
+            Spacer(Modifier.width(4.dp))
+            SynaField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = "Search messages and contacts",
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focus),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        if (query.isBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = LocalSynaVisuals.current.mutedText,
+                    modifier = Modifier.size(30.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Search this device",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = "Only decrypted messages already stored on this device are searched.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalSynaVisuals.current.mutedText,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else if (!hasResults) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = "No matches",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = "Try a contact name or a word from a message.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalSynaVisuals.current.mutedText,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                if (nameMatches.isNotEmpty()) {
+                    item(key = "people-header") {
+                        Text(
+                            "CONVERSATIONS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalSynaVisuals.current.mutedText,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .headingSemantics(),
+                        )
+                    }
+                    items(nameMatches, key = { it }) { peer ->
+                        ConversationRow(
+                            name = state.displayNameFor(peer),
+                            peerId = peer,
+                            lastMessage = state.lastMessageFor(peer),
+                            unread = state.unreadCount(peer),
+                            verified = state.contactFor(peer)?.verified == true,
+                            muted = state.isMutedNow(peer),
+                            group = state.isGroupConversation(peer),
+                            avatarPath = if (state.isGroupConversation(peer)) {
+                                state.groupFor(peer)?.avatarPath.orEmpty()
+                            } else {
+                                state.contactFor(peer)?.avatarPath.orEmpty()
+                            },
+                            draft = state.draftsByPeer[peer],
+                            onClick = { onOpenChat(peer) },
+                        )
+                    }
+                }
+                if (messageHits.isNotEmpty()) {
+                    item(key = "messages-header") {
+                        Text(
+                            "MESSAGES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalSynaVisuals.current.mutedText,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .headingSemantics(),
+                        )
+                    }
+                    items(messageHits, key = { it.messageId }) { hit ->
+                        SearchMessageRow(
+                            hit = hit,
+                            title = state.displayNameFor(hit.peerIdHex),
+                            onClick = { onOpenMessage(hit.peerIdHex, hit.messageId) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchMessageRow(
+    hit: MessageSearchHit,
+    title: String,
+    onClick: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClickLabel = "Open message", onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (hit.outgoing) "You" else "Them",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = visuals.mutedText,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                hit.snippet,
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            formatMessageStamp(hit.timestamp),
+            style = MaterialTheme.typography.labelSmall,
+            color = visuals.mutedText,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateGroupSheet(
+    snapshot: UiSnapshot,
+    onDismiss: () -> Unit,
+    onCreate: suspend (String, List<String>) -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var name by rememberSaveable { mutableStateOf("") }
+    var memberQuery by rememberSaveable { mutableStateOf("") }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var busy by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val contacts = snapshot.state.visibleContacts()
+    val filteredContacts = if (memberQuery.isBlank()) {
+        contacts
+    } else {
+        contacts.filter {
+            it.displayName.contains(memberQuery, ignoreCase = true) ||
+                it.synaIdHuman.contains(memberQuery, ignoreCase = true)
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics { if (!busy) onDismiss() }
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 22.dp),
+        ) {
+            Text(
+                "New group",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "The owner or a group admin manages members in this version. Members can also request to join with an invite link.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(16.dp))
+            SynaField(
+                value = name,
+                onValueChange = { name = it.take(64); localError = null },
+                label = "Group name",
+                placeholder = "Core Team",
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "MEMBERS",
+                style = MaterialTheme.typography.labelSmall,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (contacts.isEmpty()) {
+                Text(
+                    "Add contacts first, then create a group.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+            } else {
+                SynaField(
+                    value = memberQuery,
+                    onValueChange = { memberQuery = it },
+                    placeholder = "Search contacts",
+                )
+                Spacer(Modifier.height(6.dp))
+                if (selected.isNotEmpty()) {
+                    Text(
+                        "${selected.size} selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = visuals.mutedText,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.height((filteredContacts.size.coerceAtMost(4) * 56 + 4).dp),
+                ) {
+                    items(filteredContacts, key = { it.synaIdHex }) { contact ->
+                        val isSelected = contact.synaIdHex in selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = isSelected,
+                                    role = Role.Checkbox,
+                                    onClick = {
+                                        selected = if (isSelected) {
+                                            selected - contact.synaIdHex
+                                        } else {
+                                            selected + contact.synaIdHex
+                                        }
+                                    },
+                                )
+                                .padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            InitialAvatar(
+                                contact.displayName,
+                                contact.synaIdHex,
+                                36.dp,
+                                avatarPath = contact.avatarPath,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                contact.displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) visuals.accent else visuals.raised,
+                                        CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = visuals.onAccent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (localError != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    localError.orEmpty(),
+                    color = visuals.danger,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+            }
+            if (busy && snapshot.busyLabel != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    snapshot.busyLabel.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            SynaPrimaryButton(
+                text = "Create group",
+                busy = busy,
+                enabled = name.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        localError = null
+                        try {
+                            onCreate(name.trim(), selected.toList())
+                        } catch (failure: Exception) {
+                            localError = failure.message ?: "The group could not be created."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ServersSheet(
+    snapshot: UiSnapshot,
+    onDismiss: () -> Unit,
+    onSwitchServer: suspend (String) -> Unit,
+    onSetBackgroundSync: suspend (String, Boolean) -> Unit,
+    onRemoveServer: suspend (String) -> Unit,
+    onAddServer: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val servers = snapshot.state.serverSummaries()
+    var removeTarget by remember { mutableStateOf<ServerSummary?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var removeError by remember { mutableStateOf<String?>(null) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics(onDismiss)
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                "Servers",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "One identity, isolated contacts, groups, and messages on each server.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(16.dp))
+            servers.forEach { server ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = if (server.active) {
+                            visuals.accent.copy(alpha = 0.16f)
+                        } else {
+                            visuals.outline.copy(alpha = 0.16f)
+                        },
+                    ) {
+                        Icon(
+                            if (server.active) Icons.Outlined.Check else Icons.Outlined.Public,
+                            contentDescription = null,
+                            tint = if (server.active) visuals.accent else visuals.mutedText,
+                            modifier = Modifier.padding(9.dp).size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = !server.active) {
+                                scope.launch {
+                                    runCatching { onSwitchServer(server.id) }
+                                    onDismiss()
+                                }
+                            },
+                    ) {
+                        Text(
+                            buildString {
+                                append(server.name.ifBlank { server.url })
+                                if (server.active) append(" · active")
+                                if (server.unread > 0) append(" · ${server.unread} new")
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            listOfNotNull(
+                                server.role.ifBlank { null },
+                                server.url.removePrefix("https://").removePrefix("http://"),
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        onClick = {
+                            if (!server.active) {
+                                removeError = null
+                                removeTarget = server
+                            }
+                        },
+                        enabled = !server.active,
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "Remove server",
+                            tint = if (server.active) visuals.mutedText.copy(alpha = 0.4f) else visuals.danger,
+                        )
+                    }
+                    Switch(
+                        checked = server.backgroundSync,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                runCatching { onSetBackgroundSync(server.id, enabled) }
+                            }
+                        },
+                        modifier = Modifier.a11yLabel(
+                            "Background sync for ${server.name.ifBlank { server.url }}",
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Background delivery keeps an inactive server synced. Turn it off to save " +
+                    "battery and only fetch that server when you switch to it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(14.dp))
+            TextButton(
+                onClick = onAddServer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Add server")
+            }
+        }
+    }
+    removeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!removing) removeTarget = null },
+            title = { Text("Remove server?") },
+            text = {
+                Column {
+                    Text(
+                        "This removes ${target.name.ifBlank { target.url }} and its local " +
+                            "contacts, groups, messages, and cached attachments from this device. " +
+                            "The server account is not deleted.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = visuals.mutedText,
+                    )
+                    removeError?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            it,
+                            color = visuals.danger,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !removing,
+                    onClick = {
+                        scope.launch {
+                            removing = true
+                            removeError = null
+                            try {
+                                onRemoveServer(target.id)
+                                removeTarget = null
+                            } catch (failure: Exception) {
+                                removeError = failure.message ?: "The server could not be removed."
+                            } finally {
+                                removing = false
+                            }
+                        }
+                    },
+                ) { Text("Remove", color = visuals.danger) }
+            },
+            dismissButton = {
+                TextButton(enabled = !removing, onClick = { removeTarget = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddServerSheet(
+    snapshot: UiSnapshot,
+    onDismiss: () -> Unit,
+    onConnect: suspend (String, String, Boolean, String?, String?, Boolean) -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var url by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var setupMode by rememberSaveable { mutableStateOf(false) }
+    var fingerprint by rememberSaveable { mutableStateOf<String?>(null) }
+    var inviteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var acceptUnknownTls by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val scanner = rememberSynaQrScanner { raw ->
+        parseSetupLink(raw)?.let { link: SetupLink ->
+            url = link.serverUrl
+            code = link.code
+            setupMode = link.setupMode
+            fingerprint = link.tlsFingerprint
+            inviteId = link.inviteId
+            acceptUnknownTls = false
+            error = null
+        }
+    }
+    val https = url.trim().lowercase().startsWith("https://")
+    val needsFirstUseConfirmation = https && fingerprint == null && url.isNotBlank()
+    val canConnect = url.isNotBlank() && code.trim().length >= 6 && !busy &&
+        (!needsFirstUseConfirmation || acceptUnknownTls)
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics { if (!busy) onDismiss() }
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Add server",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.headingSemantics(),
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = visuals.accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, visuals.accent.copy(alpha = 0.32f)),
+                    modifier = Modifier.clickable(onClick = scanner::launch),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.QrCode2,
+                            contentDescription = null,
+                            tint = visuals.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Scan QR", style = MaterialTheme.typography.labelSmall, color = visuals.accent)
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Add another Syna server to this identity. Contacts, groups, and messages stay " +
+                    "isolated per server.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(true to "Owner setup", false to "Invite").forEach { (mode, label) ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (setupMode == mode) visuals.accent.copy(alpha = 0.14f) else Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            if (setupMode == mode) visuals.accent.copy(alpha = 0.4f) else visuals.outline,
+                        ),
+                        modifier = Modifier.selectable(
+                            selected = setupMode == mode,
+                            role = Role.RadioButton,
+                            onClick = { setupMode = mode },
+                        ),
+                    ) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (setupMode == mode) visuals.accent else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            SynaField(
+                value = url,
+                onValueChange = {
+                    url = it.trim()
+                    inviteId = null
+                    error = null
+                },
+                label = "Server address",
+                placeholder = "https://server.example:8443",
+                supporting = "This identity is reused on the new server.",
+            )
+            Spacer(Modifier.height(12.dp))
+            SynaField(
+                value = code,
+                onValueChange = {
+                    code = it.trim().lowercase().take(64)
+                    inviteId = null
+                    error = null
+                },
+                label = if (setupMode) "Setup code" else "Invite code",
+                placeholder = if (setupMode) "Owner setup code" else "Single-use invite code",
+            )
+            if (fingerprint != null) {
+                Spacer(Modifier.height(10.dp))
+                InlineNotice(
+                    text = "TLS fingerprint from the scanned setup link.",
+                    tone = NoticeTone.NEUTRAL,
+                )
+            }
+            if (needsFirstUseConfirmation) {
+                Spacer(Modifier.height(10.dp))
+                InlineNotice(
+                    text = "No TLS fingerprint was scanned. The first HTTPS connection will trust " +
+                        "whatever certificate this server presents.",
+                    tone = NoticeTone.WARNING,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = acceptUnknownTls,
+                        onCheckedChange = { acceptUnknownTls = it },
+                        modifier = Modifier.a11yLabel("Trust this server certificate on first use"),
+                    )
+                    Text(
+                        "Trust this server certificate on first use",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.danger,
+                    )
+                }
+            }
+            if (error != null) {
+                Spacer(Modifier.height(10.dp))
+                InlineNotice(text = error.orEmpty(), tone = NoticeTone.ERROR)
+            }
+            Spacer(Modifier.height(16.dp))
+            SynaPrimaryButton(
+                text = "Add server",
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        error = null
+                        try {
+                            onConnect(url, code, setupMode, fingerprint, inviteId, acceptUnknownTls)
+                            onDismiss()
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "The server could not be added."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = canConnect,
+                busy = busy,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddContactSheet(
+    onDismiss: () -> Unit,
+    onAdd: suspend (String) -> Unit,
+    onJoinGroup: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var input by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val scanner = rememberSynaQrScanner { raw ->
+        input = raw
+        localError = null
+    }
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics { if (!busy) onDismiss() }
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                "Add contact",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Paste the Syna ID they shared with you. IDs start with syna:.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "SYNA ID",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = visuals.accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, visuals.accent.copy(alpha = 0.32f)),
+                    modifier = Modifier.clickable(onClick = scanner::launch),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.QrCode2,
+                            contentDescription = null,
+                            tint = visuals.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Scan QR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = visuals.accent,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            SynaField(
+                value = input,
+                onValueChange = {
+                    input = it
+                    localError = null
+                },
+                placeholder = "syna:abcde-fghjk-...",
+                semanticsLabel = "Syna ID",
+                singleLine = false,
+                maxLines = 2,
+            )
+            if (localError != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = localError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.danger,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            SynaPrimaryButton(
+                text = "Add contact",
+                busy = busy,
+                enabled = input.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        localError = null
+                        try {
+                            onAdd(input.trim())
+                        } catch (failure: Exception) {
+                            localError = failure.message ?: "That Syna ID could not be added."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            )
+            Spacer(Modifier.height(4.dp))
+            TextButton(
+                onClick = onJoinGroup,
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Text("Join a group instead")
+            }
+        }
+    }
+}
+
+/**
+ * Joins a group through a pasted invite link or a code plus group ID.
+ *
+ * Redemption only creates a pending request. The sheet says so explicitly and
+ * never implies that the group was joined before the owner approves.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun JoinGroupSheet(
+    snapshot: UiSnapshot,
+    onDismiss: () -> Unit,
+    onJoin: suspend (String, String?) -> GroupInviteRedemption,
+) {
+    val visuals = LocalSynaVisuals.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var input by rememberSaveable { mutableStateOf("") }
+    var groupIdHint by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    var result by remember { mutableStateOf<GroupInviteRedemption?>(null) }
+    val scope = rememberCoroutineScope()
+    val entry = parseGroupInviteEntry(input)
+    val needsGroupId = entry is GroupInviteEntry.Code
+    val canJoin = when (entry) {
+        is GroupInviteEntry.Link -> true
+        is GroupInviteEntry.Code -> isHex32(groupIdHint.trim().lowercase())
+        null -> false
+    }
+    val scanner = rememberSynaQrScanner { raw ->
+        input = raw
+        groupIdHint = ""
+        localError = null
+    }
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics { if (!busy) onDismiss() }
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                "Join a group",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Paste the invite link the owner shared. A 10-character code also " +
+                    "works when you include the group ID.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "INVITE LINK OR CODE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = visuals.accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, visuals.accent.copy(alpha = 0.32f)),
+                    modifier = Modifier.clickable(enabled = !busy, onClick = scanner::launch),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.QrCode2,
+                            contentDescription = null,
+                            tint = visuals.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Scan QR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = visuals.accent,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            SynaField(
+                value = input,
+                onValueChange = {
+                    input = it
+                    localError = null
+                },
+                placeholder = "syna://group?v=1&...",
+                semanticsLabel = "Group invite link or code",
+                singleLine = false,
+                maxLines = 3,
+            )
+            if (needsGroupId) {
+                Spacer(Modifier.height(10.dp))
+                SynaField(
+                    value = groupIdHint,
+                    onValueChange = {
+                        groupIdHint = it
+                        localError = null
+                    },
+                    placeholder = "Group ID (32 characters)",
+                    semanticsLabel = "Group ID for this invite code",
+                )
+            }
+            if (localError != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = localError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.danger,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+            }
+            if (result != null) {
+                Spacer(Modifier.height(14.dp))
+                SectionCard {
+                    Text(
+                        text = "Request sent",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                    HorizontalDivider(color = visuals.outline.copy(alpha = 0.45f))
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            result?.name?.ifBlank { "This group" }.orEmpty(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (!result?.ownerIdHex.isNullOrBlank()) {
+                            val ownerId = result?.ownerIdHex.orEmpty()
+                            Text(
+                                text = "Owner: " + (
+                                    snapshot.state.displayNameFor(ownerId)
+                                        .ifBlank { ownerId.take(12) + "…" }
+                                    ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = visuals.mutedText,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Your request is waiting for the owner to approve it. " +
+                                "You are not a member yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            if (result == null) {
+                SynaPrimaryButton(
+                    text = "Request to join",
+                    busy = busy,
+                    enabled = canJoin,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            localError = null
+                            try {
+                                result = onJoin(
+                                    input.trim(),
+                                    groupIdHint.trim().takeIf { it.isNotBlank() },
+                                )
+                            } catch (failure: Exception) {
+                                localError = failure.message
+                                    ?: "That invite could not be redeemed."
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                )
+            } else {
+                SynaPrimaryButton(
+                    text = "Done",
+                    busy = false,
+                    enabled = true,
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InfoSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetDismissSemantics(onDismiss)
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(16.dp))
+            content()
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                Text("Close", color = LocalSynaVisuals.current.accent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecurityContent(snapshot: UiSnapshot) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SecurityLine("No recovery", "The identity key never leaves this device and cannot be restored.")
+        SecurityLine("No backup", "Android backup and device transfer are disabled for Syna state.")
+        SecurityLine("No multi-device", "This identity exists on one device only in v1.")
+        SecurityLine("Pre-release", "The protocol and app are not audited. Do not use them for sensitive communication.")
+        if (snapshot.state.serverUrl.startsWith("http://")) {
+            SecurityLine(
+                "Development transport",
+                "This server uses plain HTTP. TLS and certificate pinning are not active on this connection.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun SecurityLine(title: String, body: String) {
+    Column {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(2.dp))
+        Text(body, style = MaterialTheme.typography.bodySmall, color = LocalSynaVisuals.current.mutedText)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun AboutContent() {
+    val visuals = LocalSynaVisuals.current
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BrandMark(size = 46.dp)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    "Syna",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.headingSemantics(),
+                )
+                Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = visuals.mutedText)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        AboutLine("Protocol", "Syna Protocol v0.1 · Suite Classic")
+        AboutLine("Server", "Self-hosted relay")
+        AboutLine("Build", if (BuildConfig.DEBUG) "Debug" else "Release")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Pre-release software. The cryptography has not been audited.",
+            style = MaterialTheme.typography.bodySmall,
+            color = visuals.mutedText,
+        )
+    }
+}
+
+@Composable
+private fun AboutLine(label: String, value: String) {
+    Row(modifier = Modifier.padding(vertical = 7.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = LocalSynaVisuals.current.mutedText, modifier = Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun ResetDialog(
+    serverName: String,
+    onDismiss: () -> Unit,
+    onReset: suspend () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var confirmation by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val keyguard = remember { context.getSystemService(KeyguardManager::class.java) }
+
+    fun performReset() {
+        busy = true
+        scope.launch {
+            try {
+                onReset()
+                onDismiss()
+            } catch (failure: Exception) {
+                errorText = failure.message?.takeIf { it.isNotBlank() }
+                    ?: "The reset could not be completed."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val credentialLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            performReset()
+        } else {
+            busy = false
+            errorText = "Device confirmation was cancelled."
+        }
+    }
+
+    fun confirm() {
+        if (confirmation != "RESET") {
+            errorText = "Type RESET exactly to continue."
+            return
+        }
+        if (keyguard == null || !keyguard.isDeviceSecure) {
+            // No device credential is configured; typed RESET is the only
+            // confirmation available on this device.
+            performReset()
+            return
+        }
+        val intent = keyguard.createConfirmDeviceCredentialIntent(
+            "Reset Syna account",
+            "Confirm deleting your identity on $serverName",
+        )
+        if (intent == null) {
+            errorText = "A device screen lock is required to reset your account."
+            return
+        }
+        busy = true
+        credentialLauncher.launch(intent)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        icon = {
+            Icon(
+                Icons.Outlined.DeleteOutline,
+                contentDescription = null,
+                tint = visuals.danger,
+            )
+        },
+        title = { Text("Reset account on $serverName?") },
+        text = {
+            Column {
+                Text(
+                    "This deletes your identity record, mailbox, queued ciphertext, prekeys, avatars, " +
+                        "and uploads on $serverName — not just local data. Local keys, history, " +
+                        "wallpapers, settings, and any other server profiles stored on this device " +
+                        "are destroyed. Messages already delivered cannot be recalled. " +
+                        "There is no recovery.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = confirmation,
+                    onValueChange = {
+                        confirmation = it.uppercase()
+                        errorText = null
+                    },
+                    label = { Text("Type RESET to confirm") },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        keyboardType = KeyboardType.Text,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (keyguard == null || !keyguard.isDeviceSecure) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "No device screen lock is set; typed confirmation is the only check available.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = visuals.danger,
+                    )
+                }
+                errorText?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.danger,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { confirm() },
+                enabled = !busy && confirmation == "RESET",
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .a11yLabel("Resetting account")
+                            .politeLiveRegion(),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text("Reset account", color = visuals.danger)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        },
+    )
+}
+
+/** Maximum number of Unicode code points kept from a contact name when sharing. */
+private const val MAX_CONTACT_SHARE_NAME_CODE_POINTS = 120
+
+/**
+ * Builds the text payload for sharing a 1:1 contact.
+ *
+ * Only the nickname-aware display name and the public `syna:` human ID are
+ * included, so no server address, IP, token, phone number, or message content
+ * can leak. Control characters, line breaks, and bidi formatting characters
+ * are replaced with spaces so an untrusted display name cannot inject lines or
+ * reposition the ID; the name is capped at
+ * [MAX_CONTACT_SHARE_NAME_CODE_POINTS] code points.
+ */
+internal fun contactShareText(name: String, synaIdHuman: String): String {
+    val safeName = sanitizeContactShareName(name)
+    val safeId = sanitizeContactShareId(synaIdHuman)
+    val intro = if (safeName.isEmpty()) "Add me on Syna." else "Add me on Syna: $safeName"
+    return "$intro\nSyna ID: $safeId"
+}
+
+private fun sanitizeContactShareName(name: String): String {
+    val out = StringBuilder()
+    var index = 0
+    var kept = 0
+    while (index < name.length && kept < MAX_CONTACT_SHARE_NAME_CODE_POINTS) {
+        val point = name.codePointAt(index)
+        index += Character.charCount(point)
+        // Skip unpaired surrogates so the payload is always valid Unicode.
+        if (point in 0xD800..0xDFFF) continue
+        if (
+            Character.isISOControl(point) ||
+            isUnsafeShareFormatting(point) ||
+            Character.isWhitespace(point)
+        ) {
+            appendShareSpace(out)
+            continue
+        }
+        out.appendCodePoint(point)
+        kept += 1
+    }
+    return out.toString().trim()
+}
+
+private fun sanitizeContactShareId(synaIdHuman: String): String = buildString {
+    var index = 0
+    while (index < synaIdHuman.length) {
+        val point = synaIdHuman.codePointAt(index)
+        index += Character.charCount(point)
+        if (point in 0xD800..0xDFFF) continue
+        if (Character.isISOControl(point) || isUnsafeShareFormatting(point)) continue
+        appendCodePoint(point)
+    }
+}.trim()
+
+private fun appendShareSpace(out: StringBuilder) {
+    if (out.isNotEmpty() && out.last() != ' ') out.append(' ')
+}
+
+/** Bidi controls plus the Unicode line/paragraph separators. */
+private fun isUnsafeShareFormatting(point: Int): Boolean = when (point) {
+    0x061C,
+    0x200E, 0x200F,
+    0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+    0x2066, 0x2067, 0x2068, 0x2069,
+    0x2028, 0x2029,
+    -> true
+    else -> false
+}
+
+/** Starts a chooser for [contactShareText]; false when no activity can handle it. */
+private fun shareContactIntent(context: Context, name: String, synaIdHuman: String): Boolean =
+    runCatching {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, contactShareText(name, synaIdHuman))
+        }
+        context.startActivity(Intent.createChooser(send, "Share contact"))
+    }.isSuccess

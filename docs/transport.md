@@ -1,0 +1,176 @@
+> **M1 implementation note (2026-11-30).** The Rust relay can terminate TLS 1.3
+> with a persisted self-signed certificate. Clients pin the SHA-256 certificate
+> fingerprint on first use, verify a signed `ServerHello`, and bind auth to that
+> fingerprint. This is **not** the RFC 9266 per-connection exporter required
+> below. Replace the binding with a real exporter before claiming the transport
+> requirements complete; the current zero/fingerprint exporter is a documented
+> pre-release deviation. Mailbox notifications use `GET /v1/events` as a TLS
+> WebSocket authenticated with the short-lived bearer token; REST polling remains
+> the fallback.
+
+# Transport Security Baseline
+
+Status: M0 design baseline. Syna has not been implemented or audited. This document
+defines what the transport layer must provide and what it explicitly does not provide.
+It is subordinate to `docs/00-decisions.md` and complements `docs/protocol.md`,
+`docs/server.md`, and `docs/threat-model.md`.
+
+## 1. What the transport layer is for
+
+Syna's message-confidentiality boundary is end-to-end encryption, not TLS. A transport
+compromise must not expose message plaintext on its own. The transport layer is still
+responsible for:
+
+- authenticating the self-hosted server to the client;
+- binding authentication and bearer tokens to the server and device;
+- protecting tokens, metadata, and control traffic from network observers;
+- preventing downgrade, replay, request smuggling, and resource exhaustion;
+- making the invite/setup bootstrap trustworthy enough to pin the right server.
+
+It does not hide metadata from the server, resist a compromised device, provide
+anonymity, or replace the E2EE protocol.
+
+## 2. Threat summary
+
+| Adversary | Transport requirement |
+|---|---|
+| Passive network observer | TLS 1.3 protects control/data records; E2EE protects content. |
+| Active MITM without the server identity key | Pin/verify `server_pub` and fingerprint; no silent fallback. |
+| Active MITM with a tampered invite | Invite must be authenticated by the inviter or verified out of band; no auto-join. |
+| Malicious server | TLS cannot help; E2EE protects content, metadata is exposed. |
+| Stolen token | Short-lived, device-bound tokens and revocation; token theft is not message compromise. |
+| Device compromise/root | Out of scope; transport cannot protect plaintext on a compromised endpoint. |
+| Traffic analysis | Padding/batching limits some size leakage; timing/relationships remain visible. |
+| DoS | Handshake/rate/connection limits, timeouts, bounded queues, backpressure. |
+
+## 3. TLS baseline
+
+- TLS 1.3 only. TLS 1.2 and below are rejected. No renegotiation. No 0-RTT for auth,
+  registration, setup, invites, or envelopes.
+- `rustls` in the Rust core/server. No OpenSSL, no platform `TrustManager` accept-all,
+  no global "ignore certificate errors" switch.
+- AEAD suites are restricted to the v1 ciphersuite; weak curves/hashes are rejected.
+- The client MUST verify the server's Ed25519 identity (`server_pub`) and pinned
+  fingerprint in addition to the TLS handshake. TLS is the channel; the Syna server
+  identity is the authentication root.
+- `GET /v1/server` and the WebSocket `hello` MUST include `server_pub`, `server_id`,
+  fingerprint, nonce, versions, suites, and a signature over the transcript. A missing
+  or invalid proof is a hard failure.
+- Hostname-valid certificates (ACME or a real CA) are recommended for public servers.
+  Self-signed certificates are acceptable only when the app-layer pin is enforced and
+  the certificate/key matches the pinned identity. "Self-signed" never means "skip
+  verification."
+- A self-signed certificate is not the server identity. If an attacker steals the TLS
+  key but not the Ed25519 server key, the hello signature still fails.
+- If a reverse proxy terminates TLS, the app-layer pin and server signature still
+  apply in the target design. `X-Forwarded-For` is trusted only from an explicit proxy
+  allowlist. Document that the proxy sees metadata.
+- **M1 limitation:** the shipped Android client and server authenticate against the
+  server's own TLS certificate fingerprint. An HTTP proxy that terminates TLS is
+  therefore unsupported in M1; use TCP/TLS passthrough, port forwarding, or a VPN
+  overlay until a proxy-aware transport binding is implemented.
+
+## 4. Server identity and rotation
+
+- `server_id = H(DS("Syna/v0.1/server-id", server_pub))[0..16]`.
+- `fingerprint = checksum_encode(H(DS("Syna/v0.1/server-fp", server_pub))[0..16])`,
+  displayed as Crockford base32 groups of five.
+- Invite links pin the fingerprint. The client fetches `server_pub`, verifies the
+  fingerprint and the hello signature, and only then sends credentials.
+- Server identity rotation requires an old-key-signed proof over the new key and a
+  fingerprint, plus explicit user confirmation. No silent pin change. Offline clients
+  must verify the proof out of band or re-join; a changed pin is blocking.
+- A stolen old server key can sign a rotation; rotation is damage control, not
+  recovery. Document this.
+
+## 5. Authentication and tokens
+
+- Authentication is challenge-response with a server nonce, client nonce, and the
+  TLS exporter (RFC 9266), signed by the device/identity key. There are no passwords.
+- If the TLS exporter is unavailable, fail closed. Do not fall back to a certificate
+  hash or a weaker transcript.
+- The current v1 draft uses a 24-hour bearer token. That is acceptable only for the
+  small-circle v1 pilot if the token is stored in Keystore and never logged. The M1
+  production target is:
+  - a short-lived access token (for example 15 minutes);
+  - a device-bound refresh token or DPoP-style proof of possession;
+  - revocation on device removal, ban, or token rotation;
+  - no token in URLs, logs, notifications, or crash reports.
+- A stolen bearer token must not allow message decryption. It may allow metadata
+  access, queue fetches, or spam until revoked; document that limitation.
+- Admin authentication is separate: local GUI uses a 0600 loopback token; remote admins
+  use Ed25519-signed requests bound to `server_id`, method, normalized path/query,
+  timestamp, nonce, and body hash. Local and remote permission matrices are enforced
+  server-side.
+
+## 6. Invite and setup trust
+
+- Invite and setup links always open a preview. Never auto-join.
+- A server invite should be authenticated by the inviter's Syna identity, including
+  `server_pub`, URL, expiry, and invite-code hash. The recipient verifies the inviter
+  signature and can compare the inviter's safety number out of band. This prevents a
+  network attacker from swapping the server key or URL in transit.
+- The current v1 invite link only pins the server fingerprint; it is not yet
+  inviter-signed. Until that hardening lands, the recipient must verify the fingerprint
+  out of band. Treat this as an M1 security item, not a solved property.
+- A setup code is a local bootstrap secret. The desktop GUI displays it with a QR and
+  short TTL; the phone redeems it through `syna://setup`, verifies the fingerprint, and
+  claims owner. The GUI then shows the owner's Syna ID/fingerprint and asks the operator
+  to confirm. A local-only audited `reset-owner`/`unclaim` path handles a mistaken or
+  malicious claim.
+- Codes are one-time, rate-limited, hashed at rest, excluded from logs, and cleared from
+  clipboard/recents where possible.
+
+## 7. Metadata boundary
+
+- TLS hides content from the network path, not from the server.
+- The server sees routing, recipient sets, group membership, display names, group names,
+  blob IDs, timing, sizes, and IPs. Padding buckets reduce length leakage but not
+  relationships or timing.
+- There is no sealed sender, mixnet, or anonymity claim in v1. If a user needs stronger
+  metadata protection, use a trusted self-hosted server, a VPN/Tor transport, or wait
+  for a future privacy feature.
+- Do not describe TLS or E2EE as "metadata-private."
+
+## 8. HTTP/WebSocket hardening
+
+- HTTP/2 with bounded header/body sizes, request timeouts, idle timeouts, and per-IP and
+  per-identity rate limits. Protect against HTTP/2 Rapid Reset-style floods.
+- WebSocket: bounded frame/message sizes, ping/pong, idle timeout, per-connection
+  outbound queue, backpressure, connection caps, and close codes that do not collide
+  with application error strings.
+- No plaintext HTTP listener. Admin listener is loopback by default, separate from the
+  client listener, and off the public internet unless explicitly enabled. **M1 exception:**
+  the development server can run plain HTTP and the Android dev build permits cleartext
+  for local testing; the UI warns and this is not a supported public deployment.
+- Reject browser `Origin` on admin endpoints; validate `Host`; no cookies/CORS for the
+  admin API.
+- Reverse proxies must be explicitly trusted; forwarded headers are ignored otherwise.
+- Blob Range requests are chunk-aligned and bounded; uploads are resumable and
+  idempotent by chunk hash.
+
+## 9. Test matrix (M1 acceptance)
+
+- Wrong pinned fingerprint, missing `server_pub`, invalid hello signature.
+- Expired/self-signed/wrong-hostname certificate with and without a valid pin.
+- TLS exporter missing or mismatched; downgrade attempt; 0-RTT rejection.
+- Replayed auth nonce and replayed envelope; duplicate envelope id.
+- Stolen/expired/revoked bearer token; token not present in logs.
+- Tampered invite link/QR; setup-code race and owner confirmation/reset.
+- MITM proxy with a valid TLS certificate but wrong Syna server key.
+- HTTP/2 rapid reset, slowloris, oversized headers/bodies, WebSocket frame flood,
+  connection exhaustion.
+- Reverse-proxy header spoofing and admin origin checks.
+- Android network security config: cleartext disabled; no global trust-all. **M1
+  exception:** development builds permit cleartext for local HTTP servers with a visible
+  warning.
+- Clock skew and certificate expiry behavior.
+
+## 10. Open questions
+
+- Access-token lifetime and DPoP vs per-request signatures.
+- Invite-signature format and whether the server also signs the invite.
+- Default TLS mode for public self-hosting: ACME-by-default vs self-signed + pin.
+- Reverse-proxy support matrix and trusted-header configuration.
+- Server identity rotation UX for offline clients.
+- Whether v1 ships Tor/VPN guidance or only documents the metadata boundary.

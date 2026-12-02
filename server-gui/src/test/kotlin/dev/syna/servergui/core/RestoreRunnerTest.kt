@@ -1,0 +1,324 @@
+package dev.syna.servergui.core
+
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import org.junit.Assume.assumeFalse
+
+class RestoreRunnerTest {
+    private val directory = Files.createTempDirectory("syna-gui-restore-test")
+
+    @AfterTest
+    fun cleanUp() {
+        directory.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun `restores the database and all four trees without changing the backup`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        Files.writeString(live.resolve("syna.db-wal"), "stale WAL")
+        Files.writeString(live.resolve("syna.db-shm"), "stale shared memory")
+        val safetyParentSeen = arrayOfNulls<Path>(1)
+
+        val runner = RestoreRunner(SafetyBackup { _, parent ->
+            safetyParentSeen[0] = parent
+            val safety = parent.resolve("syna-backup-20261201-000000")
+            Files.createDirectories(safety)
+            Files.writeString(safety.resolve("marker"), "safety backup")
+            BackupResult(success = true, destination = safety, message = "Safety backup written.")
+        })
+        val sourceBefore = snapshotTree(backup)
+
+        val result = runner.restore(restoreTestConfig(live), backup, live)
+
+        assertTrue(result.success, "${result.message}\n${result.warnings.joinToString()}")
+        assertEquals(backup, result.source)
+        assertEquals(live.resolve("syna.db"), result.restoredDatabase)
+        assertEquals(setOf("tls", "blobs", "avatars"), result.restoredTrees.toSet())
+        assertEquals(live, safetyParentSeen[0])
+
+        assertEquals("restored database", Files.readString(live.resolve("syna.db")))
+        assertEquals("restored tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertEquals("restored tls cert", Files.readString(live.resolve("tls/cert.pem")))
+        assertEquals("blob one", Files.readString(live.resolve("blobs/nested/blob-1.bin")))
+        assertEquals("avatar one", Files.readString(live.resolve("avatars/nested/avatar-1.png")))
+        assertFalse(Files.exists(live.resolve("blobs/stale.bin")))
+        assertFalse(Files.exists(live.resolve("avatars/stale.png")))
+        assertFalse(Files.exists(live.resolve("syna.db-wal")))
+        assertFalse(Files.exists(live.resolve("syna.db-shm")))
+
+        val safetyDestination = assertNotNull(result.safetyBackup?.destination)
+        assertTrue(Files.isDirectory(safetyDestination))
+        assertEquals(sourceBefore, snapshotTree(backup))
+
+        Files.list(live).use { entries ->
+            assertFalse(
+                entries.anyMatch { it.fileName.toString().startsWith(".syna-restore-") },
+                "restore staging folders should be removed",
+            )
+        }
+
+        if (!PlatformPaths.isWindows) {
+            assertEquals(
+                "rw-------",
+                java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(live.resolve("syna.db")),
+                ),
+            )
+            assertEquals(
+                "rwx------",
+                java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(live.resolve("blobs/nested")),
+                ),
+            )
+            assertEquals(
+                "rw-------",
+                java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(live.resolve("blobs/nested/blob-1.bin")),
+                ),
+            )
+            assertEquals(
+                "rw-------",
+                java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(live.resolve("tls/key.pem")),
+                ),
+            )
+            assertEquals(
+                "rwx------",
+                java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(live.resolve("tls")),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `uses a new path when an older safety backup already exists`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val older = live.resolve("syna-backup-20260101-000000")
+        Files.createDirectories(older)
+        Files.writeString(older.resolve("marker"), "older safety backup")
+
+        val runner = RestoreRunner(SafetyBackup { _, parent ->
+            val safety = parent.resolve("syna-backup-20261201-120000")
+            Files.createDirectories(safety)
+            Files.writeString(safety.resolve("marker"), "new safety backup")
+            BackupResult(success = true, destination = safety, message = "Safety backup written.")
+        })
+
+        val result = runner.restore(restoreTestConfig(live), backup, live)
+
+        assertTrue(result.success, result.message)
+        assertEquals("older safety backup", Files.readString(older.resolve("marker")))
+        assertEquals(
+            "new safety backup",
+            Files.readString(assertNotNull(result.safetyBackup?.destination).resolve("marker")),
+        )
+        assertEquals("restored database", Files.readString(live.resolve("syna.db")))
+    }
+
+    @Test
+    fun `uses the backup runner to create the safety backup`() {
+        assumeFalse("POSIX fake binary test", PlatformPaths.isWindows)
+
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val binary = directory.resolve("fake-syna-backup")
+        Files.writeString(
+            binary,
+            """
+            #!/bin/sh
+            test -d "${'$'}SYNA_BACKUP_DIR" || exit 9
+            echo "safety backup from fake server" > "${'$'}SYNA_BACKUP_DIR/safety-marker"
+            exit 0
+            """.trimIndent() + "\n",
+        )
+        assertTrue(binary.toFile().setExecutable(true))
+        val config = restoreTestConfig(live).copy(serverBinaryPath = binary.toString())
+
+        val result = RestoreRunner().restore(config, backup, live)
+
+        assertTrue(result.success, "${result.message}\n${result.safetyBackup?.message}")
+        val safety = assertNotNull(result.safetyBackup)
+        assertTrue(safety.success, safety.message)
+        val destination = assertNotNull(safety.destination)
+        assertEquals(
+            "safety backup from fake server",
+            Files.readString(destination.resolve("safety-marker")).trim(),
+        )
+    }
+
+    @Test
+    fun `does not restore a tls folder that the manifest says is absent`() {
+        val backup = writeBackupFolder(
+            directory.resolve("backup"),
+            tls = false,
+            manifestTls = false,
+        )
+        val strayTls = backup.resolve("tls")
+        Files.createDirectories(strayTls)
+        Files.writeString(strayTls.resolve("key.pem"), "stray key")
+        Files.writeString(strayTls.resolve("cert.pem"), "stray cert")
+        val live = directory.resolve("live")
+        writeLiveData(live)
+
+        val runner = RestoreRunner(SafetyBackup { _, parent ->
+            val safety = parent.resolve("syna-backup-20261201-000001")
+            Files.createDirectories(safety)
+            BackupResult(success = true, destination = safety, message = "Safety backup written.")
+        })
+
+        val result = runner.restore(restoreTestConfig(live), backup, live)
+
+        assertTrue(result.success, result.message)
+        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertTrue(
+            result.warnings.any { it.contains("does not include TLS") },
+            result.warnings.joinToString(),
+        )
+    }
+
+    @Test
+    fun `aborts before replacing live data when the safety backup fails`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val sourceBefore = snapshotTree(backup)
+
+        val runner = RestoreRunner(
+            SafetyBackup { _, _ ->
+                BackupResult(success = false, message = "disk is full")
+            },
+        )
+
+        val result = runner.restore(restoreTestConfig(live), backup, live)
+
+        assertFalse(result.success)
+        assertTrue(result.message.contains("safety backup failed"), result.message)
+        assertTrue(result.message.contains("disk is full"), result.message)
+        assertEquals("old database", Files.readString(live.resolve("syna.db")))
+        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
+        assertEquals(sourceBefore, snapshotTree(backup))
+    }
+
+    @Test
+    fun `restores into an empty data directory without a safety backup`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        Files.createDirectories(live)
+
+        val runner = RestoreRunner(SafetyBackup { _, _ ->
+            error("a safety backup should not run when there is no live database")
+        })
+
+        val result = runner.restore(restoreTestConfig(live), backup, live)
+
+        assertTrue(result.success, result.message)
+        assertNull(result.safetyBackup)
+        assertTrue(result.warnings.any { it.contains("No live database") }, result.warnings.joinToString())
+        assertEquals("restored database", Files.readString(live.resolve("syna.db")))
+        assertTrue(Files.isDirectory(live.resolve("tls")))
+        assertTrue(Files.isDirectory(live.resolve("blobs")))
+        assertTrue(Files.isDirectory(live.resolve("avatars")))
+    }
+
+    @Test
+    fun `rejects a backup inside a live tree`() {
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val backup = writeBackupFolder(live.resolve("tls/backup"))
+        val config = restoreTestConfig(live)
+
+        val error = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(config, backup, live)
+        }
+
+        assertTrue(error.message.orEmpty().contains("overlaps the live TLS directory"), error.message)
+    }
+
+    @Test
+    fun `rejects a live tree and database inside the backup`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+
+        val config = restoreTestConfig(live).copy(
+            databasePath = backup.resolve("syna.db").toString(),
+        )
+        val databaseError = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(config, backup, live)
+        }
+        assertTrue(databaseError.message.orEmpty().contains("overlaps the live database"), databaseError.message)
+
+        val tlsConfig = restoreTestConfig(live).copy(
+            tlsDirectory = backup.resolve("live-tls").toString(),
+        )
+        val tlsError = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(tlsConfig, backup, live)
+        }
+        assertTrue(tlsError.message.orEmpty().contains("overlaps the live TLS directory"), tlsError.message)
+    }
+
+    @Test
+    fun `rejects a safety backup folder inside the backup`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+
+        val error = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(restoreTestConfig(live), backup, backup.resolve("safety"))
+        }
+
+        assertTrue(
+            error.message.orEmpty().contains("must not be inside the backup"),
+            error.message,
+        )
+    }
+
+    @Test
+    fun `rejects an invalid manifest before planning a restore`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        Files.writeString(backup.resolve("syna.db"), "tampered")
+        val live = directory.resolve("live")
+        writeLiveData(live)
+
+        val error = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(restoreTestConfig(live), backup, live)
+        }
+
+        assertTrue(error.message.orEmpty().contains("failed verification"), error.message)
+        assertTrue(error.message.orEmpty().contains("SHA-256"), error.message)
+    }
+
+    @Test
+    fun `rejects a symlinked live destination`() {
+        assumeFalse("symlink test", PlatformPaths.isWindows)
+
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val outside = directory.resolve("outside-tls")
+        Files.createDirectories(outside)
+        live.resolve("tls").toFile().deleteRecursively()
+        Files.createSymbolicLink(live.resolve("tls"), outside)
+
+        val error = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(restoreTestConfig(live), backup, live)
+        }
+
+        assertTrue(error.message.orEmpty().contains("symbolic link"), error.message)
+    }
+}

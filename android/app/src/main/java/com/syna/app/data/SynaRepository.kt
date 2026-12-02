@@ -1,0 +1,9078 @@
+package com.syna.app.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Rect
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import com.syna.app.BuildConfig
+import com.syna.core.BlobDecryptSession
+import com.syna.core.BlobEncryptSession
+import com.syna.core.FfiException
+import com.syna.core.LocalIdentity
+import com.syna.core.MlsHandle
+import com.syna.core.mlsImportState
+import com.syna.core.RatchetSession
+import com.syna.core.acceptSession
+import com.syna.core.addGroupMember
+import com.syna.core.clearGroupAvatar
+import com.syna.core.createGroup
+import com.syna.core.removeGroupMember
+import com.syna.core.renameGroup
+import com.syna.core.setGroupMemberRole
+import com.syna.core.transferGroupOwner
+import com.syna.core.updateGroupAvatar
+import com.syna.core.verifyGroupAdminState
+import com.syna.core.verifyGroupAdminUpdate
+import com.syna.core.verifyGroupTransferUpdate
+import com.syna.core.createLocalIdentity
+import com.syna.core.decodeMessageBody
+import com.syna.core.decodeGroupEventInfo
+import com.syna.core.encodeAttachmentMessage
+import com.syna.core.encodeEditMessage
+import com.syna.core.encodeProfileUpdate
+import com.syna.core.encodeReactionMessage
+import com.syna.core.encodeTextMessage
+import com.syna.core.messageBodyKind
+import com.syna.core.GroupInfo
+import com.syna.core.inspectEnvelope
+import com.syna.core.initiateSession
+import com.syna.core.normalizeSynaId
+import com.syna.core.restoreLocalIdentity
+import com.syna.core.synaIdHuman
+import com.syna.core.verifyPrekeyBundle
+import com.syna.core.groupStateOwnerId
+import com.syna.core.signAdmission
+import com.syna.core.signOwnerTransfer
+import com.syna.core.verifyGroupState
+import com.syna.core.verifyGroupLeaveUpdate
+import com.syna.core.repairOwnedGroupState
+import com.syna.core.verifyIdentityDoc
+import com.syna.core.verifyServerHello
+import com.syna.core.verifyServerProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.nio.charset.CodingErrorAction
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class SynaRepository(context: Context) {
+    private val appContext = context.applicationContext
+    private val store = SecureStateStore(context)
+    private val localAttachments = LocalAttachmentStore.forContext(appContext)
+    private val avatarsDirectory = File(appContext.filesDir, "avatars").apply { mkdirs() }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mutex = Mutex()
+    private val _snapshot = MutableStateFlow(UiSnapshot())
+    val snapshot: StateFlow<UiSnapshot> = _snapshot.asStateFlow()
+
+    private var current = PersistedState()
+    private var identity: LocalIdentity? = null
+    private var mls: MlsHandle? = null
+    private var lastMlsKeyPackageUpload = 0L
+    private var lastMlsPoll = 0L
+    private val sessions = mutableMapOf<String, RatchetSession>()
+    private var api: SynaApi? = null
+    private var storeHealthy = true
+    private var pollJob: Job? = null
+    private var backgroundSyncJob: Job? = null
+    private var eventJob: Job? = null
+    private var eventSocket: WebSocket? = null
+    private var foreground = false
+    private var serviceActive = false
+    private var pushWakeActive = false
+    private var pushWakeJob: Job? = null
+    /** Latest endpoint from the UnifiedPush connector. Memory only. */
+    private var unifiedPushEndpoint: String? = null
+    private var unifiedPushInstance: String = ""
+    /**
+     * Server + endpoint pair already registered in this process. The memo is
+     * invalidated whenever the relay may have dropped the endpoint (ban/unban,
+     * reconnect, role change, reset) or a DELETE succeeded.
+     */
+    private val pushRegistrationMemo = PushRegistrationMemo()
+    private var activeChatPeer: String? = null
+    private var busy = false
+    private var busyLabel: String? = null
+    private var connected = false
+    private var error: String? = null
+    private var notice: String? = null
+    private var syncError: String? = null
+    private var fatal: String? = null
+    private var started = false
+    private val failedEnvelopeAttempts = mutableMapOf<Long, Int>()
+    private val mlsMessageFailures = mutableMapOf<String, Int>()
+    private val groupEventFailures = mutableMapOf<String, Int>()
+    private val typingPeers = mutableMapOf<String, Long>()
+    private val lastTypingSent = mutableMapOf<String, Long>()
+    private var lastGroupSync = 0L
+    private var lastAvatarRepair = 0L
+    private var identityVerifiedThisProcess = false
+    private val verifiedServerIds = mutableSetOf<String>()
+    private var backgroundSyncing = false
+    private var lastServerProfileSync = 0L
+    /**
+     * A certificate change that has been probed and verified as belonging to the
+     * same server identity, waiting for explicit user trust. Memory only: a
+     * process restart must re-verify instead of trusting a stale decision.
+     */
+    private var pinRotation: PinRotationRequest? = null
+    /**
+     * Set after the user cancels a rotation review. Further polls stay
+     * fail-closed without reopening the dialog until the user asks to reconnect.
+     */
+    private var pinRotationDismissed = false
+
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch {
+            mutex.withLock { initializeLocked() }
+        }
+    }
+
+    fun setForeground(value: Boolean) {
+        foreground = value
+        if (!value) {
+            activeChatPeer = null
+            scope.launch(Dispatchers.IO) { localAttachments.pruneOpenCache(maxAgeMs = -1) }
+        }
+        scope.launch {
+            mutex.withLock { updatePollingLocked() }
+        }
+    }
+
+    fun setServiceActive(value: Boolean) {
+        serviceActive = value
+        scope.launch {
+            mutex.withLock { updatePollingLocked() }
+        }
+    }
+
+    /**
+     * Receives a new endpoint from the UnifiedPush connector and registers it
+     * with the active relay once authentication is available.
+     */
+    fun onUnifiedPushEndpoint(endpoint: String, instance: String) {
+        val normalized = validateUnifiedPushEndpoint(endpoint)
+        if (normalized == null) {
+            PushRegistrationStatus.markFailed("invalid distributor endpoint")
+            return
+        }
+        unifiedPushEndpoint = normalized
+        unifiedPushInstance = instance
+        pushRegistrationMemo.invalidate()
+        PushRegistrationStatus.markRegistering(PushRegistrationStatus.state.value.distributor)
+        scope.launch {
+            mutex.withLock { syncPushRegistrationLocked() }
+        }
+    }
+
+    /** The distributor unregistered this app: remove the relay endpoint. */
+    fun onUnifiedPushUnregistered() {
+        val client = api
+        val token = current.token
+        unifiedPushEndpoint = null
+        unifiedPushInstance = ""
+        pushRegistrationMemo.invalidate()
+        PushRegistrationStatus.markUnavailable("distributor unregistered")
+        if (client != null && token.isNotBlank()) {
+            scope.launch(Dispatchers.IO) {
+                if (runCatching { client.unregisterPush(token) }.isSuccess) {
+                    // The relay no longer has an endpoint for this session.
+                    pushRegistrationMemo.invalidate()
+                }
+            }
+        }
+    }
+
+    /**
+     * Forces one push endpoint PUT even when the in-process memo says the
+     * server+endpoint pair is already registered. Used by recovery UI after a
+     * ban/unban or when the relay may have lost the endpoint.
+     */
+    fun forcePushRegistration() {
+        scope.launch {
+            mutex.withLock {
+                pushRegistrationMemo.invalidate()
+                syncPushRegistrationLocked(force = true)
+            }
+        }
+    }
+
+    /**
+     * A UnifiedPush wake only opens a short sync window. No notification is
+     * posted here; the normal delivery service selects and deduplicates
+     * messages after authenticated polling.
+     */
+    fun wakeFromPush() {
+        start()
+        pushWakeJob?.cancel()
+        pushWakeJob = scope.launch {
+            mutex.withLock {
+                pushWakeActive = true
+                updatePollingLocked()
+            }
+            delay(PUSH_WAKE_WINDOW_MS)
+            mutex.withLock {
+                pushWakeActive = false
+                updatePollingLocked()
+            }
+        }
+    }
+
+    /**
+     * PUTs the current endpoint to the active relay once per process/server
+     * pair. The token must already be valid; a later authentication refresh
+     * retries automatically. A failed PUT is not retried on every poll; the
+     * caller must force it, invalidate the memo, or wait for the once-per-
+     * session profile-sync refresh.
+     */
+    private suspend fun syncPushRegistrationLocked(force: Boolean = false) {
+        val endpoint = unifiedPushEndpoint ?: return
+        if (backgroundSyncing ||
+            !current.onboardingComplete ||
+            current.serverUrl.isBlank() ||
+            current.token.isBlank()
+        ) {
+            return
+        }
+        val client = api ?: return
+        val key = pushRegistrationKey(current.serverUrl, current.serverIdHex, endpoint)
+        if (!pushRegistrationMemo.shouldAttempt(key, force)) return
+        try {
+            client.registerPush(
+                token = current.token,
+                endpoint = endpoint,
+                instance = unifiedPushInstance.ifBlank { null },
+            )
+            pushRegistrationMemo.markRegistered(key)
+            PushRegistrationStatus.markActive()
+        } catch (failure: Exception) {
+            // Any registration failure (including 401/403/404) means the memo
+            // must not claim this endpoint is present on the relay.
+            pushRegistrationMemo.markFailed(key)
+            PushRegistrationStatus.markFailed(failure.javaClass.simpleName)
+            if (BuildConfig.DEBUG) {
+                // ApiException/IOException text can include the URL. Log only
+                // the failure class so capability material stays out of logs.
+                Log.w(TAG, "Push endpoint registration failed: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * Recovery path run with the periodic profile sync. It only acts when no
+     * registered endpoint is memoized, and claims at most one attempt per
+     * app/server session so a broken endpoint cannot cause a PUT every poll.
+     */
+    private suspend fun refreshPushRegistrationLocked() {
+        val endpoint = unifiedPushEndpoint ?: return
+        if (!current.onboardingComplete ||
+            current.serverUrl.isBlank() ||
+            current.token.isBlank()
+        ) {
+            return
+        }
+        val key = pushRegistrationKey(current.serverUrl, current.serverIdHex, endpoint)
+        if (pushRegistrationMemo.isRegistered(key)) return
+        val sessionKey = pushRegistrationServerSessionKey(
+            current.serverUrl,
+            current.serverIdHex,
+        )
+        if (!pushRegistrationMemo.claimPeriodicRefresh(sessionKey)) return
+        syncPushRegistrationLocked(force = true)
+    }
+
+    fun isAppVisible(): Boolean = foreground
+
+    private fun updatePollingLocked() {
+        if (foreground || serviceActive || pushWakeActive) {
+            if (fatal == null && current.onboardingComplete) {
+                startPollingLocked()
+            }
+        } else {
+            stopPolling()
+        }
+    }
+
+    fun close() {
+        stopPolling()
+        scope.cancel()
+        sessions.values.forEach { runCatching { it.close() } }
+        sessions.clear()
+        runCatching { identity?.close() }
+        identity = null
+    }
+
+    fun setActiveChat(peerIdHex: String?) {
+        activeChatPeer = peerIdHex
+        if (peerIdHex == null) {
+            scope.launch(Dispatchers.IO) { localAttachments.pruneOpenCache(maxAgeMs = -1) }
+        }
+    }
+
+    fun dismissError() {
+        error = null
+        notice = null
+        publish()
+    }
+
+    suspend fun createIdentity(displayName: String) = mutex.withLock {
+        require(identity == null) { "An identity already exists on this device." }
+        val name = displayName.trim()
+        require(name.isNotEmpty()) { "Enter a display name." }
+        require(name.length <= 50) { "Display names are limited to 50 characters." }
+        withBusyLocked {
+            try {
+                val created = createLocalIdentity(name, nowMs().toULong())
+                val secrets = created.secretsForStorage()
+                val stored = StoredIdentity(
+                    signingSeed = secrets.signingSeed.toBase64Url(),
+                    dhSecret = secrets.dhSecret.toBase64Url(),
+                    identityDoc = secrets.identityDoc.toBase64Url(),
+                    displayName = name,
+                )
+                secrets.signingSeed.wipe()
+                secrets.dhSecret.wipe()
+                identity = created
+                current = current.copy(identity = stored)
+                reloadMlsHandleLocked()
+                error = null
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    private suspend fun refreshServerProfileLocked(client: SynaApi) {
+        val response = client.getServerProfile()
+        val profileBytes = response.profile.base64UrlBytes()
+        val serverPub = response.serverPub.hexToBytes()
+        try {
+            val info = verifyServerProfile(profileBytes, serverPub)
+            requireServerPublicKeyIdentity(
+                serverPublicKey = serverPub,
+                expectedServerId = current.serverIdHex,
+                expectedFingerprint = current.serverFingerprintHex,
+            )
+            if (!info.serverIdHex.equals(current.serverIdHex, ignoreCase = true) ||
+                !response.serverId.equals(current.serverIdHex, ignoreCase = true)
+            ) {
+                throw IllegalStateException("The server profile belongs to a different server.")
+            }
+            if (current.serverProfileVersion > 0 &&
+                info.profileVersion < current.serverProfileVersion.toULong()
+            ) {
+                throw IllegalStateException("The server profile version rolled back.")
+            }
+            val avatarPath = fetchServerAvatarBytesLocked(client, info)
+            current = current.copy(
+                serverName = info.name,
+                serverProfileVersion = info.profileVersion.toLong(),
+                serverAvatarId = info.avatarIdHex.orEmpty(),
+                serverAvatarHash = info.avatarHashHex.orEmpty(),
+                serverAvatarPath = avatarPath,
+            )
+            persistLocked()
+            publishLocked()
+        } finally {
+            profileBytes.wipe()
+        }
+    }
+
+    /**
+     * Refreshes the relay role for the current identity-bound token.
+     *
+     * A server-owner transfer keeps tokens valid, so a promoted or demoted
+     * client learns its role here instead of waiting for token expiry.
+     */
+    private suspend fun refreshServerRoleLocked(client: SynaApi) {
+        if (current.token.isBlank()) return
+        val response = client.me(current.token)
+        if (!OwnerTransferPolicy.isKnownRole(response.role)) {
+            throw IllegalStateException("The server returned an unknown server role.")
+        }
+        val expectedId = identity?.synaIdHex()
+        if (expectedId != null && !response.synaId.equals(expectedId, ignoreCase = true)) {
+            throw IllegalStateException("The server returned a role for another identity.")
+        }
+        if (current.serverRole != response.role) {
+            current = current.copy(serverRole = response.role)
+            // A promotion or demotion can coincide with a relay-side endpoint
+            // reset. Drop the memo so the next sync re-registers once.
+            pushRegistrationMemo.invalidate()
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    private suspend fun fetchServerAvatarBytesLocked(
+        client: SynaApi,
+        info: com.syna.core.ServerProfileInfo,
+    ): String {
+        val avatarId = info.avatarIdHex.orEmpty()
+        val avatarHash = info.avatarHashHex.orEmpty()
+        if (avatarId.isBlank() || avatarHash.isBlank()) return ""
+        val cached = avatarFile(avatarHash)
+        if (cached.isFile) {
+            val cachedBytes = withContext(Dispatchers.IO) { cached.readBytes() }
+            try {
+                if (sha256Hex(cachedBytes) == avatarHash.lowercase()) {
+                    return cached.absolutePath
+                }
+            } finally {
+                cachedBytes.wipe()
+            }
+        }
+        val bytes = client.fetchServerAvatar(avatarId)
+        try {
+            require(sha256Hex(bytes) == avatarHash.lowercase()) {
+                "The server avatar does not match the signed hash."
+            }
+            return cacheAvatarBytes(avatarHash, bytes)
+        } finally {
+            bytes.wipe()
+        }
+    }
+
+    private suspend fun applyServerProfileLocked(
+        client: SynaApi,
+        response: com.syna.app.data.ServerProfileResponseDto,
+    ) {
+        val profileBytes = response.profile.base64UrlBytes()
+        val serverPub = response.serverPub.hexToBytes()
+        try {
+            val info = verifyServerProfile(profileBytes, serverPub)
+            requireServerPublicKeyIdentity(
+                serverPublicKey = serverPub,
+                expectedServerId = current.serverIdHex,
+                expectedFingerprint = current.serverFingerprintHex,
+            )
+            if (!info.serverIdHex.equals(current.serverIdHex, ignoreCase = true)) {
+                throw IllegalStateException("The server profile belongs to a different server.")
+            }
+            if (current.serverProfileVersion > 0 &&
+                info.profileVersion < current.serverProfileVersion.toULong()
+            ) {
+                throw IllegalStateException("The server profile version rolled back.")
+            }
+            val avatarPath = fetchServerAvatarBytesLocked(client, info)
+            current = current.copy(
+                serverName = info.name,
+                serverProfileVersion = info.profileVersion.toLong(),
+                serverAvatarId = info.avatarIdHex.orEmpty(),
+                serverAvatarHash = info.avatarHashHex.orEmpty(),
+                serverAvatarPath = avatarPath,
+            )
+            persistLocked()
+            publishLocked()
+        } finally {
+            profileBytes.wipe()
+        }
+    }
+
+    suspend fun updateServerName(name: String) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can rename the server.")
+        }
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "Enter a server name." }
+        require(trimmed.length <= 10) { "Server names are limited to 10 characters." }
+        withBusyLocked {
+            try {
+                val id = identity ?: throw IllegalStateException("Create your identity first.")
+                ensureAuthLocked(client, id)
+                refreshServerProfileLocked(client)
+                val response = client.updateServerProfile(
+                    trimmed,
+                    current.serverAvatarId.takeIf { it.isNotBlank() },
+                    current.serverAvatarHash.takeIf { it.isNotBlank() },
+                    current.token,
+                )
+                applyServerProfileLocked(client, response)
+                error = null
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun updateServerAvatar(uri: Uri) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can change the server photo.")
+        }
+        withBusyLocked {
+            var bytes: ByteArray? = null
+            try {
+                bytes = withContext(Dispatchers.IO) { prepareAvatarImage(uri) }
+                val id = identity ?: throw IllegalStateException("Create your identity first.")
+                ensureAuthLocked(client, id)
+                refreshServerProfileLocked(client)
+                val uploaded = client.uploadServerAvatar(bytes, current.token)
+                require(sha256Hex(bytes).equals(uploaded.avatarHash, ignoreCase = true)) {
+                    "The server returned a mismatched avatar hash."
+                }
+                val response = client.updateServerProfile(
+                    current.serverName.ifBlank { "Syna" },
+                    uploaded.avatarId,
+                    uploaded.avatarHash,
+                    current.token,
+                )
+                applyServerProfileLocked(client, response)
+                error = null
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            } finally {
+                bytes?.wipe()
+            }
+        }
+    }
+
+    suspend fun clearServerAvatar() = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can change the server photo.")
+        }
+        withBusyLocked {
+            try {
+                val id = identity ?: throw IllegalStateException("Create your identity first.")
+                ensureAuthLocked(client, id)
+                refreshServerProfileLocked(client)
+                val response = client.updateServerProfile(
+                    current.serverName.ifBlank { "Syna" },
+                    null,
+                    null,
+                    current.token,
+                )
+                applyServerProfileLocked(client, response)
+                error = null
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun updateDisplayName(displayName: String) = mutex.withLock {
+        val oldIdentity = identity ?: throw IllegalStateException("Create your identity first.")
+        val name = displayName.trim()
+        require(name.isNotEmpty()) { "Enter a display name." }
+        require(name.length <= 50) { "Display names are limited to 50 characters." }
+        withBusyLocked {
+            try {
+                val renamed = oldIdentity.rename(name)
+                val stored = current.identity
+                applyProfileIdentityLocked(
+                    oldIdentity = oldIdentity,
+                    updated = renamed,
+                    avatarId = stored?.avatarId.orEmpty(),
+                    avatarHash = stored?.avatarHash.orEmpty(),
+                    avatarPath = stored?.avatarPath.orEmpty(),
+                )
+                error = null
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun updateAvatar(uri: Uri) = mutex.withLock {
+        val oldIdentity = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        withBusyLocked {
+            var bytes: ByteArray? = null
+            try {
+                bytes = withContext(Dispatchers.IO) { prepareAvatarImage(uri) }
+                ensureAuthLocked(client, oldIdentity)
+                val uploaded = client.uploadAvatar(bytes, current.token)
+                val hash = sha256Hex(bytes)
+                require(uploaded.avatarHash.equals(hash, ignoreCase = true)) {
+                    "The server returned a mismatched avatar hash."
+                }
+                val avatarId = uploaded.avatarId.lowercase()
+                val avatarHash = uploaded.avatarHash.lowercase()
+                require(avatarId.length == 32) { "The server returned an invalid avatar ID." }
+                val updated = oldIdentity.updateAvatar(
+                    avatarId.hexToBytes(),
+                    avatarHash.hexToBytes(),
+                )
+                val path = cacheAvatarBytes(avatarHash, bytes)
+                applyProfileIdentityLocked(
+                    oldIdentity = oldIdentity,
+                    updated = updated,
+                    avatarId = avatarId,
+                    avatarHash = avatarHash,
+                    avatarPath = path,
+                )
+                error = null
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            } finally {
+                bytes?.wipe()
+            }
+        }
+    }
+
+    suspend fun clearAvatar() = mutex.withLock {
+        val oldIdentity = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, oldIdentity)
+                client.deleteAvatar(current.token)
+                val updated = oldIdentity.clearAvatar()
+                applyProfileIdentityLocked(
+                    oldIdentity = oldIdentity,
+                    updated = updated,
+                    avatarId = "",
+                    avatarHash = "",
+                    avatarPath = "",
+                )
+                error = null
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    private suspend fun applyProfileIdentityLocked(
+        oldIdentity: LocalIdentity,
+        updated: LocalIdentity,
+        avatarId: String,
+        avatarHash: String,
+        avatarPath: String,
+    ) {
+        val secrets = updated.secretsForStorage()
+        try {
+            val previous = current.identity
+            val queuedPeers = sessions.keys
+                .filter { peer ->
+                    current.contactFor(peer)?.let { contact ->
+                        !contact.hidden && peer !in current.blockedPeerIds
+                    } == true
+                }
+                .distinct()
+            // A profile is global to the identity, so every saved server needs
+            // to re-upload its bundle and notify its visible contacts on the
+            // next switch/sync.
+            val queuedSnapshots = current.serverStates.mapValues { (_, snapshot) ->
+                snapshot.copy(
+                    profileSyncPending = true,
+                    pendingProfilePeers = snapshot.contacts
+                        .filter { !it.hidden && it.synaIdHex !in snapshot.blockedPeerIds }
+                        .map { it.synaIdHex }
+                        .distinct(),
+                )
+            }
+            current = current.copy(
+                identity = (previous ?: StoredIdentity("", "", "")).copy(
+                    signingSeed = secrets.signingSeed.toBase64Url(),
+                    dhSecret = secrets.dhSecret.toBase64Url(),
+                    identityDoc = secrets.identityDoc.toBase64Url(),
+                    displayName = updated.displayName(),
+                    avatarId = avatarId,
+                    avatarHash = avatarHash,
+                    avatarPath = avatarPath,
+                ),
+                profileSyncPending = true,
+                pendingProfilePeers = queuedPeers,
+                serverStates = queuedSnapshots,
+            )
+        } finally {
+            secrets.signingSeed.wipe()
+            secrets.dhSecret.wipe()
+        }
+        identity = updated
+        runCatching { oldIdentity.close() }
+        persistLocked()
+        publishLocked()
+
+        val client = api ?: return
+        try {
+            syncProfileLocked(client, updated)
+        } catch (failure: Exception) {
+            syncError = "Profile sync will retry: ${displayError(failure)}"
+            publishLocked()
+        }
+    }
+
+    private suspend fun syncProfileLocked(client: SynaApi, id: LocalIdentity) {
+        ensureAuthLocked(client, id)
+        val prekeys = current.prekeys ?: return
+        val rebuilt = id.rebuildPrekeyBundle(
+            prekeys.bundle.base64UrlBytes(),
+            current.serverIdHex,
+        )
+        try {
+            client.uploadPrekeys(rebuilt, current.token)
+            current = current.copy(
+                prekeys = prekeys.copy(bundle = rebuilt.toBase64Url()),
+                profileSyncPending = false,
+            )
+            persistLocked()
+            publishLocked()
+        } finally {
+            rebuilt.wipe()
+        }
+        sendProfileUpdatesLocked(id)
+    }
+
+    suspend fun connectServer(
+        rawUrl: String,
+        code: String,
+        setupMode: Boolean,
+        expectedTlsFingerprint: String? = null,
+        acceptUnknownTls: Boolean = false,
+        inviteId: String? = null,
+    ) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val baseUrl = normalizeServerUrl(rawUrl)
+        val admissionCode = code.trim().lowercase()
+        require(admissionCode.length in 6..64) { "Enter the setup or invite code shown by the server." }
+        val addingServer = current.onboardingComplete && current.serverIdHex.isNotBlank()
+        val previousServerId = current.serverIdHex
+        val previousSnapshot = current.toServerState()
+        withBusyLocked {
+            try {
+                val suppliedFingerprint = expectedTlsFingerprint?.trim().orEmpty()
+                val scannedFingerprint = if (suppliedFingerprint.isBlank()) {
+                    null
+                } else {
+                    normalizeTlsFingerprint(suppliedFingerprint)
+                        ?: throw IllegalArgumentException(
+                            "That TLS fingerprint is not a valid SHA-256 value.",
+                        )
+                }
+                val pinnedFingerprint = scannedFingerprint ?: if (addingServer) {
+                    null
+                } else {
+                    if (current.tlsFingerprintHex.isNotBlank() &&
+                        normalizeTlsFingerprint(current.tlsFingerprintHex) == null
+                    ) {
+                        throw IllegalStateException(
+                            "The saved TLS pin is invalid. Remove this server and add it again.",
+                        )
+                    }
+                    normalizeTlsFingerprint(current.tlsFingerprintHex)
+                }
+                if (baseUrl.startsWith("https://") &&
+                    pinnedFingerprint == null &&
+                    !acceptUnknownTls
+                ) {
+                    throw IllegalArgumentException(
+                        "Scan the server QR or confirm first-use TLS trust before connecting.",
+                    )
+                }
+                val allowTrustOnFirstUse = pinnedFingerprint == null
+                if (scannedFingerprint != null && !baseUrl.startsWith("https://")) {
+                    throw IllegalArgumentException("A TLS fingerprint requires an https server URL.")
+                }
+                val client = SynaApi(
+                    baseUrl,
+                    pinnedTlsFingerprint = pinnedFingerprint,
+                    allowUnknownCertificate = allowTrustOnFirstUse,
+                )
+                val info = client.serverInfo()
+                var tlsFingerprint = verifyServerInfoLocked(
+                    client,
+                    baseUrl,
+                    info,
+                    allowServerChange = addingServer,
+                )
+                if (addingServer &&
+                    (info.serverId.equals(previousServerId, ignoreCase = true) ||
+                        current.serverStates.containsKey(info.serverId))
+                ) {
+                    throw IllegalStateException("That server is already added.")
+                }
+                val now = nowMs()
+                val signedPrekeyId = if (addingServer) 1 else current.nextPrekeyId
+                val oneTimePrekeyId = signedPrekeyId + 1
+                val material = id.createPrekeys(
+                    info.serverId,
+                    signedPrekeyId.toUInt(),
+                    oneTimePrekeyId.toUInt(),
+                    now.toULong(),
+                    PREKEY_TTL_MS.toULong(),
+                )
+                suspend fun performAdmission(
+                    attemptInfo: ServerInfoDto,
+                ): AdmissionResponseDto {
+                    val nonceBytes = attemptInfo.nonce.hexToBytes()
+                    val bundleDigest = material.bundle.sha256Bytes()
+                    val inviteBytes = inviteId
+                        ?.takeIf { it.length == 32 }
+                        ?.hexToBytes()
+                    val admissionSignature = try {
+                        signAdmission(
+                            id,
+                            attemptInfo.serverId.hexToBytes(),
+                            nonceBytes,
+                            if (setupMode) "setup" else "invite",
+                            inviteBytes,
+                            bundleDigest,
+                        )
+                    } finally {
+                        nonceBytes.wipe()
+                        bundleDigest.wipe()
+                        inviteBytes?.wipe()
+                    }
+                    return try {
+                        if (setupMode) {
+                            client.setup(
+                                material.bundle,
+                                admissionCode,
+                                attemptInfo.nonce,
+                                admissionSignature,
+                            )
+                        } else {
+                            client.redeemInvite(
+                                material.bundle,
+                                admissionCode,
+                                inviteId,
+                                attemptInfo.nonce,
+                                admissionSignature,
+                            )
+                        }
+                    } finally {
+                        admissionSignature.wipe()
+                    }
+                }
+
+                // A lost admission response must recover with the same bundle:
+                // the relay recognises the already-registered owner/member and
+                // returns the original role. Retry once with a fresh nonce.
+                var admission: AdmissionResponseDto? = null
+                var admissionFailure: Exception? = null
+                for (attempt in 0..1) {
+                    val attemptInfo = if (attempt == 0) {
+                        info
+                    } else {
+                        client.serverInfo().also { retryInfo ->
+                            tlsFingerprint = verifyServerInfoLocked(
+                                client,
+                                baseUrl,
+                                retryInfo,
+                                allowServerChange = addingServer,
+                            )
+                        }
+                    }
+                    try {
+                        admission = performAdmission(attemptInfo)
+                        break
+                    } catch (failure: Exception) {
+                        admissionFailure = failure
+                        val retryable = when (failure) {
+                            is ApiException -> failure.status == 409 &&
+                                failure.code in setOf(
+                                    "server already claimed",
+                                    "identity already registered",
+                                )
+                            is java.io.IOException -> true
+                            else -> false
+                        }
+                        if (!retryable || attempt == 1) throw failure
+                    }
+                }
+                val admitted = admission ?: throw (admissionFailure
+                    ?: IllegalStateException("The server did not admit this identity."))
+                val authInfo = client.serverInfo()
+                tlsFingerprint = verifyServerInfoLocked(
+                    client,
+                    baseUrl,
+                    authInfo,
+                    allowServerChange = addingServer,
+                )
+                val auth = authenticateWith(
+                    client,
+                    id,
+                    authInfo,
+                    exporterFor(baseUrl, tlsFingerprint),
+                )
+                stopPolling()
+                sessions.values.forEach { runCatching { it.close() } }
+                sessions.clear()
+                api = client
+                val snapshots = if (addingServer) {
+                    current.serverStates + (previousServerId to previousSnapshot)
+                } else {
+                    current.serverStates
+                }
+                current = current.copy(
+                    activeServerId = authInfo.serverId,
+                    serverStates = snapshots,
+                    mlsState = "",
+                    serverUrl = baseUrl,
+                    serverName = serverDisplayName(baseUrl),
+                    serverIdHex = authInfo.serverId,
+                    serverFingerprintHex = authInfo.fingerprint,
+                    tlsFingerprintHex = tlsFingerprint,
+                    serverRole = admitted.role,
+                    serverProfileVersion = 0,
+                    serverAvatarId = "",
+                    serverAvatarHash = "",
+                    serverAvatarPath = "",
+                    token = auth.token,
+                    tokenExpiresAt = auth.expiresAt,
+                    prekeys = materialToStored(material, now),
+                    nextPrekeyId = signedPrekeyId + 2,
+                    onboardingComplete = true,
+                    contacts = emptyList(),
+                    messages = emptyList(),
+                    groups = emptyList(),
+                    groupEventsByGroup = emptyMap(),
+                    pinnedMessageIdsByConversation = emptyMap(),
+                    blockedPeerIds = emptyList(),
+                    mutedPeerIds = emptyList(),
+                    mutedUntilByPeer = emptyMap(),
+                    archivedPeerIds = emptyList(),
+                    disappearingByPeer = emptyMap(),
+                    lastProcessedSeq = 0,
+                    lastAckedSeq = 0,
+                    sessions = emptyList(),
+                    pendingSends = emptyList(),
+                    pendingProfilePeers = emptyList(),
+                    profileSyncPending = false,
+                    backgroundSync = false,
+                )
+                reloadMlsHandleLocked()
+                activeChatPeer = null
+                typingPeers.clear()
+                failedEnvelopeAttempts.clear()
+                identityVerifiedThisProcess = false
+                lastGroupSync = 0
+                lastAvatarRepair = 0
+                pinRotation = null
+                pinRotationDismissed = false
+                error = null
+                syncError = null
+                connected = true
+                lastServerProfileSync = 0
+                pushRegistrationMemo.invalidate()
+                persistLocked()
+                publishLocked()
+                startPollingLocked()
+            } catch (failure: Exception) {
+                if (failure is TlsPinMismatchException) {
+                    handlePinMismatchLocked(failure)
+                }
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun switchServer(serverIdHex: String) = mutex.withLock {
+        if (serverIdHex == current.serverIdHex && serverIdHex.isNotBlank()) return@withLock
+        val target = current.serverStates[serverIdHex]
+            ?: throw IllegalArgumentException("That server is not saved on this device.")
+        val previousId = current.serverIdHex
+        val snapshots = if (previousId.isNotBlank()) {
+            current.serverStates + (previousId to current.toServerState())
+        } else {
+            current.serverStates
+        }
+        stopPolling()
+        sessions.values.forEach { runCatching { it.close() } }
+        sessions.clear()
+        api = null
+        identityVerifiedThisProcess = false
+        lastGroupSync = 0
+        lastServerProfileSync = 0
+        lastAvatarRepair = 0
+        activeChatPeer = null
+        typingPeers.clear()
+        failedEnvelopeAttempts.clear()
+        pinRotation = null
+        pinRotationDismissed = false
+        current = current
+            .copy(serverStates = snapshots, activeServerId = serverIdHex)
+            .withServerState(target)
+        reloadMlsHandleLocked()
+        restoreSessionsLocked()
+        api = SynaApi(
+            current.serverUrl,
+            pinnedTlsFingerprint = normalizeTlsFingerprint(current.tlsFingerprintHex),
+            allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+        )
+        connected = false
+        error = null
+        syncError = null
+        pushRegistrationMemo.invalidate()
+        persistLocked()
+        publishLocked()
+        startPollingLocked()
+    }
+
+    suspend fun setBackgroundSync(enabled: Boolean) = setServerBackgroundSync(
+        current.serverIdHex,
+        enabled,
+    )
+
+    suspend fun listBans(): List<BannedUser> = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can manage bans.")
+        }
+        ensureAuthLocked(client, id)
+        client.listBans(current.token).map { dto ->
+            BannedUser(
+                synaIdHex = dto.synaId,
+                bannedBy = dto.bannedBy,
+                createdAt = dto.createdAt,
+                reason = dto.reason,
+            )
+        }
+    }
+
+    suspend fun createBan(synaIdInput: String, reason: String?) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can manage bans.")
+        }
+        ensureAuthLocked(client, id)
+        val target = normalizeSynaId(synaIdInput)
+        client.createBan(current.token, target, reason?.trim()?.takeIf { it.isNotEmpty() })
+        notice = "Syna ID banned."
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun unban(synaIdHex: String) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can manage bans.")
+        }
+        ensureAuthLocked(client, id)
+        client.deleteBan(current.token, synaIdHex)
+        notice = "Ban removed."
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun createInvite(): CreatedInvite = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can create invites.")
+        }
+        ensureAuthLocked(client, id)
+        val dto = client.createInvite(current.token)
+        CreatedInvite(
+            inviteId = dto.inviteId,
+            code = dto.code,
+            link = buildSetupLink(
+                serverUrl = current.serverUrl,
+                code = dto.code,
+                setupMode = false,
+                tlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                inviteId = dto.inviteId,
+            ),
+            expiresAt = dto.expiresAt,
+            maxUses = dto.maxUses,
+        )
+    }
+
+    suspend fun listInvites(): List<InviteSummary> = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can manage invites.")
+        }
+        ensureAuthLocked(client, id)
+        client.listInvites(current.token).map { dto ->
+            InviteSummary(
+                inviteId = dto.inviteId,
+                createdAt = dto.createdAt,
+                expiresAt = dto.expiresAt,
+                maxUses = dto.maxUses,
+                uses = dto.uses,
+                status = dto.status,
+            )
+        }
+    }
+
+    suspend fun revokeInvite(inviteId: String) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can manage invites.")
+        }
+        ensureAuthLocked(client, id)
+        client.revokeInvite(current.token, inviteId)
+    }
+
+    private fun requireGroupInviteManager(
+        group: StoredGroup,
+        selfIdHex: String,
+        action: String,
+    ) {
+        val role = GroupPermissions.roleOf(group.members, selfIdHex)
+        if (!GroupPermissions.canManageInvites(role)) {
+            throw IllegalStateException("Only the group owner or an admin can $action.")
+        }
+    }
+
+    /**
+     * Creates a group invite link. Only the group owner or an admin may do this.
+     *
+     * The link never grants membership: redeeming it creates a pending join
+     * request that an owner or admin must approve before the usual signed/MLS add.
+     */
+    suspend fun createGroupInvite(
+        groupIdHex: String,
+        expiresInMs: Long? = null,
+        maxUses: Int? = null,
+    ): CreatedGroupInvite = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        requireGroupInviteManager(group, id.synaIdHex(), "create invite links")
+        ensureAuthLocked(client, id)
+        val dto = client.createGroupInvite(
+            groupIdHex = group.groupIdHex,
+            token = current.token,
+            expiresInMs = expiresInMs?.coerceIn(1L, GroupInviteOptions.ttlMs(GroupInviteOptions.MAX_TTL_DAYS)),
+            maxUses = GroupInviteOptions.normalizeUses(maxUses ?: GroupInviteOptions.DEFAULT_USES),
+        )
+        CreatedGroupInvite(
+            inviteId = dto.inviteId,
+            code = dto.code,
+            link = buildGroupInviteLink(
+                serverUrl = current.serverUrl,
+                groupIdHex = group.groupIdHex,
+                code = dto.code,
+                tlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+            ),
+            expiresAt = dto.expiresAt,
+            maxUses = dto.maxUses,
+            createdAt = dto.createdAt,
+        )
+    }
+
+    suspend fun listGroupInvites(groupIdHex: String): List<GroupInviteSummary> = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        requireGroupInviteManager(group, id.synaIdHex(), "list invite links")
+        ensureAuthLocked(client, id)
+        client.listGroupInvites(group.groupIdHex, current.token).map { dto ->
+            GroupInviteSummary(
+                inviteId = dto.inviteId,
+                createdAt = dto.createdAt,
+                expiresAt = dto.expiresAt,
+                maxUses = dto.maxUses,
+                uses = dto.uses,
+                status = dto.status,
+            )
+        }
+    }
+
+    suspend fun revokeGroupInvite(groupIdHex: String, inviteId: String) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        requireGroupInviteManager(group, id.synaIdHex(), "revoke invite links")
+        ensureAuthLocked(client, id)
+        client.revokeGroupInvite(group.groupIdHex, inviteId, current.token)
+    }
+
+    /**
+     * Redeems an invite link or bare code into a pending join request.
+     *
+     * A full link is checked against the connected server URL and stored TLS
+     * pin before any request; it can never switch servers. A bare code needs a
+     * group ID because only a group owner or admin knows which relay group it
+     * belongs to.
+     */
+    suspend fun redeemGroupInvite(
+        input: String,
+        groupIdHint: String? = null,
+    ): GroupInviteRedemption = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val entry = parseGroupInviteEntry(input)
+            ?: throw IllegalArgumentException(
+                "Paste a valid group invite link or 10-character invite code.",
+            )
+        val (groupIdHex, code) = when (entry) {
+            is GroupInviteEntry.Link -> {
+                validateGroupInviteForServer(
+                    entry.link,
+                    current.serverUrl,
+                    current.tlsFingerprintHex,
+                )?.let { throw IllegalArgumentException(it) }
+                entry.link.groupIdHex to entry.link.code
+            }
+            is GroupInviteEntry.Code -> {
+                val hint = groupIdHint?.trim()?.lowercase().orEmpty()
+                if (!isHex32(hint)) {
+                    throw IllegalArgumentException(
+                        "Paste the full invite link, or enter the group ID with the code.",
+                    )
+                }
+                hint to entry.code
+            }
+        }
+        ensureAuthLocked(client, id)
+        val dto = client.redeemGroupInvite(groupIdHex, code, current.token)
+        GroupInviteRedemption(
+            groupIdHex = dto.groupId,
+            name = dto.name,
+            ownerIdHex = dto.ownerId,
+            requestId = dto.requestId,
+            status = dto.status,
+        )
+    }
+
+    suspend fun listGroupJoinRequests(
+        groupIdHex: String,
+        includeDecided: Boolean = false,
+    ): List<GroupJoinRequest> = mutex.withLock {
+        val (client, group) = joinRequestReviewContextLocked(groupIdHex)
+        fetchGroupJoinRequestsLocked(client, group, includeDecided)
+    }
+
+    /**
+     * Lists only the requests an owner or admin still has to act on: pending
+     * requests, plus approved requests whose target is not yet in the signed
+     * membership.
+     *
+     * Decided requests are fetched with the server's `all` filter, so the
+     * server keeps an approved request available after the manager reopens the
+     * sheet or reconnects. Rejected and expired requests are never returned
+     * for action.
+     */
+    suspend fun listGroupJoinRequestsForReview(
+        groupIdHex: String,
+    ): List<GroupJoinRequest> = mutex.withLock {
+        val (client, group) = joinRequestReviewContextLocked(groupIdHex)
+        actionableGroupJoinRequests(
+            fetchGroupJoinRequestsLocked(client, group, includeDecided = true),
+            group,
+        )
+    }
+
+    private suspend fun joinRequestReviewContextLocked(
+        groupIdHex: String,
+    ): Pair<SynaApi, StoredGroup> {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        requireGroupInviteManager(group, id.synaIdHex(), "review join requests")
+        ensureAuthLocked(client, id)
+        return client to group
+    }
+
+    private suspend fun fetchGroupJoinRequestsLocked(
+        client: SynaApi,
+        group: StoredGroup,
+        includeDecided: Boolean,
+    ): List<GroupJoinRequest> = client.listGroupJoinRequests(
+        groupIdHex = group.groupIdHex,
+        token = current.token,
+        status = if (includeDecided) "all" else "pending",
+    ).map { dto ->
+        GroupJoinRequest(
+            requestId = dto.requestId,
+            groupIdHex = dto.groupId,
+            synaIdHex = dto.synaId,
+            inviteId = dto.inviteId,
+            createdAt = dto.createdAt,
+            status = dto.status,
+            decidedBy = dto.decidedBy,
+            decidedAt = dto.decidedAt,
+        )
+    }
+
+    /**
+     * Approves a join request, then adds the member through the existing
+     * KeyPackage/MLS path.
+     *
+     * The server approval is deliberately separate from membership: it only
+     * records the owner's or admin's decision. If the MLS add then fails, the
+     * request stays approved and the manager can retry with Add member.
+     */
+    suspend fun approveGroupJoinRequest(
+        groupIdHex: String,
+        requestId: String,
+    ): String {
+        var alreadyMember = false
+        val target = mutex.withLock {
+            val client = api ?: throw IllegalStateException("Connect to the server first.")
+            val id = identity ?: throw IllegalStateException("Create your identity first.")
+            val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+            requireGroupInviteManager(group, id.synaIdHex(), "approve join requests")
+            ensureAuthLocked(client, id)
+            val decision = client.approveGroupJoinRequest(group.groupIdHex, requestId, current.token)
+            alreadyMember = group.hasMember(decision.synaId)
+            notice = if (alreadyMember) {
+                "Join request approved; that identity is already a member."
+            } else {
+                "Join request approved."
+            }
+            persistLocked()
+            publishLocked()
+            decision.synaId
+        }
+        if (alreadyMember) return target
+        try {
+            addMemberToGroup(groupIdHex, target)
+        } catch (failure: Exception) {
+            throw IllegalStateException(
+                "The request was approved, but adding the member failed. " +
+                    "Retry with Add member. ${failure.message.orEmpty()}".trim(),
+                failure,
+            )
+        }
+        return target
+    }
+
+    /**
+     * Retries the member add for an already-approved join request. This never
+     * calls the approve endpoint again; the server decision is already final.
+     * A failure leaves the approved request available for another retry.
+     */
+    suspend fun retryAddApprovedGroupJoinRequest(
+        groupIdHex: String,
+        targetSynaIdHex: String,
+    ): String {
+        val target = normalizeSynaId(targetSynaIdHex)
+        addMemberToGroup(groupIdHex, target)
+        return target
+    }
+
+    suspend fun rejectGroupJoinRequest(groupIdHex: String, requestId: String) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        requireGroupInviteManager(group, id.synaIdHex(), "reject join requests")
+        ensureAuthLocked(client, id)
+        client.rejectGroupJoinRequest(group.groupIdHex, requestId, current.token)
+        notice = "Join request rejected."
+        persistLocked()
+        publishLocked()
+    }
+
+    /**
+     * Transfers the relay owner role to an existing member.
+     *
+     * The server applies the change immediately. Tokens are identity-bound, so
+     * both sides keep working; this client demotes itself locally on success
+     * and the promoted member learns its new role from `GET /v1/me`.
+     * Group ownership is separate and is not changed.
+     */
+    suspend fun transferServerOwnership(targetSynaId: String) = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can transfer ownership.")
+        }
+        if (current.serverIdHex.isBlank()) {
+            throw IllegalStateException("Reconnect to the server before transferring ownership.")
+        }
+        val selfId = id.synaIdHex()
+        val target = normalizeSynaId(targetSynaId)
+        OwnerTransferPolicy.validateTarget(target, selfId)?.let {
+            throw IllegalArgumentException(it)
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val timestamp = nowMs()
+                val nonceHex = secureRandomBytes(32).toHex()
+                val signatureHex = signOwnerTransfer(
+                    id,
+                    current.serverIdHex,
+                    target,
+                    timestamp.toULong(),
+                    nonceHex,
+                )
+                val response = client.transferServerOwnership(
+                    token = current.token,
+                    synaIdHex = target,
+                    timestamp = timestamp,
+                    nonceHex = nonceHex,
+                    signatureHex = signatureHex,
+                )
+                require(response.ownerId.equals(target, ignoreCase = true)) {
+                    "The server reported a different new owner."
+                }
+                require(response.previousOwnerId.equals(selfId, ignoreCase = true)) {
+                    "The server reported a different previous owner."
+                }
+                current = current.copy(serverRole = OwnerTransferPolicy.roleAfterTransfer())
+                error = null
+                notice = "Ownership transferred to ${synaIdHuman(target)}. " +
+                    "You are now a member; only the new owner can transfer it back."
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /** Removes an inactive server snapshot from this device. */
+    suspend fun removeServer(serverIdHex: String) = mutex.withLock {
+        val activeId = current.serverIdHex.ifBlank { current.activeServerId }
+        if (serverIdHex == activeId) {
+            throw IllegalStateException("Switch to another server before removing this one.")
+        }
+        val removed = current.serverStates[serverIdHex]
+            ?: throw IllegalStateException("Unknown server.")
+        removed.messages.mapNotNull { it.attachment?.blobId }
+            .distinct()
+            .forEach { blobId -> localAttachments.delete(blobId) }
+        current = current.copy(serverStates = current.serverStates - serverIdHex)
+        // The endpoint is per relay. Remove it from the server being forgotten
+        // when that snapshot still has a usable token; DELETE is idempotent.
+        val removedUrl = removed.serverUrl
+        val removedToken = removed.token
+        val removedServerId = removed.serverIdHex
+        if (removedUrl.isNotBlank() && removedToken.isNotBlank()) {
+            val pins = removed.tlsFingerprintHex
+            scope.launch(Dispatchers.IO) {
+                if (runCatching {
+                        SynaApi(
+                            removedUrl,
+                            pinnedTlsFingerprint = pins.takeIf { it.isNotBlank() },
+                            allowUnknownCertificate = pins.isBlank(),
+                        ).unregisterPush(removedToken)
+                    }.isSuccess
+                ) {
+                    pushRegistrationMemo.invalidateServer(
+                        pushRegistrationServerSessionKey(removedUrl, removedServerId),
+                    )
+                }
+            }
+        }
+        error = null
+        notice = "Removed ${removed.serverName.ifBlank { removed.serverUrl }} from this device."
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun setServerBackgroundSync(serverIdHex: String, enabled: Boolean) = mutex.withLock {
+        if (serverIdHex.isBlank()) return@withLock
+        if (serverIdHex == current.serverIdHex) {
+            current = current.copy(backgroundSync = enabled)
+        } else {
+            val target = current.serverStates[serverIdHex] ?: return@withLock
+            current = current.copy(
+                serverStates = current.serverStates +
+                    (serverIdHex to target.copy(backgroundSync = enabled)),
+            )
+        }
+        persistLocked()
+        publishLocked()
+        if (foreground || serviceActive) {
+            val anyBackgroundServer = current.serverStates.values.any {
+                it.backgroundSync && it.serverIdHex.isNotBlank() && it.serverIdHex != current.serverIdHex
+            }
+            if (!enabled && !anyBackgroundServer) {
+                backgroundSyncJob?.cancel()
+                backgroundSyncJob = null
+            } else {
+                startBackgroundSyncLocked()
+            }
+        }
+    }
+
+    suspend fun addContact(input: String): String = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val peerId = normalizeSynaId(input)
+        if (peerId == id.synaIdHex()) {
+            throw IllegalArgumentException("That is your own Syna ID.")
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val existing = current.contactFor(peerId)
+                val bundle = client.fetchBundle(peerId, current.token)
+                val bundleBytes = bundle
+                try {
+                    val peer = verifyPrekeyBundle(bundleBytes, current.serverIdHex, nowMs().toULong())
+                    val avatar = resolveAvatarLocked(
+                        client,
+                        peer.synaIdHex,
+                        peer.avatarId,
+                        peer.avatarHash,
+                        existing,
+                    )
+                    upsertContactLocked(
+                        peer.synaIdHex,
+                        peer.displayName,
+                        peer.synaIdHuman,
+                        peer.signingPublic.toBase64Url(),
+                        avatar.id,
+                        avatar.hash,
+                        avatar.path,
+                        peer.profileVersion.toLong(),
+                        visible = true,
+                    )
+                    error = null
+                    notice = if (existing == null || existing.hidden) {
+                        "${peer.displayName} added."
+                    } else {
+                        "Contact refreshed."
+                    }
+                    persistLocked()
+                    publishLocked()
+                } finally {
+                    bundleBytes.wipe()
+                }
+                peerId
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun refreshContact(peerIdHex: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val existing = current.contactFor(peerIdHex)
+            ?: throw IllegalStateException("Add this contact first.")
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val bundle = client.fetchBundle(peerIdHex, current.token)
+                try {
+                    val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+                    val avatar = resolveAvatarLocked(
+                        client,
+                        peer.synaIdHex,
+                        peer.avatarId,
+                        peer.avatarHash,
+                        existing,
+                    )
+                    upsertContactLocked(
+                        peer.synaIdHex,
+                        peer.displayName,
+                        peer.synaIdHuman,
+                        peer.signingPublic.toBase64Url(),
+                        avatar.id,
+                        avatar.hash,
+                        avatar.path,
+                        peer.profileVersion.toLong(),
+                        visible = true,
+                    )
+                    error = null
+                    notice = "Profile refreshed."
+                    if (BuildConfig.DEBUG) Log.d(TAG, "Refreshed contact profile $peerIdHex")
+                    persistLocked()
+                    publishLocked()
+                } finally {
+                    bundle.wipe()
+                }
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun sendMessage(
+        peerIdHex: String,
+        text: String,
+        reply: ReplyTo? = null,
+    ) = mutex.withLock {
+        clearDraftLocked(peerIdHex)
+        sendMessageLocked(peerIdHex, text, reply = reply)
+    }
+
+    /**
+     * Toggles this identity's reaction to one stored message.
+     *
+     * The reaction is applied locally first (same emoji removes it, another emoji
+     * replaces it), then sent as an encrypted control body. Direct reactions use
+     * the ratchet envelope outbox; group reactions use the MLS application path.
+     * Neither path appends a chat row.
+     */
+    suspend fun toggleReaction(
+        chatIdHex: String,
+        targetRef: String,
+        emoji: String,
+    ) = mutex.withLock {
+        val target = targetRef.trim()
+        require(isValidReactionTarget(target)) { "That reaction target is invalid." }
+        require(isValidReactionEmoji(emoji)) { "That reaction is not supported." }
+        val selfId = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(chatIdHex)
+        if (group == null) {
+            current.contactFor(chatIdHex)
+                ?: throw IllegalStateException("Add this contact before reacting.")
+            ensureNotBlocked(chatIdHex)
+        } else {
+            if (group.left) throw IllegalStateException("You left this group.")
+            if (!group.mlsEnabled) {
+                throw IllegalStateException(
+                    "This group is still setting up encryption. Try again in a moment.",
+                )
+            }
+        }
+        current.messages.firstOrNull {
+            it.peerIdHex == chatIdHex &&
+                it.reactionTargetRef() == target &&
+                !it.isExpired()
+        } ?: throw IllegalStateException(
+            "That message is no longer available to react to.",
+        )
+        val previous = current.reactionsByMessage
+        val existing = previous[target].orEmpty()
+        val updated = toggleReactionForSender(existing, selfId.synaIdHex(), emoji)
+        current = current.copy(
+            reactionsByMessage = if (updated.isEmpty()) {
+                previous - target
+            } else {
+                previous + (target to updated)
+            },
+        )
+        persistLocked()
+        publishLocked()
+        try {
+            if (group != null) {
+                sendGroupReactionLocked(
+                    group = group,
+                    targetRef = target,
+                    emoji = emoji,
+                )
+            } else {
+                sendDirectReactionLocked(
+                    chatIdHex = chatIdHex,
+                    targetRef = target,
+                    emoji = emoji,
+                    selfId = selfId,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // Nothing was queued, so the optimistic change is rolled back and
+            // the caller can surface the reason.
+            current = current.copy(reactionsByMessage = previous)
+            error = displayError(failure)
+            persistLocked()
+            publishLocked()
+            throw failure
+        }
+    }
+
+    /**
+     * Edits the text of one of this device's outgoing messages.
+     *
+     * Only an unexpired outgoing text message with a stable target reference can
+     * be edited. The bubble is updated optimistically, then an encrypted `edit`
+     * control body is sent through the same durable outbox as reactions: direct
+     * chats use the ratchet envelope and MLS groups use an application message.
+     * Retries reuse the exact stored ciphertext, and permanent 4xx rejections
+     * drop the queue entry and surface an error.
+     */
+    suspend fun editMessage(messageId: String, newText: String) = mutex.withLock {
+        val message = current.messages.firstOrNull { it.id == messageId }
+            ?: throw IllegalStateException("That message is no longer on this device.")
+        if (!message.isEditableOnThisDevice()) {
+            throw IllegalStateException("Only your own unexpired text messages can be edited.")
+        }
+        val target = message.reactionTargetRef()
+            ?: throw IllegalStateException("This message cannot be edited yet.")
+        val body = newText.trim()
+        require(body.isNotEmpty()) { "Write a message first." }
+        require(body.codePointCount(0, body.length) <= MAX_MESSAGE_CHARS) {
+            "Messages are limited to $MAX_MESSAGE_CHARS characters."
+        }
+        require(body.toByteArray(Charsets.UTF_8).size <= MAX_MESSAGE_BYTES) {
+            "That message is too long."
+        }
+        val selfId = identity ?: throw IllegalStateException("Create your identity first.")
+        val group = current.groupFor(message.peerIdHex)
+        if (group == null) {
+            current.contactFor(message.peerIdHex)
+                ?: throw IllegalStateException("That contact is no longer on this device.")
+            ensureNotBlocked(message.peerIdHex)
+        } else {
+            if (group.left) throw IllegalStateException("You left this group.")
+            if (!group.mlsEnabled) {
+                throw IllegalStateException(
+                    "This group is still setting up encryption. Try again in a moment.",
+                )
+            }
+        }
+        val editedAt = nowMs()
+        current = current.copy(
+            messages = current.messages.map {
+                if (it.id == messageId) it.copy(text = body, editedAt = editedAt) else it
+            },
+        )
+        persistLocked()
+        publishLocked()
+        try {
+            if (group != null) {
+                sendGroupEditLocked(
+                    group = group,
+                    targetRef = target,
+                    text = body,
+                )
+            } else {
+                sendDirectEditLocked(
+                    chatIdHex = message.peerIdHex,
+                    targetRef = target,
+                    text = body,
+                    selfId = selfId,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // The control body was not left queued, so roll the optimistic edit
+            // back and let the caller surface the reason.
+            current = current.copy(
+                messages = current.messages.map {
+                    if (it.id == messageId) {
+                        it.copy(text = message.text, editedAt = message.editedAt)
+                    } else {
+                        it
+                    }
+                },
+            )
+            error = displayError(failure)
+            persistLocked()
+            publishLocked()
+            throw failure
+        }
+    }
+
+    suspend fun sendAttachment(
+        peerIdHex: String,
+        uri: Uri,
+        reply: ReplyTo? = null,
+    ) = mutex.withLock {
+        current.contactFor(peerIdHex)
+            ?: throw IllegalStateException("Add this contact before sending a message.")
+        ensureNotBlocked(peerIdHex)
+        clearDraftLocked(peerIdHex)
+        val source = withContext(Dispatchers.IO) { prepareAttachmentSource(uri) }
+        try {
+            val kind = if (source.mime.startsWith("image/")) "image" else "file"
+            sendAttachmentSourceLocked(
+                peerIdHex = peerIdHex,
+                groupIdHex = null,
+                source = source,
+                kind = kind,
+                durationMs = null,
+                reply = reply,
+            )
+        } finally {
+            source.cleanup()
+        }
+    }
+
+    /**
+     * Explicitly discards a resumable attachment upload for this server.
+     *
+     * The relay reservation is cancelled best-effort before the local pending
+     * state, encrypted copy, and `.upload-*` staging file are removed. This is
+     * idempotent: an unknown or already-finished upload ID does nothing.
+     */
+    suspend fun discardPendingAttachmentUpload(uploadId: String) = mutex.withLock {
+        val upload = current.pendingAttachmentUploads.firstOrNull { it.uploadId == uploadId }
+            ?: return@withLock
+        abandonPendingUploadLocked(api, upload, PendingUploadCancelReason.Discarded)
+    }
+
+    suspend fun sendVoice(
+        peerIdHex: String,
+        path: String,
+        durationMs: Long,
+        reply: ReplyTo? = null,
+    ) = mutex.withLock {
+        current.contactFor(peerIdHex)
+            ?: throw IllegalStateException("Add this contact before sending a message.")
+        ensureNotBlocked(peerIdHex)
+        clearDraftLocked(peerIdHex)
+        val file = File(path)
+        try {
+            sendAttachmentSourceLocked(
+                peerIdHex = peerIdHex,
+                groupIdHex = null,
+                source = fileAttachmentSource(file, "audio/mp4", "voice.m4a"),
+                kind = "voice",
+                durationMs = durationMs,
+                reply = reply,
+            )
+        } finally {
+            runCatching { file.delete() }
+        }
+    }
+
+    /**
+     * Forwards one stored message to another conversation as a fresh message.
+     *
+     * Text is re-sent as normal text. Attachments that this device uploaded
+     * reuse the existing encrypted blob and only add grants for the target;
+     * attachments received from someone else are decrypted locally and
+     * re-uploaded because only the blob owner may add grants. Replies and the
+     * original burn/TTL settings are never copied.
+     */
+    suspend fun forwardMessage(messageId: String, targetIdHex: String) = mutex.withLock {
+        val message = current.messages.firstOrNull { it.id == messageId }
+            ?: throw IllegalStateException("That message is no longer on this device.")
+        if (!message.isForwardable()) {
+            throw IllegalStateException("This message can't be forwarded.")
+        }
+        if (targetIdHex == message.peerIdHex) {
+            throw IllegalStateException("Choose a different conversation.")
+        }
+        val group = current.groupFor(targetIdHex)
+        if (group != null) {
+            if (group.left) throw IllegalStateException("You left this group.")
+            if (!group.mlsEnabled) {
+                throw IllegalStateException(
+                    "This group is still setting up encryption. Try again in a moment.",
+                )
+            }
+        } else {
+            current.contactFor(targetIdHex)
+                ?: throw IllegalStateException("Add this contact before sending a message.")
+            ensureNotBlocked(targetIdHex)
+        }
+        val attachment = message.attachment
+        withBusyLocked(label = "Forwarding…") {
+            try {
+                if (attachment == null) {
+                    val body = message.text.trim()
+                    require(body.isNotEmpty()) { "This message can't be forwarded." }
+                    if (group != null) {
+                        val ttlMs = disappearingMsFor(targetIdHex)
+                        val burnMs = burnMsFor(targetIdHex)
+                        val encoded = encodeTextMessage(
+                            body,
+                            ttlMs.takeIf { it > 0 }?.toULong(),
+                            burnMs.takeIf { it > 0 }?.toULong(),
+                            null,
+                            null,
+                        )
+                        fanOutGroupBodyLocked(
+                            groupIdHex = targetIdHex,
+                            bodyBytes = encoded,
+                            kind = "text",
+                            attachment = null,
+                            text = body,
+                            ttlMsOverride = ttlMs,
+                            burnMsOverride = burnMs,
+                            reply = null,
+                        )
+                    } else {
+                        sendMessageLocked(targetIdHex, body, reply = null)
+                    }
+                } else if (message.outgoing) {
+                    val local = withContext(Dispatchers.IO) {
+                        localAttachments.has(attachment.blobId)
+                    }
+                    if (!local) {
+                        throw IllegalStateException(
+                            "The original attachment isn't stored on this device. Open the " +
+                                "original message to download it, then try again.",
+                        )
+                    }
+                    val id = identity ?: throw IllegalStateException("Create your identity first.")
+                    val client = api ?: throw IllegalStateException("Connect to a server first.")
+                    ensureAuthLocked(client, id)
+                    val recipients = if (group != null) {
+                        group.members.map { it.synaIdHex }.filter { it != id.synaIdHex() }
+                    } else {
+                        listOf(targetIdHex)
+                    }
+                    if (recipients.isEmpty()) {
+                        throw IllegalStateException("This group has no other members.")
+                    }
+                    client.grantBlob(attachment.blobId, recipients, current.token)
+                    val ttlMs = disappearingMsFor(targetIdHex)
+                    val burnMs = burnMsFor(targetIdHex)
+                    val encoded = encodeAttachmentMessage(
+                        message.kind,
+                        attachment.blobId.hexToBytes(),
+                        attachment.key.base64UrlBytes(),
+                        attachment.noncePrefix.base64UrlBytes(),
+                        attachment.plaintextSize.toULong(),
+                        attachment.ciphertextSize.toULong(),
+                        attachment.sha256.hexToBytes(),
+                        attachment.mime,
+                        attachment.fileName,
+                        attachment.durationMs?.toULong(),
+                        ttlMs.takeIf { it > 0 }?.toULong(),
+                        burnMs.takeIf { it > 0 }?.toULong(),
+                        null,
+                        null,
+                    )
+                    val forwarded = attachment.copy(downloadState = "ready")
+                    if (group != null) {
+                        fanOutGroupBodyLocked(
+                            groupIdHex = targetIdHex,
+                            bodyBytes = encoded,
+                            kind = message.kind,
+                            attachment = forwarded,
+                            text = "",
+                            ttlMsOverride = ttlMs,
+                            burnMsOverride = burnMs,
+                            reply = null,
+                        )
+                    } else {
+                        sendPreparedBodyLocked(
+                            peerIdHex = targetIdHex,
+                            bodyBytes = encoded,
+                            kind = message.kind,
+                            attachment = forwarded,
+                            text = "",
+                            displayName = attachment.fileName,
+                            ttlMsOverride = ttlMs,
+                            burnMsOverride = burnMs,
+                            reply = null,
+                        )
+                    }
+                } else {
+                    // Only the uploader can grant a blob. For a received
+                    // attachment, decrypt locally and upload a fresh copy.
+                    val file = withContext(Dispatchers.IO) {
+                        localAttachments.materialize(attachment.blobId)
+                    } ?: throw IllegalStateException(
+                        "The original attachment isn't stored on this device. Open the " +
+                            "original message to download it, then try again.",
+                    )
+                    sendAttachmentSourceLocked(
+                        peerIdHex = targetIdHex,
+                        groupIdHex = group?.groupIdHex,
+                        source = fileAttachmentSource(
+                            file,
+                            attachment.mime,
+                            attachment.fileName,
+                        ),
+                        kind = message.kind,
+                        durationMs = attachment.durationMs,
+                        reply = null,
+                    )
+                }
+                error = null
+                notice = "Forwarded to ${current.displayNameFor(targetIdHex)}."
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * Forwards one stored message to several conversations, in order.
+     *
+     * Each target uses the same rules and re-encryption path as
+     * [forwardMessage]. A failure is recorded but does not stop later targets.
+     * The final status reports only counts and failed target names; message
+     * text, attachment names, and other content are never included.
+     */
+    suspend fun forwardMessageToTargets(
+        messageId: String,
+        targetIds: List<String>,
+    ): List<ForwardOutcome> {
+        val requested = targetIds
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_FORWARD_TARGETS)
+            .toList()
+        val message = mutex.withLock {
+            current.messages.firstOrNull { it.id == messageId }
+        }
+        if (message == null) {
+            publishForwardFailure("That message is no longer on this device.")
+            return emptyList()
+        }
+        if (!message.isForwardable()) {
+            publishForwardFailure("This message can't be forwarded.")
+            return emptyList()
+        }
+        val allowed = requested.filter { it != message.peerIdHex }
+        if (allowed.isEmpty()) {
+            publishForwardFailure("Choose a different conversation.")
+            return emptyList()
+        }
+        val outcomes = ArrayList<ForwardOutcome>(allowed.size)
+        var firstFailure: String? = null
+        for (targetId in allowed) {
+            val targetName = mutex.withLock { current.displayNameFor(targetId) }
+            val success = try {
+                forwardMessage(messageId, targetId)
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (firstFailure == null) firstFailure = displayError(failure)
+                false
+            }
+            outcomes += ForwardOutcome(
+                targetIdHex = targetId,
+                targetName = targetName,
+                success = success,
+            )
+        }
+        val summary = forwardBatchSummary(outcomes)
+        mutex.withLock {
+            if (outcomes.any { it.success }) {
+                error = null
+                notice = summary
+            } else {
+                // Keep the first concrete reason for a fully failed batch so
+                // "open the attachment first" and similar guidance survives.
+                error = firstFailure ?: summary
+                notice = null
+            }
+            publishLocked()
+        }
+        return outcomes
+    }
+
+    private suspend fun publishForwardFailure(message: String) {
+        mutex.withLock {
+            error = message
+            notice = null
+            publishLocked()
+        }
+    }
+
+    /**
+     * Starts [forwardMessageToTargets] on the repository scope so leaving the
+     * source chat does not cancel the remaining targets.
+     */
+    fun startForwardMessageToTargets(messageId: String, targetIds: List<String>) {
+        val ids = targetIds.toList()
+        scope.launch { forwardMessageToTargets(messageId, ids) }
+    }
+
+    suspend fun downloadAttachment(messageId: String) = mutex.withLock {
+        val message = current.messages.firstOrNull { it.id == messageId }
+            ?: return@withLock
+        val attachment = message.attachment ?: return@withLock
+        val existingUsable = withContext(Dispatchers.IO) {
+            if (!localAttachments.has(attachment.blobId)) {
+                null
+            } else {
+                val usable = localAttachments.materialize(attachment.blobId) != null
+                if (!usable) localAttachments.delete(attachment.blobId)
+                usable
+            }
+        }
+        if (existingUsable == true) return@withLock
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val id = identity ?: return@withLock
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                updateAttachmentStateLocked(messageId, "downloading", progress = 0)
+                val partial = withContext(Dispatchers.IO) {
+                    localAttachments.downloadPartialFile(attachment.blobId)
+                }
+                val localPath = try {
+                    setBusyLabelLocked("Downloading ${attachment.fileName ?: "attachment"}…")
+                    client.downloadBlobToFile(
+                        blobIdHex = attachment.blobId,
+                        token = current.token,
+                        target = partial,
+                        expectedCiphertextSize = attachment.ciphertextSize,
+                    ) { received, total ->
+                        if (total > 0) {
+                            val percent = BlobTransfer.downloadPercent(received, total)
+                                .coerceIn(0, 95)
+                            updateAttachmentProgressLocked(messageId, percent)
+                        }
+                    }
+                    require(partial.length() == attachment.ciphertextSize) {
+                        "The downloaded attachment has an unexpected size."
+                    }
+                    setBusyLabelLocked("Saving attachment…")
+                    withContext(Dispatchers.IO) {
+                        decryptAttachmentIntoStore(attachment, partial)
+                    }
+                } catch (failure: Exception) {
+                    if (failure is ApiException ||
+                        failure is FfiException ||
+                        failure is LocalAttachmentException ||
+                        failure is IllegalArgumentException
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            localAttachments.discardDownloadPartial(attachment.blobId)
+                        }
+                    }
+                    throw failure
+                }
+                withContext(Dispatchers.IO) {
+                    localAttachments.discardDownloadPartial(attachment.blobId)
+                }
+                current = current.copy(
+                    messages = current.messages.map {
+                        if (it.id == messageId) {
+                            it.copy(
+                                attachment = it.attachment?.copy(
+                                    localPath = localPath,
+                                    downloadState = "ready",
+                                    progress = 100,
+                                ),
+                            )
+                        } else {
+                            it
+                        }
+                    },
+                )
+                persistLocked()
+                publishLocked()
+                error = null
+            } catch (failure: Exception) {
+                updateAttachmentStateLocked(messageId, "failed")
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * Decrypts the staged ciphertext into a new local encrypted file and
+     * verifies the descriptor plaintext size and SHA-256 before the atomic
+     * rename. Plaintext lives only in one 256 KiB chunk in memory.
+     */
+    private fun decryptAttachmentIntoStore(
+        attachment: MessageAttachment,
+        ciphertextFile: File,
+    ): String {
+        val keyBytes = attachment.key.base64UrlBytes()
+        val session = try {
+            BlobDecryptSession(
+                keyBytes,
+                attachment.noncePrefix.base64UrlBytes(),
+                attachment.plaintextSize.toULong(),
+            )
+        } finally {
+            keyBytes.fill(0)
+        }
+        val writer = try {
+            localAttachments.beginPut(attachment.blobId, attachment.plaintextSize)
+        } catch (failure: Exception) {
+            runCatching { session.close() }
+            throw failure
+        }
+        try {
+            FileInputStream(ciphertextFile).use { input ->
+                var remaining = attachment.plaintextSize
+                var index = 0L
+                while (remaining > 0) {
+                    val plaintextLength = min(
+                        BlobTransfer.CHUNK_BYTES.toLong(),
+                        remaining,
+                    ).toInt()
+                    val ciphertext = ByteArray(plaintextLength + BlobTransfer.TAG_BYTES)
+                    readFully(input, ciphertext)
+                    val plaintext = session.decrypt(index.toULong(), ciphertext)
+                    try {
+                        writer.write(plaintext)
+                    } finally {
+                        plaintext.fill(0)
+                    }
+                    remaining -= plaintextLength
+                    index += 1
+                }
+                if (input.read() != -1) {
+                    throw LocalAttachmentException(
+                        "The downloaded attachment has trailing data.",
+                    )
+                }
+            }
+            session.finish(attachment.sha256.hexToBytes())
+            return writer.commit()
+        } finally {
+            runCatching { session.close() }
+            writer.close()
+        }
+    }
+
+    suspend fun createGroup(name: String, memberIds: List<String>) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val members = memberIds.map { normalizeSynaId(it) }
+            .filter { it != id.synaIdHex() }
+            .distinct()
+        withBusyLocked(label = "Preparing group…") {
+            try {
+                ensureAuthLocked(client, id)
+                // Fetch MLS KeyPackages before creating the server mirror so a
+                // missing package cannot leave a half-created group behind.
+                val memberPackages = mutableListOf<ByteArray>()
+                try {
+                    for ((index, member) in members.withIndex()) {
+                        setBusyLabelLocked("Checking group keys ${index + 1}/${members.size}")
+                        memberPackages += try {
+                            client.fetchMlsKeyPackage(current.token, member).packageData
+                                .base64UrlBytes()
+                        } catch (failure: Exception) {
+                            throw IllegalStateException(
+                                "${current.displayNameFor(member)} has no MLS key package yet. " +
+                                    "Ask them to open Syna, then retry.",
+                                failure,
+                            )
+                        }
+                    }
+                } catch (failure: Exception) {
+                    memberPackages.forEach { it.wipe() }
+                    throw failure
+                }
+                setBusyLabelLocked("Creating group…")
+                var update = createGroup(id, name.trim(), nowMs().toULong())
+                client.createGroup(update.state, update.event, current.token)
+                for ((index, member) in members.withIndex()) {
+                    setBusyLabelLocked("Adding members ${index + 1}/${members.size}")
+                    update = addGroupMember(id, update.state, member, nowMs().toULong())
+                    client.updateGroup(
+                        update.info.groupIdHex,
+                        update.state,
+                        update.event,
+                        current.token,
+                    )
+                }
+                upsertGroupLocked(update.info, update.state)
+                val groupIdHex = update.info.groupIdHex
+                if (members.isNotEmpty()) {
+                    setBusyLabelLocked("Setting up MLS encryption…")
+                    val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+                    handle.createGroup(id, groupIdHex.hexToBytes())
+                    val add = try {
+                        handle.addMembers(id, memberPackages)
+                    } finally {
+                        memberPackages.forEach { it.wipe() }
+                    }
+                    val epoch = handle.epoch().toLong()
+                    val lastSeq = sendMlsHandshakeLocked(
+                        client = client,
+                        groupIdHex = groupIdHex,
+                        commit = add.commit,
+                        welcome = add.welcome,
+                        epoch = epoch,
+                        recipients = members,
+                    )
+                    current = current.copy(
+                        groups = current.groups.map {
+                            if (it.groupIdHex == groupIdHex) {
+                                it.copy(
+                                    mlsEnabled = true,
+                                    mlsEpoch = epoch,
+                                    mlsLastSeq = lastSeq,
+                                )
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                } else {
+                    val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+                    handle.createGroup(id, groupIdHex.hexToBytes())
+                    current = current.copy(
+                        groups = current.groups.map {
+                            if (it.groupIdHex == groupIdHex) {
+                                it.copy(mlsEnabled = true, mlsEpoch = 0, mlsLastSeq = 0)
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                }
+                persistMlsStateLocked()
+                lastGroupSync = nowMs()
+                error = null
+                publishLocked()
+                groupIdHex
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /** Rebuilds MLS state for an owner-created group whose setup failed. */
+    suspend fun repairMlsGroup(groupIdHex: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (group.ownerIdHex != id.synaIdHex()) {
+            throw IllegalStateException("Only the owner can repair group encryption.")
+        }
+        if (group.mlsEnabled) return@withLock
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val members = group.members.map { it.synaIdHex }.filter { it != id.synaIdHex() }
+                val packages = members.map { member ->
+                    try {
+                        client.fetchMlsKeyPackage(current.token, member).packageData
+                            .base64UrlBytes()
+                    } catch (failure: Exception) {
+                        throw IllegalStateException(
+                            "${current.displayNameFor(member)} has no MLS key package yet. " +
+                                "Ask them to open Syna, then retry.",
+                            failure,
+                        )
+                    }
+                }
+                val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+                val gid = groupIdHex.hexToBytes()
+                try {
+                    handle.forgetGroup(gid)
+                } finally {
+                    gid.wipe()
+                }
+                handle.createGroup(id, groupIdHex.hexToBytes())
+                val epoch: Long
+                val lastSeq: Long
+                if (packages.isNotEmpty()) {
+                    val add = try {
+                        handle.addMembers(id, packages)
+                    } finally {
+                        packages.forEach { it.wipe() }
+                    }
+                    epoch = handle.epoch().toLong()
+                    lastSeq = sendMlsHandshakeLocked(
+                        client = client,
+                        groupIdHex = groupIdHex,
+                        commit = add.commit,
+                        welcome = add.welcome,
+                        epoch = epoch,
+                        recipients = members,
+                    )
+                } else {
+                    epoch = handle.epoch().toLong()
+                    lastSeq = 0
+                }
+                current = current.copy(
+                    groups = current.groups.map {
+                        if (it.groupIdHex == groupIdHex) {
+                            it.copy(
+                                mlsEnabled = true,
+                                mlsEpoch = epoch,
+                                mlsLastSeq = lastSeq,
+                                mlsChecked = true,
+                            )
+                        } else {
+                            it
+                        }
+                    },
+                )
+                error = null
+                notice = "Group encryption is ready."
+                persistMlsStateLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun addMemberToGroup(groupIdHex: String, memberIdInput: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex)
+            ?: throw IllegalStateException("Unknown group.")
+        val actorRole = GroupPermissions.roleOf(group.members, id.synaIdHex())
+        if (!GroupPermissions.canAddMember(actorRole)) {
+            throw IllegalStateException("Only the owner or an admin can add members.")
+        }
+        val member = normalizeSynaId(memberIdInput)
+        if (member == id.synaIdHex()) return@withLock
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val packageBytes = if (group.mlsEnabled) {
+                    try {
+                        client.fetchMlsKeyPackage(current.token, member).packageData
+                            .base64UrlBytes()
+                    } catch (failure: Exception) {
+                        throw IllegalStateException(
+                            "${current.displayNameFor(member)} has no MLS key package yet. " +
+                                "Ask them to open Syna, then retry.",
+                            failure,
+                        )
+                    }
+                } else {
+                    null
+                }
+                val update = addGroupMember(
+                    id,
+                    group.state.base64UrlBytes(),
+                    member,
+                    nowMs().toULong(),
+                )
+                client.updateGroup(groupIdHex, update.state, update.event, current.token)
+                upsertGroupLocked(update.info, update.state)
+                val mlsEnabledNow = current.groupFor(groupIdHex)?.mlsEnabled == true
+                if (BuildConfig.DEBUG) {
+                    Log.d(TAG, "MLS add member $groupIdHex enabled=$mlsEnabledNow package=${packageBytes != null}")
+                }
+                if (mlsEnabledNow) {
+                    val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+                    handle.selectGroup(groupIdHex.hexToBytes())
+                    val bytes = packageBytes
+                        ?: throw IllegalStateException("MLS KeyPackage is unavailable.")
+                    val add = try {
+                        handle.addMembers(id, listOf(bytes))
+                    } finally {
+                        bytes.wipe()
+                    }
+                    val epoch = handle.epoch().toLong()
+                    val lastSeq = sendMlsHandshakeLocked(
+                        client = client,
+                        groupIdHex = groupIdHex,
+                        commit = add.commit,
+                        welcome = add.welcome,
+                        epoch = epoch,
+                        recipients = listOf(member),
+                    )
+                    current = current.copy(
+                        groups = current.groups.map {
+                            if (it.groupIdHex == groupIdHex) {
+                                it.copy(mlsEpoch = epoch, mlsLastSeq = maxOf(it.mlsLastSeq, lastSeq))
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                    persistMlsStateLocked()
+                    if (BuildConfig.DEBUG) Log.d(TAG, "MLS add member $groupIdHex commit=${lastSeq}")
+                }
+                error = null
+                publishLocked()
+            } catch (failure: Exception) {
+                if (BuildConfig.DEBUG) Log.w(TAG, "MLS add member failed", failure)
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun removeMemberFromGroup(groupIdHex: String, memberIdInput: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        val actorRole = GroupPermissions.roleOf(group.members, id.synaIdHex())
+        val member = normalizeSynaId(memberIdInput)
+        val targetRole = group.members
+            .firstOrNull { it.synaIdHex.equals(member, ignoreCase = true) }
+            ?.role
+        if (!GroupPermissions.canRemoveMember(actorRole, targetRole) ||
+            member == id.synaIdHex()
+        ) {
+            throw IllegalStateException(
+                "Only the owner can remove admins, and an admin can remove only ordinary " +
+                    "members.",
+            )
+        }
+        withBusyLocked {
+            ensureAuthLocked(client, id)
+            val update = removeGroupMember(
+                id,
+                group.state.base64UrlBytes(),
+                member,
+                nowMs().toULong(),
+            )
+            client.updateGroup(groupIdHex, update.state, update.event, current.token)
+            upsertGroupLocked(update.info, update.state)
+            if (group.mlsEnabled) {
+                val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+                handle.selectGroup(groupIdHex.hexToBytes())
+                val commit = handle.removeMembers(id, listOf(member.hexToBytes()))
+                val epoch = handle.epoch().toLong()
+                try {
+                    val result = client.sendGroupMlsMessage(
+                        groupIdHex = groupIdHex,
+                        ciphertext = commit.commit,
+                        epoch = epoch,
+                        kind = "commit",
+                        messageId = secureRandomBytes(16).toHex(),
+                        token = current.token,
+                    )
+                    current = current.copy(
+                        groups = current.groups.map {
+                            if (it.groupIdHex == groupIdHex) {
+                                it.copy(mlsEpoch = epoch, mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                } finally {
+                    commit.commit.wipe()
+                }
+                persistMlsStateLocked()
+            }
+            val removedPending = current.pendingSends.filter {
+                it.chatIdHex == groupIdHex && it.recipientIdHex == member
+            }
+            val removedMessageIds = removedPending.map { it.messageId }.toSet()
+            current = current.copy(
+                messages = current.messages.map {
+                    if (it.id in removedMessageIds) it.copy(status = MessageStatus.FAILED) else it
+                },
+                pendingSends = current.pendingSends - removedPending.toSet(),
+            )
+            error = null
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    /**
+     * Transfers signed group ownership to another current member.
+     *
+     * The outgoing owner becomes an admin immediately after the server accepts
+     * the transfer. Group membership, the MLS epoch, and MLS keys do not
+     * change; the new owner only gains authority over future membership
+     * commits and owner-signed state changes.
+     */
+    suspend fun transferGroupOwner(groupIdHex: String, targetSynaId: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (group.left) throw IllegalStateException("You left this group.")
+        val selfId = id.synaIdHex()
+        if (group.ownerIdHex != selfId) {
+            throw IllegalStateException("Only the owner can transfer this group.")
+        }
+        val target = normalizeSynaId(targetSynaId)
+        val memberIds = group.members.map { it.synaIdHex }.toSet()
+        GroupOwnerTransferPolicy.validateTarget(target, selfId, memberIds)?.let {
+            throw IllegalArgumentException(it)
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val update = transferGroupOwner(
+                    id,
+                    group.state.base64UrlBytes(),
+                    target,
+                    nowMs().toULong(),
+                )
+                client.updateGroup(groupIdHex, update.state, update.event, current.token)
+                upsertGroupLocked(update.info, update.state)
+                error = null
+                notice = "Ownership of ${group.name} transferred to " +
+                    "${current.displayNameFor(target)}. You are now an admin; " +
+                    "only the new owner can transfer it back."
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * Promotes or demotes a group member. Owner only.
+     *
+     * Role changes update the signed membership mirror and the server routing
+     * roles atomically. They do not change the MLS epoch or keys; commit
+     * authority is derived from the current signed roles.
+     */
+    suspend fun setGroupMemberRole(
+        groupIdHex: String,
+        targetSynaId: String,
+        role: String,
+    ) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (group.left) throw IllegalStateException("You left this group.")
+        val actorRole = GroupPermissions.roleOf(group.members, id.synaIdHex())
+        if (!GroupPermissions.canChangeRoles(actorRole)) {
+            throw IllegalStateException("Only the owner can change group roles.")
+        }
+        val target = normalizeSynaId(targetSynaId)
+        if (target == id.synaIdHex() || target == group.ownerIdHex) {
+            throw IllegalArgumentException("Choose another member's role.")
+        }
+        val normalized = when (role.trim().lowercase()) {
+            GroupPermissions.ADMIN -> GroupPermissions.ADMIN
+            GroupPermissions.MEMBER -> GroupPermissions.MEMBER
+            else -> throw IllegalArgumentException("Role must be admin or member.")
+        }
+        val targetMember = group.members.firstOrNull {
+            it.synaIdHex.equals(target, ignoreCase = true)
+        } ?: throw IllegalArgumentException("Choose a current group member.")
+        if (GroupPermissions.normalizeRole(targetMember.role) == normalized) {
+            throw IllegalStateException(
+                if (normalized == GroupPermissions.ADMIN) {
+                    "That member is already an admin."
+                } else {
+                    "That member is already a member."
+                },
+            )
+        }
+        val label = if (normalized == GroupPermissions.ADMIN) "promote" else "demote"
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val update = setGroupMemberRole(
+                    id,
+                    group.state.base64UrlBytes(),
+                    target,
+                    normalized,
+                    nowMs().toULong(),
+                )
+                client.updateGroup(groupIdHex, update.state, update.event, current.token)
+                upsertGroupLocked(update.info, update.state)
+                error = null
+                notice = "${current.displayNameFor(target)} was ${label}d to " +
+                    GroupPermissions.roleLabel(normalized).lowercase() + "."
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun leaveGroup(groupIdHex: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex)
+            ?: throw IllegalStateException("Unknown group.")
+        if (group.left) return@withLock
+        if (group.ownerIdHex == id.synaIdHex() && group.members.size > 1) {
+            throw IllegalStateException("Remove other members before leaving this group.")
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                if (group.ownerIdHex == id.synaIdHex() && group.members.size == 1) {
+                    client.deleteGroup(groupIdHex, current.token)
+                    val droppedPending = current.pendingSends.filter { it.chatIdHex == groupIdHex }
+                    val droppedMessageIds = droppedPending.map { it.messageId }.toSet()
+                    current = current.copy(
+                        messages = current.messages.map {
+                            if (it.id in droppedMessageIds) it.copy(status = MessageStatus.FAILED) else it
+                        },
+                        pendingSends = current.pendingSends - droppedPending.toSet(),
+                        pendingMlsSends = current.pendingMlsSends.filterNot {
+                            it.groupIdHex == groupIdHex
+                        },
+                        groups = current.groups.map { existing ->
+                            if (existing.groupIdHex == groupIdHex) {
+                                existing.copy(
+                                    members = emptyList(),
+                                    updatedAt = nowMs(),
+                                    left = true,
+                                )
+                            } else {
+                                existing
+                            }
+                        },
+                        groupEventsByGroup = current.groupEventsByGroup - groupIdHex,
+                    )
+                    groupEventFailures.keys.removeAll { key ->
+                        key.substringBefore(':') == groupIdHex
+                    }
+                    runCatching {
+                        val gid = groupIdHex.hexToBytes()
+                        try {
+                            mls?.forgetGroup(gid)
+                        } finally {
+                            gid.wipe()
+                        }
+                    }
+                    persistMlsStateLocked()
+                } else {
+                    val mlsGroupId = groupIdHex.hexToBytes()
+                    val mlsGroupPresent = try {
+                        mls?.groups()?.any { it.contentEquals(mlsGroupId) } == true
+                    } finally {
+                        mlsGroupId.wipe()
+                    }
+                    if (group.mlsEnabled || mlsGroupPresent) {
+                        if (BuildConfig.DEBUG) {
+                            Log.d(TAG, "Leaving MLS group $groupIdHex enabled=${group.mlsEnabled} present=$mlsGroupPresent")
+                        }
+                        val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+                        handle.selectGroup(groupIdHex.hexToBytes())
+                        val proposal = handle.proposeSelfRemove(id)
+                        try {
+                            val result = client.sendGroupMlsMessage(
+                                groupIdHex = groupIdHex,
+                                ciphertext = proposal,
+                                epoch = handle.epoch().toLong(),
+                                kind = "proposal",
+                                messageId = secureRandomBytes(16).toHex(),
+                                token = current.token,
+                            )
+                            current = current.copy(
+                                groups = current.groups.map {
+                                    if (it.groupIdHex == groupIdHex) {
+                                        it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                                    } else {
+                                        it
+                                    }
+                                },
+                            )
+                        } finally {
+                            proposal.wipe()
+                        }
+                        persistMlsStateLocked()
+                    }
+                    val update = com.syna.core.leaveGroup(
+                        id,
+                        group.state.base64UrlBytes(),
+                        nowMs().toULong(),
+                    )
+                    client.leaveGroup(groupIdHex, update.state, update.event, current.token)
+                    val info = update.info
+                    val members = info.members.map {
+                        GroupMemberRecord(it.synaIdHex, it.role, it.joinedAt.toLong())
+                    }
+                    val droppedPending = current.pendingSends.filter { it.chatIdHex == groupIdHex }
+                    val droppedMessageIds = droppedPending.map { it.messageId }.toSet()
+                    current = current.copy(
+                        messages = current.messages.map {
+                            if (it.id in droppedMessageIds) it.copy(status = MessageStatus.FAILED) else it
+                        },
+                        pendingSends = current.pendingSends - droppedPending.toSet(),
+                        pendingMlsSends = current.pendingMlsSends.filterNot {
+                            it.groupIdHex == groupIdHex
+                        },
+                        groups = current.groups.map { existing ->
+                            if (existing.groupIdHex == groupIdHex) {
+                                existing.copy(
+                                    epoch = info.epoch.toLong(),
+                                    revision = info.revision.toLong(),
+                                    membershipHashHex = info.membershipHashHex,
+                                    members = members,
+                                    state = update.state.toBase64Url(),
+                                    updatedAt = nowMs(),
+                                    left = true,
+                                )
+                            } else {
+                                existing
+                            }
+                        },
+                    )
+                    runCatching {
+                        val gid = groupIdHex.hexToBytes()
+                        try {
+                            mls?.forgetGroup(gid)
+                        } finally {
+                            gid.wipe()
+                        }
+                    }
+                    persistMlsStateLocked()
+                }
+                error = null
+                notice = "You left ${group.name}."
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun renameGroup(groupIdHex: String, name: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (!GroupPermissions.canRename(GroupPermissions.roleOf(group.members, id.synaIdHex()))) {
+            throw IllegalStateException("Only the owner or an admin can rename this group.")
+        }
+        withBusyLocked {
+            ensureAuthLocked(client, id)
+            val update = renameGroup(
+                id,
+                group.state.base64UrlBytes(),
+                name.trim(),
+                nowMs().toULong(),
+            )
+            client.updateGroup(groupIdHex, update.state, update.event, current.token)
+            upsertGroupLocked(update.info, update.state)
+            error = null
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun updateGroupAvatar(groupIdHex: String, uri: Uri) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (!GroupPermissions.canChangeAvatar(
+                GroupPermissions.roleOf(group.members, id.synaIdHex()),
+            )
+        ) {
+            throw IllegalStateException("Only the owner or an admin can change the group photo.")
+        }
+        withBusyLocked {
+            var bytes: ByteArray? = null
+            try {
+                bytes = withContext(Dispatchers.IO) { prepareAvatarImage(uri) }
+                ensureAuthLocked(client, id)
+                val uploaded = client.uploadGroupAvatar(groupIdHex, bytes, current.token)
+                val hash = sha256Hex(bytes)
+                require(uploaded.avatarHash.equals(hash, ignoreCase = true)) {
+                    "The server returned a mismatched group avatar hash."
+                }
+                val update = updateGroupAvatar(
+                    id,
+                    group.state.base64UrlBytes(),
+                    uploaded.avatarId,
+                    uploaded.avatarHash,
+                    nowMs().toULong(),
+                )
+                client.updateGroup(groupIdHex, update.state, update.event, current.token)
+                val path = cacheAvatarBytes(uploaded.avatarHash, bytes)
+                upsertGroupLocked(update.info, update.state, path)
+                error = null
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            } finally {
+                bytes?.wipe()
+            }
+        }
+    }
+
+    suspend fun clearGroupAvatar(groupIdHex: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (!GroupPermissions.canChangeAvatar(
+                GroupPermissions.roleOf(group.members, id.synaIdHex()),
+            )
+        ) {
+            throw IllegalStateException("Only the owner or an admin can change the group photo.")
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val update = clearGroupAvatar(
+                    id,
+                    group.state.base64UrlBytes(),
+                    nowMs().toULong(),
+                )
+                client.updateGroup(groupIdHex, update.state, update.event, current.token)
+                upsertGroupLocked(update.info, update.state, "")
+                error = null
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    suspend fun sendGroupMessage(
+        groupIdHex: String,
+        text: String,
+        ttlMsOverride: Long? = null,
+        reply: ReplyTo? = null,
+    ) = mutex.withLock {
+        val body = text.trim()
+        require(body.isNotEmpty()) { "Write a message first." }
+        require(body.length <= MAX_MESSAGE_CHARS) { "Message is too long." }
+        val ttlMs = ttlMsOverride ?: disappearingMsFor(groupIdHex)
+        val burnMs = burnMsFor(groupIdHex)
+        val normalizedReply = normalizeReply(reply)
+        clearDraftLocked(groupIdHex)
+        val encoded = encodeTextMessage(
+            body,
+            ttlMs.takeIf { it > 0 }?.toULong(),
+            burnMs.takeIf { it > 0 }?.toULong(),
+            normalizedReply?.senderIdHex,
+            normalizedReply?.preview,
+        )
+        fanOutGroupBodyLocked(
+            groupIdHex = groupIdHex,
+            bodyBytes = encoded,
+            kind = "text",
+            attachment = null,
+            text = body,
+            ttlMsOverride = ttlMs,
+            burnMsOverride = burnMs,
+            reply = normalizedReply,
+        )
+    }
+
+    suspend fun sendGroupAttachment(
+        groupIdHex: String,
+        uri: Uri,
+        reply: ReplyTo? = null,
+    ) = mutex.withLock {
+        current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        clearDraftLocked(groupIdHex)
+        val source = withContext(Dispatchers.IO) { prepareAttachmentSource(uri) }
+        try {
+            val kind = if (source.mime.startsWith("image/")) "image" else "file"
+            sendAttachmentSourceLocked(
+                peerIdHex = groupIdHex,
+                groupIdHex = groupIdHex,
+                source = source,
+                kind = kind,
+                durationMs = null,
+                reply = reply,
+            )
+        } finally {
+            source.cleanup()
+        }
+    }
+
+    suspend fun sendGroupVoice(
+        groupIdHex: String,
+        path: String,
+        durationMs: Long,
+        reply: ReplyTo? = null,
+    ) = mutex.withLock {
+        current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        clearDraftLocked(groupIdHex)
+        val file = File(path)
+        try {
+            sendAttachmentSourceLocked(
+                peerIdHex = groupIdHex,
+                groupIdHex = groupIdHex,
+                source = fileAttachmentSource(file, "audio/mp4", "voice.m4a"),
+                kind = "voice",
+                durationMs = durationMs,
+                reply = reply,
+            )
+        } finally {
+            runCatching { file.delete() }
+        }
+    }
+
+    private fun validateVoice(size: Long, durationMs: Long) {
+        require(size in 1..MAX_VOICE_BYTES.toLong()) {
+            "Voice messages are limited to ${MAX_VOICE_BYTES / (1024 * 1024)} MiB."
+        }
+        require(durationMs in 1..300_000) { "Voice messages are limited to 5 minutes." }
+    }
+
+    /**
+     * Validates the quoted sender and normalizes the preview the same way the
+     * composer does, so retries and API callers cannot send an invalid body.
+     */
+    private fun normalizeReply(reply: ReplyTo?): ReplyTo? {
+        if (reply == null) return null
+        val sender = reply.senderIdHex.trim().lowercase()
+        require(sender.length == 32 && sender.all { it in "0123456789abcdef" }) {
+            "The quoted sender ID is invalid."
+        }
+        return ReplyTo(senderIdHex = sender, preview = sanitizeReplyPreview(reply.preview))
+    }
+
+    private fun replyFromMessage(message: ChatMessage): ReplyTo? {
+        val sender = message.replyToSenderIdHex ?: return null
+        val preview = message.replyToPreview ?: return null
+        return normalizeReply(ReplyTo(sender, preview))
+    }
+
+    /**
+     * Encrypts and uploads an attachment without holding the whole file in
+     * memory.
+     *
+     * The source is streamed once into an encrypted staging file (for resume)
+     * and the local encrypted store at the same time. Chunk uploads then read
+     * one 256 KiB chunk at a time and persist `nextChunk` after every accepted
+     * chunk, so a retry with the same source continues instead of restarting.
+     */
+    private suspend fun sendAttachmentSourceLocked(
+        peerIdHex: String,
+        groupIdHex: String?,
+        source: AttachmentSource,
+        kind: String,
+        durationMs: Long?,
+        reply: ReplyTo? = null,
+    ) {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val normalizedReply = normalizeReply(reply)
+        if (groupIdHex == null) ensureNotBlocked(peerIdHex)
+        require(source.size in 1..MAX_ATTACHMENT_BYTES.toLong()) {
+            if (source.size == 0L) {
+                "That file is empty."
+            } else {
+                "Attachments are limited to ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MiB."
+            }
+        }
+        if (kind == "voice") validateVoice(source.size, durationMs ?: 0)
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val prepared = prepareAttachmentUploadLocked(
+                    client = client,
+                    peerIdHex = peerIdHex,
+                    groupIdHex = groupIdHex,
+                    source = source,
+                    kind = kind,
+                    durationMs = durationMs,
+                )
+                try {
+                    uploadPreparedAttachmentLocked(client, prepared) { percent ->
+                        setBusyLabelLocked("Uploading… $percent%")
+                    }
+                } catch (failure: ApiException) {
+                    if (failure.status in setOf(403, 404, 410)) {
+                        // The reservation or upload token expired. Drop the
+                        // staged state so the next attempt reserves a fresh
+                        // blob instead of retrying the same dead token. The
+                        // cancel call releases any still-live reservation.
+                        abandonPendingUploadLocked(
+                            client,
+                            prepared.upload,
+                            PendingUploadCancelReason.Failed,
+                        )
+                    }
+                    throw failure
+                }
+                val recipients = if (groupIdHex != null) {
+                    val group = current.groupFor(groupIdHex)
+                        ?: throw IllegalStateException("Unknown group.")
+                    group.members.map { it.synaIdHex }.filter { it != id.synaIdHex() }
+                } else {
+                    listOf(peerIdHex)
+                }
+                client.grantBlob(prepared.upload.blobId, recipients, current.token)
+                val upload = prepared.upload
+                val attachment = MessageAttachment(
+                    blobId = upload.blobId,
+                    key = upload.key,
+                    noncePrefix = upload.noncePrefix,
+                    plaintextSize = upload.plaintextSize,
+                    ciphertextSize = upload.ciphertextSize,
+                    sha256 = upload.plaintextSha256,
+                    mime = upload.mime,
+                    fileName = upload.fileName,
+                    durationMs = upload.durationMs,
+                    localPath = upload.localPath,
+                    downloadState = "ready",
+                    progress = 100,
+                )
+                val body = encodeAttachmentMessage(
+                    kind,
+                    upload.blobId.hexToBytes(),
+                    upload.key.base64UrlBytes(),
+                    upload.noncePrefix.base64UrlBytes(),
+                    upload.plaintextSize.toULong(),
+                    upload.ciphertextSize.toULong(),
+                    upload.plaintextSha256.hexToBytes(),
+                    upload.mime,
+                    upload.fileName,
+                    upload.durationMs?.toULong(),
+                    disappearingMsFor(peerIdHex).takeIf { it > 0 }?.toULong(),
+                    burnMsFor(peerIdHex).takeIf { it > 0 }?.toULong(),
+                    normalizedReply?.senderIdHex,
+                    normalizedReply?.preview,
+                )
+                if (groupIdHex != null) {
+                    fanOutGroupBodyLocked(
+                        groupIdHex = groupIdHex,
+                        bodyBytes = body,
+                        kind = kind,
+                        attachment = attachment,
+                        text = "",
+                        ttlMsOverride = disappearingMsFor(peerIdHex),
+                        burnMsOverride = burnMsFor(peerIdHex),
+                        reply = normalizedReply,
+                    )
+                } else {
+                    sendPreparedBodyLocked(
+                        peerIdHex = peerIdHex,
+                        bodyBytes = body,
+                        kind = kind,
+                        attachment = attachment,
+                        text = "",
+                        displayName = upload.fileName,
+                        reply = normalizedReply,
+                    )
+                }
+                finishPendingUploadLocked(upload.uploadId)
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * Reuses a matching staged upload when the user retries the same source,
+     * otherwise reserves and encrypts a fresh one.
+     */
+    private suspend fun prepareAttachmentUploadLocked(
+        client: SynaApi,
+        peerIdHex: String,
+        groupIdHex: String?,
+        source: AttachmentSource,
+        kind: String,
+        durationMs: Long?,
+    ): PreparedAttachmentUpload {
+        val chatKey = conversationKey(peerIdHex, groupIdHex)
+        pruneStaleUploadsLocked(client)
+        val reusable = current.pendingAttachmentUploads.firstOrNull {
+            it.sourceKey == source.sourceKey &&
+                it.chatKey == chatKey &&
+                it.plaintextSize == source.size
+        }
+        if (reusable != null) {
+            val staged = File(reusable.ciphertextPath)
+            val intact = withContext(Dispatchers.IO) {
+                stagedFileMatches(
+                    file = staged,
+                    expectedLength = reusable.ciphertextSize,
+                    expectedSha256Hex = reusable.ciphertextSha256,
+                )
+            }
+            if (intact) {
+                if (!withContext(Dispatchers.IO) { localAttachments.has(reusable.blobId) }) {
+                    withContext(Dispatchers.IO) {
+                        writeLocalCopyFromSource(reusable.blobId, source)
+                    }
+                }
+                return PreparedAttachmentUpload(
+                    upload = reusable.copy(
+                        mime = source.mime,
+                        fileName = source.fileName,
+                        kind = kind,
+                        durationMs = durationMs,
+                    ),
+                    stagingFile = staged,
+                )
+            }
+            // A file with the expected length can still be corrupt or from a
+            // different plaintext. Never upload those bytes under the old
+            // reservation; drop the local copy and reserve a fresh blob.
+            abandonPendingUploadLocked(
+                client,
+                reusable,
+                PendingUploadCancelReason.Discarded,
+            )
+        }
+
+        val plaintextSize = source.size
+        val ciphertextSize = BlobTransfer.ciphertextSize(plaintextSize)
+        val chunkCount = BlobTransfer.chunkCount(plaintextSize)
+        val uploadId = UUID.randomUUID().toString().replace("-", "")
+        val staging = withContext(Dispatchers.IO) {
+            localAttachments.uploadStagingFile(uploadId)
+        }
+        val reservation = try {
+            client.reserveBlob(
+                ciphertextSize = ciphertextSize,
+                token = current.token,
+                chunkSize = BlobTransfer.CHUNK_BYTES,
+                chunkCount = chunkCount,
+            )
+        } catch (failure: Exception) {
+            withContext(Dispatchers.IO) { runCatching { staging.delete() } }
+            throw failure
+        }
+        val session = try {
+            BlobEncryptSession(plaintextSize.toULong())
+        } catch (failure: Exception) {
+            try {
+                cancelBlobReservationBestEffort {
+                    client.cancelBlob(reservation.blobId, reservation.uploadToken)
+                }
+            } finally {
+                withContext(Dispatchers.IO) { runCatching { staging.delete() } }
+            }
+            throw failure
+        }
+        val localWriter = try {
+            withContext(Dispatchers.IO) {
+                localAttachments.beginPut(reservation.blobId, plaintextSize)
+            }
+        } catch (failure: Exception) {
+            runCatching { session.close() }
+            try {
+                cancelBlobReservationBestEffort {
+                    client.cancelBlob(reservation.blobId, reservation.uploadToken)
+                }
+            } finally {
+                withContext(Dispatchers.IO) {
+                    runCatching { staging.delete() }
+                    localAttachments.delete(reservation.blobId)
+                }
+            }
+            throw failure
+        }
+        val ciphertextDigest = MessageDigest.getInstance("SHA-256")
+        var ciphertextWritten = 0L
+        var nextChunkIndex = 0L
+        try {
+            val (localPath, material) = withContext(Dispatchers.IO) {
+                var plaintextRead = 0L
+                source.open().use { input ->
+                    FileOutputStream(staging).use { ciphertextOutput ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            plaintextRead += read
+                            require(plaintextRead <= plaintextSize) {
+                                "The attachment changed while it was being encrypted."
+                            }
+                            val piece = buffer.copyOf(read)
+                            try {
+                                for (chunk in session.feed(piece)) {
+                                    require(chunk.index == nextChunkIndex.toULong()) {
+                                        "The attachment encryption stream is out of order."
+                                    }
+                                    writeCiphertextChunk(
+                                        ciphertextOutput,
+                                        ciphertextDigest,
+                                        chunk.ciphertext,
+                                    )
+                                    ciphertextWritten += chunk.ciphertext.size
+                                    nextChunkIndex += 1
+                                }
+                                localWriter.write(piece)
+                            } finally {
+                                piece.fill(0)
+                            }
+                        }
+                        val finish = session.finish()
+                        finish.finalChunk?.let { chunk ->
+                            require(chunk.index == nextChunkIndex.toULong()) {
+                                "The attachment encryption stream is out of order."
+                            }
+                            writeCiphertextChunk(
+                                ciphertextOutput,
+                                ciphertextDigest,
+                                chunk.ciphertext,
+                            )
+                            ciphertextWritten += chunk.ciphertext.size
+                            nextChunkIndex += 1
+                        }
+                        require(plaintextRead == plaintextSize) {
+                            "The attachment changed while it was being encrypted."
+                        }
+                        require(
+                            ciphertextWritten == finish.ciphertextSize.toLong() &&
+                                ciphertextWritten == ciphertextSize,
+                        ) { "The attachment ciphertext has an unexpected size." }
+                        ciphertextOutput.flush()
+                        ciphertextOutput.fd.sync()
+                        val completed = EncryptedAttachmentMaterial(
+                            key = finish.key.toBase64Url(),
+                            noncePrefix = finish.noncePrefix.toBase64Url(),
+                            plaintextSha256 = finish.plaintextSha256.toHex(),
+                            ciphertextSha256 = ciphertextDigest.digest().toHex(),
+                        )
+                        localWriter.commit() to completed
+                    }
+                }
+            }
+            val upload = PendingAttachmentUpload(
+                uploadId = uploadId,
+                sourceKey = source.sourceKey,
+                chatKey = chatKey,
+                peerIdHex = peerIdHex,
+                groupIdHex = groupIdHex,
+                blobId = reservation.blobId,
+                uploadToken = reservation.uploadToken,
+                nextChunk = 0,
+                plaintextSize = plaintextSize,
+                ciphertextSize = ciphertextSize,
+                plaintextSha256 = material.plaintextSha256,
+                ciphertextSha256 = material.ciphertextSha256,
+                key = material.key,
+                noncePrefix = material.noncePrefix,
+                ciphertextPath = staging.absolutePath,
+                mime = source.mime,
+                fileName = source.fileName,
+                kind = kind,
+                durationMs = durationMs,
+                mode = "unknown",
+                createdAt = nowMs(),
+                localPath = localPath,
+            )
+            current = current.copy(
+                pendingAttachmentUploads = current.pendingAttachmentUploads + upload,
+            )
+            persistLocked()
+            publishLocked()
+            return PreparedAttachmentUpload(upload, staging)
+        } catch (failure: Exception) {
+            try {
+                // Encryption or local persistence failed after the reservation
+                // was created. Release that reservation now instead of letting
+                // it consume quota for the seven-day TTL.
+                cancelBlobReservationBestEffort {
+                    client.cancelBlob(reservation.blobId, reservation.uploadToken)
+                }
+            } finally {
+                withContext(Dispatchers.IO) {
+                    runCatching { localWriter.abort() }
+                    runCatching { localWriter.close() }
+                    runCatching { staging.delete() }
+                    localAttachments.delete(reservation.blobId)
+                }
+                // If the encrypted copy committed but persisting the pending row
+                // failed, drop the in-memory row too so it cannot linger.
+                runCatching { removePendingUploadLocked(uploadId) }
+            }
+            throw failure
+        } finally {
+            session.close()
+        }
+    }
+
+    private fun writeCiphertextChunk(
+        output: FileOutputStream,
+        digest: MessageDigest,
+        ciphertext: ByteArray,
+    ) {
+        output.write(ciphertext)
+        digest.update(ciphertext)
+    }
+
+    private fun writeLocalCopyFromSource(blobId: String, source: AttachmentSource) {
+        val writer = localAttachments.beginPut(blobId, source.size)
+        try {
+            source.open().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= source.size) {
+                        "The attachment changed while it was being saved."
+                    }
+                    writer.write(buffer, 0, read)
+                }
+                require(total == source.size) {
+                    "The attachment changed while it was being saved."
+                }
+                buffer.fill(0)
+            }
+            writer.commit()
+        } finally {
+            writer.close()
+        }
+    }
+
+    private suspend fun uploadPreparedAttachmentLocked(
+        client: SynaApi,
+        prepared: PreparedAttachmentUpload,
+        onProgress: (Int) -> Unit,
+    ) {
+        var upload = prepared.upload
+        val chunkCount = BlobTransfer.chunkCount(upload.plaintextSize)
+        require(
+            withContext(Dispatchers.IO) {
+                stagedFileMatches(
+                    file = prepared.stagingFile,
+                    expectedLength = upload.ciphertextSize,
+                    expectedSha256Hex = upload.ciphertextSha256,
+                )
+            },
+        ) {
+            "The staged attachment is no longer intact. Retry the upload."
+        }
+        if (upload.mode == "chunk" && upload.nextChunk > 0) {
+            upload = reconcileChunkProgress(client, upload, chunkCount)
+        }
+        onProgress(BlobTransfer.uploadPercent(upload.nextChunk, chunkCount).coerceAtMost(99))
+        if (upload.mode != "legacy") {
+            while (upload.nextChunk < chunkCount) {
+                val index = upload.nextChunk
+                try {
+                    uploadBlobChunkAt(client, prepared.stagingFile, upload, index)
+                } catch (failure: ApiException) {
+                    if (index == 0 && upload.mode == "unknown" &&
+                        failure.status in setOf(404, 405)
+                    ) {
+                        // The relay predates the chunk API; one streaming PUT
+                        // still keeps the ciphertext out of the heap.
+                        upload = upload.copy(mode = "legacy", nextChunk = 0)
+                        updatePendingUploadLocked(upload)
+                        break
+                    }
+                    throw failure
+                }
+                upload = upload.copy(nextChunk = index + 1, mode = "chunk")
+                updatePendingUploadLocked(upload)
+                onProgress(BlobTransfer.uploadPercent(index + 1, chunkCount).coerceAtMost(99))
+            }
+        }
+        if (upload.mode == "legacy") {
+            client.uploadBlobFile(
+                blobIdHex = upload.blobId,
+                uploadToken = upload.uploadToken,
+                ciphertext = prepared.stagingFile,
+            ) { sent, total ->
+                onProgress(BlobTransfer.downloadPercent(sent, total).coerceAtMost(99))
+            }
+        } else {
+            try {
+                client.completeBlob(upload.blobId, upload.uploadToken)
+            } catch (failure: ApiException) {
+                // Only 2xx is success. A 409 must be reconciled against the
+                // relay's received-chunk bitmap; never treat it as committed.
+                if (failure.status != 409) throw failure
+                upload = recoverBlobCompletion(
+                    client = client,
+                    prepared = prepared,
+                    upload = upload,
+                    chunkCount = chunkCount,
+                    conflict = failure,
+                    onProgress = onProgress,
+                )
+            }
+            upload = upload.copy(
+                nextChunk = chunkCount,
+                mode = "chunk",
+                serverCommitted = true,
+            )
+            updatePendingUploadLocked(upload)
+        }
+        onProgress(100)
+    }
+
+    /**
+     * Resolves a completion conflict exactly once.
+     *
+     * Missing chunks are resent from the verified staging file and completion
+     * is attempted again with only a 2xx accepted. Any other conflict leaves
+     * the pending upload in place so the caller never sends an attachment
+     * descriptor for a blob the relay did not commit.
+     */
+    private suspend fun recoverBlobCompletion(
+        client: SynaApi,
+        prepared: PreparedAttachmentUpload,
+        upload: PendingAttachmentUpload,
+        chunkCount: Int,
+        conflict: ApiException,
+        onProgress: (Int) -> Unit,
+    ): PendingAttachmentUpload {
+        val status = try {
+            client.blobStatus(upload.blobId, upload.uploadToken)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (statusFailure: Exception) {
+            conflict.addSuppressed(statusFailure)
+            throw conflict
+        }
+        val missing = when (
+            val recovery = planBlobCompletionRecovery(
+                status = status,
+                errorCode = conflict.code,
+                chunkCount = chunkCount,
+                alreadyRetried = false,
+            )
+        ) {
+            BlobCompletionRecovery.Complete ->
+                return upload.copy(
+                    nextChunk = chunkCount,
+                    mode = "chunk",
+                    serverCommitted = true,
+                )
+            BlobCompletionRecovery.RetainPending -> throw conflict
+            is BlobCompletionRecovery.RetryMissing -> recovery.chunkIndexes
+        }
+        val retried = upload.copy(
+            nextChunk = BlobTransfer.nextChunkAfterStatus(
+                received = status.receivedChunkIndexes.toSet(),
+                persistedNext = upload.nextChunk,
+                chunkCount = chunkCount,
+            ),
+            mode = "chunk",
+        )
+        updatePendingUploadLocked(retried)
+        for (index in missing) {
+            uploadBlobChunkAt(client, prepared.stagingFile, retried, index)
+            onProgress(BlobTransfer.uploadPercent(index + 1, chunkCount).coerceAtMost(99))
+        }
+        // Retry completion once. A second conflict propagates and keeps the
+        // pending row (and its staging/local ciphertext) for the next attempt.
+        client.completeBlob(retried.blobId, retried.uploadToken)
+        return retried
+    }
+
+    private suspend fun uploadBlobChunkAt(
+        client: SynaApi,
+        stagingFile: File,
+        upload: PendingAttachmentUpload,
+        index: Int,
+    ) {
+        val offset = BlobTransfer.ciphertextOffset(index, upload.plaintextSize)
+        val length = BlobTransfer.ciphertextChunkLength(index, upload.plaintextSize)
+        val ciphertext = readFileRange(stagingFile, offset, length)
+        try {
+            val sha256 = MessageDigest.getInstance("SHA-256")
+                .digest(ciphertext)
+                .toHex()
+            client.uploadBlobChunk(
+                blobIdHex = upload.blobId,
+                uploadToken = upload.uploadToken,
+                chunkIndex = index,
+                ciphertext = ciphertext,
+                chunkSha256Hex = sha256,
+            )
+        } finally {
+            ciphertext.fill(0)
+        }
+    }
+
+    /**
+     * Queries the optional status endpoint after a resumed upload. Relays that
+     * do not implement it simply fall back to the locally persisted counter.
+     */
+    private suspend fun reconcileChunkProgress(
+        client: SynaApi,
+        upload: PendingAttachmentUpload,
+        chunkCount: Int,
+    ): PendingAttachmentUpload {
+        val status = try {
+            client.blobStatus(upload.blobId, upload.uploadToken)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return upload
+        }
+        if (status.complete || status.state.equals("committed", ignoreCase = true)) {
+            return upload.copy(
+                nextChunk = chunkCount,
+                mode = "chunk",
+                serverCommitted = true,
+            )
+        }
+        val received = status.receivedChunkIndexes.toSet()
+        if (received.isEmpty()) return upload
+        val next = BlobTransfer.nextChunkAfterStatus(
+            received = received,
+            persistedNext = upload.nextChunk,
+            chunkCount = chunkCount,
+        )
+        return if (next != upload.nextChunk) {
+            upload.copy(nextChunk = next, mode = "chunk")
+        } else {
+            upload
+        }
+    }
+
+    private fun readFileRange(file: File, offset: Long, length: Int): ByteArray {
+        val data = ByteArray(length)
+        RandomAccessFile(file, "r").use { input ->
+            input.seek(offset)
+            input.readFully(data)
+        }
+        return data
+    }
+
+    private fun readFully(input: InputStream, destination: ByteArray) {
+        var offset = 0
+        while (offset < destination.size) {
+            val read = input.read(destination, offset, destination.size - offset)
+            if (read < 0) {
+                throw LocalAttachmentException("The downloaded attachment is truncated.")
+            }
+            offset += read
+        }
+    }
+
+    private fun updatePendingUploadLocked(upload: PendingAttachmentUpload) {
+        if (current.pendingAttachmentUploads.none { it.uploadId == upload.uploadId }) return
+        current = current.copy(
+            pendingAttachmentUploads = current.pendingAttachmentUploads.map {
+                if (it.uploadId == upload.uploadId) upload else it
+            },
+        )
+        persistLocked()
+        publishLocked()
+    }
+
+    private fun removePendingUploadLocked(uploadId: String) {
+        val existing = current.pendingAttachmentUploads.firstOrNull { it.uploadId == uploadId }
+            ?: return
+        current = current.copy(
+            pendingAttachmentUploads = current.pendingAttachmentUploads.filterNot {
+                it.uploadId == uploadId
+            },
+        )
+        persistLocked()
+        publishLocked()
+        localAttachments.deleteUploadStaging(existing.uploadId)
+    }
+
+    private fun finishPendingUploadLocked(uploadId: String) {
+        removePendingUploadLocked(uploadId)
+    }
+
+    /**
+     * Drops a pending upload after cancelling its relay reservation.
+     *
+     * Cancellation is best-effort and bounded: `404`/`405`/`409`/network
+     * failures are expected for an already expired, absent, committed, or
+     * unreachable reservation. Local state and files are removed in a `finally`
+     * regardless of the server outcome, so a slow relay can never retain an
+     * orphaned encrypted copy on this device. A committed blob is never
+     * cancelled, and a legacy single-PUT upload is only cancelled after status
+     * confirms the reservation is still incomplete.
+     */
+    private suspend fun abandonPendingUploadLocked(
+        client: SynaApi?,
+        upload: PendingAttachmentUpload,
+        reason: PendingUploadCancelReason,
+    ) {
+        val cleanup = { discardPendingUploadLocallyLocked(upload) }
+        if (client == null) {
+            cleanup()
+            return
+        }
+        cancelPendingUploadReservation(
+            upload = upload,
+            reason = reason,
+            lookupStatus = {
+                if (upload.mode == "legacy" && !upload.serverCommitted) {
+                    try {
+                        client.blobStatus(upload.blobId, upload.uploadToken).state
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+            },
+            cancel = { blobId, uploadToken -> client.cancelBlob(blobId, uploadToken) },
+            cleanup = cleanup,
+        )
+    }
+
+    private fun discardPendingUploadLocallyLocked(upload: PendingAttachmentUpload) {
+        if (current.pendingAttachmentUploads.any { it.uploadId == upload.uploadId }) {
+            current = current.copy(
+                pendingAttachmentUploads = current.pendingAttachmentUploads.filterNot {
+                    it.uploadId == upload.uploadId
+                },
+            )
+            persistLocked()
+            publishLocked()
+        }
+        localAttachments.deleteUploadStaging(upload.uploadId)
+        localAttachments.delete(upload.blobId)
+    }
+
+    private suspend fun pruneStaleUploadsLocked(client: SynaApi?, now: Long = nowMs()) {
+        val staleIds = stalePendingUploadIds(
+            uploads = current.pendingAttachmentUploads,
+            now = now,
+            ttlMs = PENDING_UPLOAD_TTL_MS,
+        )
+        if (staleIds.isEmpty()) return
+        val stale = current.pendingAttachmentUploads.filter { it.uploadId in staleIds }
+        // A stale reservation can never become the sent attachment, so its
+        // server quota, local encrypted copy, and resume file must not keep
+        // consuming resources. Cancellation is best-effort; cleanup is not.
+        stale.forEach { upload ->
+            abandonPendingUploadLocked(client, upload, PendingUploadCancelReason.Stale)
+        }
+    }
+
+    /**
+     * Removes staging files that no persisted pending upload references.
+     *
+     * The staging directory belongs to [LocalAttachmentStore]; this sweep only
+     * mirrors its `.upload-<id>.ct` naming and asks the store to delete each
+     * orphan by ID. It runs under the repository mutex at startup.
+     */
+    private fun sweepOrphanUploadStagingLocked() {
+        val keep = current.pendingAttachmentUploads.mapTo(mutableSetOf()) { it.uploadId }
+        val directory = File(appContext.filesDir, "attachments")
+        val files = directory.listFiles() ?: return
+        val names = files.filter { it.isFile }.map { it.name }
+        val orphans = orphanUploadStagingIds(names, keep).toSet()
+        files.forEach { file ->
+            if (file.name !in orphans) return@forEach
+            val uploadId = file.name.removePrefix(".upload-").removeSuffix(".ct")
+            localAttachments.deleteUploadStaging(uploadId)
+            if (file.exists()) runCatching { file.delete() }
+        }
+    }
+
+    private fun conversationKey(peerIdHex: String, groupIdHex: String?): String =
+        groupIdHex?.let { "group:$it" } ?: peerIdHex
+
+    private data class PreparedAttachmentUpload(
+        val upload: PendingAttachmentUpload,
+        val stagingFile: File,
+    )
+
+    private data class EncryptedAttachmentMaterial(
+        val key: String,
+        val noncePrefix: String,
+        val plaintextSha256: String,
+        val ciphertextSha256: String,
+    )
+
+    private interface AttachmentSource {
+        val sourceKey: String
+        val size: Long
+        val mime: String
+        val fileName: String?
+        fun open(): InputStream
+        fun cleanup()
+    }
+
+    private class UriAttachmentSource(
+        private val resolver: android.content.ContentResolver,
+        private val uri: Uri,
+        override val sourceKey: String,
+        override val size: Long,
+        override val mime: String,
+        override val fileName: String?,
+    ) : AttachmentSource {
+        override fun open(): InputStream =
+            resolver.openInputStream(uri)
+                ?: throw IllegalArgumentException("That file could not be opened.")
+
+        override fun cleanup() = Unit
+    }
+
+    private class FileAttachmentSource(
+        private val file: File,
+        override val sourceKey: String,
+        override val mime: String,
+        override val fileName: String?,
+        private val deleteOnCleanup: Boolean,
+    ) : AttachmentSource {
+        override val size: Long get() = file.length()
+
+        override fun open(): InputStream {
+            if (!file.isFile) throw IllegalArgumentException("That file could not be opened.")
+            return FileInputStream(file)
+        }
+
+        override fun cleanup() {
+            if (deleteOnCleanup) runCatching { file.delete() }
+        }
+    }
+
+    private fun fileAttachmentSource(
+        file: File,
+        mime: String,
+        fileName: String?,
+    ): AttachmentSource {
+        require(file.isFile) { "That file could not be opened." }
+        return FileAttachmentSource(
+            file = file,
+            sourceKey = "file:${file.absolutePath}",
+            mime = mime,
+            fileName = fileName,
+            deleteOnCleanup = false,
+        )
+    }
+
+    private suspend fun fanOutGroupBodyLocked(
+        groupIdHex: String,
+        bodyBytes: ByteArray,
+        kind: String,
+        attachment: MessageAttachment?,
+        text: String,
+        ttlMsOverride: Long? = null,
+        burnMsOverride: Long? = null,
+        reply: ReplyTo? = null,
+    ) {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex)
+            ?: throw IllegalStateException("Unknown group.")
+        if (!group.mlsEnabled) {
+            throw IllegalStateException(
+                "This group is still setting up encryption. Try again in a moment.",
+            )
+        }
+        sendMlsGroupBodyLocked(
+            client = client,
+            identity = id,
+            group = group,
+            bodyBytes = bodyBytes,
+            kind = kind,
+            attachment = attachment,
+            text = text,
+            ttlMsOverride = ttlMsOverride,
+            burnMsOverride = burnMsOverride,
+            reply = reply,
+        )
+    }
+
+    /**
+     * Sends already-encrypted outbox entries. Reuses the stored ciphertext, so
+     * a retry after a crash cannot reuse the ratchet chain step or GCM nonce.
+     */
+    private suspend fun flushPendingSendsLocked(
+        client: SynaApi,
+        onlyMessageId: String? = null,
+    ) {
+        val pending = current.pendingSends.filter {
+            onlyMessageId == null || it.messageId == onlyMessageId
+        }
+        if (pending.isEmpty()) return
+        // Never send an outbox entry that may not have reached disk. If the
+        // last save failed, wait for a later successful save before flushing.
+        if (!storeHealthy) return
+        val attemptedMessageIds = pending.map { it.messageId }.toSet()
+        val knownMessages = current.messages.map { it.id }.toSet()
+        val completed = mutableSetOf<String>()
+        val failedMessages = mutableSetOf<String>()
+        var lastFailure: String? = null
+        for (entry in pending) {
+            if (entry.messageId !in knownMessages) {
+                completed += entry.envelopeId
+                continue
+            }
+            val isDirect = entry.chatIdHex == entry.recipientIdHex
+            if (isDirect && entry.recipientIdHex in current.blockedPeerIds) {
+                failedMessages += entry.messageId
+                completed += entry.envelopeId
+                continue
+            }
+            if (!isDirect &&
+                (current.groupFor(entry.chatIdHex)?.hasMember(entry.recipientIdHex) != true)
+            ) {
+                failedMessages += entry.messageId
+                completed += entry.envelopeId
+                continue
+            }
+            try {
+                client.sendEnvelope(
+                    entry.envelopeId,
+                    entry.recipientIdHex,
+                    entry.envelope.base64UrlBytes(),
+                    current.token,
+                )
+                completed += entry.envelopeId
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ApiException) {
+                if (failure.status == 401) throw failure
+                failedMessages += entry.messageId
+                lastFailure = displayError(failure)
+            } catch (failure: Exception) {
+                failedMessages += entry.messageId
+                lastFailure = displayError(failure)
+            }
+        }
+        val remaining = current.pendingSends.filterNot { it.envelopeId in completed }
+        val remainingMessageIds = remaining.map { it.messageId }.toSet()
+        current = current.copy(
+            pendingSends = remaining,
+            messages = current.messages.map { message ->
+                if (message.id !in attemptedMessageIds) {
+                    message
+                } else {
+                    when {
+                        message.id in failedMessages -> message.copy(status = MessageStatus.FAILED)
+                        message.id in remainingMessageIds -> message.copy(status = MessageStatus.FAILED)
+                        else -> message.copy(status = MessageStatus.SENT)
+                    }
+                }
+            },
+        )
+        if (lastFailure != null) {
+            error = lastFailure
+        } else if (completed.isNotEmpty()) {
+            connected = true
+            syncError = null
+        }
+        persistLocked()
+        publishLocked()
+    }
+
+    /**
+     * Retries queued reaction control bodies with their exact stored ciphertext.
+     * Direct reactions use the mailbox envelope; group reactions use the MLS
+     * application endpoint. Permanent 4xx rejections are dropped so one bad
+     * entry cannot block the queue forever.
+     */
+    private suspend fun flushPendingReactionsLocked(client: SynaApi) {
+        if (current.pendingReactions.isEmpty()) return
+        if (!storeHealthy) return
+        var changed = false
+        for (entry in current.pendingReactions.toList()) {
+            try {
+                if (entry.kind == "mls") {
+                    if (current.pendingMlsSends.any { it.groupIdHex == entry.chatIdHex }) break
+                    val bytes = entry.ciphertext.base64UrlBytes()
+                    try {
+                        val result = client.sendGroupMlsMessage(
+                            groupIdHex = entry.chatIdHex,
+                            ciphertext = bytes,
+                            epoch = entry.epoch,
+                            kind = "application",
+                            messageId = entry.messageId,
+                            token = current.token,
+                        )
+                        current = current.copy(
+                            pendingReactions = current.pendingReactions.filterNot {
+                                it.id == entry.id
+                            },
+                            groups = current.groups.map {
+                                if (it.groupIdHex == entry.chatIdHex) {
+                                    it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                                } else {
+                                    it
+                                }
+                            },
+                        )
+                        changed = true
+                    } finally {
+                        bytes.wipe()
+                    }
+                } else {
+                    val envelope = entry.envelope.base64UrlBytes()
+                    try {
+                        client.sendEnvelope(
+                            entry.envelopeId,
+                            entry.chatIdHex,
+                            envelope,
+                            current.token,
+                        )
+                    } finally {
+                        envelope.wipe()
+                    }
+                    current = current.copy(
+                        pendingReactions = current.pendingReactions.filterNot {
+                            it.id == entry.id
+                        },
+                    )
+                    changed = true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ApiException) {
+                if (failure.status == 401) throw failure
+                val permanent = isPermanentControlFailure(failure)
+                if (permanent) {
+                    current = current.copy(
+                        pendingReactions = current.pendingReactions.filterNot {
+                            it.id == entry.id
+                        },
+                    )
+                    error = "A queued reaction could not be sent: ${displayError(failure)}"
+                    changed = true
+                    continue
+                }
+                error = displayError(failure)
+                changed = true
+                break
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                changed = true
+                break
+            }
+        }
+        if (changed) {
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    /**
+     * Retries queued edit control bodies with their exact stored ciphertext.
+     * Direct edits use the mailbox envelope; group edits use the MLS application
+     * endpoint. Permanent 4xx rejections are dropped so one bad entry cannot
+     * block the queue forever.
+     */
+    private suspend fun flushPendingEditsLocked(client: SynaApi) {
+        if (current.pendingEdits.isEmpty()) return
+        if (!storeHealthy) return
+        val beforePrune = current.pendingEdits
+        prunePendingEditsLocked()
+        if (current.pendingEdits !== beforePrune) {
+            persistLocked()
+            publishLocked()
+        }
+        if (current.pendingEdits.isEmpty()) return
+        var changed = false
+        for (entry in current.pendingEdits.toList()) {
+            try {
+                if (entry.kind == "mls") {
+                    if (current.pendingMlsSends.any { it.groupIdHex == entry.chatIdHex }) break
+                    val bytes = entry.ciphertext.base64UrlBytes()
+                    try {
+                        val result = client.sendGroupMlsMessage(
+                            groupIdHex = entry.chatIdHex,
+                            ciphertext = bytes,
+                            epoch = entry.epoch,
+                            kind = "application",
+                            messageId = entry.messageId,
+                            token = current.token,
+                        )
+                        current = current.copy(
+                            pendingEdits = current.pendingEdits.filterNot {
+                                it.id == entry.id
+                            },
+                            groups = current.groups.map {
+                                if (it.groupIdHex == entry.chatIdHex) {
+                                    it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                                } else {
+                                    it
+                                }
+                            },
+                        )
+                        changed = true
+                    } finally {
+                        bytes.wipe()
+                    }
+                } else {
+                    val envelope = entry.envelope.base64UrlBytes()
+                    try {
+                        client.sendEnvelope(
+                            entry.envelopeId,
+                            entry.chatIdHex,
+                            envelope,
+                            current.token,
+                        )
+                    } finally {
+                        envelope.wipe()
+                    }
+                    current = current.copy(
+                        pendingEdits = current.pendingEdits.filterNot {
+                            it.id == entry.id
+                        },
+                    )
+                    changed = true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ApiException) {
+                if (failure.status == 401) throw failure
+                val permanent = isPermanentControlFailure(failure)
+                if (permanent) {
+                    current = current.copy(
+                        pendingEdits = current.pendingEdits.filterNot {
+                            it.id == entry.id
+                        },
+                    )
+                    error = "A queued edit could not be sent: ${displayError(failure)}"
+                    changed = true
+                    continue
+                }
+                error = displayError(failure)
+                changed = true
+                break
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                changed = true
+                break
+            }
+        }
+        if (changed) {
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun retryMessage(messageId: String) = mutex.withLock {
+        val failed = current.messages.firstOrNull {
+            it.id == messageId && it.outgoing && it.status == MessageStatus.FAILED
+        } ?: throw IllegalArgumentException("That message is no longer available.")
+        val pendingForMessage = current.pendingSends.filter { it.messageId == messageId }
+        if (pendingForMessage.isNotEmpty()) {
+            val client = api ?: throw IllegalStateException("Connect to a server first.")
+            val id = identity ?: throw IllegalStateException("Create your identity first.")
+            ensureAuthLocked(client, id)
+            current = current.copy(
+                messages = current.messages.map {
+                    if (it.id == messageId) it.copy(status = MessageStatus.SENDING) else it
+                },
+            )
+            persistLocked()
+            publishLocked()
+            flushPendingSendsLocked(client, onlyMessageId = messageId)
+            return@withLock
+        }
+        val peerId = failed.peerIdHex
+        val text = failed.text
+        // A retry must preserve the original expiry semantics even if the chat
+        // setting changed after the first attempt.
+        val originalTtlMs = if (failed.expiresAt > failed.timestamp) {
+            failed.expiresAt - failed.timestamp
+        } else {
+            0L
+        }
+        val originalBurnMs = failed.burnAfterReadMs
+        val originalReply = replyFromMessage(failed)
+        current = current.copy(messages = current.messages.filterNot { it.id == messageId })
+        persistLocked()
+        publishLocked()
+        val attachment = failed.attachment
+        if (failed.groupIdHex != null) {
+            if (attachment == null) {
+                val encoded = encodeTextMessage(
+                    text,
+                    originalTtlMs.takeIf { it > 0 }?.toULong(),
+                    originalBurnMs.takeIf { it > 0 }?.toULong(),
+                    originalReply?.senderIdHex,
+                    originalReply?.preview,
+                )
+                fanOutGroupBodyLocked(
+                    groupIdHex = failed.groupIdHex,
+                    bodyBytes = encoded,
+                    kind = "text",
+                    attachment = null,
+                    text = text,
+                    ttlMsOverride = originalTtlMs,
+                    burnMsOverride = originalBurnMs,
+                    reply = originalReply,
+                )
+            } else {
+                val groupBody = encodeAttachmentMessage(
+                    failed.kind,
+                    attachment.blobId.hexToBytes(),
+                    attachment.key.base64UrlBytes(),
+                    attachment.noncePrefix.base64UrlBytes(),
+                    attachment.plaintextSize.toULong(),
+                    attachment.ciphertextSize.toULong(),
+                    attachment.sha256.hexToBytes(),
+                    attachment.mime,
+                    attachment.fileName,
+                    attachment.durationMs?.toULong(),
+                    originalTtlMs.takeIf { it > 0 }?.toULong(),
+                    originalBurnMs.takeIf { it > 0 }?.toULong(),
+                    originalReply?.senderIdHex,
+                    originalReply?.preview,
+                )
+                fanOutGroupBodyLocked(
+                    groupIdHex = failed.groupIdHex,
+                    bodyBytes = groupBody,
+                    kind = failed.kind,
+                    attachment = attachment,
+                    text = text,
+                    ttlMsOverride = originalTtlMs,
+                    burnMsOverride = originalBurnMs,
+                    reply = originalReply,
+                )
+            }
+        } else if (attachment == null) {
+            sendMessageLocked(
+                peerId,
+                text,
+                ttlMsOverride = originalTtlMs,
+                burnMsOverride = originalBurnMs,
+                reply = originalReply,
+            )
+        } else {
+            val body = encodeAttachmentMessage(
+                failed.kind,
+                attachment.blobId.hexToBytes(),
+                attachment.key.base64UrlBytes(),
+                attachment.noncePrefix.base64UrlBytes(),
+                attachment.plaintextSize.toULong(),
+                attachment.ciphertextSize.toULong(),
+                attachment.sha256.hexToBytes(),
+                attachment.mime,
+                attachment.fileName,
+                attachment.durationMs?.toULong(),
+                originalTtlMs.takeIf { it > 0 }?.toULong(),
+                originalBurnMs.takeIf { it > 0 }?.toULong(),
+                originalReply?.senderIdHex,
+                originalReply?.preview,
+            )
+            sendPreparedBodyLocked(
+                peerIdHex = peerId,
+                bodyBytes = body,
+                kind = failed.kind,
+                attachment = attachment,
+                text = text,
+                displayName = null,
+                ttlMsOverride = originalTtlMs,
+                burnMsOverride = originalBurnMs,
+                reply = originalReply,
+            )
+        }
+    }
+
+    fun markRead(peerIdHex: String) {
+        scope.launch {
+            mutex.withLock {
+                // Burn timers start only from actual message visibility
+                // (markBurnVisible), never merely from opening the chat.
+                val toAcknowledge = current.messages.filter {
+                    it.peerIdHex == peerIdHex && !it.outgoing && !it.receiptSent &&
+                        it.burnAfterReadMs == 0L
+                }
+                val changedRead = current.messages.any {
+                    it.peerIdHex == peerIdHex && !it.outgoing && !it.read
+                }
+                if (toAcknowledge.isEmpty() && !changedRead) return@withLock
+                current = current.copy(
+                    messages = current.messages.map {
+                        if (it.peerIdHex == peerIdHex && !it.outgoing) it.copy(read = true) else it
+                    },
+                )
+                persistLocked()
+                publishLocked()
+                if (toAcknowledge.isNotEmpty() && current.settings.readReceipts) {
+                    sendReceiptLocked(peerIdHex, toAcknowledge)
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts burn timers for messages the UI actually rendered.
+     *
+     * Only these messages produce the forced minimal receipt; unrelated read
+     * state is never disclosed when general receipts are off.
+     */
+    suspend fun markBurnVisible(peerIdHex: String, messageIds: Set<String>) = mutex.withLock {
+        if (messageIds.isEmpty()) return@withLock
+        val openedAt = nowMs()
+        val toOpen = current.messages.filter {
+            it.peerIdHex == peerIdHex &&
+                !it.outgoing &&
+                it.id in messageIds &&
+                it.burnAfterReadMs > 0 &&
+                it.expiresAt == 0L
+        }
+        if (toOpen.isEmpty()) return@withLock
+        val openedIds = toOpen.map { it.id }.toSet()
+        current = current.copy(
+            messages = current.messages.map {
+                if (it.id in openedIds) {
+                    it.copy(read = true, expiresAt = openedAt + it.burnAfterReadMs)
+                } else {
+                    it
+                }
+            },
+        )
+        persistLocked()
+        publishLocked()
+        val toReceipt = toOpen.filter { !it.receiptSent }
+        if (toReceipt.isNotEmpty()) {
+            sendReceiptLocked(peerIdHex, toReceipt)
+        }
+    }
+
+    /**
+     * Starts group burn timers for messages the group UI actually rendered.
+     *
+     * Groups have no per-member read receipts in v1, so this only deletes the
+     * local copy. The sender falls back to [BURN_SENDER_FALLBACK_MS].
+     */
+    suspend fun markGroupBurnVisible(groupIdHex: String, messageIds: Set<String>) =
+        mutex.withLock {
+            if (messageIds.isEmpty()) return@withLock
+            val openedAt = nowMs()
+            val toOpen = current.messages.filter {
+                it.groupIdHex == groupIdHex &&
+                    !it.outgoing &&
+                    it.id in messageIds &&
+                    it.burnAfterReadMs > 0 &&
+                    it.expiresAt == 0L
+            }
+            if (toOpen.isEmpty()) return@withLock
+            val openedIds = toOpen.map { it.id }.toSet()
+            current = current.copy(
+                messages = current.messages.map {
+                    if (it.id in openedIds) {
+                        it.copy(read = true, expiresAt = openedAt + it.burnAfterReadMs)
+                    } else {
+                        it
+                    }
+                },
+            )
+            persistLocked()
+            publishLocked()
+        }
+
+    /** Deletes locally expired messages promptly while a chat is open. */
+    suspend fun sweepExpired() = mutex.withLock {
+        purgeExpiredMessagesLocked()
+    }
+
+    /** Retries read/burn receipts until each one is acknowledged. */
+    private suspend fun retryPendingReceiptsLocked(client: SynaApi) {
+        val pending = current.messages.filter {
+            !it.outgoing &&
+                !it.receiptSent &&
+                (
+                    (it.burnAfterReadMs > 0 && it.expiresAt > 0) ||
+                        (current.settings.readReceipts && it.read)
+                    )
+        }
+        if (pending.isEmpty()) return
+        for ((peerIdHex, messages) in pending.groupBy { it.peerIdHex }) {
+            ensureAuthLocked(client, identity ?: return)
+            sendReceiptLocked(peerIdHex, messages)
+        }
+    }
+
+    private suspend fun sendReceiptLocked(peerIdHex: String, messages: List<ChatMessage>) {
+        val id = identity ?: return
+        val client = api ?: return
+        val session = sessions[peerIdHex] ?: return
+        val protocolIds = messages.mapNotNull { message ->
+            if (message.id.length == 32) {
+                runCatching { message.id.hexToBytes() }.getOrNull()
+            } else {
+                null
+            }
+        }
+        if (protocolIds.isEmpty()) return
+        try {
+            ensureAuthLocked(client, id)
+            val envelope = session.encryptReceipt(protocolIds, nowMs().toULong())
+            val envelopeId = secureRandomBytes(16).toHex()
+            // Persist the advanced chain state before the receipt leaves the
+            // device; otherwise a crash could reuse this nonce for a different
+            // receipt payload.
+            current = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
+            persistLocked()
+            client.sendEnvelope(envelopeId, peerIdHex, envelope, current.token)
+            val acknowledged = protocolIds.map { it.toHex() }.toSet()
+            current = current.copy(
+                messages = current.messages.map {
+                    if (!it.outgoing && it.peerIdHex == peerIdHex && it.id in acknowledged) {
+                        it.copy(receiptSent = true)
+                    } else {
+                        it
+                    }
+                },
+            )
+            persistLocked()
+        } catch (failure: Exception) {
+            Log.w(TAG, "Read receipt failed", failure)
+            syncError = "A read receipt could not be sent."
+            publishLocked()
+        }
+    }
+
+    fun sendTyping(peerIdHex: String) {
+        if (!current.settings.typingIndicators) return
+        val now = nowMs()
+        if (now - (lastTypingSent[peerIdHex] ?: 0) < TYPING_THROTTLE_MS) return
+        lastTypingSent[peerIdHex] = now
+        scope.launch {
+            mutex.withLock {
+                val session = sessions[peerIdHex] ?: return@withLock
+                val client = api ?: return@withLock
+                if (!connected) return@withLock
+                val envelope = runCatching {
+                    session.encryptTyping(nowMs().toULong())
+                }.getOrNull() ?: return@withLock
+                // Persist before sending for the same nonce-reuse reason as
+                // message and receipt envelopes.
+                current = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
+                persistLocked()
+                try {
+                    client.sendEnvelope(
+                        secureRandomBytes(16).toHex(),
+                        peerIdHex,
+                        envelope,
+                        current.token,
+                    )
+                } catch (_: Exception) {
+                    // Typing indicators are best-effort and must not surface errors.
+                }
+            }
+        }
+    }
+
+    /** The locally stored composer draft for a conversation, or an empty string. */
+    fun draftFor(peerIdHex: String): String = current.draftsByPeer[peerIdHex].orEmpty()
+
+    /**
+     * Stores the raw typed draft for one conversation. Text is bounded to the
+     * message limits and blank input removes the entry. The write is debounced
+     * by the composers so typing does not save on every keystroke.
+     */
+    suspend fun setDraft(peerIdHex: String, text: String) = mutex.withLock {
+        val stored = draftTextOrNull(text)
+        val drafts = if (stored == null) {
+            current.draftsByPeer - peerIdHex
+        } else {
+            current.draftsByPeer + (peerIdHex to stored)
+        }
+        if (drafts == current.draftsByPeer) return@withLock
+        current = current.copy(draftsByPeer = drafts)
+        persistLocked()
+        publishLocked()
+    }
+
+    /**
+     * Pins or unpins one local message in a conversation.
+     *
+     * Only an unexpired text, image, file, or voice chat row that belongs to
+     * [conversationId] can be pinned. Pins are newest-first, capped at
+     * [MAX_PINNED_MESSAGES_PER_CONVERSATION], and stored only on this device;
+     * no relay request is made and other members never see them.
+     */
+    suspend fun togglePinnedMessage(conversationId: String, messageId: String) = mutex.withLock {
+        val conversation = conversationId.trim()
+        val id = messageId.trim()
+        require(conversation.isNotEmpty() && id.isNotEmpty()) {
+            "Choose a conversation and message to pin."
+        }
+        val message = current.messages.firstOrNull {
+            it.id == id && it.peerIdHex == conversation
+        } ?: throw IllegalStateException("That message is no longer on this device.")
+        val now = nowMs()
+        if (message.isExpired(now)) {
+            throw IllegalStateException("That message is no longer available to pin.")
+        }
+        if (!canPinMessage(message)) {
+            throw IllegalStateException(
+                "Only text, photo, file, and voice messages can be pinned.",
+            )
+        }
+        val updated = current.togglePinnedMessage(conversation, id, now)
+        if (updated.pinnedMessageIdsByConversation == current.pinnedMessageIdsByConversation) {
+            return@withLock
+        }
+        current = updated
+        persistLocked()
+        publishLocked()
+    }
+
+    /**
+     * Removes one local pin. Unlike [togglePinnedMessage], a stale pin can be
+     * cleared even when its message was already deleted or expired, which lets
+     * the pinned-messages sheet clean up a missing target.
+     */
+    suspend fun unpinMessage(conversationId: String, messageId: String) = mutex.withLock {
+        val conversation = conversationId.trim()
+        val id = messageId.trim()
+        if (conversation.isEmpty() || id.isEmpty()) return@withLock
+        val existing = current.pinnedMessageIdsFor(conversation)
+        if (id !in existing) return@withLock
+        val remaining = existing.filterNot { it == id }
+        current = current.copy(
+            pinnedMessageIdsByConversation = if (remaining.isEmpty()) {
+                current.pinnedMessageIdsByConversation - conversation
+            } else {
+                current.pinnedMessageIdsByConversation + (conversation to remaining)
+            },
+        )
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun clearChat(peerIdHex: String) = mutex.withLock {
+        val removed = current.messages.filter { it.peerIdHex == peerIdHex }
+        val removedIds = removed.map { it.id }.toSet()
+        current = current.copy(
+            messages = current.messages.filterNot { it.peerIdHex == peerIdHex },
+            pendingSends = current.pendingSends.filterNot { it.messageId in removedIds },
+        )
+        persistLocked()
+        publishLocked()
+        withContext(Dispatchers.IO) {
+            for (message in removed) {
+                message.attachment?.let { localAttachments.delete(it.blobId) }
+            }
+        }
+    }
+
+    /**
+     * Removes one local message and its cached attachment. Any pending send for
+     * that message is cancelled first so an unsent message does not remain in
+     * the outbox. Server history, the other party, and group membership are
+     * untouched.
+     */
+    suspend fun deleteMessageForMe(messageId: String) = mutex.withLock {
+        val message = current.messages.firstOrNull { it.id == messageId }
+            ?: return@withLock
+        val cancelledPending = current.pendingSends.any { it.messageId == messageId }
+        current = current.withoutLocalMessage(messageId)
+        error = null
+        notice = if (cancelledPending) {
+            "Message deleted for you and its pending send cancelled."
+        } else {
+            "Message deleted for you."
+        }
+        persistLocked()
+        publishLocked()
+        withContext(Dispatchers.IO) {
+            message.attachment?.let { localAttachments.delete(it.blobId) }
+        }
+    }
+
+    /**
+     * Marks the newest incoming message in a conversation unread. Receipts
+     * already sent are not retracted and no new receipt is sent.
+     */
+    suspend fun markUnread(conversationId: String): Boolean = mutex.withLock {
+        val updated = current.markLatestIncomingUnread(conversationId)
+        if (updated == null) {
+            error = null
+            notice = "No incoming message to mark unread."
+            publishLocked()
+            return@withLock false
+        }
+        current = updated
+        error = null
+        notice = "Marked unread."
+        persistLocked()
+        publishLocked()
+        true
+    }
+
+    suspend fun deleteContact(peerIdHex: String) = mutex.withLock {
+        val contact = current.contactFor(peerIdHex)
+            ?: throw IllegalStateException("That contact is no longer on this device.")
+        val removedMessages = current.messages.filter { it.peerIdHex == peerIdHex }
+        typingPeers.remove(peerIdHex)
+        lastTypingSent.remove(peerIdHex)
+        if (activeChatPeer == peerIdHex) activeChatPeer = null
+        // Keep a hidden profile and ratchet session. Shared groups need the
+        // contact's signing key, avatar, and pairwise session to keep working;
+        // the session also lets a future 1:1 message re-surface the contact
+        // instead of being undecryptable.
+        current = current.hideContactConversation(peerIdHex)
+        current = current.copy(
+            pendingSends = current.pendingSends.filterNot { it.chatIdHex == peerIdHex },
+            pendingProfilePeers = current.pendingProfilePeers.filterNot { it == peerIdHex },
+        )
+        error = null
+        notice = "${contact.displayName} removed from contacts."
+        persistLocked()
+        publishLocked()
+        withContext(Dispatchers.IO) {
+            for (message in removedMessages) {
+                message.attachment?.let { localAttachments.delete(it.blobId) }
+            }
+        }
+    }
+
+    suspend fun setMuted(peerIdHex: String, muted: Boolean) = mutex.withLock {
+        applyMuteLocked(peerIdHex, if (muted) MUTE_UNTIL_ALWAYS else 0L)
+    }
+
+    /**
+     * Applies one of the timed mute choices. Null and 0 restore notifications,
+     * -1 mutes permanently, and 1, 8, or 168 adds that many hours. Permanent
+     * mutes also keep the legacy [PersistedState.mutedPeerIds] entry current.
+     */
+    suspend fun setMuteDuration(peerIdHex: String, hours: Int?) = mutex.withLock {
+        if (hours != null &&
+            hours != 0 &&
+            hours != MUTE_DURATION_ALWAYS &&
+            hours != MUTE_DURATION_ONE_HOUR &&
+            hours != MUTE_DURATION_EIGHT_HOURS &&
+            hours != MUTE_DURATION_ONE_WEEK
+        ) {
+            throw IllegalArgumentException("Choose off, 1 hour, 8 hours, 1 week, or always.")
+        }
+        val now = nowMs()
+        applyMuteLocked(peerIdHex, mutedUntilForSelection(hours, now), now)
+    }
+
+    /** Sets an exact mute deadline; a deadline at or before now restores notifications. */
+    suspend fun setMutedUntil(peerIdHex: String, untilMs: Long) = mutex.withLock {
+        val now = nowMs()
+        val normalized = when {
+            untilMs == MUTE_UNTIL_ALWAYS -> MUTE_UNTIL_ALWAYS
+            untilMs > now -> untilMs
+            else -> 0L
+        }
+        applyMuteLocked(peerIdHex, normalized, now)
+    }
+
+    private fun applyMuteLocked(peerIdHex: String, untilMs: Long, now: Long = nowMs()) {
+        val contact = current.contactFor(peerIdHex)
+        val group = current.groupFor(peerIdHex)
+        val name = contact?.displayName ?: group?.name ?: "This chat"
+        val permanent = untilMs == MUTE_UNTIL_ALWAYS
+        val active = untilMs > now
+        // Drop other expired entries while writing so mute maps stay bounded.
+        val activeMutes = current.mutedUntilByPeer.filterValues { it > now }
+        current = current.copy(
+            mutedPeerIds = when {
+                permanent -> (current.mutedPeerIds + peerIdHex).distinct()
+                else -> current.mutedPeerIds.filterNot { it == peerIdHex }
+            },
+            mutedUntilByPeer = if (active) {
+                activeMutes + (peerIdHex to untilMs)
+            } else {
+                activeMutes - peerIdHex
+            },
+        )
+        error = null
+        notice = when {
+            !active -> "$name notifications restored."
+            permanent -> "$name muted."
+            else -> "$name muted for ${muteLabel(untilMs, now)}."
+        }
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun setArchived(peerIdHex: String, archived: Boolean) = mutex.withLock {
+        val contact = current.contactFor(peerIdHex)
+        val group = current.groupFor(peerIdHex)
+        val name = contact?.displayName ?: group?.name ?: "This chat"
+        current = current.copy(
+            archivedPeerIds = if (archived) {
+                (current.archivedPeerIds + peerIdHex).distinct()
+            } else {
+                current.archivedPeerIds.filterNot { it == peerIdHex }
+            },
+        )
+        error = null
+        notice = if (archived) "$name archived." else "$name restored to Chats."
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun setDisappearing(peerIdHex: String, durationMs: Long) = mutex.withLock {
+        if (durationMs != 0L &&
+            durationMs != 60L * 60 * 1000 &&
+            durationMs != 24L * 60 * 60 * 1000 &&
+            durationMs != 7L * 24 * 60 * 60 * 1000
+        ) {
+            throw IllegalArgumentException("Choose off, 1 hour, 1 day, or 7 days.")
+        }
+        current = current.copy(
+            disappearingByPeer = if (durationMs == 0L) {
+                current.disappearingByPeer - peerIdHex
+            } else {
+                current.disappearingByPeer + (peerIdHex to durationMs)
+            },
+            burnAfterReadByPeer = if (durationMs > 0L) {
+                current.burnAfterReadByPeer - peerIdHex
+            } else {
+                current.burnAfterReadByPeer
+            },
+        )
+        error = null
+        persistLocked()
+        publishLocked()
+    }
+
+    suspend fun setBurnAfterRead(peerIdHex: String, durationMs: Long) = mutex.withLock {
+        require(current.contactFor(peerIdHex) != null || current.isGroupConversation(peerIdHex)) {
+            "Open a chat or group before choosing burn-after-reading."
+        }
+        if (durationMs != 0L &&
+            durationMs != 8_000L &&
+            durationMs != 30_000L &&
+            durationMs != 120_000L
+        ) {
+            throw IllegalArgumentException("Choose off, 8 seconds, 30 seconds, or 2 minutes.")
+        }
+        current = current.copy(
+            burnAfterReadByPeer = if (durationMs == 0L) {
+                current.burnAfterReadByPeer - peerIdHex
+            } else {
+                current.burnAfterReadByPeer + (peerIdHex to durationMs)
+            },
+            disappearingByPeer = if (durationMs > 0L) {
+                current.disappearingByPeer - peerIdHex
+            } else {
+                current.disappearingByPeer
+            },
+        )
+        error = null
+        persistLocked()
+        publishLocked()
+    }
+
+    private fun disappearingMsFor(peerIdHex: String): Long =
+        current.disappearingByPeer[peerIdHex] ?: 0L
+
+    private fun burnMsFor(peerIdHex: String): Long =
+        current.burnAfterReadByPeer[peerIdHex] ?: 0L
+
+    private fun expiresAtFor(peerIdHex: String, now: Long): Long =
+        expiryFromTtl(disappearingMsFor(peerIdHex), now)
+
+    private fun expiryFromTtl(ttlMs: Long, now: Long): Long =
+        if (ttlMs > 0) now + ttlMs else 0
+
+    private fun purgeExpiredMessagesLocked(): Boolean {
+        val now = nowMs()
+        val expired = current.messages.filter { it.expiresAt in 1..now || it.burnFallbackExpired(now) }
+        if (expired.isEmpty()) return false
+        val expiredIds = expired.map { it.id }.toSet()
+        current = current.copy(
+            messages = current.messages.filterNot {
+                it.expiresAt in 1..now || it.burnFallbackExpired(now)
+            },
+            pendingSends = current.pendingSends.filterNot { it.messageId in expiredIds },
+        )
+        for (message in expired) {
+            message.attachment?.let { localAttachments.delete(it.blobId) }
+        }
+        persistLocked()
+        publishLocked()
+        return true
+    }
+
+    suspend fun setBlocked(peerIdHex: String, blocked: Boolean) = mutex.withLock {
+        val contact = current.contactFor(peerIdHex)
+            ?: throw IllegalStateException("That contact is no longer on this device.")
+        val droppedPending = if (blocked) {
+            current.pendingSends.filter {
+                it.chatIdHex == peerIdHex && it.recipientIdHex == peerIdHex
+            }
+        } else {
+            emptyList()
+        }
+        val droppedMessageIds = droppedPending.map { it.messageId }.toSet()
+        current = current.copy(
+            messages = current.messages.map {
+                if (it.id in droppedMessageIds) it.copy(status = MessageStatus.FAILED) else it
+            },
+            pendingProfilePeers = if (blocked) {
+                current.pendingProfilePeers.filterNot { it == peerIdHex }
+            } else {
+                current.pendingProfilePeers
+            },
+            blockedPeerIds = if (blocked) {
+                (current.blockedPeerIds + peerIdHex).distinct()
+            } else {
+                current.blockedPeerIds.filterNot { it == peerIdHex }
+            },
+            pendingSends = if (blocked) {
+                current.pendingSends - droppedPending.toSet()
+            } else {
+                current.pendingSends
+            },
+        )
+        typingPeers.remove(peerIdHex)
+        error = null
+        notice = if (blocked) {
+            "${contact.displayName} blocked. New direct messages are discarded on this device."
+        } else {
+            "${contact.displayName} unblocked."
+        }
+        persistLocked()
+        publishLocked()
+    }
+
+    fun updateSettings(settings: Settings) {
+        scope.launch {
+            mutex.withLock {
+                current = current.copy(settings = settings)
+                persistLocked()
+                publishLocked()
+            }
+        }
+    }
+
+    suspend fun reconnect() = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverUrl.isBlank()) throw IllegalStateException("Add a server first.")
+        pinRotationDismissed = false
+        withBusyLocked {
+            try {
+                val client = SynaApi(
+                    current.serverUrl,
+                    pinnedTlsFingerprint = normalizeTlsFingerprint(current.tlsFingerprintHex),
+                    allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+                )
+                api = client
+                pushRegistrationMemo.invalidate()
+                ensureAuthLocked(client, id, force = true)
+                connected = true
+                pinRotation = null
+                syncError = null
+                error = null
+                persistLocked()
+                publishLocked()
+                startPollingLocked()
+            } catch (failure: Exception) {
+                connected = false
+                if (failure is TlsPinMismatchException) {
+                    handlePinMismatchLocked(failure)
+                }
+                syncError = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * Trusts the exact certificate that was reviewed and re-pins it.
+     *
+     * Before persisting anything the server is probed again without
+     * credentials. The signed hello must still name the stored server ID and
+     * the certificate must still match [request]. A changed identity refuses the
+     * re-pin and keeps the server unreachable.
+     */
+    suspend fun confirmTlsPinRotation(
+        request: PinRotationRequest,
+        userConfirmed: Boolean,
+    ) = mutex.withLock {
+        val pending = pinRotation
+            ?: throw IllegalStateException("There is no certificate change waiting for review.")
+        if (!tlsFingerprintsMatch(pending.newTlsFingerprint, request.newTlsFingerprint) ||
+            !pending.serverId.equals(request.serverId, ignoreCase = true)
+        ) {
+            throw IllegalStateException("That certificate change is no longer pending.")
+        }
+        if (!userConfirmed) {
+            throw IllegalArgumentException("Confirm that you trust the new certificate.")
+        }
+        if (!tlsFingerprintsMatch(current.tlsFingerprintHex, pending.oldTlsFingerprint)) {
+            pinRotation = null
+            publishLocked()
+            throw IllegalStateException(
+                "The saved certificate pin changed. Reconnect to review the server again.",
+            )
+        }
+        withBusyLocked("Checking the new certificate…") {
+            try {
+                val probed = probePinRotationLocked(
+                    baseUrl = pending.baseUrl,
+                    expectedObservedFingerprint = pending.newTlsFingerprint,
+                    observedHost = pending.host,
+                )
+                val approved = canConfirmTlsPinRotation(
+                    request = pending,
+                    storedServerId = current.serverIdHex,
+                    observedServerId = probed.observedServerId,
+                    observedFingerprint = probed.newTlsFingerprint,
+                    userConfirmed = true,
+                )
+                if (!approved) {
+                    if (!pending.identityMatches ||
+                        !pending.serverId.equals(probed.observedServerId, ignoreCase = true)
+                    ) {
+                        pinRotation = probed.copy(identityMatches = false)
+                    }
+                    throw IllegalStateException(
+                        "The server identity changed. Remove it and add it again; " +
+                            "the new certificate was not trusted.",
+                    )
+                }
+                current = current.copy(tlsFingerprintHex = probed.newTlsFingerprint)
+                pinRotation = null
+                pinRotationDismissed = false
+                persistLocked()
+                val id = identity
+                    ?: throw IllegalStateException("Create your identity first.")
+                val client = SynaApi(
+                    current.serverUrl,
+                    pinnedTlsFingerprint = probed.newTlsFingerprint,
+                    allowUnknownCertificate = false,
+                )
+                api = client
+                pushRegistrationMemo.invalidate()
+                ensureAuthLocked(client, id, force = true)
+                connected = true
+                error = null
+                syncError = null
+                notice = "Trusted the new server certificate and reconnected."
+                lastServerProfileSync = 0
+                persistLocked()
+                publishLocked()
+                startPollingLocked()
+            } catch (failure: Exception) {
+                connected = false
+                error = displayError(failure)
+                syncError = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * Clears a pending certificate review without trusting it. Polling stays
+     * fail-closed; the next explicit reconnect verifies the certificate again.
+     */
+    suspend fun cancelTlsPinRotation() = mutex.withLock {
+        pinRotation = null
+        pinRotationDismissed = true
+        connected = false
+        syncError = "Certificate review dismissed. Reconnect to review it again."
+        publishLocked()
+    }
+
+    /**
+     * Removes the active server after a verified identity change so it can be
+     * added again with a fresh setup or invite code. The local identity and any
+     * other saved servers are kept.
+     */
+    suspend fun removeServerAfterIdentityChange() = mutex.withLock {
+        val pending = pinRotation
+            ?: throw IllegalStateException("There is no server identity change to remove.")
+        if (pending.identityMatches) {
+            throw IllegalStateException("Trust the new certificate or cancel it first.")
+        }
+        if (!pending.serverId.equals(current.serverIdHex, ignoreCase = true)) {
+            throw IllegalStateException("The active server changed. Review it again.")
+        }
+        val removed = current
+        removed.messages.mapNotNull { it.attachment?.blobId }
+            .distinct()
+            .forEach { blobId -> localAttachments.delete(blobId) }
+        val removedId = current.serverIdHex
+        val removedName = current.serverName.ifBlank { current.serverUrl }
+        val removedUrl = current.serverUrl
+        val removedToken = current.token
+        val removedPins = current.tlsFingerprintHex
+        stopPolling()
+        sessions.values.forEach { runCatching { it.close() } }
+        sessions.clear()
+        api = null
+        identityVerifiedThisProcess = false
+        verifiedServerIds.clear()
+        activeChatPeer = null
+        typingPeers.clear()
+        failedEnvelopeAttempts.clear()
+        mlsMessageFailures.clear()
+        groupEventFailures.clear()
+        lastGroupSync = 0
+        lastServerProfileSync = 0
+        lastAvatarRepair = 0
+        backgroundSyncing = false
+        val remaining = current.serverStates - removedId
+        val remainingIdentity = current.identity
+        val settings = current.settings
+        current = if (remaining.isNotEmpty()) {
+            val (nextId, nextState) = remaining.entries.first()
+            PersistedState(
+                identity = remainingIdentity,
+                settings = settings,
+                serverStates = remaining - nextId,
+                activeServerId = nextId,
+            ).copy(onboardingComplete = true).withServerState(nextState)
+        } else {
+            PersistedState(identity = remainingIdentity, settings = settings)
+        }
+        pinRotation = null
+        pinRotationDismissed = false
+        connected = false
+        busy = false
+        busyLabel = null
+        error = null
+        syncError = null
+        notice = "Removed $removedName. Add the server again with a fresh setup or invite code."
+        reloadMlsHandleLocked()
+        restoreSessionsLocked()
+        if (current.onboardingComplete && current.serverUrl.isNotBlank()) {
+            api = SynaApi(
+                current.serverUrl,
+                pinnedTlsFingerprint = normalizeTlsFingerprint(current.tlsFingerprintHex),
+                allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+            )
+        }
+        persistLocked()
+        publishLocked()
+        startPollingLocked()
+        // Best effort: drop this relay's wake endpoint before its token expires.
+        if (removedUrl.isNotBlank() && removedToken.isNotBlank()) {
+            scope.launch(Dispatchers.IO) {
+                if (runCatching {
+                        SynaApi(
+                            removedUrl,
+                            pinnedTlsFingerprint = removedPins.takeIf { it.isNotBlank() },
+                            allowUnknownCertificate = removedPins.isBlank(),
+                        ).unregisterPush(removedToken)
+                    }.isSuccess
+                ) {
+                    pushRegistrationMemo.invalidateServer(
+                        pushRegistrationServerSessionKey(removedUrl, removedId),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun retryLoad() = mutex.withLock {
+        withBusyLocked {
+            sessions.values.forEach { runCatching { it.close() } }
+            sessions.clear()
+            runCatching { identity?.close() }
+            identity = null
+            identityVerifiedThisProcess = false
+            verifiedServerIds.clear()
+            fatal = null
+            storeHealthy = true
+            initializeLocked()
+        }
+    }
+
+    suspend fun resetAccount() = mutex.withLock {
+        val client = api
+            ?: throw IllegalStateException("Connect to the server to delete your identity.")
+        val id = identity
+            ?: throw IllegalStateException("Create your identity first.")
+        try {
+            // The server removes the endpoint with the identity anyway; deleting
+            // it first avoids leaving a capability URL if identity deletion is
+            // refused by an owner/group precondition. Clear the memo on a
+            // successful DELETE so a later failure path can re-register.
+            if (runCatching { client.unregisterPush(current.token) }.isSuccess) {
+                pushRegistrationMemo.invalidate()
+            }
+            val info = client.serverInfo()
+            verifyServerInfoLocked(client, current.serverUrl, info)
+            val timestamp = nowMs()
+            val nonceBytes = info.nonce.hexToBytes()
+            val signature = try {
+                id.signDeletion(
+                    info.serverId,
+                    nonceBytes,
+                    timestamp.toULong(),
+                    "delete",
+                )
+            } finally {
+                nonceBytes.wipe()
+            }
+            try {
+                withBusyLocked {
+                    try {
+                        client.deleteIdentity(
+                            token = current.token,
+                            synaIdHex = id.synaIdHex(),
+                            nonceHex = info.nonce,
+                            timestamp = timestamp,
+                            signatureHex = signature.toHex(),
+                        )
+                    } catch (failure: ApiException) {
+                        // A lost 204 leaves the token revoked. The server accepts
+                        // the same signed transcript without a bearer token when
+                        // the tombstone already exists; a fresh nonce is still
+                        // required, so fetch one and retry once.
+                        if (failure.status != 401) throw failure
+                        val retryInfo = client.serverInfo()
+                        verifyServerInfoLocked(client, current.serverUrl, retryInfo)
+                        val retryNonce = retryInfo.nonce.hexToBytes()
+                        val retryTimestamp = nowMs()
+                        val retrySignature = try {
+                            id.signDeletion(
+                                retryInfo.serverId,
+                                retryNonce,
+                                retryTimestamp.toULong(),
+                                "delete",
+                            )
+                        } finally {
+                            retryNonce.wipe()
+                        }
+                        try {
+                            client.deleteIdentity(
+                                token = "",
+                                synaIdHex = id.synaIdHex(),
+                                nonceHex = retryInfo.nonce,
+                                timestamp = retryTimestamp,
+                                signatureHex = retrySignature.toHex(),
+                            )
+                        } finally {
+                            retrySignature.wipe()
+                        }
+                    }
+                }
+            } finally {
+                signature.wipe()
+            }
+        } catch (failure: Exception) {
+            // Owner/group preconditions and offline failures keep all local data.
+            error = displayError(failure)
+            publishLocked()
+            throw failure
+        }
+        try {
+            wipeLocalAccountLocked()
+        } catch (failure: Exception) {
+            error = "Your server identity was deleted, but local data could not be wiped. Retry."
+            publishLocked()
+            throw failure
+        }
+    }
+
+    /** Local-only destructive reset for a corrupt state; never contacts the server. */
+    suspend fun resetLocalData() = mutex.withLock {
+        try {
+            wipeLocalAccountLocked()
+        } catch (failure: Exception) {
+            error = displayError(failure)
+            publishLocked()
+            throw failure
+        }
+    }
+
+    private fun wipeLocalAccountLocked() {
+        // Delete the durable state first. If this fails, keep the in-memory
+        // identity so the user can retry the reset instead of being stranded.
+        store.wipe()
+        stopPolling()
+        sessions.values.forEach { runCatching { it.close() } }
+        sessions.clear()
+        failedEnvelopeAttempts.clear()
+        mlsMessageFailures.clear()
+        groupEventFailures.clear()
+        runCatching { mls?.close() }
+        mls = null
+        runCatching { identity?.close() }
+        identity = null
+        api = null
+        identityVerifiedThisProcess = false
+        verifiedServerIds.clear()
+        backgroundSyncing = false
+        pushWakeJob?.cancel()
+        pushWakeJob = null
+        pushWakeActive = false
+        pushRegistrationMemo.invalidate()
+        PushRegistrationStatus.markUnavailable("account reset")
+        runCatching {
+            localAttachments.wipe()
+            avatarsDirectory.listFiles()?.forEach { it.delete() }
+            File(appContext.filesDir, "chat-wallpaper").delete()
+        }
+        current = PersistedState()
+        storeHealthy = true
+        connected = false
+        pinRotation = null
+        pinRotationDismissed = false
+        error = null
+        notice = null
+        syncError = null
+        fatal = null
+        busy = false
+        activeChatPeer = null
+        typingPeers.clear()
+        lastTypingSent.clear()
+        lastServerProfileSync = 0
+        publishLocked()
+    }
+
+    private suspend fun initializeLocked() {
+        try {
+            val loaded = store.load()
+            if (loaded == null) {
+                current = PersistedState()
+                storeHealthy = true
+                withContext(Dispatchers.IO) { sweepOrphanUploadStagingLocked() }
+                publishLocked()
+                return
+            }
+            current = loaded.restoreActiveServer()
+            storeHealthy = true
+            current.identity?.let { stored ->
+                identity = restoreLocalIdentity(
+                    stored.signingSeed.base64UrlBytes(),
+                    stored.dhSecret.base64UrlBytes(),
+                    stored.identityDoc.base64UrlBytes(),
+                )
+            }
+            reloadMlsHandleLocked()
+            restoreSessionsLocked()
+            if (current.onboardingComplete && current.serverUrl.isNotBlank()) {
+                api = SynaApi(
+                    current.serverUrl,
+                    pinnedTlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                    allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+                )
+            }
+            pruneStaleUploadsLocked(api)
+            withContext(Dispatchers.IO) {
+                // Any staging file without a persisted pending upload was left
+                // by a crash before the record was saved, or by an old install.
+                sweepOrphanUploadStagingLocked()
+                current.messages.mapNotNull { it.attachment?.blobId }
+                    .distinct()
+                    .forEach { localAttachments.migrateLegacy(it) }
+                localAttachments.pruneOpenCache()
+            }
+            purgeExpiredMessagesLocked()
+            publishLocked()
+            if (current.onboardingComplete) startPollingLocked()
+        } catch (failure: Exception) {
+            fatal = displayError(failure)
+            publishLocked()
+        }
+    }
+
+    private fun reloadMlsHandleLocked() {
+        runCatching { mls?.close() }
+        mls = if (current.mlsState.isBlank()) {
+            MlsHandle()
+        } else {
+            val bytes = current.mlsState.base64UrlBytes()
+            try {
+                mlsImportState(bytes)
+            } finally {
+                bytes.wipe()
+            }
+        }
+    }
+
+    private fun captureMlsStateLocked(): String {
+        val handle = mls ?: return current.mlsState
+        val bytes = handle.exportState()
+        return try {
+            bytes.toBase64Url()
+        } finally {
+            bytes.wipe()
+        }
+    }
+
+    private fun persistMlsStateLocked() {
+        current = current.copy(mlsState = captureMlsStateLocked())
+        persistLocked()
+    }
+
+    private suspend fun ensureMlsKeyPackagesLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+    ) {
+        val handle = mls ?: return
+        val now = nowMs()
+        val firstUploadThisProcess = lastMlsKeyPackageUpload == 0L
+        if (!firstUploadThisProcess &&
+            handle.keyPackageCount().toInt() >= MLS_KEY_PACKAGE_TARGET &&
+            now - lastMlsKeyPackageUpload < MLS_KEY_PACKAGE_UPLOAD_INTERVAL_MS
+        ) {
+            return
+        }
+        val packages = mutableListOf<ByteArray>()
+        try {
+            while (handle.keyPackageCount().toInt() + packages.size < MLS_KEY_PACKAGE_TARGET) {
+                packages += handle.createKeyPackage(id)
+            }
+            if (packages.isEmpty() && firstUploadThisProcess) {
+                // The provider may already contain packages whose serialized
+                // bytes were lost by a failed upload. Publish a fresh batch.
+                repeat(MLS_KEY_PACKAGE_TARGET) {
+                    packages += handle.createKeyPackage(id)
+                }
+            }
+            if (packages.isNotEmpty()) {
+                persistMlsStateLocked()
+                client.uploadMlsKeyPackages(current.token, packages)
+            }
+            lastMlsKeyPackageUpload = now
+        } finally {
+            packages.forEach { it.wipe() }
+        }
+    }
+
+    private fun restoreSessionsLocked() {
+        val dropped = mutableSetOf<String>()
+        for (record in current.sessions) {
+            val bytes = record.state.base64UrlBytes()
+            try {
+                val session = RatchetSession.fromStateBytes(bytes)
+                sessions[record.peerIdHex]?.close()
+                sessions[record.peerIdHex] = session
+            } catch (_: Exception) {
+                dropped += record.peerIdHex
+            } finally {
+                bytes.wipe()
+            }
+        }
+        if (dropped.isNotEmpty()) {
+            current = current.copy(sessions = current.sessions.filterNot { it.peerIdHex in dropped })
+        }
+    }
+
+    private suspend fun sendMlsHandshakeLocked(
+        client: SynaApi,
+        groupIdHex: String,
+        commit: ByteArray,
+        welcome: ByteArray,
+        epoch: Long,
+        recipients: List<String>,
+    ): Long {
+        try {
+            val commitCiphertext = commit.toBase64Url()
+            val welcomeCiphertext = welcome.toBase64Url()
+            val entries = buildList {
+                add(
+                    PendingMlsSend(
+                        groupIdHex = groupIdHex,
+                        kind = "commit",
+                        messageId = secureRandomBytes(16).toHex(),
+                        ciphertext = commitCiphertext,
+                        epoch = epoch,
+                        createdAt = nowMs(),
+                    ),
+                )
+                recipients.forEach { recipient ->
+                    add(
+                        PendingMlsSend(
+                            groupIdHex = groupIdHex,
+                            kind = "welcome",
+                            recipientIdHex = recipient,
+                            messageId = secureRandomBytes(16).toHex(),
+                            ciphertext = welcomeCiphertext,
+                            epoch = epoch,
+                            createdAt = nowMs(),
+                        ),
+                    )
+                }
+            }
+            current = current.copy(
+                pendingMlsSends = current.pendingMlsSends + entries,
+                mlsState = captureMlsStateLocked(),
+            )
+            persistLocked()
+            publishLocked()
+            flushPendingMlsSendsLocked(client, groupIdHex)
+            return current.groupFor(groupIdHex)?.mlsLastSeq ?: 0L
+        } finally {
+            commit.wipe()
+            welcome.wipe()
+        }
+    }
+
+    private suspend fun flushPendingMlsSendsLocked(
+        client: SynaApi,
+        groupIdHex: String? = null,
+    ) {
+        val pending = current.pendingMlsSends.filter {
+            groupIdHex == null || it.groupIdHex == groupIdHex
+        }
+        if (pending.isEmpty()) return
+        var changed = false
+        for (entry in pending) {
+            val bytes = entry.ciphertext.base64UrlBytes()
+            try {
+                val result = client.sendGroupMlsMessage(
+                    groupIdHex = entry.groupIdHex,
+                    ciphertext = bytes,
+                    epoch = entry.epoch,
+                    kind = entry.kind,
+                    recipientId = entry.recipientIdHex,
+                    messageId = entry.messageId,
+                    token = current.token,
+                )
+                current = current.copy(
+                    pendingMlsSends = current.pendingMlsSends - entry,
+                    groups = current.groups.map {
+                        if (it.groupIdHex == entry.groupIdHex) {
+                            it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                        } else {
+                            it
+                        }
+                    },
+                )
+                changed = true
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                break
+            } finally {
+                bytes.wipe()
+            }
+        }
+        if (changed) {
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    private suspend fun sendMlsGroupBodyLocked(
+        client: SynaApi,
+        identity: LocalIdentity,
+        group: StoredGroup,
+        bodyBytes: ByteArray,
+        kind: String,
+        attachment: MessageAttachment?,
+        text: String,
+        ttlMsOverride: Long? = null,
+        burnMsOverride: Long? = null,
+        reply: ReplyTo? = null,
+    ) {
+        val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, identity)
+                if (current.pendingMlsSends.any { it.groupIdHex == group.groupIdHex }) {
+                    throw IllegalStateException(
+                        "A group key update is still sending. Try again in a moment.",
+                    )
+                }
+                handle.selectGroup(group.groupIdHex.hexToBytes())
+                val sentAt = nowMs()
+                val ciphertext = try {
+                    handle.createMessage(identity, bodyBytes)
+                } finally {
+                    bodyBytes.wipe()
+                }
+                val protocolId = secureRandomBytes(16).toHex()
+                val pending = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    peerIdHex = group.groupIdHex,
+                    outgoing = true,
+                    text = text,
+                    timestamp = sentAt,
+                    status = MessageStatus.SENDING,
+                    groupIdHex = group.groupIdHex,
+                    senderIdHex = identity.synaIdHex(),
+                    kind = kind,
+                    attachment = attachment,
+                    protocolId = protocolId,
+                    expiresAt = expiryFromTtl(
+                        ttlMsOverride ?: disappearingMsFor(group.groupIdHex),
+                        sentAt,
+                    ),
+                    burnAfterReadMs = burnMsOverride ?: burnMsFor(group.groupIdHex),
+                    replyToSenderIdHex = reply?.senderIdHex,
+                    replyToPreview = reply?.preview,
+                )
+                val epoch = handle.epoch().toLong()
+                // Persist the advanced MLS ratchet and the local message before
+                // the ciphertext leaves the device.
+                current = current.copy(
+                    messages = appendMessageLocked(pending),
+                    mlsState = captureMlsStateLocked(),
+                    groups = current.groups.map {
+                        if (it.groupIdHex == group.groupIdHex) {
+                            it.copy(mlsEpoch = epoch)
+                        } else {
+                            it
+                        }
+                    },
+                )
+                persistLocked()
+                publishLocked()
+                val result = client.sendGroupMlsMessage(
+                    groupIdHex = group.groupIdHex,
+                    ciphertext = ciphertext,
+                    epoch = epoch,
+                    kind = "application",
+                    messageId = protocolId,
+                    token = current.token,
+                )
+                current = current.copy(
+                    messages = current.messages.map {
+                        if (it.id == pending.id) {
+                            it.copy(status = MessageStatus.SENT, serverSeq = result.seq)
+                        } else {
+                            it
+                        }
+                    },
+                    groups = current.groups.map {
+                        if (it.groupIdHex == group.groupIdHex) {
+                            it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                        } else {
+                            it
+                        }
+                    },
+                )
+                error = null
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                current = current.copy(
+                    messages = current.messages.map {
+                        if (it.outgoing && it.status == MessageStatus.SENDING &&
+                            it.groupIdHex == group.groupIdHex
+                        ) {
+                            it.copy(status = MessageStatus.FAILED)
+                        } else {
+                            it
+                        }
+                    },
+                )
+                error = displayError(failure)
+                persistLocked()
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    private suspend fun sendPreparedBodyLocked(
+        peerIdHex: String,
+        bodyBytes: ByteArray,
+        kind: String,
+        attachment: MessageAttachment?,
+        text: String,
+        @Suppress("UNUSED_PARAMETER") displayName: String?,
+        ttlMsOverride: Long? = null,
+        burnMsOverride: Long? = null,
+        reply: ReplyTo? = null,
+    ) {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val contact = current.contactFor(peerIdHex)
+            ?: throw IllegalStateException("Add this contact before sending a message.")
+        ensureNotBlocked(peerIdHex)
+        ensureAuthLocked(client, id)
+        val messageId = UUID.randomUUID().toString()
+        val sentAt = nowMs()
+        val pending = ChatMessage(
+            id = messageId,
+            peerIdHex = peerIdHex,
+            outgoing = true,
+            text = text,
+            timestamp = sentAt,
+            status = MessageStatus.SENDING,
+            kind = kind,
+            attachment = attachment,
+            expiresAt = expiryFromTtl(
+                ttlMsOverride ?: disappearingMsFor(peerIdHex),
+                sentAt,
+            ),
+            burnAfterReadMs = burnMsOverride ?: burnMsFor(peerIdHex),
+            replyToSenderIdHex = reply?.senderIdHex,
+            replyToPreview = reply?.preview,
+        )
+        current = current.copy(messages = appendMessageLocked(pending))
+        publishLocked()
+        try {
+            val session = sessions[peerIdHex] ?: establishSessionLocked(client, id, contact.synaIdHex)
+            val envelope = try {
+                session.encrypt(bodyBytes, nowMs().toULong())
+            } finally {
+                bodyBytes.wipe()
+            }
+            val envelopeId = secureRandomBytes(16).toHex()
+            val protocolId = inspectEnvelope(envelope).messageIdHex
+            val pendingSend = PendingSend(
+                messageId = messageId,
+                chatIdHex = peerIdHex,
+                recipientIdHex = peerIdHex,
+                envelopeId = envelopeId,
+                envelope = envelope.toBase64Url(),
+                createdAt = nowMs(),
+            )
+            current = current.copy(
+                messages = current.messages.map {
+                    if (it.id == messageId) it.copy(protocolId = protocolId) else it
+                },
+                sessions = upsertSessionLocked(peerIdHex, session),
+                pendingSends = current.pendingSends + pendingSend,
+            )
+            // Persist the advanced ratchet state and ciphertext before the
+            // network call. A retry after a crash must resend this envelope,
+            // never encrypt the body again with the same chain step.
+            persistLocked()
+            publishLocked()
+            client.sendEnvelope(envelopeId, peerIdHex, envelope, current.token)
+            current = current.copy(
+                messages = current.messages.map {
+                    if (it.id == messageId) it.copy(status = MessageStatus.SENT) else it
+                },
+                pendingSends = current.pendingSends.filterNot { it.envelopeId == envelopeId },
+            )
+            connected = true
+            syncError = null
+            error = null
+            persistLocked()
+            publishLocked()
+        } catch (failure: Exception) {
+            current = current.copy(
+                messages = current.messages.map { message ->
+                    if (message.id == messageId) message.copy(status = MessageStatus.FAILED) else message
+                },
+            )
+            persistLocked()
+            error = displayError(failure)
+            publishLocked()
+            throw failure
+        }
+    }
+
+    private suspend fun sendDirectReactionLocked(
+        chatIdHex: String,
+        targetRef: String,
+        emoji: String,
+        selfId: LocalIdentity,
+    ) {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        if (current.pendingReactions.size >= MAX_PENDING_REACTIONS) {
+            throw IllegalStateException(
+                "Too many reactions are waiting to send. Try again in a moment.",
+            )
+        }
+        ensureAuthLocked(client, selfId)
+        val session = sessions[chatIdHex]
+            ?: establishSessionLocked(client, selfId, chatIdHex)
+        val body = encodeReactionMessage(targetRef, emoji)
+        val envelope = try {
+            session.encrypt(body, nowMs().toULong())
+        } finally {
+            body.wipe()
+        }
+        val pending = PendingReaction(
+            id = UUID.randomUUID().toString(),
+            chatIdHex = chatIdHex,
+            targetRef = targetRef,
+            emoji = emoji,
+            kind = "direct",
+            envelopeId = secureRandomBytes(16).toHex(),
+            envelope = envelope.toBase64Url(),
+            createdAt = nowMs(),
+        )
+        current = current.copy(
+            sessions = upsertSessionLocked(chatIdHex, session),
+            pendingReactions = current.pendingReactions + pending,
+        )
+        // Persist the advanced ratchet and ciphertext before the network call.
+        persistLocked()
+        publishLocked()
+        try {
+            client.sendEnvelope(pending.envelopeId, chatIdHex, envelope, current.token)
+            current = current.copy(
+                pendingReactions = current.pendingReactions.filterNot { it.id == pending.id },
+            )
+            connected = true
+            syncError = null
+            error = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ApiException) {
+            if (isPermanentControlFailure(failure)) {
+                current = current.copy(
+                    pendingReactions = current.pendingReactions.filterNot { it.id == pending.id },
+                )
+                persistLocked()
+                publishLocked()
+                throw failure
+            }
+            // Keep the exact envelope queued. Polling retries it after reconnect.
+            notice = "Reaction queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Direct reaction queued", failure)
+        } catch (failure: Exception) {
+            // Keep the exact envelope queued. Polling retries it after reconnect.
+            notice = "Reaction queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Direct reaction queued", failure)
+        } finally {
+            envelope.wipe()
+        }
+        persistLocked()
+        publishLocked()
+    }
+
+    private suspend fun sendGroupReactionLocked(
+        group: StoredGroup,
+        targetRef: String,
+        emoji: String,
+    ) {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+        if (!group.mlsEnabled) {
+            throw IllegalStateException(
+                "This group is still setting up encryption. Try again in a moment.",
+            )
+        }
+        if (current.pendingReactions.size >= MAX_PENDING_REACTIONS) {
+            throw IllegalStateException(
+                "Too many reactions are waiting to send. Try again in a moment.",
+            )
+        }
+        ensureAuthLocked(client, id)
+        if (current.pendingMlsSends.any { it.groupIdHex == group.groupIdHex }) {
+            throw IllegalStateException(
+                "A group key update is still sending. Try again in a moment.",
+            )
+        }
+        handle.selectGroup(group.groupIdHex.hexToBytes())
+        val body = encodeReactionMessage(targetRef, emoji)
+        val ciphertext = try {
+            handle.createMessage(id, body)
+        } finally {
+            body.wipe()
+        }
+        val epoch = handle.epoch().toLong()
+        val pending = PendingReaction(
+            id = UUID.randomUUID().toString(),
+            chatIdHex = group.groupIdHex,
+            targetRef = targetRef,
+            emoji = emoji,
+            kind = "mls",
+            ciphertext = ciphertext.toBase64Url(),
+            epoch = epoch,
+            messageId = secureRandomBytes(16).toHex(),
+            createdAt = nowMs(),
+        )
+        current = current.copy(
+            pendingReactions = current.pendingReactions + pending,
+            mlsState = captureMlsStateLocked(),
+            groups = current.groups.map {
+                if (it.groupIdHex == group.groupIdHex) {
+                    it.copy(mlsEpoch = epoch)
+                } else {
+                    it
+                }
+            },
+        )
+        // The MLS ratchet advance and ciphertext are durable before the send.
+        persistLocked()
+        publishLocked()
+        try {
+            val result = client.sendGroupMlsMessage(
+                groupIdHex = group.groupIdHex,
+                ciphertext = ciphertext,
+                epoch = epoch,
+                kind = "application",
+                messageId = pending.messageId,
+                token = current.token,
+            )
+            current = current.copy(
+                pendingReactions = current.pendingReactions.filterNot { it.id == pending.id },
+                groups = current.groups.map {
+                    if (it.groupIdHex == group.groupIdHex) {
+                        it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                    } else {
+                        it
+                    }
+                },
+            )
+            error = null
+            persistLocked()
+            publishLocked()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ApiException) {
+            if (isPermanentControlFailure(failure)) {
+                current = current.copy(
+                    pendingReactions = current.pendingReactions.filterNot { it.id == pending.id },
+                )
+                persistLocked()
+                publishLocked()
+                throw failure
+            }
+            notice = "Reaction queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Group reaction queued", failure)
+            persistLocked()
+            publishLocked()
+        } catch (failure: Exception) {
+            notice = "Reaction queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Group reaction queued", failure)
+            persistLocked()
+            publishLocked()
+        } finally {
+            ciphertext.wipe()
+        }
+    }
+
+    private suspend fun sendDirectEditLocked(
+        chatIdHex: String,
+        targetRef: String,
+        text: String,
+        selfId: LocalIdentity,
+    ) {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        if (current.pendingEdits.size >= MAX_PENDING_EDITS) {
+            throw IllegalStateException(
+                "Too many edits are waiting to send. Try again in a moment.",
+            )
+        }
+        ensureAuthLocked(client, selfId)
+        val session = sessions[chatIdHex]
+            ?: establishSessionLocked(client, selfId, chatIdHex)
+        val body = encodeEditMessage(targetRef, text)
+        val envelope = try {
+            session.encrypt(body, nowMs().toULong())
+        } finally {
+            body.wipe()
+        }
+        val pending = PendingEdit(
+            id = UUID.randomUUID().toString(),
+            chatIdHex = chatIdHex,
+            targetRef = targetRef,
+            text = text,
+            kind = "direct",
+            envelopeId = secureRandomBytes(16).toHex(),
+            envelope = envelope.toBase64Url(),
+            createdAt = nowMs(),
+        )
+        current = current.copy(
+            sessions = upsertSessionLocked(chatIdHex, session),
+            pendingEdits = current.pendingEdits + pending,
+        )
+        // Persist the advanced ratchet and ciphertext before the network call.
+        persistLocked()
+        publishLocked()
+        try {
+            client.sendEnvelope(pending.envelopeId, chatIdHex, envelope, current.token)
+            current = current.copy(
+                pendingEdits = current.pendingEdits.filterNot { it.id == pending.id },
+            )
+            connected = true
+            syncError = null
+            error = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ApiException) {
+            if (isPermanentControlFailure(failure)) {
+                current = current.copy(
+                    pendingEdits = current.pendingEdits.filterNot { it.id == pending.id },
+                )
+                persistLocked()
+                publishLocked()
+                throw failure
+            }
+            // Keep the exact envelope queued. Polling retries it after reconnect.
+            notice = "Edit queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Direct edit queued", failure)
+        } catch (failure: Exception) {
+            // Keep the exact envelope queued. Polling retries it after reconnect.
+            notice = "Edit queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Direct edit queued", failure)
+        } finally {
+            envelope.wipe()
+        }
+        persistLocked()
+        publishLocked()
+    }
+
+    private suspend fun sendGroupEditLocked(
+        group: StoredGroup,
+        targetRef: String,
+        text: String,
+    ) {
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+        if (!group.mlsEnabled) {
+            throw IllegalStateException(
+                "This group is still setting up encryption. Try again in a moment.",
+            )
+        }
+        if (current.pendingEdits.size >= MAX_PENDING_EDITS) {
+            throw IllegalStateException(
+                "Too many edits are waiting to send. Try again in a moment.",
+            )
+        }
+        ensureAuthLocked(client, id)
+        if (current.pendingMlsSends.any { it.groupIdHex == group.groupIdHex }) {
+            throw IllegalStateException(
+                "A group key update is still sending. Try again in a moment.",
+            )
+        }
+        handle.selectGroup(group.groupIdHex.hexToBytes())
+        val body = encodeEditMessage(targetRef, text)
+        val ciphertext = try {
+            handle.createMessage(id, body)
+        } finally {
+            body.wipe()
+        }
+        val epoch = handle.epoch().toLong()
+        val pending = PendingEdit(
+            id = UUID.randomUUID().toString(),
+            chatIdHex = group.groupIdHex,
+            targetRef = targetRef,
+            text = text,
+            kind = "mls",
+            ciphertext = ciphertext.toBase64Url(),
+            epoch = epoch,
+            messageId = secureRandomBytes(16).toHex(),
+            createdAt = nowMs(),
+        )
+        current = current.copy(
+            pendingEdits = current.pendingEdits + pending,
+            mlsState = captureMlsStateLocked(),
+            groups = current.groups.map {
+                if (it.groupIdHex == group.groupIdHex) {
+                    it.copy(mlsEpoch = epoch)
+                } else {
+                    it
+                }
+            },
+        )
+        // The MLS ratchet advance and ciphertext are durable before the send.
+        persistLocked()
+        publishLocked()
+        try {
+            val result = client.sendGroupMlsMessage(
+                groupIdHex = group.groupIdHex,
+                ciphertext = ciphertext,
+                epoch = epoch,
+                kind = "application",
+                messageId = pending.messageId,
+                token = current.token,
+            )
+            current = current.copy(
+                pendingEdits = current.pendingEdits.filterNot { it.id == pending.id },
+                groups = current.groups.map {
+                    if (it.groupIdHex == group.groupIdHex) {
+                        it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                    } else {
+                        it
+                    }
+                },
+            )
+            error = null
+            persistLocked()
+            publishLocked()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ApiException) {
+            if (isPermanentControlFailure(failure)) {
+                current = current.copy(
+                    pendingEdits = current.pendingEdits.filterNot { it.id == pending.id },
+                )
+                persistLocked()
+                publishLocked()
+                throw failure
+            }
+            notice = "Edit queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Group edit queued", failure)
+            persistLocked()
+            publishLocked()
+        } catch (failure: Exception) {
+            notice = "Edit queued. It will send when the connection returns."
+            if (BuildConfig.DEBUG) Log.w(TAG, "Group edit queued", failure)
+            persistLocked()
+            publishLocked()
+        } finally {
+            ciphertext.wipe()
+        }
+    }
+
+    private fun isPermanentControlFailure(failure: ApiException): Boolean =
+        failure.status in 400..499 &&
+            failure.status !in setOf(408, 409, 425, 429)
+
+    private fun updateAttachmentStateLocked(
+        messageId: String,
+        state: String,
+        progress: Int = -1,
+    ) {
+        current = current.copy(
+            messages = current.messages.map {
+                if (it.id == messageId) {
+                    it.copy(
+                        attachment = it.attachment?.copy(
+                            downloadState = state,
+                            progress = progress,
+                        ),
+                    )
+                } else {
+                    it
+                }
+            },
+        )
+        persistLocked()
+        publishLocked()
+    }
+
+    /** Updates in-flight progress without rewriting the encrypted state file. */
+    private fun updateAttachmentProgressLocked(messageId: String, progress: Int) {
+        val message = current.messages.firstOrNull { it.id == messageId } ?: return
+        if (message.attachment?.progress == progress) return
+        current = current.copy(
+            messages = current.messages.map {
+                if (it.id == messageId) {
+                    it.copy(attachment = it.attachment?.copy(progress = progress))
+                } else {
+                    it
+                }
+            },
+        )
+        publishLocked()
+    }
+
+    /**
+     * Resolves display metadata and a size before any encryption starts.
+     *
+     * `OpenableColumns.SIZE` is usually present. When a provider does not know
+     * the size, the stream is read once to count bytes (no plaintext is written
+     * to disk), then reopened for encryption so every chunk's AAD still carries
+     * the exact plaintext size.
+     */
+    private fun prepareAttachmentSource(uri: Uri): AttachmentSource {
+        val resolver = appContext.contentResolver
+        var displayName: String? = null
+        var declaredSize: Long? = null
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0) displayName = cursor.getString(nameIndex)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    declaredSize = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+        val mime = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+        val fileName = displayName?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+        val sourceKey = uri.toString()
+
+        val size = declaredSize?.takeIf { it > 0 } ?: countAttachmentBytes(uri)
+        if (size > MAX_ATTACHMENT_BYTES) {
+            throw IllegalArgumentException(attachmentTooLargeMessage())
+        }
+        if (size <= 0) {
+            throw IllegalArgumentException("That file is empty.")
+        }
+        return UriAttachmentSource(
+            resolver = resolver,
+            uri = uri,
+            sourceKey = sourceKey,
+            size = size,
+            mime = mime,
+            fileName = fileName,
+        )
+    }
+
+    private fun countAttachmentBytes(uri: Uri): Long {
+        val input = appContext.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("That file could not be opened.")
+        var total = 0L
+        input.use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_ATTACHMENT_BYTES) {
+                    throw IllegalArgumentException(attachmentTooLargeMessage())
+                }
+            }
+            buffer.fill(0)
+        }
+        return total
+    }
+
+    private fun attachmentTooLargeMessage(): String =
+        "Attachments are limited to ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MiB."
+
+    private fun ensureNotBlocked(peerIdHex: String) {
+        if (peerIdHex in current.blockedPeerIds) {
+            throw IllegalStateException("Unblock this contact before sending messages.")
+        }
+    }
+
+    private suspend fun sendMessageLocked(
+        peerIdHex: String,
+        text: String,
+        ttlMsOverride: Long? = null,
+        burnMsOverride: Long? = null,
+        reply: ReplyTo? = null,
+    ) {
+        val body = text.trim()
+        require(body.isNotEmpty()) { "Write a message first." }
+        require(body.length <= MAX_MESSAGE_CHARS) { "Messages are limited to $MAX_MESSAGE_CHARS characters." }
+        require(body.toByteArray(Charsets.UTF_8).size <= MAX_MESSAGE_BYTES) {
+            "That message is too long."
+        }
+        val ttlMs = ttlMsOverride ?: disappearingMsFor(peerIdHex)
+        val burnMs = burnMsOverride ?: burnMsFor(peerIdHex)
+        val normalizedReply = normalizeReply(reply)
+        val plaintext = encodeTextMessage(
+            body,
+            ttlMs.takeIf { it > 0 }?.toULong(),
+            burnMs.takeIf { it > 0 }?.toULong(),
+            normalizedReply?.senderIdHex,
+            normalizedReply?.preview,
+        )
+        try {
+            withBusyLocked {
+                sendPreparedBodyLocked(
+                    peerIdHex = peerIdHex,
+                    bodyBytes = plaintext,
+                    kind = "text",
+                    attachment = null,
+                    text = body,
+                    displayName = null,
+                    ttlMsOverride = ttlMs,
+                    burnMsOverride = burnMs,
+                    reply = normalizedReply,
+                )
+            }
+        } finally {
+            plaintext.wipe()
+        }
+    }
+
+    private data class AvatarRefs(
+        val id: String,
+        val hash: String,
+        val path: String,
+    )
+
+    private suspend fun resolveAvatarLocked(
+        client: SynaApi,
+        ownerIdHex: String,
+        avatarId: ByteArray?,
+        avatarHash: ByteArray?,
+        existing: Contact?,
+    ): AvatarRefs {
+        if (avatarId == null || avatarHash == null) {
+            return AvatarRefs("", "", "")
+        }
+        if (avatarId.size != 16 || avatarHash.size != 32) {
+            return AvatarRefs("", "", "")
+        }
+        val id = avatarId.toHex()
+        val hash = avatarHash.toHex()
+        if (existing?.avatarId == id && existing.avatarHash == hash && existing.hasCurrentAvatar()) {
+            return AvatarRefs(id, hash, existing.avatarPath)
+        }
+        return try {
+            val path = fetchAvatarBytesLocked(client, ownerIdHex, id, hash)
+            AvatarRefs(id, hash, path)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "Avatar fetch failed for $ownerIdHex", failure)
+            val keepPath = if (existing?.avatarHash == hash) existing.avatarPath else ""
+            AvatarRefs(id, hash, keepPath)
+        }
+    }
+
+    private suspend fun resolveGroupAvatarLocked(
+        client: SynaApi,
+        info: GroupInfo,
+        existing: StoredGroup?,
+    ): String {
+        val id = info.avatarIdHex.orEmpty()
+        val hash = info.avatarHashHex.orEmpty()
+        if (id.isBlank() || hash.isBlank()) return ""
+        if (id.length != 32 || hash.length != 64) return ""
+        if (existing != null && existing.avatarId == id && existing.avatarHash == hash &&
+            existing.hasCurrentAvatar()
+        ) {
+            return existing.avatarPath
+        }
+        return try {
+            fetchGroupAvatarBytesLocked(client, info.groupIdHex, id, hash)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "Group avatar fetch failed for ${info.groupIdHex}", failure)
+            if (existing?.avatarHash == hash) existing.avatarPath else ""
+        }
+    }
+
+    private suspend fun fetchGroupAvatarBytesLocked(
+        client: SynaApi,
+        groupIdHex: String,
+        avatarIdHex: String,
+        avatarHashHex: String,
+    ): String {
+        val cached = avatarFile(avatarHashHex)
+        if (cached.isFile) {
+            val cachedBytes = withContext(Dispatchers.IO) { cached.readBytes() }
+            try {
+                if (sha256Hex(cachedBytes) == avatarHashHex.lowercase()) {
+                    return cached.absolutePath
+                }
+            } finally {
+                cachedBytes.wipe()
+            }
+        }
+        val bytes = client.fetchGroupAvatar(groupIdHex, avatarIdHex, current.token)
+        try {
+            require(sha256Hex(bytes) == avatarHashHex.lowercase()) {
+                "The group avatar does not match the signed hash."
+            }
+            return cacheAvatarBytes(avatarHashHex, bytes)
+        } finally {
+            bytes.wipe()
+        }
+    }
+
+    private suspend fun fetchAvatarBytesLocked(
+        client: SynaApi,
+        ownerIdHex: String,
+        avatarIdHex: String,
+        avatarHashHex: String,
+    ): String {
+        val cached = avatarFile(avatarHashHex)
+        if (cached.isFile) {
+            val cachedBytes = withContext(Dispatchers.IO) { cached.readBytes() }
+            try {
+                if (sha256Hex(cachedBytes) == avatarHashHex.lowercase()) {
+                    return cached.absolutePath
+                }
+            } finally {
+                cachedBytes.wipe()
+            }
+        }
+        val bytes = client.fetchAvatar(ownerIdHex, avatarIdHex, current.token)
+        try {
+            require(sha256Hex(bytes) == avatarHashHex.lowercase()) {
+                "The avatar does not match the signed hash."
+            }
+            return cacheAvatarBytes(avatarHashHex, bytes)
+        } finally {
+            bytes.wipe()
+        }
+    }
+
+    private fun Contact.hasCurrentAvatar(): Boolean =
+        avatarPath.isNotBlank() &&
+            File(avatarPath).let { it.isFile && it.name == avatarHash }
+
+    private fun StoredGroup.hasCurrentAvatar(): Boolean =
+        avatarPath.isNotBlank() &&
+            File(avatarPath).let { it.isFile && it.name == avatarHash }
+
+    private suspend fun repairMissingAvatarsLocked(client: SynaApi) {
+        var changed = false
+        for (contact in current.contacts.toList()) {
+            if (contact.avatarId.isBlank() || contact.avatarHash.isBlank()) continue
+            if (contact.hasCurrentAvatar()) continue
+            val path = try {
+                fetchAvatarBytesLocked(
+                    client,
+                    contact.synaIdHex,
+                    contact.avatarId,
+                    contact.avatarHash,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (BuildConfig.DEBUG) {
+                    Log.w(TAG, "Avatar repair failed for ${contact.synaIdHex}", failure)
+                }
+                continue
+            }
+            current = current.copy(
+                contacts = current.contacts.map {
+                    if (it.synaIdHex == contact.synaIdHex) it.copy(avatarPath = path) else it
+                },
+            )
+            changed = true
+        }
+        for (group in current.groups.toList()) {
+            if (group.avatarId.isBlank() || group.avatarHash.isBlank()) continue
+            if (group.hasCurrentAvatar()) continue
+            val path = try {
+                fetchGroupAvatarBytesLocked(
+                    client,
+                    group.groupIdHex,
+                    group.avatarId,
+                    group.avatarHash,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (BuildConfig.DEBUG) {
+                    Log.w(TAG, "Group avatar repair failed for ${group.groupIdHex}", failure)
+                }
+                continue
+            }
+            current = current.copy(
+                groups = current.groups.map {
+                    if (it.groupIdHex == group.groupIdHex) it.copy(avatarPath = path) else it
+                },
+            )
+            changed = true
+        }
+        if (changed) {
+            persistLocked()
+            publishLocked()
+        }
+        val referenced = buildSet {
+            current.identity?.avatarHash?.takeIf { it.isNotBlank() }?.let(::add)
+            current.contacts.forEach { contact ->
+                if (contact.avatarHash.isNotBlank()) add(contact.avatarHash)
+            }
+            current.groups.forEach { group ->
+                if (group.avatarHash.isNotBlank()) add(group.avatarHash)
+            }
+            current.serverAvatarHash.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        avatarsDirectory.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.endsWith(".tmp") || file.name !in referenced)) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun cacheAvatarBytes(avatarHashHex: String, bytes: ByteArray): String {
+        val hash = avatarHashHex.lowercase()
+        require(hash.length == 64 && hash.all { it.isDigit() || it in 'a'..'f' }) {
+            "Invalid avatar hash."
+        }
+        val file = avatarFile(hash)
+        if (file.isFile && file.length() == bytes.size.toLong()) {
+            val existing = file.readBytes()
+            try {
+                if (sha256Hex(existing) == hash) return file.absolutePath
+            } finally {
+                existing.wipe()
+            }
+        }
+        val temporary = File(avatarsDirectory, "$hash.tmp")
+        temporary.writeBytes(bytes)
+        if (!temporary.renameTo(file)) {
+            temporary.delete()
+            val existing = file.takeIf { it.isFile }
+            if (existing != null) {
+                val existingBytes = existing.readBytes()
+                try {
+                    if (sha256Hex(existingBytes) == hash) return existing.absolutePath
+                } finally {
+                    existingBytes.wipe()
+                }
+            }
+            throw IllegalStateException("The avatar could not be cached.")
+        }
+        return file.absolutePath
+    }
+
+    private fun avatarFile(hashHex: String): File =
+        File(avatarsDirectory, hashHex.lowercase())
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
+
+    private fun prepareAvatarImage(uri: Uri): ByteArray {
+        val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+        val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val largest = maxOf(info.size.width, info.size.height)
+            if (largest > 1024) {
+                val scale = 1024.0 / largest
+                decoder.setTargetSize(
+                    (info.size.width * scale).toInt().coerceAtLeast(1),
+                    (info.size.height * scale).toInt().coerceAtLeast(1),
+                )
+            }
+        }
+        require(bitmap.width > 0 && bitmap.height > 0) { "That image is empty." }
+        val target = 512
+        val canvasBitmap = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(canvasBitmap)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+            isFilterBitmap = true
+        }
+
+        // Fill the square with a dimmed, edge-to-edge copy so portrait and
+        // landscape photos keep their complete frame instead of being cropped.
+        val coverScale = max(target.toFloat() / bitmap.width, target.toFloat() / bitmap.height)
+        val coverWidth = (bitmap.width * coverScale).roundToInt()
+        val coverHeight = (bitmap.height * coverScale).roundToInt()
+        val coverLeft = (target - coverWidth) / 2
+        val coverTop = (target - coverHeight) / 2
+        canvas.drawBitmap(
+            bitmap,
+            null,
+            Rect(coverLeft, coverTop, coverLeft + coverWidth, coverTop + coverHeight),
+            paint,
+        )
+        canvas.drawColor(Color.argb(120, 0, 0, 0))
+
+        val fitScale = min(target.toFloat() / bitmap.width, target.toFloat() / bitmap.height)
+        val fitWidth = (bitmap.width * fitScale).roundToInt().coerceAtLeast(1)
+        val fitHeight = (bitmap.height * fitScale).roundToInt().coerceAtLeast(1)
+        val fitLeft = (target - fitWidth) / 2
+        val fitTop = (target - fitHeight) / 2
+        canvas.drawBitmap(
+            bitmap,
+            null,
+            Rect(fitLeft, fitTop, fitLeft + fitWidth, fitTop + fitHeight),
+            paint,
+        )
+
+        val output = ByteArrayOutputStream()
+        require(canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)) {
+            "That image could not be encoded."
+        }
+        val bytes = output.toByteArray()
+        require(bytes.size <= MAX_AVATAR_BYTES) { "Avatar images must be smaller than 2 MiB." }
+        return bytes
+    }
+
+    private suspend fun sendProfileUpdatesLocked(id: LocalIdentity) {
+        val client = api ?: return
+        val targets = current.pendingProfilePeers
+            .filter { peer ->
+                current.contactFor(peer)?.let { contact ->
+                    !contact.hidden && peer !in current.blockedPeerIds
+                } == true
+            }
+            .distinct()
+        if (targets != current.pendingProfilePeers) {
+            // Drop peers that are no longer contacts; keep the rest queued.
+            current = current.copy(pendingProfilePeers = targets)
+            persistLocked()
+        }
+        if (targets.isEmpty()) return
+        ensureAuthLocked(client, id)
+        val body = encodeProfileUpdate(id.identityDoc())
+        try {
+            val prepared = mutableListOf<Triple<String, ByteArray, RatchetSession>>()
+            for (peerId in targets) {
+                val session = sessions[peerId] ?: continue
+                val envelope = runCatching {
+                    session.encrypt(body, nowMs().toULong())
+                }.getOrNull() ?: continue
+                prepared += Triple(peerId, envelope, session)
+            }
+            // Peers without a session, or whose session cannot encrypt right
+            // now, stay queued for a later sync.
+            if (prepared.isEmpty()) return
+            var sessionRecords = current.sessions
+            for ((peerId, _, session) in prepared) {
+                sessionRecords = upsertSessionRecord(sessionRecords, peerId, session)
+            }
+            // Keep the peer queued until the exact envelope is accepted, so a
+            // process death or offline reconnect cannot silently drop a profile
+            // change. A retry re-encrypts from the persisted advanced state.
+            current = current.copy(sessions = sessionRecords)
+            persistLocked()
+            val delivered = mutableSetOf<String>()
+            val dropped = mutableSetOf<String>()
+            for ((peerId, envelope, _) in prepared) {
+                try {
+                    client.sendEnvelope(
+                        secureRandomBytes(16).toHex(),
+                        peerId,
+                        envelope,
+                        current.token,
+                    )
+                    delivered += peerId
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: ApiException) {
+                    if (failure.status in setOf(400, 403, 404, 409, 410, 413, 422)) {
+                        dropped += peerId
+                    }
+                } catch (_: Exception) {
+                    // Offline/5xx/429: keep the peer queued for a later sync.
+                }
+            }
+            if (delivered.isNotEmpty() || dropped.isNotEmpty()) {
+                current = current.copy(
+                    pendingProfilePeers = current.pendingProfilePeers
+                        .filterNot { it in delivered || it in dropped },
+                )
+                if (dropped.isNotEmpty()) {
+                    syncError = "Some profile updates were dropped for unavailable contacts."
+                }
+                persistLocked()
+                publishLocked()
+            }
+        } finally {
+            body.wipe()
+        }
+    }
+
+    private suspend fun establishSessionLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        peerIdHex: String,
+    ): RatchetSession {
+        val bundle = client.fetchBundle(peerIdHex, current.token)
+        try {
+            val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+            val avatar = resolveAvatarLocked(
+                client,
+                peer.synaIdHex,
+                peer.avatarId,
+                peer.avatarHash,
+                current.contactFor(peer.synaIdHex),
+            )
+            upsertContactLocked(
+                peer.synaIdHex,
+                peer.displayName,
+                peer.synaIdHuman,
+                peer.signingPublic.toBase64Url(),
+                avatar.id,
+                avatar.hash,
+                avatar.path,
+                peer.profileVersion.toLong(),
+            )
+            persistLocked()
+            publishLocked()
+            val initiation = initiateSession(id, bundle, current.serverIdHex, nowMs().toULong())
+            try {
+                val envelopeId = secureRandomBytes(16).toHex()
+                client.sendEnvelope(envelopeId, peerIdHex, initiation.envelope(), current.token)
+            } catch (failure: Exception) {
+                runCatching { initiation.session().close() }
+                throw failure
+            }
+            val session = initiation.session()
+            if (BuildConfig.DEBUG) Log.d(TAG, "Sent init to $peerIdHex")
+            sessions[peerIdHex]?.close()
+            sessions[peerIdHex] = session
+            current = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
+            persistLocked()
+            publishLocked()
+            return session
+        } finally {
+            bundle.wipe()
+        }
+    }
+
+    private suspend fun ensureAuthLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        force: Boolean = false,
+    ) {
+        if (!force &&
+            current.serverIdHex in verifiedServerIds &&
+            current.token.isNotBlank() &&
+            current.tokenExpiresAt > nowMs() + TOKEN_REFRESH_WINDOW_MS
+        ) {
+            identityVerifiedThisProcess = true
+            syncPushRegistrationLocked()
+            return
+        }
+        val info = try {
+            client.serverInfo()
+        } catch (failure: TlsPinMismatchException) {
+            handlePinMismatchLocked(failure)
+            throw failure
+        }
+        val tlsFingerprint = verifyServerInfoLocked(client, current.serverUrl, info)
+        val auth = authenticateWith(
+            client,
+            id,
+            info,
+            exporterFor(current.serverUrl, tlsFingerprint.ifBlank { current.tlsFingerprintHex }),
+        )
+        current = current.copy(
+            token = auth.token,
+            tokenExpiresAt = auth.expiresAt,
+            serverIdHex = info.serverId,
+            serverFingerprintHex = info.fingerprint,
+            tlsFingerprintHex = tlsFingerprint.ifBlank { current.tlsFingerprintHex },
+        )
+        identityVerifiedThisProcess = true
+        verifiedServerIds += info.serverId
+        // Fresh authentication is the recovery point after an offline period,
+        // a ban/unban, or a relay reset that may have removed the endpoint.
+        pushRegistrationMemo.invalidate()
+        persistLocked()
+        syncPushRegistrationLocked()
+        // A role transfer keeps this token valid, so refresh the relay role on
+        // every fresh authentication without adding a polling loop.
+        runCatching { refreshServerRoleLocked(client) }
+    }
+
+    /**
+     * Binds auth to the pinned TLS certificate. This is not an RFC 9266
+     * exporter; the native networking milestone replaces it with a
+     * per-connection exporter. HTTP development uses zero bytes.
+     */
+    private fun exporterFor(baseUrl: String, tlsFingerprintHex: String): ByteArray =
+        if (baseUrl.startsWith("https://") && tlsFingerprintHex.length == 64) {
+            tlsFingerprintHex.hexToBytes()
+        } else {
+            ByteArray(32)
+        }
+
+    private fun verifyServerInfoLocked(
+        client: SynaApi,
+        baseUrl: String,
+        info: ServerInfoDto,
+        allowServerChange: Boolean = false,
+    ): String {
+        if (!allowServerChange &&
+            current.serverIdHex.isNotBlank() &&
+            !current.serverIdHex.equals(info.serverId, ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "The server identity changed. Refusing to reconnect to a different Syna server.",
+            )
+        }
+        if (!allowServerChange &&
+            current.serverFingerprintHex.isNotBlank() &&
+            !current.serverFingerprintHex.equals(info.fingerprint, ignoreCase = true)
+        ) {
+            throw IllegalStateException("The server identity fingerprint changed.")
+        }
+        if (!baseUrl.startsWith("https://")) return ""
+        val actual = client.certificateFingerprint
+            ?: throw IllegalStateException("The TLS handshake did not provide a certificate.")
+        val advertised = info.tlsFingerprint
+            ?: throw IllegalStateException("The server did not advertise a TLS fingerprint.")
+        if (!actual.equals(advertised, ignoreCase = true)) {
+            throw IllegalStateException("The server's TLS fingerprint does not match its signed hello.")
+        }
+        val signature = info.helloSig
+            ?: throw IllegalStateException("The server did not sign its hello.")
+        val serverPublicKey = info.serverPub.hexToBytes()
+        verifyServerHello(
+            serverPublicKey,
+            info.serverId.hexToBytes(),
+            info.nonce.hexToBytes(),
+            actual,
+            signature.hexToBytes(),
+        )
+        // The signature only proves that whoever holds this Ed25519 key signed
+        // the fields. Derive the identity from the key as well, so a new key
+        // cannot impersonate a pinned server by copying its stored IDs.
+        requireServerIdentityBinding(
+            serverPublicKey = serverPublicKey,
+            declaredServerId = info.serverId,
+            declaredFingerprint = info.fingerprint,
+            storedServerId = current.serverIdHex,
+            storedFingerprint = current.serverFingerprintHex,
+            allowServerChange = allowServerChange,
+        )
+        return actual
+    }
+
+    /**
+     * Probes a server whose certificate no longer matches the pin.
+     *
+     * The probe uses a separate client with unknown-certificate trust and no
+     * token, then verifies the signed hello against the server identity already
+     * stored on this device. Only a verified, same-identity result becomes a
+     * reviewable rotation; every failure stays fail-closed.
+     */
+    private suspend fun handlePinMismatchLocked(
+        failure: TlsPinMismatchException,
+    ): Boolean {
+        if (backgroundSyncing) return false
+        if (current.serverIdHex.isBlank() || current.serverUrl.isBlank()) return false
+        if (!failure.baseUrl.trimEnd('/')
+                .equals(current.serverUrl.trimEnd('/'), ignoreCase = true)
+        ) {
+            return false
+        }
+        if (pinRotation != null) return true
+        if (pinRotationDismissed) return false
+        val request = try {
+            probePinRotationLocked(
+                baseUrl = current.serverUrl,
+                expectedObservedFingerprint = failure.observedFingerprint,
+                observedHost = failure.host,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (probeFailure: Exception) {
+            Log.w(TAG, "TLS certificate rotation probe failed", probeFailure)
+            connected = false
+            syncError = "The changed server certificate could not be verified: " +
+                displayError(probeFailure)
+            publishLocked()
+            return false
+        }
+        pinRotation = request
+        connected = false
+        syncError = if (request.identityMatches) {
+            "The server certificate changed. Review the new fingerprint before trusting it."
+        } else {
+            "The server certificate now belongs to a different Syna server identity. " +
+                "Refusing to connect."
+        }
+        publishLocked()
+        return true
+    }
+
+    private suspend fun probePinRotationLocked(
+        baseUrl: String,
+        expectedObservedFingerprint: String?,
+        observedHost: String,
+    ): PinRotationRequest {
+        require(baseUrl.startsWith("https://")) {
+            "A certificate rotation check requires an https server URL."
+        }
+        val probe = SynaApi(
+            baseUrl = baseUrl,
+            pinnedTlsFingerprint = null,
+            allowUnknownCertificate = true,
+        ).probeServerHello()
+        val observed = normalizeTlsFingerprint(probe.certificateFingerprint)
+            ?: throw IllegalStateException("The server did not present a readable certificate.")
+        val expected = expectedObservedFingerprint?.let { value ->
+            normalizeTlsFingerprint(value)
+                ?: throw IllegalStateException(
+                    "The observed certificate fingerprint was not valid.",
+                )
+        }
+        if (expected != null && observed != expected) {
+            throw IllegalStateException(
+                "The server certificate changed again during verification.",
+            )
+        }
+        val info = probe.info
+        val advertised = normalizeTlsFingerprint(info.tlsFingerprint)
+            ?: throw IllegalStateException(
+                "The server did not advertise a valid TLS fingerprint.",
+            )
+        if (observed != advertised) {
+            throw IllegalStateException(
+                "The server's TLS fingerprint does not match its signed hello.",
+            )
+        }
+        val signature = info.helloSig
+            ?: throw IllegalStateException("The server did not sign its hello.")
+        val serverPublicKey = info.serverPub.hexToBytes()
+        verifyServerHello(
+            serverPublicKey,
+            info.serverId.hexToBytes(),
+            info.nonce.hexToBytes(),
+            observed,
+            signature.hexToBytes(),
+        )
+        // A probe has no trusted TLS pin yet, so the hello's self-declared
+        // server_id is not enough. Derive the ID and fingerprint from the signed
+        // public key and bind them to the identity saved on this device.
+        val derivedServerId = serverIdFromPublicKey(serverPublicKey)
+            ?: throw IllegalStateException("The server public key is not a valid Ed25519 key.")
+        val derivedFingerprint = serverFingerprintFromPublicKey(serverPublicKey)
+            ?: throw IllegalStateException("The server public key is not a valid Ed25519 key.")
+        if (!derivedServerId.equals(info.serverId, ignoreCase = true) ||
+            !derivedFingerprint.equals(info.fingerprint, ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "The server's signed identity fields do not match its public key.",
+            )
+        }
+        val oldPin = normalizeTlsFingerprint(current.tlsFingerprintHex)
+            ?: expected
+            ?: throw IllegalStateException("There is no saved certificate pin to rotate.")
+        val verdict = tlsPinRotationVerdict(
+            storedServerId = current.serverIdHex,
+            observedServerId = derivedServerId,
+            helloVerified = true,
+            pinnedFingerprint = oldPin,
+            observedFingerprint = observed,
+        )
+        val identityMatches = verdict == TlsPinRotationVerdict.REVIEW_SAME_SERVER &&
+            current.serverFingerprintHex.isNotBlank() &&
+            current.serverFingerprintHex.equals(derivedFingerprint, ignoreCase = true)
+        return PinRotationRequest(
+            oldTlsFingerprint = oldPin,
+            newTlsFingerprint = observed,
+            serverId = current.serverIdHex,
+            observedServerId = derivedServerId,
+            serverName = current.serverName.ifBlank { serverDisplayName(baseUrl) },
+            host = observedHost,
+            baseUrl = baseUrl,
+            identityMatches = identityMatches,
+        )
+    }
+
+    private suspend fun authenticateWith(
+        client: SynaApi,
+        id: LocalIdentity,
+        info: ServerInfoDto,
+        exporter: ByteArray,
+    ): AuthResponseDto {
+        val serverNonce = info.nonce.hexToBytes()
+        val clientNonce = secureRandomBytes(32)
+        val signature = id.signAuth(info.serverId, serverNonce, clientNonce, exporter)
+        return client.authenticate(
+            id.synaIdHex(),
+            info.nonce,
+            clientNonce.toHex(),
+            exporter.toHex(),
+            signature.toHex(),
+        )
+    }
+
+    private suspend fun ensurePrekeysLocked(client: SynaApi, id: LocalIdentity) {
+        val prekeys = current.prekeys ?: return
+        val now = nowMs()
+        val needsRefresh = prekeys.oneTimePrekeySecret == null ||
+            (prekeys.expiresAt > 0 && prekeys.expiresAt - now < PREKEY_REFRESH_WINDOW_MS)
+        if (!needsRefresh) return
+        val signedPrekeyId = current.nextPrekeyId
+        val material = id.createPrekeys(
+            current.serverIdHex,
+            signedPrekeyId.toUInt(),
+            (signedPrekeyId + 1).toUInt(),
+            now.toULong(),
+            PREKEY_TTL_MS.toULong(),
+        )
+        client.uploadPrekeys(material.bundle, current.token)
+        current = current.copy(
+            prekeys = materialToStored(material, now),
+            nextPrekeyId = signedPrekeyId + 2,
+        )
+        persistLocked()
+    }
+
+    private fun startPollingLocked() {
+        if (!(foreground || serviceActive || pushWakeActive) ||
+            !current.onboardingComplete ||
+            api == null
+        ) {
+            return
+        }
+        startBackgroundSyncLocked()
+        if (identityVerifiedThisProcess) startEventStreamLocked()
+        if (pollJob?.isActive == true) return
+        pollJob = scope.launch {
+            while (isActive) {
+                try {
+                    mutex.withLock { pollOnceLocked() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(TAG, "Polling failed", failure)
+                    mutex.withLock {
+                        connected = false
+                        if (failure is TlsPinMismatchException) {
+                            handlePinMismatchLocked(failure)
+                        }
+                        syncError = displayError(failure)
+                        if (failure is ApiException && failure.status == 401) {
+                            current = current.copy(token = "", tokenExpiresAt = 0)
+                            persistLocked()
+                        }
+                        publishLocked()
+                    }
+                }
+                delay(
+                    when {
+                        !connected -> RETRY_INTERVAL_MS
+                        foreground -> POLL_INTERVAL_MS
+                        else -> BACKGROUND_POLL_INTERVAL_MS
+                    },
+                )
+            }
+        }
+    }
+
+    private fun stopPolling() {
+        pollJob?.cancel()
+        pollJob = null
+        backgroundSyncJob?.cancel()
+        backgroundSyncJob = null
+        stopEventStream()
+    }
+
+    private fun startBackgroundSyncLocked() {
+        val hasBackgroundServer = current.serverStates.values.any {
+            it.backgroundSync && it.serverIdHex.isNotBlank() && it.serverIdHex != current.serverIdHex
+        }
+        if (!hasBackgroundServer || backgroundSyncJob?.isActive == true) return
+        backgroundSyncJob = scope.launch {
+            delay(BACKGROUND_SERVER_SYNC_DELAY_MS)
+            while (isActive) {
+                try {
+                    mutex.withLock { syncInactiveServersLocked() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(TAG, "Background server sync failed", failure)
+                }
+                delay(BACKGROUND_SERVER_SYNC_INTERVAL_MS)
+            }
+        }
+    }
+
+    /**
+     * Fetches and decrypts mailboxes for inactive servers that opted into
+     * background delivery. The active server stays the only source for the UI;
+     * each inactive server is loaded, polled, and saved back as an isolated
+     * snapshot while the active UI snapshot is temporarily suppressed.
+     */
+    private suspend fun syncInactiveServersLocked() {
+        if (backgroundSyncing) return
+        val activeId = current.serverIdHex
+        val activeSnapshot = current.toServerState()
+        val targets = current.serverStates.values.filter {
+            it.backgroundSync && it.serverIdHex.isNotBlank() && it.serverIdHex != activeId
+        }
+        if (targets.isEmpty()) return
+
+        val savedConnected = connected
+        val savedSyncError = syncError
+        val savedTypingPeers = typingPeers.toMap()
+        val savedFailedAttempts = failedEnvelopeAttempts.toMap()
+        val savedLastGroupSync = lastGroupSync
+        val savedLastServerProfileSync = lastServerProfileSync
+        val savedLastAvatarRepair = lastAvatarRepair
+        val savedIdentityVerified = identityVerifiedThisProcess
+
+        backgroundSyncing = true
+        try {
+            current = current.copy(serverStates = current.serverStates + (activeId to activeSnapshot))
+            sessions.values.forEach { runCatching { it.close() } }
+            sessions.clear()
+            api = null
+            for (target in targets) {
+                val latest = current.serverStates[target.serverIdHex] ?: continue
+                sessions.values.forEach { runCatching { it.close() } }
+                sessions.clear()
+                api = null
+                current = current.withServerState(latest)
+                reloadMlsHandleLocked()
+                restoreSessionsLocked()
+                api = SynaApi(
+                    current.serverUrl,
+                    pinnedTlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                    allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+                )
+                lastGroupSync = 0
+                lastServerProfileSync = 0
+                lastAvatarRepair = 0
+                typingPeers.clear()
+                failedEnvelopeAttempts.clear()
+                try {
+                    pollOnceLocked()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(TAG, "Background sync failed for ${target.serverIdHex}", failure)
+                }
+                val updated = current.toServerState()
+                current = current.copy(
+                    serverStates = current.serverStates + (target.serverIdHex to updated),
+                )
+            }
+        } finally {
+            sessions.values.forEach { runCatching { it.close() } }
+            sessions.clear()
+            api = null
+            typingPeers.clear()
+            typingPeers.putAll(savedTypingPeers)
+            failedEnvelopeAttempts.clear()
+            failedEnvelopeAttempts.putAll(savedFailedAttempts)
+            lastGroupSync = savedLastGroupSync
+            lastServerProfileSync = savedLastServerProfileSync
+            lastAvatarRepair = savedLastAvatarRepair
+            identityVerifiedThisProcess = savedIdentityVerified
+            val restored = current.serverStates[activeId] ?: activeSnapshot
+            current = current
+                .copy(activeServerId = activeId)
+                .withServerState(restored)
+            reloadMlsHandleLocked()
+            restoreSessionsLocked()
+            api = SynaApi(
+                current.serverUrl,
+                pinnedTlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+            )
+            connected = savedConnected
+            syncError = savedSyncError
+            backgroundSyncing = false
+            persistLocked()
+            publishLocked()
+            if (foreground || serviceActive) startEventStreamLocked()
+        }
+    }
+
+    private fun startEventStreamLocked() {
+        if (backgroundSyncing ||
+            !identityVerifiedThisProcess ||
+            eventJob?.isActive == true ||
+            api == null ||
+            current.token.isBlank()
+        ) {
+            return
+        }
+        eventJob = scope.launch {
+            while (isActive) {
+                if (backgroundSyncing) {
+                    delay(500)
+                    continue
+                }
+                val client = api
+                val token = current.token
+                if (client == null || token.isBlank()) {
+                    delay(5_000)
+                    continue
+                }
+                val closed = CompletableDeferred<Unit>()
+                val listener = object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (text.contains("\"type\":\"envelope\"") ||
+                            text.contains("\"type\":\"resync\"") ||
+                            text.contains("\"type\":\"ready\"")
+                        ) {
+                            scope.launch {
+                                mutex.withLock {
+                                    runCatching { pollOnceLocked() }
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, reason)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        closed.complete(Unit)
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+                        closed.complete(Unit)
+                    }
+                }
+                val socket = runCatching { client.openEventSocket(token, listener) }.getOrNull()
+                if (socket == null) {
+                    delay(5_000)
+                    continue
+                }
+                eventSocket = socket
+                closed.await()
+                eventSocket = null
+                if (isActive) delay(5_000)
+            }
+        }
+    }
+
+    private fun stopEventStream() {
+        eventJob?.cancel()
+        eventJob = null
+        eventSocket?.cancel()
+        eventSocket = null
+    }
+
+    private suspend fun pollOnceLocked() {
+        val client = api ?: return
+        val id = identity ?: return
+        if (!current.onboardingComplete) return
+        purgeExpiredMessagesLocked()
+        ensureAuthLocked(client, id)
+        runCatching { ensureMlsKeyPackagesLocked(client, id) }
+            .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "MLS KeyPackage upload failed", it) }
+        flushPendingSendsLocked(client)
+        flushPendingMlsSendsLocked(client)
+        flushPendingReactionsLocked(client)
+        flushPendingEditsLocked(client)
+        retryPendingReceiptsLocked(client)
+        if (current.pendingProfilePeers.isNotEmpty()) {
+            runCatching { sendProfileUpdatesLocked(id) }
+                .onFailure { syncError = "Profile update will retry: ${displayError(it)}" }
+        }
+        startEventStreamLocked()
+        if (nowMs() - lastServerProfileSync >= GROUP_SYNC_INTERVAL_MS) {
+            lastServerProfileSync = nowMs()
+            runCatching { refreshServerProfileLocked(client) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Server profile refresh failed", it) }
+            // Reuse the profile interval so a newly promoted member becomes
+            // owner in the UI without aggressive polling.
+            runCatching { refreshServerRoleLocked(client) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Server role refresh failed", it) }
+            // Recovery for an endpoint the relay may have dropped while the
+            // process stayed alive. This is claimed once per app/server
+            // session and only runs when the memo has no live registration.
+            runCatching { refreshPushRegistrationLocked() }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Push refresh failed", it) }
+        }
+        ensurePrekeysLocked(client, id)
+        val nowForMls = nowMs()
+        if (nowForMls - lastMlsPoll >= MLS_POLL_INTERVAL_MS) {
+            lastMlsPoll = nowForMls
+            for (group in current.groups.filter { !it.left && (it.mlsEnabled || !it.mlsChecked) }.toList()) {
+                runCatching { syncMlsMessagesLocked(client, id, group.groupIdHex) }
+                    .onFailure {
+                        if (BuildConfig.DEBUG) {
+                            Log.w(TAG, "MLS poll failed for ${group.groupIdHex}", it)
+                        }
+                    }
+            }
+        }
+        if (current.profileSyncPending) {
+            runCatching { syncProfileLocked(client, id) }
+                .onFailure { syncError = "Profile sync will retry: ${displayError(it)}" }
+        }
+        if (nowMs() - lastAvatarRepair >= AVATAR_REPAIR_INTERVAL_MS) {
+            lastAvatarRepair = nowMs()
+            runCatching { repairMissingAvatarsLocked(client) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Avatar repair failed", it) }
+        }
+        runCatching { syncGroupsLocked(client, id) }
+            .onFailure { syncError = displayError(it) }
+        var maxSeq = current.lastProcessedSeq
+        var protocolError: String? = null
+        poll@ while (true) {
+            val batch = client.fetchEnvelopes(id.synaIdHex(), maxSeq, current.token, FETCH_BATCH)
+            if (batch.isEmpty()) break
+            if (BuildConfig.DEBUG) Log.d(TAG, "Fetched ${batch.size} envelopes after $maxSeq")
+            for (fetched in batch) {
+                if (fetched.seq <= maxSeq) continue
+                val envelope = fetched.envelope.base64UrlBytes()
+                var processed = false
+                try {
+                    val info = inspectEnvelope(envelope)
+                    if (info.recipientIdHex == id.synaIdHex() && info.senderIdHex != id.synaIdHex()) {
+                        when {
+                            info.groupIdHex != null -> processGroupRatchetLocked(client, id, envelope, info)
+                            info.senderIdHex in current.blockedPeerIds ->
+                                processBlockedDirectLocked(client, id, envelope, info)
+                            info.kind == "init" -> processInitLocked(client, id, envelope, info)
+                            info.kind == "ratchet" -> processRatchetLocked(client, envelope, info)
+                            info.kind == "receipt" -> processReceiptLocked(envelope, info)
+                            info.kind == "typing" -> processTypingLocked(envelope, info)
+                            else -> Unit
+                        }
+                    }
+                    processed = true
+                    failedEnvelopeAttempts.remove(fetched.seq)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(TAG, "Could not process envelope seq=${fetched.seq}", failure)
+                    val attempts = (failedEnvelopeAttempts[fetched.seq] ?: 0) + 1
+                    failedEnvelopeAttempts[fetched.seq] = attempts
+                    if (attempts < MAX_ENVELOPE_ATTEMPTS) {
+                        protocolError = "${displayError(failure)} Retrying."
+                        break@poll
+                    }
+                    Log.w(TAG, "Skipping envelope seq=${fetched.seq} after $attempts attempts")
+                    protocolError = "${displayError(failure)} A message was skipped."
+                    failedEnvelopeAttempts.remove(fetched.seq)
+                    processed = true
+                } finally {
+                    envelope.wipe()
+                }
+                if (processed) {
+                    maxSeq = fetched.seq
+                    current = current.copy(lastProcessedSeq = maxSeq)
+                    persistLocked()
+                }
+            }
+            if (batch.size < FETCH_BATCH) break
+        }
+        if (maxSeq > current.lastAckedSeq) {
+            if (BuildConfig.DEBUG) Log.d(TAG, "Acknowledging mailbox through $maxSeq")
+            client.ack(id.synaIdHex(), maxSeq, current.token)
+            current = current.copy(lastAckedSeq = maxSeq)
+            persistLocked()
+        }
+        connected = true
+        syncError = protocolError
+        publishLocked()
+    }
+
+    private suspend fun processBlockedDirectLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+    ) {
+        when (info.kind) {
+            "init" -> processInitLocked(client, id, envelope, info, blocked = true)
+            "ratchet" -> {
+                val session = sessions[info.senderIdHex]
+                    ?: throw IllegalStateException("No active session for this blocked sender.")
+                val plaintext = session.decrypt(envelope)
+                plaintext.wipe()
+                current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+                persistLocked()
+            }
+            "receipt" -> processReceiptLocked(envelope, info)
+            "typing" -> {
+                val session = sessions[info.senderIdHex] ?: return
+                val plaintext = runCatching { session.decrypt(envelope) }.getOrNull() ?: return
+                plaintext.wipe()
+                current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+                persistLocked()
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun processInitLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+        blocked: Boolean = false,
+    ) {
+        val prekeys = current.prekeys ?: throw IllegalStateException("Local prekeys are missing.")
+        val signedSecret = prekeys.signedPrekeySecret.base64UrlBytes()
+        val oneTimeSecret = if (info.usesOneTimePrekey) {
+            prekeys.oneTimePrekeySecret?.base64UrlBytes()
+                ?: throw IllegalStateException("The one-time prekey for this invitation was already used.")
+        } else {
+            null
+        }
+        if (BuildConfig.DEBUG) Log.d(TAG, "Accepting init from ${info.senderIdHex} (opk=${info.usesOneTimePrekey})")
+        try {
+            val session = acceptSession(
+                id,
+                prekeys.bundle.base64UrlBytes(),
+                current.serverIdHex,
+                signedSecret,
+                oneTimeSecret,
+                envelope,
+                nowMs().toULong(),
+            )
+            sessions[info.senderIdHex]?.close()
+            sessions[info.senderIdHex] = session
+            if (!blocked) {
+                val existingContact = current.contactFor(info.senderIdHex)
+                val avatar = resolveAvatarLocked(
+                    client,
+                    info.senderIdHex,
+                    info.senderAvatarId,
+                    info.senderAvatarHash,
+                    existingContact,
+                )
+                upsertContactLocked(
+                    info.senderIdHex,
+                    info.senderDisplayName ?: existingContact?.displayName ?: "Syna user",
+                    runCatching { synaIdHuman(info.senderIdHex) }.getOrDefault(info.senderIdHex),
+                    info.senderSigningPublic?.toBase64Url(),
+                    avatar.id,
+                    avatar.hash,
+                    avatar.path,
+                    info.senderProfileVersion?.toLong() ?: existingContact?.profileVersion ?: 0,
+                    visible = true,
+                )
+            }
+            var updated = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            if (info.usesOneTimePrekey) {
+                updated = updated.copy(
+                    prekeys = updated.prekeys?.copy(
+                        oneTimePrekeyId = null,
+                        oneTimePrekeySecret = null,
+                    ),
+                )
+            }
+            current = updated
+            persistLocked()
+            publishLocked()
+            if (BuildConfig.DEBUG) Log.d(TAG, "Accepted init from ${info.senderIdHex}")
+            if (info.usesOneTimePrekey) {
+                try {
+                    ensurePrekeysLocked(client, id)
+                } catch (failure: Exception) {
+                    syncError = "New prekeys could not be uploaded: ${displayError(failure)}"
+                }
+            }
+        } finally {
+            signedSecret.wipe()
+            oneTimeSecret?.wipe()
+        }
+    }
+
+    /**
+     * Applies a received reaction to a known, unexpired local message. Returns
+     * false when the target is unknown or the reaction is invalid, in which case
+     * the control body is silently ignored.
+     */
+    private fun applyIncomingReactionLocked(
+        chatIdHex: String,
+        senderIdHex: String,
+        targetRef: String,
+        emoji: String,
+    ): Boolean {
+        if (!isValidReactionTarget(targetRef) || !isValidReactionEmoji(emoji)) return false
+        val message = current.messages.firstOrNull {
+            it.peerIdHex == chatIdHex && it.reactionTargetRef() == targetRef
+        } ?: return false
+        if (message.isExpired()) return false
+        val existing = current.reactionsByMessage[targetRef].orEmpty()
+        val updated = toggleReactionForSender(existing, senderIdHex, emoji)
+        current = current.copy(
+            reactionsByMessage = if (updated.isEmpty()) {
+                current.reactionsByMessage - targetRef
+            } else {
+                current.reactionsByMessage + (targetRef to updated)
+            },
+        )
+        return true
+    }
+
+    /**
+     * Applies a received edit to a known, unexpired text message authored by the
+     * editing sender. Returns false when the target is unknown, expired, not a
+     * text message, or not owned by the sender, in which case the control body
+     * is silently ignored. Editing never appends a row or changes read state.
+     */
+    private fun applyIncomingEditLocked(
+        chatIdHex: String,
+        senderIdHex: String,
+        targetRef: String,
+        newText: String,
+    ): Boolean {
+        if (!isValidReactionTarget(targetRef) || !isValidEditText(newText)) return false
+        val message = current.messages.firstOrNull {
+            it.peerIdHex == chatIdHex && it.reactionTargetRef() == targetRef
+        } ?: return false
+        if (message.isExpired() || message.kind != "text" || message.attachment != null) {
+            return false
+        }
+        val authoredBySender = if (message.groupIdHex != null) {
+            message.senderIdHex?.equals(senderIdHex, ignoreCase = true) == true
+        } else {
+            !message.outgoing
+        }
+        if (!authoredBySender) return false
+        val editedAt = nowMs()
+        current = current.copy(
+            messages = current.messages.map {
+                if (it.id == message.id) it.copy(text = newText, editedAt = editedAt) else it
+            },
+        )
+        return true
+    }
+
+    private suspend fun processRatchetLocked(
+        client: SynaApi,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+    ) {
+        val session = sessions[info.senderIdHex]
+            ?: throw IllegalStateException("No active session for this sender.")
+        if (BuildConfig.DEBUG) Log.d(TAG, "Decrypting ratchet from ${info.senderIdHex} id=${info.messageIdHex}")
+        val plaintext = session.decrypt(envelope)
+        val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
+        if (decoded == null) {
+            // A canonical body that this build cannot validate (for example a
+            // newer control kind or an unknown reaction emoji) is dropped as a
+            // control message instead of being shown as legacy raw text.
+            if (runCatching { messageBodyKind(plaintext) }.getOrNull() != null) {
+                plaintext.wipe()
+                current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+                persistLocked()
+                publishLocked()
+                return
+            }
+        }
+        if (decoded != null && decoded.kind == "reaction") {
+            applyIncomingReactionLocked(
+                chatIdHex = info.senderIdHex,
+                senderIdHex = info.senderIdHex,
+                targetRef = decoded.reactionTarget.orEmpty(),
+                emoji = decoded.reactionEmoji.orEmpty(),
+            )
+            plaintext.wipe()
+            current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            persistLocked()
+            publishLocked()
+            return
+        }
+        if (decoded != null && decoded.kind == "edit") {
+            applyIncomingEditLocked(
+                chatIdHex = info.senderIdHex,
+                senderIdHex = info.senderIdHex,
+                targetRef = decoded.editTarget.orEmpty(),
+                newText = decoded.editText.orEmpty(),
+            )
+            plaintext.wipe()
+            current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            persistLocked()
+            publishLocked()
+            return
+        }
+        if (current.contactFor(info.senderIdHex)?.hidden == true) {
+            current = current.copy(
+                contacts = current.contacts.map {
+                    if (it.synaIdHex == info.senderIdHex) it.copy(hidden = false) else it
+                },
+            )
+        }
+        val text: String
+        val kind: String
+        val attachment: MessageAttachment?
+        val replySenderIdHex: String?
+        val replyPreview: String?
+        if (decoded != null && decoded.kind == "profile") {
+            val doc = decoded.profileDoc
+                ?: throw IllegalStateException("Profile update missing identity document.")
+            val peer = verifyIdentityDoc(doc)
+            if (peer.synaIdHex != info.senderIdHex) {
+                throw IllegalStateException("Profile update sender mismatch.")
+            }
+            val existingContact = current.contactFor(peer.synaIdHex)
+            val version = peer.profileVersion.toLong()
+            if (existingContact != null && version < existingContact.profileVersion) {
+                Log.w(
+                    TAG,
+                    "Ignoring rolled-back profile v$version from ${peer.synaIdHex} " +
+                        "(have v${existingContact.profileVersion})",
+                )
+                current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+                persistLocked()
+                publishLocked()
+                return
+            }
+            val avatar = resolveAvatarLocked(
+                client,
+                peer.synaIdHex,
+                peer.avatarId,
+                peer.avatarHash,
+                existingContact,
+            )
+            upsertContactLocked(
+                peer.synaIdHex,
+                peer.displayName,
+                peer.synaIdHuman,
+                peer.signingPublic.toBase64Url(),
+                avatar.id,
+                avatar.hash,
+                avatar.path,
+                version,
+                visible = true,
+            )
+            current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            persistLocked()
+            publishLocked()
+            return
+        }
+        if (decoded != null) {
+            text = decoded.text.orEmpty()
+            kind = decoded.kind
+            replySenderIdHex = decoded.replySenderIdHex
+            replyPreview = decoded.replyPreview
+            attachment = decoded.attachment?.let { body ->
+                MessageAttachment(
+                    blobId = body.blobId.toHex(),
+                    key = body.key.toBase64Url(),
+                    noncePrefix = body.noncePrefix.toBase64Url(),
+                    plaintextSize = body.plaintextSize.toLong(),
+                    ciphertextSize = body.ciphertextSize.toLong(),
+                    sha256 = body.plaintextSha256.toHex(),
+                    mime = body.mime,
+                    fileName = body.fileName,
+                    durationMs = body.durationMs?.toLong(),
+                    downloadState = "pending",
+                )
+            }
+        } else {
+            text = decodeText(plaintext)
+            kind = "text"
+            attachment = null
+            replySenderIdHex = null
+            replyPreview = null
+        }
+        plaintext.wipe()
+        require(text.length <= MAX_MESSAGE_CHARS) { "Incoming message is too long." }
+        if (current.messages.none { it.id == info.messageIdHex }) {
+            val receivedAt = nowMs()
+            val burnMs = decoded?.burnAfterReadMs?.toLong() ?: 0
+            val openedNow = foreground && !backgroundSyncing && activeChatPeer == info.senderIdHex
+            val message = ChatMessage(
+                id = info.messageIdHex,
+                peerIdHex = info.senderIdHex,
+                outgoing = false,
+                text = text,
+                timestamp = receivedAt,
+                status = MessageStatus.RECEIVED,
+                read = openedNow,
+                kind = kind,
+                attachment = attachment,
+                protocolId = info.messageIdHex,
+                // Burn starts only when the bubble is actually visible; TTL
+                // still starts at send.
+                expiresAt = decoded?.expiresInMs?.toLong()
+                    ?.takeIf { it > 0 }
+                    ?.let { receivedAt + it } ?: 0,
+                burnAfterReadMs = burnMs,
+                replyToSenderIdHex = replySenderIdHex,
+                replyToPreview = replyPreview,
+            )
+            current = current.copy(
+                messages = appendMessageLocked(message),
+                sessions = upsertSessionLocked(info.senderIdHex, session),
+            )
+            persistLocked()
+            publishLocked()
+            if (BuildConfig.DEBUG) Log.d(TAG, "Stored incoming message from ${info.senderIdHex}")
+        } else {
+            current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            persistLocked()
+        }
+    }
+
+    private suspend fun syncGroupsLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        force: Boolean = false,
+    ) {
+        val now = nowMs()
+        if (!force && now - lastGroupSync < GROUP_SYNC_INTERVAL_MS) return
+        val summaries = client.listGroups(current.token)
+        val remoteIds = summaries.map { it.groupId }.toSet()
+        val removed = current.groups.filterNot { it.groupIdHex in remoteIds || it.left }
+        if (removed.isNotEmpty()) {
+            val removedIds = removed.map { it.groupIdHex }.toSet()
+            current = current.copy(
+                groups = current.groups.filter { it.groupIdHex in remoteIds || it.left },
+                groupEventsByGroup = current.groupEventsByGroup - removedIds,
+                pendingMlsSends = current.pendingMlsSends.filterNot {
+                    it.groupIdHex in removedIds
+                },
+            )
+            groupEventFailures.keys.removeAll { key ->
+                key.substringBefore(':') in removedIds
+            }
+            for (group in removed.filter { it.mlsEnabled }) {
+                runCatching {
+                    val gid = group.groupIdHex.hexToBytes()
+                    try {
+                        mls?.forgetGroup(gid)
+                    } finally {
+                        gid.wipe()
+                    }
+                }
+            }
+            persistMlsStateLocked()
+            publishLocked()
+        }
+        for (summary in summaries) {
+            val existing = current.groupFor(summary.groupId)
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    TAG,
+                    "Group ${summary.groupId} remote rev=${summary.revision} local rev=${existing?.revision}",
+                )
+            }
+            if (!force && existing != null && existing.revision >= summary.revision) continue
+            val response = client.getGroup(summary.groupId, current.token)
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    TAG,
+                    "Group ${summary.groupId} state event=${response.event != null} actor=${response.eventActor}",
+                )
+            }
+            val stateBytes = response.state.base64UrlBytes()
+            var usedOwnerRepairTransition = false
+            try {
+                val info = try {
+                    verifyGroupStateForSyncLocked(client, stateBytes)
+                } catch (ownerFailure: Exception) {
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Owner verify failed: ${displayError(ownerFailure)}", ownerFailure)
+                    }
+                    val eventBytes = response.event?.base64UrlBytes() ?: throw ownerFailure
+                    val actorHex = response.eventActor ?: throw ownerFailure
+                    try {
+                        val actorPublic = response.eventActorPublic
+                            ?.takeIf { it.length == 64 }
+                            ?.let { runCatching { it.hexToBytes() }.getOrNull() }
+                            ?: current.contactFor(actorHex)?.signingPublic
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { runCatching { it.base64UrlBytes() }.getOrNull() }
+                            ?: runCatching {
+                                val bundle = client.fetchBundle(actorHex, current.token)
+                                try {
+                                    verifyPrekeyBundle(
+                                        bundle,
+                                        current.serverIdHex,
+                                        nowMs().toULong(),
+                                    ).signingPublic
+                                } finally {
+                                    bundle.wipe()
+                                }
+                            }.getOrNull()
+                            ?: throw ownerFailure
+                        try {
+                            val actorKey = actorPublic.takeIf { it.size == 32 }
+                                ?: throw ownerFailure
+                            if (existing == null) {
+                                // A member added by an admin has no previous
+                                // local state; verify the signed state itself.
+                                // Bind the local Syna ID so the add event must
+                                // target this device and the successor must
+                                // contain it. The relay does not return an
+                                // independently authenticated owner for this
+                                // bootstrap path, so the owner stays
+                                // unconstrained until a predecessor/event-chain
+                                // check can prove the full roster.
+                                verifyGroupAdminState(
+                                    state = stateBytes,
+                                    event = eventBytes,
+                                    adminPublic = actorKey,
+                                    localSynaIdHex = id.synaIdHex(),
+                                    expectedOwnerIdHex = null,
+                                )
+                            } else {
+                                val previous = existing.state.base64UrlBytes()
+                                try {
+                                    usedOwnerRepairTransition = true
+                                    var leaveInfo: GroupInfo? = null
+                                    try {
+                                        leaveInfo = verifyGroupLeaveUpdate(
+                                            previousState = previous,
+                                            state = stateBytes,
+                                            event = eventBytes,
+                                            actorPublic = actorKey,
+                                        )
+                                    } catch (failure: Exception) {
+                                        if (failure is CancellationException) throw failure
+                                    }
+                                    var adminInfo: GroupInfo? = null
+                                    if (leaveInfo == null) {
+                                        try {
+                                            adminInfo = verifyGroupAdminUpdate(
+                                                previousState = previous,
+                                                state = stateBytes,
+                                                event = eventBytes,
+                                                adminPublic = actorKey,
+                                            )
+                                        } catch (failure: Exception) {
+                                            if (failure is CancellationException) throw failure
+                                        }
+                                    }
+                                    leaveInfo ?: adminInfo ?: verifyGroupTransferUpdate(
+                                        previousState = previous,
+                                        state = stateBytes,
+                                        event = eventBytes,
+                                        previousOwnerPublic = actorKey,
+                                    )
+                                } finally {
+                                    previous.wipe()
+                                }
+                            }
+                        } finally {
+                            actorPublic.wipe()
+                        }
+                    } finally {
+                        eventBytes.wipe()
+                    }
+                }
+                var effectiveInfo = info
+                var effectiveState = stateBytes
+                if (usedOwnerRepairTransition && info.ownerIdHex == id.synaIdHex()) {
+                    val repaired = runCatching {
+                        val update = repairOwnedGroupState(
+                            id,
+                            stateBytes,
+                            nowMs().toULong(),
+                        )
+                        client.updateGroup(info.groupIdHex, update.state, update.event, current.token)
+                        update
+                    }.onFailure {
+                        if (BuildConfig.DEBUG) {
+                            Log.w(TAG, "Owner group state repair failed", it)
+                        }
+                    }.getOrNull()
+                    if (repaired != null) {
+                        effectiveInfo = repaired.info
+                        effectiveState = repaired.state
+                    }
+                }
+                val avatarPath = resolveGroupAvatarLocked(
+                    client,
+                    effectiveInfo,
+                    current.groupFor(effectiveInfo.groupIdHex),
+                )
+                upsertGroupLocked(effectiveInfo, effectiveState, avatarPath)
+                if (effectiveInfo.ownerIdHex == id.synaIdHex()) {
+                    runCatching { reconcileMlsMembershipLocked(client, id, effectiveInfo.groupIdHex) }
+                        .onFailure {
+                            if (BuildConfig.DEBUG) {
+                                Log.w(TAG, "MLS membership reconcile failed", it)
+                            }
+                        }
+                }
+            } finally {
+                stateBytes.wipe()
+            }
+        }
+        for (summary in summaries) {
+            if (current.groupFor(summary.groupId)?.left != false) continue
+            runCatching { syncGroupEventHistoryLocked(client, summary.groupId) }
+                .onFailure {
+                    // History is metadata; a relay or parse failure must never
+                    // break group chat or invent placeholder events.
+                    if (BuildConfig.DEBUG) {
+                        Log.w(TAG, "Group event history sync failed for ${summary.groupId}", it)
+                    }
+                }
+        }
+        for (group in current.groups.toList()) {
+            if (group.left) continue
+            runCatching { syncMlsMessagesLocked(client, id, group.groupIdHex) }
+                .onFailure {
+                    if (BuildConfig.DEBUG) {
+                        Log.w(TAG, "MLS sync failed for ${group.groupIdHex}", it)
+                    }
+                }
+        }
+        lastGroupSync = now
+    }
+
+    /**
+     * Fetches the signed membership-event history after the highest retained
+     * sequence, verifies every event through the core, and persists only the
+     * verified metadata.
+     *
+     * The history is display-only. A relay failure, a malformed page, or one
+     * bad event never prevents group messages from syncing; unverified events
+     * are skipped and reported only when the same sequence keeps failing.
+     */
+    private suspend fun syncGroupEventHistoryLocked(
+        client: SynaApi,
+        groupIdHex: String,
+    ) {
+        val group = current.groupFor(groupIdHex) ?: return
+        if (group.left) return
+        var after = current.groupEventCursorFor(groupIdHex)
+        val verified = mutableListOf<GroupSystemEvent>()
+        var pages = 0
+        while (pages < MAX_GROUP_EVENT_PAGES_PER_SYNC) {
+            val page = client.fetchGroupEventHistory(
+                groupIdHex = groupIdHex,
+                afterSeq = after,
+                limit = GROUP_EVENT_PAGE_LIMIT,
+                token = current.token,
+            )
+            if (page.events.isEmpty()) break
+            var pageMax = after
+            for (dto in page.events.sortedBy { it.eventSeq }) {
+                if (dto.eventSeq <= 0) {
+                    recordGroupEventFailure(
+                        groupIdHex,
+                        dto.eventSeq,
+                        IllegalStateException("non-positive event sequence"),
+                    )
+                    continue
+                }
+                if (dto.eventSeq <= after) continue
+                if (dto.eventSeq > pageMax) pageMax = dto.eventSeq
+                val eventBytes = try {
+                    dto.event.base64UrlBytes()
+                } catch (failure: Exception) {
+                    recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
+                    continue
+                }
+                val publicBytes = try {
+                    dto.eventActorPublic.base64UrlBytes()
+                } catch (failure: Exception) {
+                    eventBytes.wipe()
+                    recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
+                    continue
+                }
+                try {
+                    val info = decodeGroupEventInfo(
+                        eventSeq = dto.eventSeq.toULong(),
+                        createdAt = dto.createdAt.coerceAtLeast(0).toULong(),
+                        event = eventBytes,
+                        groupIdHex = groupIdHex,
+                        eventActor = dto.eventActor,
+                        eventActorPublic = publicBytes,
+                    )
+                    val mapped = groupSystemEventFromInfo(info)
+                    if (mapped == null || info.groupIdHex != groupIdHex) {
+                        recordGroupEventFailure(
+                            groupIdHex,
+                            dto.eventSeq,
+                            IllegalStateException("event group or sequence mismatch"),
+                        )
+                        continue
+                    }
+                    verified += mapped
+                    groupEventFailures.remove("$groupIdHex:${dto.eventSeq}")
+                } catch (failure: Exception) {
+                    recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
+                } finally {
+                    eventBytes.wipe()
+                    publicBytes.wipe()
+                }
+            }
+            if (pageMax <= after) break
+            after = pageMax
+            pages += 1
+            if (page.events.size < GROUP_EVENT_PAGE_LIMIT ||
+                page.latestEventSeq <= after
+            ) {
+                break
+            }
+        }
+        if (verified.isEmpty()) return
+        val existing = current.groupEventsByGroup[groupIdHex].orEmpty()
+        val merged = mergeGroupSystemEvents(existing, verified)
+        if (merged == existing) return
+        current = current.copy(
+            groupEventsByGroup = current.groupEventsByGroup + (groupIdHex to merged),
+        )
+        persistLocked()
+        publishLocked()
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                TAG,
+                "Stored ${merged.size} verified group events for $groupIdHex",
+            )
+        }
+    }
+
+    private fun recordGroupEventFailure(
+        groupIdHex: String,
+        eventSeq: Long,
+        failure: Throwable,
+    ) {
+        val key = "$groupIdHex:$eventSeq"
+        val attempts = (groupEventFailures[key] ?: 0) + 1
+        groupEventFailures[key] = attempts
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, "Group event $eventSeq rejected ($attempts)", failure)
+        }
+        if (attempts == GROUP_EVENT_FAILURE_ALERT_THRESHOLD) {
+            error = "Some group activity could not be verified and was skipped."
+            publishLocked()
+        }
+    }
+
+    private suspend fun reconcileMlsMembershipLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        groupIdHex: String,
+    ) {
+        val group = current.groupFor(groupIdHex) ?: return
+        if (!group.mlsEnabled || group.left || group.ownerIdHex != id.synaIdHex()) return
+        val handle = mls ?: return
+        handle.selectGroup(groupIdHex.hexToBytes())
+        val signedMembers = group.members.map { it.synaIdHex }.toSet()
+        val mlsMembers = handle.members().map { it.toHex() }.toSet()
+        val stale = mlsMembers - signedMembers - id.synaIdHex()
+        if (stale.isEmpty()) return
+        val commit = handle.removeMembers(id, stale.map { it.hexToBytes() })
+        try {
+            val epoch = handle.epoch().toLong()
+            val result = client.sendGroupMlsMessage(
+                groupIdHex = groupIdHex,
+                ciphertext = commit.commit,
+                epoch = epoch,
+                kind = "commit",
+                messageId = secureRandomBytes(16).toHex(),
+                token = current.token,
+            )
+            current = current.copy(
+                groups = current.groups.map {
+                    if (it.groupIdHex == groupIdHex) {
+                        it.copy(mlsEpoch = epoch, mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                    } else {
+                        it
+                    }
+                },
+            )
+            persistMlsStateLocked()
+        } finally {
+            commit.commit.wipe()
+        }
+    }
+
+    private suspend fun syncMlsMessagesLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        groupIdHex: String,
+    ) {
+        val group = current.groupFor(groupIdHex) ?: return
+        val handle = mls ?: return
+        val messages = client.fetchGroupMlsMessages(
+            groupIdHex = groupIdHex,
+            afterSeq = group.mlsLastSeq,
+            token = current.token,
+        )
+        if (messages.isEmpty()) {
+            if (!group.mlsChecked) {
+                current = current.copy(
+                    groups = current.groups.map {
+                        if (it.groupIdHex == groupIdHex) it.copy(mlsChecked = true) else it
+                    },
+                )
+                persistLocked()
+            }
+            return
+        }
+        var lastSeq = group.mlsLastSeq
+        var mlsEnabled = group.mlsEnabled
+        var epoch = group.mlsEpoch
+        var changed = false
+        if (!mlsEnabled) {
+            val welcome = messages.lastOrNull {
+                it.kind == "welcome" && it.recipientId == id.synaIdHex()
+            } ?: return
+            val welcomeBytes = welcome.ciphertext.base64UrlBytes()
+            try {
+                val gid = groupIdHex.hexToBytes()
+                if (handle.groups().any { it.contentEquals(gid) }) {
+                    handle.forgetGroup(gid)
+                }
+                handle.joinFromWelcome(id, welcomeBytes)
+                mlsEnabled = true
+                epoch = handle.epoch().toLong()
+                lastSeq = welcome.seq
+                changed = true
+            } finally {
+                welcomeBytes.wipe()
+            }
+        }
+        // Commits and welcomes are accepted from the signed owner and admins.
+        // The relay only labels them; the MLS credential is checked in Rust.
+        val commitMembers = (
+            listOf(group.ownerIdHex) +
+                group.members
+                    .filter { GroupPermissions.normalizeRole(it.role) == GroupPermissions.ADMIN }
+                    .map { it.synaIdHex }
+            )
+            .distinctBy { it.lowercase() }
+            .map { it.hexToBytes() }
+        for (message in messages.sortedBy { it.seq }.filter { it.seq > lastSeq }) {
+            val bytes = message.ciphertext.base64UrlBytes()
+            try {
+                when (message.kind) {
+                    "welcome" -> Unit
+                    "application" -> {
+                        if (!mlsEnabled) {
+                            lastSeq = message.seq
+                            continue
+                        }
+                        val processed = handle.processMessageForGroupAuthorizedMembers(
+                            groupIdHex.hexToBytes(),
+                            bytes,
+                            commitMembers,
+                        )
+                        val plaintext = processed.application
+                        if (plaintext != null) {
+                            val mlsSender = processed.sender?.toHex()
+                                ?: throw IllegalStateException(
+                                    "MLS application message has no member sender.",
+                                )
+                            try {
+                                val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
+                                if (decoded == null &&
+                                    runCatching { messageBodyKind(plaintext) }.getOrNull() == null
+                                ) {
+                                    throw IllegalStateException(
+                                        "Unsupported group message body.",
+                                    )
+                                }
+                                if (decoded?.kind == "reaction") {
+                                    if (applyIncomingReactionLocked(
+                                            chatIdHex = groupIdHex,
+                                            senderIdHex = mlsSender,
+                                            targetRef = decoded.reactionTarget.orEmpty(),
+                                            emoji = decoded.reactionEmoji.orEmpty(),
+                                        )
+                                    ) {
+                                        changed = true
+                                    }
+                                } else if (decoded?.kind == "edit") {
+                                    if (applyIncomingEditLocked(
+                                            chatIdHex = groupIdHex,
+                                            senderIdHex = mlsSender,
+                                            targetRef = decoded.editTarget.orEmpty(),
+                                            newText = decoded.editText.orEmpty(),
+                                        )
+                                    ) {
+                                        changed = true
+                                    }
+                                } else if (decoded != null && decoded.kind != "profile") {
+                                    val text = decoded.text.orEmpty()
+                                    val attachment = decoded.attachment?.let { body ->
+                                        MessageAttachment(
+                                            blobId = body.blobId.toHex(),
+                                            key = body.key.toBase64Url(),
+                                            noncePrefix = body.noncePrefix.toBase64Url(),
+                                            plaintextSize = body.plaintextSize.toLong(),
+                                            ciphertextSize = body.ciphertextSize.toLong(),
+                                            sha256 = body.plaintextSha256.toHex(),
+                                            mime = body.mime,
+                                            fileName = body.fileName,
+                                            durationMs = body.durationMs?.toLong(),
+                                            downloadState = "pending",
+                                        )
+                                    }
+                                    val burnMs = decoded.burnAfterReadMs?.toLong()
+                                        ?.takeIf { it > 0 } ?: 0
+                                    val receivedAt = nowMs()
+                                    val msgId = "mls:$groupIdHex:${message.seq}"
+                                    if (current.messages.none { it.id == msgId }) {
+                                        val incoming = ChatMessage(
+                                            id = msgId,
+                                            peerIdHex = groupIdHex,
+                                            outgoing = false,
+                                            text = text,
+                                            timestamp = receivedAt,
+                                            status = MessageStatus.RECEIVED,
+                                            read = !backgroundSyncing && activeChatPeer == groupIdHex,
+                                            kind = decoded.kind,
+                                            attachment = attachment,
+                                            groupIdHex = groupIdHex,
+                                            senderIdHex = mlsSender,
+                                            serverSeq = message.seq,
+                                            expiresAt = decoded.expiresInMs?.toLong()
+                                                ?.takeIf { it > 0 }
+                                                ?.let { receivedAt + it } ?: 0,
+                                            burnAfterReadMs = burnMs,
+                                            replyToSenderIdHex = decoded.replySenderIdHex,
+                                            replyToPreview = decoded.replyPreview,
+                                        )
+                                        current = current.copy(
+                                            messages = appendMessageLocked(incoming),
+                                        )
+                                        changed = true
+                                    }
+                                }
+                            } finally {
+                                plaintext.wipe()
+                            }
+                        }
+                        if (processed.epochAdvanced) {
+                            epoch = handle.epoch().toLong()
+                            changed = true
+                        }
+                    }
+                    else -> {
+                        if (mlsEnabled) {
+                            val processed = handle.processMessageForGroupAuthorizedMembers(
+                                groupIdHex.hexToBytes(),
+                                bytes,
+                                commitMembers,
+                            )
+                            if (processed.epochAdvanced) {
+                                epoch = handle.epoch().toLong()
+                                changed = true
+                            }
+                        }
+                    }
+                }
+                mlsMessageFailures.remove("$groupIdHex:${message.seq}")
+                lastSeq = message.seq
+            } catch (failure: Exception) {
+                val key = "$groupIdHex:${message.seq}"
+                val attempts = (mlsMessageFailures[key] ?: 0) + 1
+                mlsMessageFailures[key] = attempts
+                if (BuildConfig.DEBUG) {
+                    Log.w(TAG, "MLS message ${message.seq} rejected ($attempts)", failure)
+                }
+                if (attempts >= 3) {
+                    // Do not let one poison message wedge the whole group's
+                    // message stream forever. The owner can re-add/resync.
+                    lastSeq = message.seq
+                    mlsMessageFailures.remove(key)
+                    error = "A group message could not be processed and was skipped."
+                    changed = true
+                    continue
+                }
+                break
+            } finally {
+                bytes.wipe()
+            }
+        }
+        commitMembers.forEach { it.wipe() }
+        current = current.copy(
+            groups = current.groups.map {
+                if (it.groupIdHex == groupIdHex) {
+                    it.copy(
+                        mlsEnabled = mlsEnabled,
+                        mlsEpoch = epoch,
+                        mlsLastSeq = lastSeq,
+                        mlsChecked = true,
+                    )
+                } else {
+                    it
+                }
+            },
+            mlsState = captureMlsStateLocked(),
+        )
+        persistLocked()
+        if (changed) publishLocked()
+    }
+
+    private suspend fun verifyGroupStateForSyncLocked(
+        client: SynaApi,
+        stateBytes: ByteArray,
+    ): GroupInfo {
+        runCatching { verifyGroupStateAgainstKnownKeys(stateBytes) }.getOrNull()?.let { return it }
+        val ownerId = groupStateOwnerId(stateBytes)
+        val bundle = client.fetchBundle(ownerId, current.token)
+        return try {
+            val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+            val info = verifyGroupState(stateBytes, peer.signingPublic)
+            upsertContactLocked(
+                peer.synaIdHex,
+                peer.displayName,
+                peer.synaIdHuman,
+                peer.signingPublic.toBase64Url(),
+            )
+            persistLocked()
+            info
+        } finally {
+            bundle.wipe()
+        }
+    }
+
+    private fun verifyGroupStateAgainstKnownKeys(stateBytes: ByteArray): GroupInfo {
+        val candidates = buildList {
+            identity?.let { add(it.signingPublic()) }
+            current.contacts.filter { it.signingPublic.isNotBlank() }.forEach {
+                runCatching { it.signingPublic.base64UrlBytes() }.getOrNull()?.let(::add)
+            }
+        }
+        for (candidate in candidates) {
+            val info = runCatching {
+                verifyGroupState(stateBytes, candidate)
+            }.getOrNull()
+            if (info != null) return info
+        }
+        throw IllegalStateException(
+            "Group membership could not be verified. The owner key is not in Contacts.",
+        )
+    }
+
+    private fun upsertGroupLocked(
+        info: GroupInfo,
+        state: ByteArray,
+        avatarPath: String? = null,
+    ) {
+        val members = info.members.map {
+            GroupMemberRecord(it.synaIdHex, it.role, it.joinedAt.toLong())
+        }
+        val encodedState = state.toBase64Url()
+        val existing = current.groupFor(info.groupIdHex)
+        if (existing != null &&
+            info.revision.toLong() <= existing.revision &&
+            encodedState != existing.state
+        ) {
+            return
+        }
+        val selfId = identity?.synaIdHex()
+        if (selfId != null && members.none { it.synaIdHex == selfId }) {
+            // Keep the conversation as read-only history instead of silently
+            // deleting it when the owner removes this identity.
+            current = current.copy(
+                groups = current.groups.map {
+                    if (it.groupIdHex == info.groupIdHex) {
+                        it.copy(members = emptyList(), left = true, updatedAt = nowMs())
+                    } else {
+                        it
+                    }
+                },
+            )
+            notice = "You were removed from ${existing?.name ?: info.name}."
+            return
+        }
+        val avatarId = info.avatarIdHex.orEmpty()
+        val avatarHash = info.avatarHashHex.orEmpty()
+        val resolvedAvatarPath = when {
+            avatarHash.isBlank() -> ""
+            existing != null && existing.avatarHash == avatarHash &&
+                existing.avatarPath.isNotBlank() && File(existing.avatarPath).isFile ->
+                existing.avatarPath
+            else -> avatarPath.orEmpty()
+        }
+        val group = StoredGroup(
+            groupIdHex = info.groupIdHex,
+            name = info.name,
+            epoch = info.epoch.toLong(),
+            revision = info.revision.toLong(),
+            membershipHashHex = info.membershipHashHex,
+            ownerIdHex = info.ownerIdHex,
+            members = members,
+            state = encodedState,
+            updatedAt = info.updatedAt.toLong(),
+            avatarId = avatarId,
+            avatarHash = avatarHash,
+            avatarPath = resolvedAvatarPath,
+            left = false,
+            mlsEnabled = existing?.mlsEnabled ?: false,
+            mlsEpoch = existing?.mlsEpoch ?: 0,
+            mlsLastSeq = existing?.mlsLastSeq ?: 0,
+            mlsChecked = existing?.mlsChecked ?: false,
+        )
+        current = current.copy(
+            groups = (current.groups.filterNot { it.groupIdHex == group.groupIdHex } + group)
+                .sortedBy { it.name.lowercase() },
+        )
+    }
+
+    private suspend fun processGroupRatchetLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+    ) {
+        val groupId = info.groupIdHex
+            ?: throw IllegalStateException("Missing group routing information.")
+        var group = current.groupFor(groupId)
+        if (group == null) {
+            syncGroupsLocked(client, id, force = true)
+            group = current.groupFor(groupId)
+                ?: throw IllegalStateException("Group is not in the local mirror.")
+        }
+        if (group.membershipHashHex != info.membershipHashHex) {
+            syncGroupsLocked(client, id, force = true)
+            group = current.groupFor(groupId)
+                ?: throw IllegalStateException("Group is not in the local mirror.")
+            if (group.membershipHashHex != info.membershipHashHex) {
+                throw IllegalStateException("Group membership changed; refusing the message.")
+            }
+        }
+        if (info.groupEpoch != group.epoch.toULong()) {
+            throw IllegalStateException("Group epoch changed; refusing the message.")
+        }
+        if (!group.hasMember(info.senderIdHex)) {
+            throw IllegalStateException("Group sender is not a current member.")
+        }
+        val session = sessions[info.senderIdHex]
+            ?: throw IllegalStateException("No active session for this group sender.")
+        val plaintext = session.decrypt(envelope)
+        val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
+        if (decoded == null) {
+            if (runCatching { messageBodyKind(plaintext) }.getOrNull() != null) {
+                // A canonical body this build cannot interpret is a control
+                // message; never surface its bytes as chat text.
+                plaintext.wipe()
+                current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+                persistLocked()
+                publishLocked()
+                return
+            }
+            throw IllegalStateException("Legacy raw text is not accepted in groups.")
+        }
+        if (decoded.kind == "reaction" || decoded.kind == "edit") {
+            // Reactions target MLS sequence references; legacy pairwise groups
+            // have no stable per-message sequence, so ignore the control body.
+            plaintext.wipe()
+            current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            persistLocked()
+            publishLocked()
+            return
+        }
+        val text = decoded.text.orEmpty()
+        val kind = decoded.kind
+        if (decoded.burnAfterReadMs != null) {
+            throw IllegalStateException("Burn-after-reading is not supported for legacy pairwise groups.")
+        }
+        val attachment = decoded.attachment?.let { body ->
+            MessageAttachment(
+                blobId = body.blobId.toHex(),
+                key = body.key.toBase64Url(),
+                noncePrefix = body.noncePrefix.toBase64Url(),
+                plaintextSize = body.plaintextSize.toLong(),
+                ciphertextSize = body.ciphertextSize.toLong(),
+                sha256 = body.plaintextSha256.toHex(),
+                mime = body.mime,
+                fileName = body.fileName,
+                durationMs = body.durationMs?.toLong(),
+                downloadState = "pending",
+            )
+        }
+        plaintext.wipe()
+        if (current.messages.none { it.id == info.messageIdHex }) {
+            val message = ChatMessage(
+                id = info.messageIdHex,
+                peerIdHex = groupId,
+                outgoing = false,
+                text = text,
+                timestamp = nowMs(),
+                status = MessageStatus.RECEIVED,
+                read = !backgroundSyncing && activeChatPeer == groupId,
+                kind = kind,
+                attachment = attachment,
+                groupIdHex = groupId,
+                senderIdHex = info.senderIdHex,
+                expiresAt = decoded.expiresInMs?.toLong()?.takeIf { it > 0 }
+                    ?.let { nowMs() + it } ?: 0,
+                replyToSenderIdHex = decoded.replySenderIdHex,
+                replyToPreview = decoded.replyPreview,
+            )
+            current = current.copy(
+                messages = appendMessageLocked(message),
+                sessions = upsertSessionLocked(info.senderIdHex, session),
+            )
+            persistLocked()
+            publishLocked()
+        } else {
+            current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+            persistLocked()
+        }
+    }
+
+    private fun processTypingLocked(envelope: ByteArray, info: com.syna.core.EnvelopeInfo) {
+        val session = sessions[info.senderIdHex] ?: return
+        runCatching { session.decrypt(envelope) }.getOrNull() ?: return
+        typingPeers[info.senderIdHex] = nowMs() + TYPING_VISIBLE_MS
+        current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
+        persistLocked()
+        publishLocked()
+        val peer = info.senderIdHex
+        scope.launch {
+            delay(TYPING_VISIBLE_MS + 200)
+            mutex.withLock {
+                val until = typingPeers[peer] ?: return@withLock
+                if (until <= nowMs()) {
+                    typingPeers.remove(peer)
+                    publishLocked()
+                }
+            }
+        }
+    }
+
+    private fun processReceiptLocked(envelope: ByteArray, info: com.syna.core.EnvelopeInfo) {
+        val session = sessions[info.senderIdHex]
+            ?: throw IllegalStateException("No active session for this receipt.")
+        val ids = session.decryptReceipt(envelope)
+            .map { it.toHex() }
+            .toSet()
+        if (ids.isNotEmpty()) {
+            current = current.copy(
+                messages = current.messages.map { message ->
+                    if (message.outgoing &&
+                        message.peerIdHex == info.senderIdHex &&
+                        message.protocolId in ids &&
+                        message.status != MessageStatus.FAILED
+                    ) {
+                        message.copy(
+                            status = MessageStatus.SEEN,
+                            expiresAt = if (message.burnAfterReadMs > 0 && message.expiresAt == 0L) {
+                                nowMs() + message.burnAfterReadMs
+                            } else {
+                                message.expiresAt
+                            },
+                        )
+                    } else {
+                        message
+                    }
+                },
+                sessions = upsertSessionLocked(info.senderIdHex, session),
+            )
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    private fun sessionRecord(
+        peerIdHex: String,
+        session: RatchetSession,
+    ): SessionRecord {
+        val bytes = session.stateBytes()
+        return try {
+            SessionRecord(
+                peerIdHex = peerIdHex,
+                sessionIdHex = session.sessionIdHex(),
+                state = bytes.toBase64Url(),
+                updatedAt = nowMs(),
+            )
+        } finally {
+            bytes.wipe()
+        }
+    }
+
+    private fun upsertSessionRecord(
+        records: List<SessionRecord>,
+        peerIdHex: String,
+        session: RatchetSession,
+    ): List<SessionRecord> =
+        records.filterNot { it.peerIdHex == peerIdHex } + sessionRecord(peerIdHex, session)
+
+    private fun upsertSessionLocked(
+        peerIdHex: String,
+        session: RatchetSession,
+    ): List<SessionRecord> = upsertSessionRecord(current.sessions, peerIdHex, session)
+
+    private fun upsertContactLocked(
+        peerIdHex: String,
+        displayName: String,
+        human: String,
+        signingPublic: String? = null,
+        avatarId: String = "",
+        avatarHash: String = "",
+        avatarPath: String = "",
+        profileVersion: Long = 0,
+        visible: Boolean? = null,
+    ) {
+        val existing = current.contacts.firstOrNull { it.synaIdHex == peerIdHex }
+        if (existing != null && profileVersion < existing.profileVersion) {
+            if (visible == true && existing.hidden) {
+                current = current.copy(
+                    contacts = current.contacts.map {
+                        if (it.synaIdHex == peerIdHex) it.copy(hidden = false) else it
+                    },
+                )
+            }
+            return
+        }
+        val hidden = visible?.let { !it } ?: existing?.hidden ?: false
+        val newSigning = signingPublic?.takeIf { it.isNotBlank() }
+        val keyChanged = newSigning != null &&
+            existing?.signingPublic?.isNotBlank() == true &&
+            existing.signingPublic != newSigning
+        val contact = if (existing == null) {
+            Contact(
+                synaIdHex = peerIdHex,
+                synaIdHuman = human,
+                displayName = displayName,
+                addedAt = nowMs(),
+                signingPublic = newSigning.orEmpty(),
+                avatarId = avatarId,
+                avatarHash = avatarHash,
+                avatarPath = avatarPath,
+                profileVersion = profileVersion,
+                hidden = hidden,
+            )
+        } else {
+            existing.copy(
+                displayName = displayName,
+                synaIdHuman = human,
+                signingPublic = newSigning ?: existing.signingPublic,
+                verified = if (keyChanged) false else existing.verified,
+                keyChangedAt = if (keyChanged) nowMs() else existing.keyChangedAt,
+                avatarId = avatarId,
+                avatarHash = avatarHash,
+                avatarPath = avatarPath,
+                profileVersion = profileVersion,
+                hidden = hidden,
+            )
+        }
+        current = current.copy(
+            contacts = (current.contacts.filterNot { it.synaIdHex == peerIdHex } + contact)
+                .sortedBy { it.displayName.lowercase() },
+        )
+    }
+
+    suspend fun setContactVerified(peerIdHex: String, verified: Boolean) = mutex.withLock {
+        current = current.copy(
+            contacts = current.contacts.map {
+                if (it.synaIdHex == peerIdHex) it.copy(verified = verified) else it
+            },
+        )
+        persistLocked()
+        publishLocked()
+    }
+
+    private fun materialToStored(material: com.syna.core.PreKeyMaterial, now: Long): StoredPrekeys {
+        val signed = material.signedPrekeySecret
+        val oneTime = material.oneTimePrekeySecret
+        val stored = StoredPrekeys(
+            bundle = material.bundle.toBase64Url(),
+            signedPrekeyId = material.signedPrekeyId.toLong(),
+            signedPrekeySecret = signed.toBase64Url(),
+            oneTimePrekeyId = material.oneTimePrekeyId?.toLong(),
+            oneTimePrekeySecret = oneTime?.toBase64Url(),
+            createdAt = now,
+            expiresAt = now + PREKEY_TTL_MS,
+        )
+        signed.wipe()
+        oneTime?.wipe()
+        return stored
+    }
+
+    private fun appendMessageLocked(message: ChatMessage): List<ChatMessage> =
+        appendMessageLimited(
+            messages = current.messages,
+            message = message,
+            pendingMessageIds = current.pendingSends.map { it.messageId }.toSet(),
+            limit = MAX_MESSAGES,
+        )
+
+    /**
+     * Drops a conversation draft as soon as the user sends text, an
+     * attachment, or a voice message. A failed send still clears the
+     * composer, matching the pre-draft behavior.
+     */
+    private fun clearDraftLocked(conversationId: String) {
+        if (current.draftsByPeer[conversationId] == null) return
+        current = current.copy(draftsByPeer = current.draftsByPeer - conversationId)
+        persistLocked()
+        publishLocked()
+    }
+
+    private suspend fun <T> withBusyLocked(
+        label: String? = null,
+        block: suspend () -> T,
+    ): T {
+        busy = true
+        busyLabel = label
+        publishLocked()
+        return try {
+            block()
+        } finally {
+            busy = false
+            busyLabel = null
+            publishLocked()
+        }
+    }
+
+    private fun setBusyLabelLocked(label: String?) {
+        busyLabel = label
+        publishLocked()
+    }
+
+    /**
+     * Drops reaction entries whose target message is no longer in local history
+     * (deleted, cleared, expired, or evicted by the history cap).
+     */
+    private fun pruneReactionsLocked() {
+        if (current.reactionsByMessage.isEmpty() && current.pendingReactions.isEmpty()) return
+        val knownTargets = current.messages
+            .asSequence()
+            .mapNotNull { it.reactionTargetRef() }
+            .toSet()
+        val kept = current.reactionsByMessage.filterKeys { it in knownTargets }
+        val keptPending = current.pendingReactions.filter { it.targetRef in knownTargets }
+        if (kept.size != current.reactionsByMessage.size ||
+            keptPending.size != current.pendingReactions.size
+        ) {
+            current = current.copy(
+                reactionsByMessage = kept,
+                pendingReactions = keptPending,
+            )
+        }
+    }
+
+    /**
+     * Drops queued edits whose target was deleted, cleared, expired, evicted, or
+     * belongs to another server's now-inactive state. Called on every persist,
+     * so activating a different server prunes that server's stale queue too.
+     */
+    private fun prunePendingEditsLocked() {
+        if (current.pendingEdits.isEmpty()) return
+        val kept = prunePendingEdits(current.messages, current.pendingEdits)
+        if (kept.size != current.pendingEdits.size) {
+            current = current.copy(pendingEdits = kept)
+        }
+    }
+
+    /**
+     * Drops pinned ids whose message was deleted, cleared, expired, evicted by
+     * the history cap, or is not a pinnable chat row. Called on every persist so
+     * every removal path stays consistent without touching each call site.
+     */
+    private fun prunePinnedMessagesLocked() {
+        if (current.pinnedMessageIdsByConversation.isEmpty()) return
+        val pruned = current.prunePinnedMessages()
+        if (pruned.pinnedMessageIdsByConversation != current.pinnedMessageIdsByConversation) {
+            current = current.copy(
+                pinnedMessageIdsByConversation = pruned.pinnedMessageIdsByConversation,
+            )
+        }
+    }
+
+    private fun persistLocked() {
+        pruneReactionsLocked()
+        prunePinnedMessagesLocked()
+        prunePendingEditsLocked()
+        val activeMutes = current.mutedUntilByPeer.filterValues { it > nowMs() }
+        if (activeMutes.size != current.mutedUntilByPeer.size) {
+            current = current.copy(mutedUntilByPeer = activeMutes)
+        }
+        val serverId = current.serverIdHex
+        val snapshots = when {
+            serverId.isBlank() -> current.serverStates
+            backgroundSyncing && serverId != current.activeServerId ->
+                current.serverStates + (serverId to current.toServerState())
+            serverId == current.activeServerId ->
+                current.serverStates - current.activeServerId
+            else -> current.serverStates
+        }
+        try {
+            store.save(if (snapshots === current.serverStates) current else current.copy(serverStates = snapshots))
+            storeHealthy = true
+        } catch (failure: Exception) {
+            storeHealthy = false
+            throw failure
+        }
+    }
+
+    private fun publishLocked() {
+        if (backgroundSyncing) return
+        val phase = when {
+            fatal != null -> Phase.FATAL
+            current.identity == null || !current.onboardingComplete -> Phase.ONBOARDING
+            else -> Phase.READY
+        }
+        val identityObject = identity
+        _snapshot.value = UiSnapshot(
+            phase = phase,
+            state = current,
+            connected = connected,
+            busy = busy,
+            busyLabel = busyLabel,
+            error = error,
+            notice = notice,
+            syncError = syncError,
+            identityHex = identityObject?.synaIdHex().orEmpty(),
+            identityHuman = identityObject?.synaIdHuman().orEmpty(),
+            identityName = identityObject?.displayName() ?: current.identity?.displayName.orEmpty(),
+            identitySigningPublic = identityObject?.signingPublic()?.toBase64Url().orEmpty(),
+            identityAvatarPath = current.identity
+                ?.avatarPath
+                ?.takeIf { it.isNotBlank() && File(it).isFile }
+                .orEmpty(),
+            typingPeers = typingPeers.filterValues { it > nowMs() }.keys.toSet(),
+            pinRotation = pinRotation,
+        )
+    }
+
+    private fun publish() {
+        publishLocked()
+    }
+
+    private fun displayError(failure: Throwable): String = when (failure) {
+        is ApiException -> failure.displayMessage
+        is TlsPinMismatchException ->
+            "The server's TLS certificate changed. Review the new certificate " +
+                "before reconnecting."
+        is FfiException -> failure.message ?: "The secure core rejected that operation."
+        is IllegalArgumentException -> failure.message ?: "Invalid input."
+        is IllegalStateException -> failure.message ?: "Syna is not ready yet."
+        else -> failure.message?.takeIf { it.isNotBlank() } ?: "Something went wrong."
+    }
+
+    private fun decodeText(bytes: ByteArray): String {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return decoder.decode(ByteBuffer.wrap(bytes)).toString()
+    }
+
+    private fun nowMs(): Long = System.currentTimeMillis()
+
+    private companion object {
+        const val TAG = "SynaRepo"
+        const val PREKEY_TTL_MS = 90L * 24 * 60 * 60 * 1000
+        const val PREKEY_REFRESH_WINDOW_MS = 7L * 24 * 60 * 60 * 1000
+        const val TOKEN_REFRESH_WINDOW_MS = 60L * 1000
+        const val POLL_INTERVAL_MS = 2_500L
+        const val BACKGROUND_POLL_INTERVAL_MS = 10_000L
+        const val BACKGROUND_SERVER_SYNC_DELAY_MS = 15_000L
+        const val BACKGROUND_SERVER_SYNC_INTERVAL_MS = 60_000L
+        const val RETRY_INTERVAL_MS = 5_000L
+        /** Bounded in-process sync window opened by a UnifiedPush wake. */
+        const val PUSH_WAKE_WINDOW_MS = 30_000L
+        const val FETCH_BATCH = 50
+        const val MAX_ENVELOPE_ATTEMPTS = 3
+        const val MAX_MESSAGES = 5_000
+        const val MLS_KEY_PACKAGE_TARGET = 10
+        const val MLS_KEY_PACKAGE_UPLOAD_INTERVAL_MS = 6L * 60 * 60 * 1000
+        const val MLS_POLL_INTERVAL_MS = 2_500L
+        const val MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+        const val PENDING_UPLOAD_TTL_MS = 7L * 24 * 60 * 60 * 1000
+        const val MAX_AVATAR_BYTES = 2 * 1024 * 1024
+        const val MAX_VOICE_BYTES = 10 * 1024 * 1024
+        const val TYPING_THROTTLE_MS = 2_000L
+        const val TYPING_VISIBLE_MS = 4_000L
+        const val GROUP_SYNC_INTERVAL_MS = 30_000L
+        const val GROUP_EVENT_PAGE_LIMIT = 100
+        const val MAX_GROUP_EVENT_PAGES_PER_SYNC = 20
+        const val GROUP_EVENT_FAILURE_ALERT_THRESHOLD = 3
+        const val AVATAR_REPAIR_INTERVAL_MS = 60_000L
+        const val MAX_MESSAGE_CHARS = 8_000
+        const val MAX_MESSAGE_BYTES = 16_000
+    }
+}
+
+/** The server portion of a push registration memo key. */
+internal fun pushRegistrationServerSessionKey(
+    serverUrl: String,
+    serverIdHex: String,
+): String = "$serverUrl|$serverIdHex"
+
+/** The full server + endpoint memo key for one UnifiedPush registration. */
+internal fun pushRegistrationKey(
+    serverUrl: String,
+    serverIdHex: String,
+    endpoint: String,
+): String = "${pushRegistrationServerSessionKey(serverUrl, serverIdHex)}|$endpoint"
+
+/**
+ * Memory-only state for UnifiedPush endpoint registration.
+ *
+ * [registeredKey] suppresses repeated PUTs for the same server+endpoint pair.
+ * A failure is remembered separately so a broken relay does not get a PUT on
+ * every poll. Explicit invalidation (reconnect, auth/role change, successful
+ * DELETE, ban recovery) makes the same key eligible again.
+ */
+internal class PushRegistrationMemo {
+    @Volatile
+    var registeredKey: String? = null
+        private set
+    @Volatile
+    private var failedKey: String? = null
+    @Volatile
+    private var periodicRefreshSession: String? = null
+
+    fun isRegistered(key: String): Boolean = key == registeredKey
+
+    /** True when this key should be sent now. Forced refreshes bypass throttles. */
+    fun shouldAttempt(key: String, force: Boolean = false): Boolean {
+        if (force) return true
+        return key != registeredKey && key != failedKey
+    }
+
+    fun markRegistered(key: String) {
+        registeredKey = key
+        failedKey = null
+    }
+
+    fun markFailed(key: String) {
+        if (registeredKey == key) registeredKey = null
+        failedKey = key
+    }
+
+    /** Clears every memo because the endpoint or server session changed. */
+    fun invalidate() {
+        registeredKey = null
+        failedKey = null
+    }
+
+    /** Clears only entries that belong to [serverSessionKey]. */
+    fun invalidateServer(serverSessionKey: String) {
+        if (registeredKey?.startsWith("$serverSessionKey|") == true) {
+            registeredKey = null
+        }
+        if (failedKey?.startsWith("$serverSessionKey|") == true) {
+            failedKey = null
+        }
+    }
+
+    /**
+     * Claims the single periodic recovery attempt for an app/server session.
+     * Returns false when that session already used its attempt.
+     */
+    fun claimPeriodicRefresh(serverSessionKey: String): Boolean {
+        if (periodicRefreshSession == serverSessionKey) return false
+        periodicRefreshSession = serverSessionKey
+        return true
+    }
+}
+
+/** What the owner can do next with a join request. */
+enum class GroupJoinRequestAction {
+    APPROVE,
+    RETRY_ADD,
+}
+
+/** The action implied by a request status, before membership is considered. */
+internal fun groupJoinRequestActionForStatus(
+    status: String,
+): GroupJoinRequestAction? = when {
+    status.equals("pending", ignoreCase = true) -> GroupJoinRequestAction.APPROVE
+    status.equals("approved", ignoreCase = true) -> GroupJoinRequestAction.RETRY_ADD
+    else -> null
+}
+
+/**
+ * Maps a join request to the next owner action. Approved requests stay
+ * actionable until their target appears in the signed group membership;
+ * rejected/expired requests are never actionable.
+ */
+internal fun groupJoinRequestAction(
+    request: GroupJoinRequest,
+    group: StoredGroup?,
+): GroupJoinRequestAction? {
+    val action = groupJoinRequestActionForStatus(request.status) ?: return null
+    if (action == GroupJoinRequestAction.RETRY_ADD &&
+        (group == null || group.hasMember(request.synaIdHex))
+    ) {
+        return null
+    }
+    return action
+}
+
+/** Pending requests plus approved requests whose member add has not landed. */
+internal fun actionableGroupJoinRequests(
+    requests: List<GroupJoinRequest>,
+    group: StoredGroup?,
+): List<GroupJoinRequest> = requests.filter { groupJoinRequestAction(it, group) != null }
+
+/**
+ * Binds a server's signed identity fields to the key that signed them and to
+ * the identity already saved on this device.
+ *
+ * The Ed25519 signature proves possession of [serverPublicKey]. Because the
+ * hello signature covers the declared fields, an attacker who controls the
+ * pinned TLS certificate could still generate a fresh key and copy the stored
+ * `server_id`/fingerprint into a validly signed hello. Deriving both values
+ * from the key and requiring them to match the declared and saved values closes
+ * that substitution.
+ */
+internal fun requireServerIdentityBinding(
+    serverPublicKey: ByteArray,
+    declaredServerId: String,
+    declaredFingerprint: String,
+    storedServerId: String,
+    storedFingerprint: String,
+    allowServerChange: Boolean = false,
+) {
+    val derivedServerId = serverIdFromPublicKey(serverPublicKey)
+        ?: throw IllegalStateException("The server public key is not a valid Ed25519 key.")
+    val derivedFingerprint = serverFingerprintFromPublicKey(serverPublicKey)
+        ?: throw IllegalStateException("The server public key is not a valid Ed25519 key.")
+    if (!derivedServerId.equals(declaredServerId, ignoreCase = true) ||
+        !derivedFingerprint.equals(declaredFingerprint, ignoreCase = true)
+    ) {
+        throw IllegalStateException(
+            "The server's signed identity fields do not match its public key.",
+        )
+    }
+    if (allowServerChange) return
+    if (storedServerId.isBlank() ||
+        !derivedServerId.equals(storedServerId, ignoreCase = true)
+    ) {
+        throw IllegalStateException(
+            "The server public key does not match the server identity saved on this device.",
+        )
+    }
+    if (storedFingerprint.isBlank() ||
+        !derivedFingerprint.equals(storedFingerprint, ignoreCase = true)
+    ) {
+        throw IllegalStateException(
+            "The server public key does not match the fingerprint saved on this device.",
+        )
+    }
+}
+
+/** Requires a signed profile's public key to be the identity already pinned. */
+internal fun requireServerPublicKeyIdentity(
+    serverPublicKey: ByteArray,
+    expectedServerId: String,
+    expectedFingerprint: String,
+) {
+    val derivedServerId = serverIdFromPublicKey(serverPublicKey)
+        ?: throw IllegalStateException("The server public key is not a valid Ed25519 key.")
+    val derivedFingerprint = serverFingerprintFromPublicKey(serverPublicKey)
+        ?: throw IllegalStateException("The server public key is not a valid Ed25519 key.")
+    if (!derivedServerId.equals(expectedServerId, ignoreCase = true) ||
+        !derivedFingerprint.equals(expectedFingerprint, ignoreCase = true)
+    ) {
+        throw IllegalStateException(
+            "The server public key does not match the identity saved on this device.",
+        )
+    }
+}
+
+/**
+ * True only when [file] is exactly the ciphertext recorded for a resumable
+ * upload: the expected length and SHA-256. A length-only check would accept a
+ * same-size corrupted or replaced staging file.
+ */
+internal fun stagedFileMatches(
+    file: File,
+    expectedLength: Long,
+    expectedSha256Hex: String,
+): Boolean {
+    if (expectedLength < 0 || !file.isFile || file.length() != expectedLength) return false
+    val expected = expectedSha256Hex.trim()
+    if (expected.length != 64 || expected.any { it !in "0123456789abcdefABCDEF" }) return false
+    return try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+            buffer.fill(0)
+        }
+        digest.digest().toHex().equals(expected, ignoreCase = true)
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/** IDs of pending uploads whose reservation and staging copy are past their TTL. */
+internal fun stalePendingUploadIds(
+    uploads: List<PendingAttachmentUpload>,
+    now: Long,
+    ttlMs: Long,
+): Set<String> = uploads
+    .asSequence()
+    .filter { now - it.createdAt > ttlMs }
+    .mapTo(mutableSetOf()) { it.uploadId }
+
+/** Why a pending attachment upload is being dropped. */
+internal enum class PendingUploadCancelReason {
+    /** The user or a new attempt discarded this reservation. */
+    Discarded,
+
+    /** The upload failed permanently (expired/invalid token or reservation). */
+    Failed,
+
+    /** The local pending record outlived its seven-day reservation TTL. */
+    Stale,
+
+    /** The attachment was successfully committed and sent; never cancel it. */
+    Completed,
+}
+
+/** What the client should do before removing a pending upload locally. */
+internal enum class PendingUploadCancelPlan {
+    Cancel,
+    Reconcile,
+    Skip,
+}
+
+/** Result of one best-effort server cancellation. */
+internal enum class PendingUploadCancelOutcome {
+    Cancelled,
+    Skipped,
+    Ignored,
+    Failed,
+}
+
+/**
+ * Decides whether a pending upload may be cancelled on the relay.
+ *
+ * A confirmed commit is never cancelled. Legacy single-PUT uploads are
+ * ambiguous after a failure because the one request may have committed before
+ * the response was lost, so they require a status lookup that confirms the
+ * reservation is still `reserved`. Chunked reservations are safe to cancel at
+ * any point before the relay reports commit; the server itself refuses a stale
+ * token after completion.
+ */
+internal fun planPendingUploadCancellation(
+    upload: PendingAttachmentUpload,
+    reason: PendingUploadCancelReason,
+    confirmedState: String? = null,
+): PendingUploadCancelPlan {
+    if (reason == PendingUploadCancelReason.Completed) return PendingUploadCancelPlan.Skip
+    if (upload.serverCommitted) return PendingUploadCancelPlan.Skip
+    val state = confirmedState?.trim()?.lowercase()
+    if (state == "committed" || state == "complete") return PendingUploadCancelPlan.Skip
+    if (upload.mode == "legacy") {
+        return if (state == "reserved") {
+            PendingUploadCancelPlan.Cancel
+        } else {
+            PendingUploadCancelPlan.Reconcile
+        }
+    }
+    return PendingUploadCancelPlan.Cancel
+}
+
+/**
+ * True for cleanup responses that mean the reservation is already gone or can
+ * no longer be cancelled, plus transport failures. Those must never block
+ * local cleanup or surface as a send error.
+ */
+internal fun isIgnorablePendingUploadCancelFailure(failure: Throwable): Boolean {
+    if (failure is CancellationException) return false
+    if (failure is ApiException) return failure.status in setOf(404, 405, 409, 410)
+    return failure is IOException
+}
+
+/** Runs one bounded cancel call, swallowing expected terminal/network errors. */
+internal suspend fun cancelBlobReservationBestEffort(
+    cancel: suspend () -> Unit,
+): PendingUploadCancelOutcome = try {
+    cancel()
+    PendingUploadCancelOutcome.Cancelled
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: Exception) {
+    if (isIgnorablePendingUploadCancelFailure(failure)) {
+        PendingUploadCancelOutcome.Ignored
+    } else {
+        PendingUploadCancelOutcome.Failed
+    }
+}
+
+/**
+ * Cancels one pending reservation if the plan allows it, then always runs
+ * [cleanup]. The cleanup runs in `finally`, so the local encrypted copy,
+ * staging file, and persisted pending row are removed even when the relay is
+ * unreachable or answers an error.
+ */
+internal suspend fun cancelPendingUploadReservation(
+    upload: PendingAttachmentUpload,
+    reason: PendingUploadCancelReason,
+    confirmedState: String? = null,
+    lookupStatus: suspend () -> String? = { null },
+    cancel: suspend (blobId: String, uploadToken: String) -> Unit,
+    cleanup: () -> Unit,
+): PendingUploadCancelOutcome {
+    var outcome = PendingUploadCancelOutcome.Skipped
+    try {
+        var plan = planPendingUploadCancellation(upload, reason, confirmedState)
+        if (plan == PendingUploadCancelPlan.Reconcile) {
+            val state = try {
+                lookupStatus()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            plan = planPendingUploadCancellation(upload, reason, state)
+        }
+        if (plan == PendingUploadCancelPlan.Cancel) {
+            outcome = cancelBlobReservationBestEffort {
+                cancel(upload.blobId, upload.uploadToken)
+            }
+        }
+    } finally {
+        runCatching(cleanup)
+    }
+    return outcome
+}
+
+/**
+ * Staging IDs present on disk that no pending upload references.
+ *
+ * Only the store's `.upload-<id>.ct` shape is considered; other attachment
+ * files are left untouched.
+ */
+internal fun orphanUploadStagingIds(
+    fileNames: Iterable<String>,
+    keepUploadIds: Set<String>,
+): List<String> = fileNames.mapNotNull { name ->
+    if (!name.startsWith(".upload-") || !name.endsWith(".ct")) return@mapNotNull null
+    val uploadId = name.removePrefix(".upload-").removeSuffix(".ct")
+    uploadId.takeIf { it.isNotEmpty() && it !in keepUploadIds }
+}

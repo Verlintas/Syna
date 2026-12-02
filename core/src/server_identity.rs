@@ -1,0 +1,126 @@
+//! Server identity keys and identifier derivation.
+
+use crate::crypto::domain_separator;
+use crate::crypto::{self, CryptoError, ED25519_PUBLIC_LEN, Ed25519KeyPair};
+use crate::encoding::EncodingError;
+
+/// A persistent Ed25519 server identity.
+pub struct ServerIdentity {
+    signing: Ed25519KeyPair,
+}
+
+impl ServerIdentity {
+    /// Generates a fresh server identity.
+    pub fn generate() -> Result<Self, CryptoError> {
+        Ok(Self {
+            signing: Ed25519KeyPair::generate()?,
+        })
+    }
+
+    /// Reconstructs a server identity from a signing seed.
+    #[must_use]
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        Self {
+            signing: Ed25519KeyPair::from_seed(seed),
+        }
+    }
+
+    /// Returns the server's Ed25519 public key.
+    #[must_use]
+    pub fn public_bytes(&self) -> [u8; ED25519_PUBLIC_LEN] {
+        self.signing.public_bytes()
+    }
+
+    /// Returns the 16-byte server identifier.
+    #[must_use]
+    pub fn server_id(&self) -> [u8; 16] {
+        server_id_from_public(&self.public_bytes())
+    }
+
+    /// Returns the 16-byte server fingerprint.
+    #[must_use]
+    pub fn fingerprint(&self) -> [u8; 16] {
+        fingerprint_from_public(&self.public_bytes())
+    }
+
+    /// Signs a domain-separated message.
+    #[must_use]
+    pub fn sign(&self, label: &str, data: &[u8]) -> [u8; 64] {
+        self.signing.sign(&domain_separator(label, data))
+    }
+}
+
+/// Derives the 16-byte server identifier from a server public key.
+#[must_use]
+pub fn server_id_from_public(public: &[u8; ED25519_PUBLIC_LEN]) -> [u8; 16] {
+    let digest = crypto::hash_labeled("server-id", public);
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    id
+}
+
+/// Derives the 16-byte server fingerprint from a server public key.
+#[must_use]
+pub fn fingerprint_from_public(public: &[u8; ED25519_PUBLIC_LEN]) -> [u8; 16] {
+    let digest = crypto::hash_labeled("server-fp", public);
+    let mut fingerprint = [0_u8; 16];
+    fingerprint.copy_from_slice(&digest[..16]);
+    fingerprint
+}
+
+/// Encodes a 16-byte server value as lowercase hexadecimal for diagnostics.
+#[must_use]
+pub fn server_id_hex(id: &[u8; 16]) -> String {
+    let mut output = String::with_capacity(32);
+    for byte in id {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output
+}
+
+/// Parses a 32-character hexadecimal server value.
+pub fn server_id_from_hex(input: &str) -> Result<[u8; 16], EncodingError> {
+    if input.len() != 32 {
+        return Err(EncodingError::InvalidLength);
+    }
+    let mut output = [0_u8; 16];
+    let bytes = input.as_bytes();
+    for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let high = hex_nibble(pair[0])?;
+        let low = hex_nibble(pair[1])?;
+        output[index] = (high << 4) | low;
+    }
+    Ok(output)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, EncodingError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(EncodingError::InvalidAlphabet),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_ids_are_stable_and_distinct() {
+        let server = ServerIdentity::generate().unwrap();
+        assert_eq!(
+            server.server_id(),
+            server_id_from_public(&server.public_bytes())
+        );
+        assert_eq!(
+            server.fingerprint(),
+            fingerprint_from_public(&server.public_bytes())
+        );
+        assert_ne!(server.server_id(), server.fingerprint());
+        assert_eq!(
+            server_id_from_hex(&server_id_hex(&server.server_id())).unwrap(),
+            server.server_id()
+        );
+    }
+}

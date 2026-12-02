@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Commercial licensing — Syna</title>
+  <meta name="description" content="Commercial licensing for Syna, the self-hosted end-to-end encrypted messenger.">
+  <meta name="theme-color" content="#07080a">
+  <link rel="icon" href="assets/syna-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="canonical" href="https://syna.software/licensing">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-bar">
+      <a class="brand" href="/" aria-label="Syna home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Syna</span>
+      </a>
+      <nav class="nav" id="site-nav" aria-label="Primary">
+        <a href="/#why">Why Syna</a>
+        <a href="/#system">System</a>
+        <a href="/#download">Download</a>
+        <a href="/licensing.html" aria-current="page">Licensing</a>
+        <a class="nav-github" href="https://github.com/Verlintas/Syna">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+      <div class="header-side">
+        <span class="status-pill"><i aria-hidden="true"></i>v1 Community</span>
+        <a class="header-link" href="https://github.com/Verlintas/Syna">
+          GitHub
+          <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+        </a>
+      </div>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+        <span class="menu-text">Menu</span>
+        <span class="menu-bars" aria-hidden="true"><i></i><i></i></span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="page shell">
+    <div class="page-hero">
+      <p class="kicker">Commercial use</p>
+      <h1>Commercial<br><em>licensing.</em></h1>
+      <p class="lead">
+        Syna is source-available, not OSI open source. Personal, family,
+        registered non-profit internal, evaluation, and security-research use are
+        covered by the community license. Commercial use needs a separate written
+        license.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="mailto:licensing@syna.software?subject=Commercial%20license%20request">
+          <span class="btn-label">Email licensing@syna.software</span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/Verlintas/Syna/blob/main/COMMERCIAL_LICENSE.md">Request checklist</a>
+      </div>
+      <p class="status-line mt-22">Replies from a monitored Gmail-backed alias</p>
+    </div>
+
+    <div class="prose">
+      <div class="notice">
+        <strong>Before you write:</strong> include your legal entity and country,
+        intended use, expected users/relays, whether you need modification or
+        redistribution rights, and a contact address. Do not send private keys,
+        passwords, or production data in the first message.
+      </div>
+
+      <h2>What counts as commercial use</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Use</th><th>Community license</th></tr></thead>
+          <tbody>
+            <tr><td>A person hosts a relay for family and a few friends, free of charge</td><td>Allowed</td></tr>
+            <tr><td>A registered charity uses it for its own internal communication</td><td>Allowed, no paid service</td></tr>
+            <tr><td>A company uses it for employee chat</td><td>Commercial license required</td></tr>
+            <tr><td>Paid hosting, managed service, support, or integration</td><td>Commercial license required</td></tr>
+            <tr><td>Bundling with a paid product or rebranding</td><td>Commercial license required</td></tr>
+            <tr><td>Monetized content, sponsorship, paid course, or consulting</td><td>Commercial license required</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>What the license covers</h2>
+      <ul>
+        <li><strong>Android client, FFI bridge, Server GUI:</strong> source-available Syna EULA.</li>
+        <li><strong>Rust core:</strong> dual-licensed AGPL-3.0-only or the Syna EULA.</li>
+        <li><strong>Relay server:</strong> AGPL-3.0-only.</li>
+        <li><strong>Protocol and test vectors:</strong> Apache-2.0.</li>
+        <li><strong>Documentation:</strong> CC BY 4.0.</li>
+      </ul>
+      <p>
+        The full component map is in
+        <a href="https://github.com/Verlintas/Syna/blob/main/LICENSE.md">LICENSE.md</a>;
+        the client/core terms are in
+        <a href="https://github.com/Verlintas/Syna/blob/main/licenses/Syna-Source-Available-1.0.md">Syna Source-Available License 1.0</a>.
+      </p>
+
+      <h2>Governing law</h2>
+      <p>
+        The community license is governed by the laws of the People's Republic of
+        China, with exclusive jurisdiction in Beijing, China. Commercial terms
+        can be negotiated separately for international customers.
+      </p>
+
+      <h2>What this page is not</h2>
+      <p>
+        This page is not legal advice. Commercial users should obtain their own
+        counsel for local law, export control, and cryptography compliance.
+        Syna is unaudited and has no Apple notarization or store review.
+      </p>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-top">
+      <div class="footer-brand">
+        <a class="brand" href="/" aria-label="Syna home">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">Syna</span>
+        </a>
+        <p>Self-hosted, end-to-end encrypted messaging for small circles. Source-available; not OSI open source. v1 Community is unaudited.</p>
+      </div>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="/">Home</a>
+        <a href="/#why">Why Syna</a>
+        <a href="/#system">System</a>
+        <a href="/#download">Download</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="https://github.com/Verlintas/Syna">GitHub</a>
+      </nav>
+    </div>
+    <div class="shell footer-bottom">
+      <span>© 2026 Syna project. All rights reserved.</span>
+      <span>No analytics. No cookies. No tracking pixels.</span>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>

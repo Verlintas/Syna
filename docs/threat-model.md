@@ -1,0 +1,321 @@
+# Syna Threat Model
+
+Status: M0 design document. This is not a security audit; Syna has not been audited.
+It uses RFC 2119 keywords (MUST, MUST NOT, SHOULD, SHOULD NOT, MAY) where normative and
+is subordinate to `docs/00-decisions.md`. M0 review resolutions are recorded in
+`docs/m0-resolutions.md`.
+
+## 1. Purpose and scope
+
+This document defines what Syna v0.1 protects, against whom, and what it does not. It
+covers the Android client (Compose UI, Rust core over UniFFI, Keystore, encrypted
+storage), the self-hosted Rust server (relay, offline queue, blobs, invites, admin API,
+backup), TLS 1.3/HTTPS/WebSocket, 1:1 sessions, groups v1, attachments, multiple saved
+servers with explicit switching and optional inactive-server REST sync, and
+administration. Federation, multi-device, calls, post-quantum, key transparency,
+simultaneous multi-server "ALL", LAN Link, and non-Android clients are out of scope;
+future features MUST NOT inherit these claims without review.
+
+## 2. System and trust boundaries
+
+```
+[Compose UI] --UniFFI--> [Rust core: keys, protocol, storage]
+      |                        |
+ Android Keystore      encrypted SQLite/files
+      |
+ HTTPS REST + WSS events, pinned server identity
+      |
+[untrusted relay: SQLite ciphertext + metadata, blob ciphertext]
+      |
+ local admin token / signed admin API -> [server GUI / remote admin]
+```
+
+- **B1 UI/core.** The UI makes no cryptographic or authorization decisions; the Rust
+  core MUST enforce them and MUST NOT expose raw keys to Kotlin.
+- **B2 core/OS.** The core trusts Android Keystore, file-based encryption, the lock
+  screen, and an unrooted OS; a rooted or unlocked device is outside the guarantee.
+- **B3 client/server.** The server is an untrusted relay for confidentiality and
+  integrity, trusted only for availability, conditionally.
+- **B4 server/admin/disk.** Administrators operate the service but must not read
+  message content; the admin API is a separate boundary. Database and blobs hold
+  ciphertext plus metadata; server backups contain the same data plus the server
+  identity and TLS private key, with owner-only permissions but no built-in
+  encryption layer.
+- **B5 build/release.** APK, server binary, dependencies, and release channel are in the
+  integrity trusted base, outside the E2EE claim.
+
+## 3. Assets
+
+- Identity signing/DH keys, session keys, plaintext history, group state, file keys, and
+  the at-rest key: impersonation, content, and local-history exposure.
+- Server identity key, admin keys/tokens, setup/invite tokens, and the backup
+  tree: server control and full metadata/ciphertext exposure.
+- Metadata: social graph, recipient sets, group membership, display names, group names,
+  user/group/server avatar images, server profile and badge attestations, attachment blob
+  IDs, timing, sizes, and IPs; availability.
+
+## 4. Adversaries
+
+| ID | Adversary | Capabilities and goals | In scope |
+|---|---|---|---|
+| A1 | Passive network | Observes TLS records, IPs, timing, sizes; cannot break TLS 1.3. Goal: traffic analysis. | Yes, partial |
+| A2 | Active network | Blocks, delays, reorders, replays, relays, or presents a wrong TLS endpoint; cannot forge the pinned identity or AEAD. Goal: impersonation, downgrade, DoS. | Yes |
+| A3 | Malicious server operator | Controls database, blobs, server key, admin API, and code; withholds prekeys, drops/replays, equivocates, stores group-event mirrors. Goal: content, impersonation, graph, DoS. | Yes; content/identity integrity MUST hold |
+| A4 | Malicious group member | Authorized to group content; leaks, screenshots, forges names, sends crafted events, replays, escalates. | Yes; role/event integrity MUST hold |
+| A5 | Stolen/lost device | Has hardware; locked resists extraction, unlocked/rooted does not. Goal: history, identity, group access. | Yes; no remote wipe/recovery; optional local panic wipe |
+| A6 | Compromised OS/root | Reads memory/Keystore use while unlocked, hooks UI, reads notifications, bypasses pinning. | Yes; outside E2EE |
+| A7 | Metadata observer | Network, server, host, or legal process. Goal: graph, membership, activity, location. | Yes; metadata is not hidden |
+| A8 | Supply chain | Compromised crate, toolchain, CI, signing key, or release channel; AGPL contamination. Goal: backdoor or key theft. | Yes; process controls only |
+| A9 | Spam/abuse/Sybil | Leaked invites, many identities, bulk messages, harassment, illegal content, resource exhaustion. | Yes; rate limits/bans only |
+| A10 | Coercer/legal authority | Compels unlock, admin cooperation, or disclosure; observes screenshots. | Yes; no duress resistance |
+
+## 5. Assumptions
+
+- Ed25519, X25519, HKDF-SHA256, SHA-256, and AES-256-GCM are secure with fresh
+  randomness and domain separation. Implementations use audited, permissively licensed
+  Rust crates; no primitive is hand-written and no AGPL library is linked.
+- TLS 1.3 is correctly configured; the client verifies the pinned server identity
+  before authentication. TLS 0-RTT is not used for auth, registration, or envelopes.
+  Hostname-valid certificates are recommended; app-layer server identity pinning is
+  mandatory and is the authority for the server identity.
+- Android Keystore is hardware-backed where available; the device is locked and
+  unrooted; Android auto-backup and adb backup are disabled for app data.
+- The server host is not compromised beyond A3; administrators use dedicated keys and
+  follow backup and break-glass procedures. The append-only audit log is application-
+  level and is not tamper-evident against root.
+- Users compare safety numbers/QR codes out of band for high assurance; invite links
+  travel over an authentic channel. A safety number proves that both sides see the same
+  identity keys; it does not prove real-world identity.
+- v1 is single-device. The device key is the identity key (`device_id = 0`); the schema
+  reserves a separate-device certificate for future multi-device support.
+- Display names and group names are signed metadata visible to the server in v1. They
+  are not message content and are not indexed or logged by default.
+
+## 6. Security invariants
+
+- **I1 Confidentiality.** The network and server MUST NOT obtain message plaintext,
+  session keys, identity private keys, file keys, or the contents of uploaded address
+  books. The server MAY see the documented metadata (routing, membership, display
+  names, group names, user/group/server avatars, server profile and badges, blob IDs,
+  timing, sizes, IPs).
+- **I2 Integrity/authenticity.** Recipients MUST detect modification; messages MUST
+  bind sender identity and intended recipient/device.
+- **I3 Identity binding.** A Syna ID MUST match the first 128 bits of SHA-256(identity
+  signing key); identity documents, prekeys, and profiles MUST verify or fail closed.
+- **I4 Forward secrecy.** After a ratchet and key deletion, current-state compromise
+  MUST NOT reveal earlier messages, except bounded retained skipped keys.
+- **I5 Post-compromise recovery.** After an uncompromised DH ratchet, future messages
+  SHOULD resist prior state compromise; continuous endpoint compromise defeats this.
+- **I6 Group integrity.** Membership events MUST be signed, authorized, epoch-chained,
+  and ordered. The server stores a routing/sync mirror but MUST NOT invent membership.
+  Clients MUST verify the event chain. Removed members MUST be excluded from future
+  sender fan-out; this is sender-enforced, not cryptographic revocation.
+- **I7 At rest.** Client state, history, and keys MUST be encrypted, with the data key
+  wrapped by Keystore where available. The server stores ciphertext plus the documented
+  metadata; logs MUST NOT contain plaintext, tokens, or secrets.
+- **I8 Administration.** The admin API MUST NOT decrypt content. Admin actions MUST be
+  authenticated and audited at the application level. Setup tokens MUST be single-use,
+  short-lived, and hashed.
+- **I9 Fail closed.** Unknown versions/suites, bad signatures, non-canonical encodings,
+  failed AEAD tags, and invalid group epochs MUST reject, never fall back silently.
+- **I10 No recovery.** Release builds MUST NOT contain backup, export, migration,
+  multi-device linking, seed phrases, or hidden recovery. There is no identity-key
+  rotation in v1.
+- **I11 Retry safety.** Retransmission and idempotent retries MUST NOT reuse a message
+  key or duplicate plaintext in the UI.
+
+## 7. What E2EE does not protect
+
+- **Metadata.** The server sees sender/recipient mailboxes, timing, sizes, group IDs and
+  epochs, recipient sets, attachment blob IDs, display names, group names, user/group/
+  server avatar images, server profile and badges, IPs, and acks. The network sees TLS
+  endpoints and traffic shape. There is no sealed sender, mixnet, or fan-out count
+  padding in v1. Self-hosting reduces third-party exposure, not metadata.
+- **Endpoint compromise.** Malware, root, a compromised OS, an unlocked device,
+  accessibility abuse, screenshots, notification previews, and the clipboard can read
+  plaintext. Keystore limits extraction, not use by a compromised OS.
+- **Clipboard.** Message-body copies set Android 13+ sensitive-clip metadata so the
+  system overlay does not preview them, but clipboard managers, root, older Android
+  versions, and apps that read the clip can still capture the text. Syna does not claim
+  automatic clipboard clearing.
+- **Recipients.** A recipient can copy, forward, screenshot, or publish anything; E2EE is
+  not DRM and does not prevent leaks by authorized members.
+- **Disappearing messages.** Per-chat TTL and burn-after-reading are client-enforced.
+  Screenshots, notification previews, modified clients, local backups, and recipients can
+  retain content. The server can expire queued ciphertext but cannot recall delivered
+  copies. Burn receipts are a coordination mechanism, not proof of deletion.
+- **Avatars and server profile.** User, group, and server avatars are server-visible
+  metadata in v1; the server can read and serve them. Server badges are signed
+  attestations from pinned issuer keys, but they are trust signals, not proof that a
+  server is honest, secure, or well moderated. A malicious or compromised server can
+  still display misleading UI to its own users.
+- **Coercion.** There is no duress mode, hidden volume, or deniability claim. An optional
+  user-initiated panic wipe may destroy local keys/history in a later milestone, but it
+  is destructive rather than deniable and does not resist coercion.
+- **Modified clients.** There is no attestation. A modified APK or malicious member
+  client can exfiltrate plaintext, and the server cannot detect it; users trust the
+  release signing key and distribution channel.
+- **Availability/censorship.** The server can drop, delay, ban, or withhold prekeys; a
+  self-hosted instance can be blocked or seized, with no federation fallback.
+- **Server equivocation.** A malicious server can partition groups, withhold signed
+  events, or show different messages to different members. Signed group messages and
+  event chains enable out-of-band comparison, but there is no transparency log or
+  consensus.
+- **Identity loss.** Losing the identity key loses the identity permanently. Anyone who
+  obtains it can impersonate that Syna ID indefinitely in v1; there is no rotation or
+  revocation service. A reinstall creates a new Syna ID, not the same ID with a new key.
+- **Safety-number scope.** A matching safety number proves key continuity for the
+  compared identity keys; it does not prove who the person is in real life, and it
+  cannot detect a compromised endpoint.
+- **Spam/abuse.** E2EE prevents content scanning; invite-only registration, rate limits,
+  blocks, and bans reduce abuse but do not eliminate it.
+- **Post-quantum and supply chain.** v1 is vulnerable to harvest-now-decrypt-later.
+  Power/timing/traffic side channels are not fully mitigated, and a compromised
+  dependency, CI system, or release key defeats the design.
+- **Audit integrity.** The server audit log is append-only relative to the application;
+  a host root can tamper with it.
+
+### 7.1 Local state database metadata
+
+The Android encrypted state database seals message JSON with AES-GCM but stores
+`server_id`, `message_id`, `peer_id`/group id, timestamp, direction, kind,
+expiry, and the keyed payload hash in clear for indexing. Root, a copied
+database, a filesystem backup, or forensic access can recover the social graph,
+conversation counts, and timing even without message plaintext. The HMAC payload
+hash prevents offline confirmation of guessed message text from the stored hash;
+it does not hide the metadata. This is an accepted v1 tradeoff; a future lazy or
+more private index design may reduce it. The relay separately sees routing and
+group metadata described in section 7.
+
+## 8. Key lifecycle
+
+| Key | Lifecycle |
+|---|---|
+| Identity keys (Ed25519 signing, X25519 DH) | Generated first launch; private in Keystore if possible, else encrypted under the Keystore-wrapped data key; never exported. Signing signs identity docs, prekeys, group events/messages, and auth; DH serves X3DH and is signed in the identity doc. No rotation in v1; a new key is a new Syna ID. Destroy on wipe. |
+| Device key | v1: the identity signing key acts as the device key with `device_id = 0`. The server device row is a future-compatible mirror. Future multi-device adds a signed device certificate; not v1. |
+| Signed prekey (X25519) | Generated on device, signed by identity key, published. Rotate every 7 days (Proposed); retain old private 30 days; destroy after overlap. |
+| One-time prekeys (X25519) | Current M1 publishes one signed OPK with the bundle and the server marks it served on fetch; a racing sender can receive no OPK and falls back. Target: a batch of 100, atomically claimed per sender, replenished below 20 and expired after 90 days. |
+| Session keys (root/chain, message, skipped) | Derived per session/message. Delete old root/chain on DH ratchet; delete message keys after use; skipped keys max 1,000/chain, 2,000 total, 30 days (Proposed); delete session on reset after grace. |
+| Group authority | Identity signing keys sign membership events; the server stores the signed state/event log and MLS commit/application ciphertext as a routing mirror. MLS epoch secrets exist only on member devices; the server has no group plaintext key. Clients verify the signed chain and MLS sender. |
+| Attachment file key | Random 32 bytes per file, distributed in the E2EE message; delete working copy after save. |
+| At-rest database key | Random 32 bytes wrapped by Android Keystore; rotate only on reinstall; never export; destroy on wipe. |
+| Server identity and admin keys | Server Ed25519 generated at setup, 0600, included in backup; rotation is an explicit signed old-to-new proof and requires client confirmation. Admin Ed25519 keys are registered at setup or by the owner; local GUI token is random and 0600. Revoke by removing the key; rotate on suspicion; audit. |
+| Server profile and badge issuer keys | The server key signs its profile (name, avatar, description, admins, version). Developer/verification badge issuers are pinned keys shipped in the app; a badge is accepted only if the attestation signature verifies. Issuer key rotation requires an app update or signed key-rotation chain. A server cannot self-issue a badge. |
+| Backup/setup/invite material | Server backups are plaintext file trees with owner-only permissions and include the server identity/TLS keys; there is no built-in backup passphrase or Argon2id archive in v1, so operators must encrypt them before off-host storage. Setup/invite tokens are random and hashed; setup has a 15-minute TTL with an attempt lock, invites default to 7 days and are revocable. Live bearer/session/setup tokens should be revoked on restore. |
+
+## 9. Recovery and loss model
+
+Syna has **strict no-recovery**: no seed phrase, cloud backup, export, migration,
+multi-device linking, or support override. Release builds MUST NOT contain a hidden
+recovery path. There is no remote wipe.
+
+For users, losing or wiping the device loses the Syna ID, history, session keys, and
+group roles. Contacts see an unreachable ID; queued messages expire. The identity cannot
+be re-registered without the private key. The only path is a new identity with new keys,
+ID, safety-number verification, and re-invitation. If a group owner loses the device,
+the group cannot be administered; create a new group. A stolen unlocked device exposes
+history and allows impersonation; there is no remote wipe.
+
+An optional user-initiated panic/duress wipe may exist as an M3 opt-in feature. It
+destroys local keys and history. It is not a hidden volume, deniability, or duress
+resistance, and it can cause irreversible data loss if triggered accidentally.
+
+For server admins, an encrypted backup requires the passphrase; losing it loses the
+backup. Losing the server identity key changes the fingerprint and forces every client
+to re-pin. Restoring an old backup can resurrect deleted ciphertext/metadata. After a
+compromise, assume metadata and ciphertext were exposed, rotate server/admin keys, and
+notify users out of band.
+
+**Break-glass.** A local-only CLI path exists for admin lockout. It requires filesystem
+or console access, bypasses the normal admin API, and can reset admin public keys, the
+local token, or the owner claim. It MUST be audited, confirm interactively, and MUST NOT
+decrypt content or export client keys. There is no remote break-glass. If the host is
+lost, the backup passphrase and server identity key are the only recovery materials.
+
+## 10. Group threats
+
+| Threat | Mitigation | Residual risk |
+|---|---|---|
+| Forged add/remove/role event | Actor Ed25519 signature; role authorization against prior epoch; `prev_hash` chain; client verification | Compromised owner/admin key can forge |
+| Replay of old membership event | Monotonic epoch, previous-hash and membership-hash checks; duplicate epochs rejected | Server can withhold events and cause stale state |
+| Rollback/fork | One event per epoch; conflicting epoch marks group `FORKED` and stops sending | No transparency log; server can partition |
+| Admin impersonation | Names are not authoritative; UI shows Syna ID/safety number; role badges only from verified events | Users may not verify; screenshots mislead |
+| Removed member reads future messages | Sender removes member before fan-out; pairwise encryption excludes them; no group key | Sender-enforced, not cryptographic revocation; past messages/file keys remain |
+| Fan-out metadata | Size buckets, optional delay, self-hosting | Server sees N envelopes per group/epoch, sizes, timing, recipients; infers size/activity |
+| Replay/reorder | Ratchet counters/skipped keys, message-ID dedupe, epoch/hash checks | Traffic analysis remains |
+| Invite leakage | Bearer invite, TTL, single use, optional approval | Anyone with the link before expiry can join |
+| Server membership mirror abuse | Clients verify signed events; server cannot forge; fork detection | Server can withhold or partition events |
+
+## 11. Push and notification metadata
+
+v1 uses an Android foreground service, a persistent WebSocket, and an offline queue.
+Optional UnifiedPush delivery sends an opaque wake body (`{"wake":true}`) through a
+user-installed distributor; there is no Google/Firebase dependency. The distributor
+sees the device endpoint, connection timing, and wake frequency, but not message
+content, sender, or mailbox/group IDs; registration is bound to the authenticated
+identity and dead endpoints retire. OS notifications may show sender and preview text;
+the default SHOULD hide content on the lock screen. Notification listeners,
+accessibility services, and malware can read them. WebSocket connections reveal IP,
+connection times, and activity to the server and network; Doze/reconnect patterns add
+timing metadata.
+
+## 12. Backup and restore
+
+Client auto-backup and adb backup MUST be disabled; there is no app export. Local
+wallpapers and avatar crops are client-side appearance data; wallpapers are never uploaded
+to the server and are stored encrypted at rest. Keystore keys are non-exportable where
+supported, but root can copy the encrypted database and attack it offline. Server backups
+are plaintext file trees (database, blobs, avatars, TLS key/certificate) with owner-only
+permissions; they contain the server identity seed, TLS private key, admin
+configuration, and audit log. Operators MUST encrypt the backup directory before
+moving it off the host; the relay itself does not add an Argon2id/AEAD archive layer in
+this version. Live bearer, session, and setup tokens should be revoked on restore.
+Backups contain sensitive metadata and server-visible avatar/profile images even though
+message content is ciphertext. Restore can resurrect deleted ciphertext/metadata from an
+older snapshot; document this. Theft of a backup exposes metadata and the server key.
+Restore/rollback are documented and tested; old backups remain sensitive forever.
+
+## 13. Server administrator trust
+
+Administrators are trusted for availability and operations, not confidentiality. They
+see metadata including display names, group names, user/group/server avatars, server
+profile/badges, routing, membership, timing, sizes, and IPs; they manage
+invites/bans/storage, restore backups, and read audit logs. The
+admin API MUST NOT expose envelope or attachment plaintext, client private keys, or
+decryption endpoints. A host-level admin can read ciphertext, modify server code, and
+collude with a network observer, withhold prekeys, or equivocate; they still cannot forge
+E2EE messages or identity signatures without client keys. Clients MUST NOT rely on
+server honesty for content integrity. The audit log is application-level, not
+root-tamper-evident. Admin keys, least privilege, audit, and break-glass limit misuse but
+do not make an operator trustworthy.
+
+## 14. Review checklist for future changes
+
+- [ ] Are assets, adversaries, and invariants updated here and in `docs/protocol.md`?
+- [ ] Crypto: domain separation, transcript/AAD, nonce uniqueness, zeroization, key
+      lifecycle, and no accidental export/backup.
+- [ ] Protocol: canonical CBOR, payload union, size limits, replay/reorder/skip bounds,
+      downgrade rejection, group event authorization/epoch/fork checks, removed-member
+      exclusion, device-certificate model.
+- [ ] Server/client: authn/authz, idempotency, rate limits, TTL/queue caps, audit logs,
+      plaintext-free logs, setup-claim ownership, and safe notifications/clipboard/backup.
+- [ ] Metadata: display/group names, avatars, server profile/badges, blob IDs, recipient
+      sets, IPs, and retention are documented and minimized; no zero-metadata claim.
+- [ ] Disappearing messages: TTL/burn are client-enforced, server queue TTL is correct,
+      and no deletion/DRM claim exceeds the implementation.
+- [ ] Supply chain/tests: permissive licenses (no AGPL), pinned/audited dependencies,
+      signed release, KAT/negative/fuzz/property/interop tests.
+- [ ] Claims: no-recovery, single-device, no key rotation, no audit/PQ/anonymity/metadata
+      claim without evidence; panic wipe is not duress resistance.
+
+## 15. Non-goals and residual risk
+
+Syna does not hide metadata, resist compromised endpoints, provide anonymity or
+censorship resistance, recover lost identities, support multiple devices, resist
+coercion, moderate content, or resist post-quantum adversaries. It claims no deniability,
+traffic-analysis resistance, or audit status. User/group/server avatars are server-visible
+metadata in v1, not E2EE. Disappearing messages are client-enforced and are not DRM.
+Server badges are signed attestations, not a security or moderation guarantee. An optional
+panic wipe destroys local data but provides no deniability. Self-hosting moves trust to the
+operator and network path; it does not remove it. These residual risks are accepted for v1
+and MUST be stated in user documentation.

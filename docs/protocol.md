@@ -1,0 +1,2061 @@
+# Syna Protocol v0.1
+
+Status: M0 implementation draft. **This protocol has not been audited.** It is an
+original Syna design; it references public constructions such as X3DH, Double Ratchet,
+sender keys, and MLS only conceptually. No Signal, Matrix, or other messenger code,
+wire format, or state machine is reused. A future external audit is planned; until then
+this document makes no audit, post-quantum, anonymity, or metadata-privacy claim.
+
+This document uses RFC 2119 keywords. It is subordinate to `docs/00-decisions.md`. The
+word **Proposed** marks a choice that is implementable but not frozen; all such choices
+are collected in §13 for M0 review.
+
+## 1. Conventions and primitives
+
+- `x || y` is concatenation; `x[i..j]` is end-exclusive. Integers are unsigned big-endian
+  on the wire (`u8`/`u16`/`u32`/`u64`). `H(x)` is SHA-256.
+  `DS(label, data) = ASCII(label) || 0x00 || data`, always starting `Syna/v0.1/`.
+- Public keys are 32 bytes, signatures 64, tags 16, raw IDs 16; human IDs add a checksum
+  (§2). On REST, 16-byte IDs are lowercase hex and other binary fields are unpadded
+  base64url; canonical CBOR remains the inner format (§9). `AEAD_Encrypt` returns
+  ciphertext with the tag appended; a failed tag is fatal and MUST NOT mutate session
+  state.
+- **Canonical CBOR** is RFC 8949 §4.2.1 deterministic encoding: definite lengths,
+  shortest integers, map keys sorted by encoded length then bytewise, no floats,
+  indefinites, duplicate keys, or trailing bytes. Unknown fields are rejected in v0.1.
+  Decoders MUST bound nesting, container sizes, and strings.
+- Randomness comes from the OS CSPRNG; failure aborts. Secrets are zeroized and MUST NOT
+  appear in logs or analytics. Timestamps are Unix milliseconds, informational, not a
+  replay defence; admin timestamps use ±5 minutes.
+
+**M1 implementation note.** The shipped `MessageBody`, `Header`, and `Envelope` decoders
+ignore unknown map keys, so the v0.1 unknown-field rejection rule above is not enforced.
+This is a known implementation gap, not a design approval; canonical ordering,
+duplicate-key, trailing-byte, and non-canonical checks are enforced in `core/src/cbor.rs`.
+
+**Ciphersuite 0x0001 — `SYNA_CLASSIC_1` (mandatory v1):**
+
+| Function | Primitive | Parameters |
+|---|---|---|
+| Key agreement | X25519 (RFC 7748) | 32-byte keys; reject all-zero shared secrets |
+| Signatures | Ed25519 (RFC 8032) | Strict verification; reject non-canonical `S` |
+| KDF | HKDF-SHA256 (RFC 5869) | Extract + Expand; output length ≤ 8160 |
+| AEAD | AES-256-GCM (SP 800-38D) | 256-bit key, 96-bit nonce, 128-bit tag |
+| Hash | SHA-256 (FIPS 180-4) | 32-byte output |
+
+Suite `0x0002` is reserved for future XChaCha20-Poly1305 (not implemented in v1).
+No other suite is valid. A receiver MUST reject unoffered suites.
+
+## 2. Identity
+
+An identity is an Ed25519 signing key plus a signed X25519 DH key. The separation avoids
+conversion and keeps the self-certifying ID bound to the signing key.
+
+```
+IdentityDoc = {
+  1: 1,                         ; version
+  2: ik_sign: bstr .size 32,    ; Ed25519 public key
+  3: ik_dh:   bstr .size 32,    ; X25519 public key
+  4: device_id: uint,           ; 0 in v1
+  5: display_name: tstr,        ; UTF-8, NFC, 1..50 scalar values, <=200 bytes,
+                                ; no controls/bidi overrides
+  6: avatar_id: bstr16 / null,  ; server-issued avatar reference (§8)
+  7: avatar_hash: bstr32 / null, ; H(exact avatar bytes); null iff avatar_id is null
+  8: profile_version: uint,     ; starts at 0; +1 per accepted profile update
+  9: created_at: u64,
+  10: sig: bstr .size 64        ; Ed25519 over keys 1..9
+}
+```
+
+`idoc_bytes = canonical_cbor(IdentityDoc)`. The signature is:
+
+```
+sig = Ed25519.Sign(ik_sign,
+        DS("Syna/v0.1/identity-doc", canonical_cbor(IdentityDoc without key 10)))
+```
+
+**Syna ID.** Let `raw = H(ik_sign)[0..16]`, and
+`check = H(DS("Syna/v0.1/id-checksum", raw))[0..2]`. The 18-byte value `raw || check`
+is encoded in lowercase Crockford base32 (`0-9 a-z` without `i l o u`) as 29 characters.
+The last character carries 4 significant bits; its unused low bit MUST be zero. The
+human form is `syna:xxxxx-xxxxx-xxxxx-xxxxx-xxxxx-xxxx` (groups of five, then four).
+On the wire only `raw` (16 bytes) is used. A decoder MUST verify length, alphabet, the
+pad bit, and the checksum before display.
+
+**Verification.** A client receiving an identity document MUST (a) recompute `raw` from
+`ik_sign` and compare it with the expected Syna ID, (b) verify `sig`, (c) reject
+`device_id != 0` in v1, and (d) reject malformed names. A mismatch MUST fail closed. The
+DH key is trusted only through the signed document.
+
+**Profiles.** Display name, avatar ID/hash, and profile version are signed by the identity
+key. `profile_version` starts at 0 at registration, and each accepted `PUT /v1/profile`
+MUST carry exactly the previous version + 1 and a later `created_at`; clients keep the
+highest version and ignore rollback for display. The avatar fields are both null or both
+non-null: `avatar_id` is the server-issued §8 avatar reference and `avatar_hash` is
+`H(exact image bytes)`. At registration the identity has no server-issued avatar yet, so
+the initial document MUST have both avatar fields null; an avatar is uploaded after
+registration and referenced by `PUT /v1/profile`. The server MUST reject an update whose
+avatar does not resolve to an avatar owned by the identity or whose hash does not match.
+The server stores the exact signed `IdentityDoc` as server-visible metadata and serves it
+at `GET /v1/profiles/{syna_id}`; it MUST NOT rewrite the signed bytes. Names are not unique
+and MUST NOT be used for authorization. Display names and avatars are signed but not
+confidential in v1: the server stores the identity document and may display them. They
+are server-visible metadata, and the signature prevents forgery, not server read access.
+The server MUST NOT use names as identifiers or log them by default.
+
+**No identity-key rotation in v1.** A Syna ID commits to one identity signing key for its
+lifetime. v1 has no key-change, key-rotation, or same-ID re-registration flow. A reinstall
+or wipe without recovery creates a new identity key and therefore a new Syna ID; contacts
+must add and verify the new ID. Because the ID commits to `ik_sign`, a document with a
+different `ik_sign` for the same ID is invalid and MUST be treated as an attack, not a key
+update. Clients MUST NOT offer a "same contact, new key" flow.
+
+**Safety number.** `H(DS("Syna/v0.1/safety",
+canonical_cbor(sorted([(id_a, ik_a), (id_b, ik_b)]))))`, shown as 12 groups of five
+decimal digits for out-of-band comparison. A `syna://verify` link MAY carry identity
+hints, but the client MUST compute the safety number locally from the verified identity
+keys and compare it out of band. It MUST NOT trust a link-provided safety number or an
+`n` parameter. A custom URL scheme can be claimed by another app, so link handling is a
+convenience and never a security boundary.
+
+**Device key in v1.** v1 uses one device: `device_id = 0`, and the device key is the
+identity signing key `ik_sign`. There is no separate device certificate or device signing
+key. The server's device row is a future-compatible mirror only. Auth signatures,
+`PreKeyBundle.device_id`, and all prekey signatures use `device_id = 0` and `ik_sign`.
+Future multi-device device certificates are post-v1 and are not a v1 or v1.1 feature.
+
+## 3. Prekeys
+
+```
+SignedPreKey = {
+  1: id: u32, 2: pub: bstr .size 32, 3: created_at: u64,
+  4: expires_at: u64, 5: sig: bstr .size 64
+}
+OneTimePreKey = { 1: id: u32, 2: pub: bstr .size 32, 3: sig: bstr .size 64 }
+PreKeyBundle = {
+  1: version: 1, 2: syna_id: bstr .size 16, 3: device_id: u16,
+  4: identity_doc: bstr, 5: spk: SignedPreKey,
+  6: opk: OneTimePreKey / null, 7: server_id: bstr .size 16
+}
+```
+
+Signatures:
+
+```
+spk.sig = Ed25519.Sign(ik_sign, DS("Syna/v0.1/spk",
+  canonical_cbor({syna_id, device_id, id, pub, created_at, expires_at})))
+opk.sig = Ed25519.Sign(ik_sign, DS("Syna/v0.1/opk",
+  canonical_cbor({syna_id, device_id, id, pub})))
+```
+
+A bundle is valid only if the ID matches `ik_sign`, the identity document verifies, both
+prekey signatures verify, the SPK is unexpired (5-minute skew allowed), IDs are non-zero,
+and `server_id` matches the pinned server. SPK IDs and OPK IDs MUST NOT be reused. In v1,
+`device_id` MUST be 0 and the device key is `ik_sign`; a server that returns a non-zero
+device in a v1 bundle is faulty.
+
+**Rotation and consumption.** The SPK rotates every 7 days (Proposed); its private key is
+retained 30 days for delayed initiations, then destroyed. The client publishes 100 OPKs
+per batch. The server atomically selects and deletes one OPK per
+fetch; a lost response loses that OPK, which is acceptable. The client replenishes when
+the server reports fewer than 20 and expires unused OPKs after 90 days. A server MUST
+NOT return an OPK twice. Prekey fetch requires authentication and is rate-limited per requester/target to reduce
+OPK-draining denial of service (Proposed: 3 fetches per pair per day). An unauthenticated
+fetch is rejected with `401 unauthenticated`.
+
+If no OPK exists, the server returns `opk: null`. The initiator MUST fail closed with
+`prekey_unavailable` unless local policy explicitly allows SPK-only; the default is
+false. SPK-only omits DH3/DH4 and weakens initial forward secrecy. The responder accepts
+an SPK-only initiation only when policy allows it. A lost prekey response loses that OPK;
+the initiator MUST NOT retry in a tight loop and MUST NOT downgrade to SPK-only to avoid
+the loss.
+
+## 4. 1:1 handshake
+
+Roles: **A** is initiator, **B** is responder. The construction is X3DH-like; the
+transcript, labels, fields, and state machine below are Syna's own.
+
+```
+A                                      B
+|-- GET /v1/keys/{id_B} -------------->|
+|<-- PreKeyBundle (SPK, optional OPK) --|
+|-- SESSION_INIT (AEAD under SK) ------>|
+|-- RATCHET n=0 (RK_A0) --------------->|
+|<-- RATCHET (new DH RK_B0) ------------|
+```
+
+**DH calculations.** All X25519 outputs are checked for all-zero and rejected.
+
+| DH | Initiator A computes | Responder B computes |
+|---|---|---|
+| DH1 | `X25519(EK_A_priv, SPK_B_pub)` | `X25519(SPK_B_priv, EK_A_pub)` |
+| DH2 | `X25519(IK_A_dh_priv, SPK_B_pub)` | `X25519(SPK_B_priv, IK_A_dh_pub)` |
+| DH3 (if OPK) | `X25519(EK_A_priv, OPK_B_pub)` | `X25519(OPK_B_priv, EK_A_pub)` |
+| DH4 (if OPK) | `X25519(IK_A_dh_priv, OPK_B_pub)` | `X25519(OPK_B_priv, IK_A_dh_pub)` |
+
+**Transcript.**
+
+```
+T = {
+  1: "Syna/v0.1/init", 2: suite: u16,
+  3: id_a: bstr16, 4: device_a: u16, 5: H(idoc_a): bstr32,
+  6: id_b: bstr16, 7: device_b: u16, 8: H(idoc_b): bstr32,
+  9: ek_a_pub: bstr32,
+  10: spk_id: u32, 11: spk_pub: bstr32,
+  12: opk_id: u32 / null, 13: opk_pub: bstr32 / null,
+  14: server_id: bstr16,
+  15: init_nonce: bstr32,
+  16: rk_a0_pub: bstr32
+}
+TH_pre = H(DS("Syna/v0.1/transcript", canonical_cbor(T)))
+```
+
+**Key derivation.**
+
+```
+F    = 0xFF repeated 32 times
+IKM  = F || DH1 || DH2 [ || DH3 || DH4 ]       ; omit DH3/DH4 without OPK
+salt = H(DS("Syna/v0.1/x3dh/salt", TH_pre))
+PRK  = HKDF-Extract(salt, IKM)
+SK   = HKDF-Expand(PRK, DS("Syna/v0.1/x3dh/sk", TH_pre), 32)
+session_id = H(DS("Syna/v0.1/session-id", SK || TH_pre))[0..16]
+```
+
+**SESSION_INIT.** A generates `EK_A`, `RK_A0` (X25519), and a random 32-byte
+`init_nonce`, builds `T`, and sends a type-1 envelope with `hdr.ses = session_id`,
+`hdr.hs = {idoc, ek_pub, spk_id, opk_id/null, init_nonce, rk_pub}`, null group/`rh`
+fields, `sig = null`, and `ct = AEAD(SK, nonce = HKDF-Expand(SK,
+DS("Syna/v0.1/init-nonce", init_nonce), 12), padded InitPayload, AD =
+DS("Syna/v0.1/envelope-aad", canonical_cbor(hdr)))`.
+
+`InitPayload = {1: "Syna/v0.1/init-payload", 2: created_at: u64, 3: device_id: u16}`.
+In v1 `device_id` is 0 and the device key is `ik_sign`. The public identity document in
+`hs` lets B compute DH2 before decrypting. B MUST verify that `hs.idoc` hashes to `T[5]`,
+that its Syna ID is `hdr.sid`, and that `hdr.ses` equals its computed session ID.
+
+**First ratchet message.** A derives the initial sending chain:
+
+```
+(RK1, CK_A0) = KDF_RK(SK, X25519(RK_A0_priv, SPK_B_pub))
+```
+
+and sends a RATCHET envelope with `rh = {dh_pub: RK_A0_pub, pn: 0, n: 0}`. B derives the
+same chain with `X25519(SPK_B_priv, RK_A0_pub)`. Initial ratchet state:
+A: `send_ratchet_priv = RK_A0_priv`, `recv_ratchet_pub = SPK_B_pub`;
+B: `recv_ratchet_pub = RK_A0_pub`, `send_ratchet_priv = SPK_B_priv` until its first send.
+When B first sends, it generates `RK_B0` and computes
+`(RK2, CK_B0) = KDF_RK(RK1, X25519(RK_B0_priv, RK_A0_pub))`; its header is
+`{dh_pub: RK_B0_pub, pn: 0, n: 0}`. A receiving this performs a DH ratchet and generates
+its next sending key. Either side may send first after init.
+
+**Failure cases.** A responder MUST reject without state change on ID mismatch, bad
+identity/prekey signature, expired SPK, unsupported version/suite, non-canonical CBOR,
+AEAD failure, or `session_id` mismatch. If the SPK private key is missing, B drops the
+message; A times out, re-fetches, and starts a new handshake with fresh EK/`init_nonce`,
+never reusing SK. A retransmitted SESSION_INIT MUST be byte-identical to the original,
+including `ct`; a duplicate with the same `session_id` and identical bytes is idempotent,
+while the same IDs with different bytes or a different transcript are a conflict.
+
+## 5. Ratchet
+
+The ratchet is Double Ratchet-like, with Syna's own KDF labels, header, and bounds.
+
+```
+KDF_RK(RK, dh_out) ->
+  okm = HKDF-SHA256(salt=RK, ikm=dh_out,
+                    info=DS("Syna/v0.1/ratchet/root", ""), L=64)
+  RK' = okm[0..32]; CK = okm[32..64]
+
+KDF_CK(CK) ->
+  MK    = HMAC-SHA256(CK, 0x01)
+  CK'   = HMAC-SHA256(CK, 0x02)
+  nonce = HMAC-SHA256(CK, 0x03)[0..12]
+  return (MK, CK', nonce)
+```
+
+`MK` (32 bytes) is the AEAD key; the nonce is unique because each `CK` is used once.
+`RatchetHeader = {1: dh_pub: bstr32, 2: pn: u32, 3: n: u32}`. The AAD is the canonical
+envelope header (§6), binding `ses`, IDs, `mid`, timestamp, group fields, and `rh`.
+`hdr.ses` MUST equal the session ID.
+
+**State.**
+
+```
+SessionState {
+  session_id[16], peer_id[16], peer_device, role,
+  root_key[32], ratchet_epoch: u32,
+  send_ck[32]?, send_n: u32, send_ratchet_priv[32], send_ratchet_pub[32],
+  recv_ck[32]?, recv_n: u32, recv_ratchet_pub[32],
+  previous_send_n: u32,
+  skipped: Map<(session_id, ratchet_epoch, dh_pub, n), (MK, expires_at)>,
+  used_ratchet_pubs: Set<bstr32>,
+  seen_messages: Map<mid, env_hash>, bounded to 4096 entries (LRU)
+}
+```
+
+`env_hash = H(canonical_cbor(hdr) || ct)` binds the entire envelope for duplicate
+detection.
+
+**Sending.** If no sending chain exists, generate a new ratchet keypair, compute
+`(root, send_ck) = KDF_RK(root, DH(new_priv, recv_ratchet_pub))`, set
+`previous_send_n = send_n`, `send_n = 0`, and publish the new `dh_pub`. For each message,
+derive `(MK, next_ck, nonce) = KDF_CK(send_ck)`, replace `send_ck` with `next_ck`,
+encrypt with `nonce` and the envelope-header AAD, increment `send_n`, and delete `MK`.
+The header uses `pn = previous_send_n` and `n = send_n` before increment.
+
+**Receiving.** On a RATCHET envelope:
+
+1. If `mid` was seen, compare `env_hash` with the stored value. Only an identical
+   envelope (header and ciphertext) returns a duplicate acknowledgement; the UI MUST NOT
+   receive a duplicate. A different ciphertext or header under the same `mid` is a
+   conflict and MUST be rejected without state change.
+2. If `rh.dh_pub != recv_ratchet_pub` (or no receive chain), reject if `rh.dh_pub` is in
+   `used_ratchet_pubs`; a ratchet public key is single-use per session. Then DH ratchet:
+   reject if `rh.pn < recv_n`; otherwise store skipped keys in the current chain up to
+   `rh.pn` (bounded) under the pre-ratchet `ratchet_epoch`, derive
+   `(root, recv_ck) = KDF_RK(root, DH(send_ratchet_priv, rh.dh_pub))`,
+   set `recv_ratchet_pub = rh.dh_pub`, increment `ratchet_epoch`, add `rh.dh_pub` to
+   `used_ratchet_pubs`, and set `recv_n = 0`, then generate a new send ratchet, derive
+   `(root, send_ck) = KDF_RK(root, DH(new_send_priv, rh.dh_pub))`, set
+   `send_ratchet_pub`, `previous_send_n = send_n`, and `send_n = 0`.
+3. If `rh.n < recv_n`, use and delete the stored skipped key for
+   `(session_id, ratchet_epoch, rh.dh_pub, rh.n)`; if absent, reject as replay/too old.
+4. If `rh.n > recv_n`, store keys for the gap under the current session and
+   `ratchet_epoch`; reject if it exceeds `MAX_SKIP = 1000` or total skipped would exceed
+   `MAX_TOTAL_SKIP = 2000`.
+5. Decrypt, verify the tag, delete the key, set `recv_n = rh.n + 1`, and store
+   `(mid, env_hash)` in the replay window.
+
+Skipped keys expire after 30 days (Proposed) and are encrypted at rest. A DH ratchet
+deletes the old receiving chain, expired/consumed skipped keys, and old root keys.
+Out-of-order delivery is normal; skip overflow rejects the offending message and MUST NOT
+grow memory without bound. A rejected message does not reset the session.
+
+**Retransmission.** The outbox stores exact ciphertext and `mid` until the server
+acknowledges. Retries send identical bytes, never re-encrypting with the same key; a
+repeated `mid` with identical `ct` is treated as delivered. At-least-once delivery creates
+no duplicate UI messages.
+
+**Session reset.** Reset only on explicit user action or an unrecoverable local state
+error. Three consecutive AEAD failures with valid framing MUST NOT trigger an automatic
+reset: the server can induce them, so the client marks the session suspect and surfaces a
+user-confirmed, rate-limited re-handshake. There is no peer-request reset in v1. A new
+handshake creates a new `session_id`; the old session is retained for 7 days or 100
+messages (Proposed) for in-flight envelopes, and new sends use the new session. Unknown
+`ses` is rejected. SK, root, and chain keys are never reused; lost local state requires a
+new handshake.
+
+## 6. Envelope
+
+```
+Envelope = { 1: hdr: Header, 2: ct: bstr, 3: sig: bstr64 / null }
+
+Header = {
+  1: v: u16,                ; 0x0001 = v0.1
+  2: t: u8,                 ; 1 init, 2 ratchet message, 3 receipt, 4 typing,
+                            ; 5 reserved group-invite (v1.1)
+  3: suite: u16,
+  4: sid: bstr16,           ; sender Syna ID
+  5: did: u16,              ; sender device (0 in v1)
+  6: rid: bstr16,           ; recipient Syna ID
+  7: rdid: u16,             ; recipient device (0 in v1)
+  8: mid: bstr16,           ; random message ID
+  9: ts: u64,
+  10: gid: bstr16 / null,   ; group ID
+  11: ge: u64 / null,       ; group epoch
+  12: mh: bstr32 / null,    ; membership hash
+  13: ses: bstr16 / null,   ; session ID
+  14: rh: RatchetHeader / null,
+  15: hs: HandshakeHeader / null
+}
+
+HandshakeHeader = {
+  1: idoc: bstr, 2: ek_pub: bstr32, 3: spk_id: u32,
+  4: opk_id: u32 / null, 5: init_nonce: bstr32, 6: rk_pub: bstr32
+}
+```
+
+Rules: group fields are all null or all set. `rh` and `hs` are mutually exclusive; init
+sets `hs`; ratchet/receipt/typing set `rh`; the reserved group-invite type sets neither.
+`ses` is null only for the reserved group-invite type. In v1, `sig` MUST be null; a
+non-null `sig` is valid only for the reserved type 5 (v1.1). `mid` MUST NOT be reused by a
+sender for different plaintext. The server-visible idempotency key is `envelope_id` (§9),
+not `mid`.
+
+**M1 implementation note.** The shipped `Envelope`/`Header` decoder accepts a well-formed
+non-null `sig` and the reserved type 5 when the structural rules pass. The v1 MUST-null
+`sig` and MUST-reject-type-5 rules in this section are not enforced yet; this is a known
+implementation gap.
+
+**Payload dispatch.** For `t = 2`, `3`, or `4`, `ct` decrypts to a padded `Payload`. The
+payload union carries an explicit type tag inside the AEAD plaintext; receivers MUST NOT
+infer the payload type from the envelope alone:
+
+```
+Payload = {
+  1: pv: u16,        ; payload-union version, 1 in v0.1
+  2: tag: u16,       ; 1 message, 2 group-message, 3 receipt, 4 typing,
+                     ; 5 group-invite (v1.1), 6 group-event (v1.1),
+                     ; 7 group-sync (v1.1)
+  3: body: bstr      ; canonical CBOR of the tagged body
+}
+```
+
+`body` is `MessagePayload` for tag 1, `GroupMessage` (§7) for tag 2, `ReceiptPayload` for
+tag 3, and `TypingPayload` for tag 4. Tags 5-7 are reserved and MUST be rejected in v1.
+The envelope and payload MUST agree: `t=2, gid=null` requires tag 1; `t=2, gid!=null`
+requires tag 2; `t=3` requires tag 3; `t=4` requires tag 4. In v1, `t=3` and `t=4` MUST
+have `gid=null`; a group receipt or typing indicator carries its `gid` inside the E2EE
+payload and is delivered over a 1:1 session. Unknown `pv` or `tag`, a mismatch, or extra
+fields fails closed. Type 1 uses `InitPayload` directly and is not wrapped in `Payload`.
+
+**M1 implementation note.** Shipped `RATCHET` message plaintext is raw canonical
+`MessageBody` bytes, padded directly; there is no `Payload`/`MessagePayload` wrapper and
+no `TypingPayload` (typing is an empty ratchet plaintext). Dispatch trusts the envelope
+type and does not check an inner payload tag. The shipped 1:1 receipt is
+`{1: version, 2: [mid…]}` with IDs sorted and deduplicated (at most 256), not
+`ReceiptPayload {gid, mid, state, created_at}`; group receipts are not implemented. The
+payload-union, padding, and receipt-state rules in this section remain the target.
+`core/tests/wire_vectors.rs` covers the shipped `MessageBody`, envelope, and receipt
+bytes.
+
+**Message payloads.** The message body is shared by 1:1 and group messages:
+
+```
+MessageBody = {
+  1: version: u64,                     ; 1
+  2: kind: u64,                        ; 0 text, 1 image, 2 file, 3 voice, 4 profile,
+                                       ; 5 reaction, 6 edit
+  3: text: tstr / null,                ; UTF-8, <=64 KiB
+  4: attachment: AttachmentDescriptor / null,
+  5: profile: bstr / null,             ; signed IdentityDoc for profile updates
+  6: expires_in_ms: u64,               ; optional send-time TTL
+  7: burn_after_read_ms: u64,          ; optional 8000/30000/120000
+  8: reply: ReplyRef / null,           ; optional; text/image/file/voice only
+  9: reaction_target: tstr,            ; reaction control target
+  10: reaction_emoji: tstr,            ; allow-listed reaction emoji
+  11: edit_target: tstr,               ; edit control target
+  12: edit_text: tstr                  ; replacement text, normal text limits
+}
+
+ReplyRef = {
+  1: sender: bstr16,                   ; Syna ID of the quoted message's author
+  2: preview: tstr                     ; <=200 Unicode scalars and <=800 UTF-8 bytes
+}
+
+MessagePayload = {
+  1: body: MessageBody,
+  2: created_at: u64
+}
+
+ReceiptPayload = {
+  1: gid: bstr16 / null,               ; null for 1:1, group ID for a group receipt
+  2: mid: bstr16,                      ; target message
+  3: state: tstr,                      ; "delivered", "opened", or "read"
+  4: created_at: u64
+}
+
+TypingPayload = {
+  1: gid: bstr16 / null,               ; null for 1:1, group ID for group typing
+  2: state: tstr,                      ; "start" or "stop"
+  3: created_at: u64
+}
+```
+
+For `kind = "text"`, `text` is non-null and `attachment` is null. For
+`kind = "attachment"`, `attachment` is non-null and `text` is null. For
+`kind = "voice"`, `text` is null, `attachment` is non-null, the descriptor's
+`duration_ms` is non-null and at most 300000, `plaintext_size` is at most 10 MiB, and
+`mime` is `audio/mp4` (AAC) or `audio/ogg` (Opus) (§8). Key 8 is an optional
+`ReplyRef` for text, image, file, and voice bodies; it is omitted (or null) for
+messages that are not replies and MUST be rejected on profile updates. `sender`
+is the 16-byte Syna ID of the quoted message's author. `preview` is one line of
+plain text, at most 200 Unicode scalar values and 800 UTF-8 bytes, with control
+characters and bidi overrides rejected. The preview is carried inside the
+encrypted body; the client does not look the quoted message up on the server.
+`created_at` is the sender's send time; it is informational and not a trusted
+clock. Text above 64 KiB SHOULD use an attachment. Clients MUST reject a message
+that exceeds these bounds or has an inconsistent kind.
+
+**Control bodies.** `kind = 5` is an encrypted emoji reaction and `kind = 6` is
+an encrypted text edit. Both carry a stable target reference (`protocolId` for
+1:1 messages and `mls:<groupIdHex>:<seq>` for MLS group messages) and never
+become chat rows. Reaction targets are bounded printable-ASCII references and
+the emoji must be one of the six allow-listed values. Edit bodies carry the
+replacement text in key 12 with the same non-empty 8,000-scalar / 16,000-byte
+limits as normal text, and MUST NOT carry text key 3, an attachment, profile
+document, reply, expiry, burn, or reaction fields. Only the message's original
+sender may edit it, and only text messages are editable; receivers ignore edits
+whose target is missing, expired, deleted, not a text message, or authored by a
+different sender.
+
+**M1 implementation note.** The shipped `MessageBody` caps text at 8,000 Unicode scalars
+and 16,000 UTF-8 bytes, and accepts `expires_in_ms` in 1 ms..7 days. The §6 64 KiB text
+limit and three-value per-chat TTL set are target rules, not the shipped limits;
+`burn_after_read_ms` already accepts only 8000/30000/120000. Reply-reference bounds are
+enforced.
+
+**Local message actions.** Delete-for-me and mark-unread are device-local UI
+actions with no server endpoint. Delete-for-me removes exactly one local message
+row, its cached attachment plaintext, and any pending outbox entry for that
+message; it does not delete server history, change group membership, or affect
+another device. Editing text sends an encrypted `edit` control body from the
+original sender, updates the local bubble immediately, and keeps the message's
+id, timestamp, reply reference, reactions, and unread state. The show-edited
+marker is local UI only. Mark-unread sets the newest incoming message's local read flag
+to false so the conversation reappears unread; it does not retract a receipt
+that was already sent and does not send a new receipt. Opening the conversation
+again clears the flag through the normal local `markRead` path.
+
+**Disappearing messages.** `expires_in_ms` and `burn_after_read_ms` are optional and
+mutually exclusive. `expires_in_ms` is one of:
+
+- **Per-chat TTL** (`expires_in_ms`): one of 3600000, 86400000, or 604800000 (1 hour,
+  1 day, 7 days). The sender starts the timer at send; both sides delete the local message
+  (including cached attachment/voice plaintext) at `send_time + expires_in_ms`, where the
+  receiver uses the sender's `MessagePayload.created_at` (or `GroupMessage.ts`) and
+  deletes immediately if it is already expired. Expiry is local and best-effort: clock
+  skew can shift it, and there is no synchronized-deletion guarantee. No receipt is
+  required. For TTL, the sender MUST set the server envelope `ttl_seconds` so queued
+  ciphertext expires no earlier than the disappearing deadline plus a queue margin; the
+  server TTL bounds the queue only.
+- **Burn-after-reading** (`burn_after_read_ms`): one of 8000, 30000, or 120000. The
+  timer starts when the recipient opens the message. On open, the recipient starts a
+  local timer, deletes the local plaintext at expiry, and sends a normal `Receipt` for
+  that message (message IDs only); the receipt is sent even when general read receipts
+  are disabled. The sender starts its own timer when that receipt arrives and deletes at
+  expiry. If no receipt arrives, the sender deletes 24 hours after send. Group burn is
+  not implemented in M1; group messages carrying burn metadata are rejected. Burn
+  requires the recipient to send the minimal receipt for that message; it does not enable
+  general read receipts. The recipient's local deletion is independent of the sender's
+  copy. The envelope TTL is independent of the opened timer.
+
+An unknown value outside the allowed sets is invalid. Disappearing
+settings are inside the E2EE body; the server does not read them. It sees only the
+envelope `ttl_seconds` the sender chose. The server cannot recall delivered copies; burn
+is a client-enforced deletion, not DRM. Screenshots, notification previews, modified
+clients, and recipients can retain content (§12).
+
+**M1 implementation note.** Burn currently uses the existing message-ID `Receipt`
+payload rather than the `opened`/`delivered`/`read` state machine below. The recipient
+sends one normal receipt for a burn message even when read receipts are off; the sender
+treats any receipt naming that message as `opened`.
+
+**Receipt and typing semantics.** HTTP acceptance or a server `seq` means only that the
+server stored an envelope; it is not proof of device delivery. A `delivered` receipt is
+sent by the recipient client after successful decryption and durable local commit; an
+`opened` receipt is sent when the user opens a burn message and starts its burn timer; a
+`read` receipt is sent only when read receipts are enabled and the user opens the
+message. `opened` is not a general read receipt: it is required for burn, is sent only
+for a burn message, and does not enable read receipts for other messages. The sender
+learns device delivery only from a client receipt, never from a server ACK. Receipt states
+are monotonic per state: `delivered` precedes `opened`/`read`, each state is sent at most
+once per message, duplicates are ignored, and a received `opened` or `read` implies
+delivery even if the `delivered` receipt was lost. A client MUST NOT send a receipt in
+response to a `ReceiptPayload` or `TypingPayload`, so there are no receipt-for-receipt
+loops.
+
+In a group, a receipt is sent 1:1 to the original sender with `gid` set and `mid` naming
+the logical `GroupMessage.mid` (not the per-envelope `hdr.mid`); each member sends its own
+receipt and the sender aggregates them. A
+group receipt MUST NOT be fanned out to the whole group. Group typing is optional 1:1
+fan-out with `gid` set; it MUST NOT be sent to removed members. Receipts and typing are
+opt-in and off by default. A client with receipts/typing disabled MUST NOT send `read` or
+`opened` receipts or typing; because burn requires receipts, burn is unavailable in that
+state. Such a client MUST tolerate receiving receipts/typing and MAY discard them after
+decryption. Typing is ephemeral and never
+persisted; a
+client sends at most one `start` per 5 seconds per conversation, sends `stop` after 10
+seconds of inactivity, and never acknowledges typing. A typing indicator MUST NOT trigger
+a new handshake by itself; if no 1:1 session exists, it is dropped. Group receipts and
+typing do not change group membership state.
+
+**AAD and signatures.**
+
+```
+AAD = DS("Syna/v0.1/envelope-aad", canonical_cbor(hdr))
+```
+
+The AEAD tag authenticates `AAD`; v1 messages have no sender signature. The reserved
+type-5 envelope and payload tag 5 are both unassigned in v0.1, and v1 receivers MUST reject
+them. If v1.1 defines a group invite, it MUST choose one canonical representation and
+define its signature domain; a non-null `sig` outside that representation is invalid.
+
+**Padding and sizes.** For `t = 2`/`3`/`4`, let `payload = canonical_cbor(Payload)`; for
+`t = 1`, let `payload = canonical_cbor(InitPayload)`. Choose the smallest bucket `B` in
+`{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}`
+such that `B >= 16 + 4 + len(payload)`. Set `pad_len = B - 16 - 4 - len(payload)` and
+
+```
+padded = payload || 0x00*pad_len || u32be(pad_len)
+ct     = AEAD_Encrypt(..., padded, AAD)
+```
+
+so `len(ct) = len(padded) + 16 = B`. Unpadding reads the last four bytes, verifies
+`pad_len`, verifies every pad byte is zero, and verifies the remaining bytes are canonical
+CBOR for the expected payload type. A length that is not a bucket is invalid. Headers are
+capped at 16 KiB; the total envelope at 1 MiB + 16 KiB. SESSION_INIT uses 512 or 1024
+bytes; group copies SHOULD share a bucket (Proposed).
+
+**Message IDs.** `mid` is 16 random bytes unique per sender. For a 1:1 message (`t=2`,
+`gid=null`, tag 1), `hdr.mid` is the message ID. For a group message, `GroupMessage.mid`
+(§7) is the logical group message ID shared by every fan-out copy, while `hdr.mid` is the
+per-envelope ID. A receiver dedupes a group message by the inner `GroupMessage.mid` after
+decryption. Receivers keep a 4096-entry replay window (LRU) keyed by `(hdr.mid, env_hash)`
+(§5); senders keep it until ack. IDs are not secrets. The server uses the separate
+`envelope_id` for idempotency and never relies on `mid`.
+
+## 7. Groups v1
+
+Groups use pairwise fan-out over 1:1 sessions plus signed membership events. There is no
+group key, sender key, or tree ratchet. The protocol maximum is 100 members; a server MAY
+configure a lower cap, which it advertises in `ServerHello.max_group_members` (§9).
+Clients MUST enforce the lower cap, and UI MUST NOT imply an unlimited group size. Each
+message is encrypted separately to each member device.
+
+The server stores the signed membership events and a routing/sync mirror so it can route
+group fan-out and serve offline clients. Clients remain the verification authority.
+
+**Group state.** `GroupState { gid[16], epoch, mh[32], owner, name,
+profile: GroupProfile / null, members: Map<SynaID, Role>, events }`. Roles are
+`owner=1`, `admin=2`, `member=3`; exactly one per
+member. `gid` is 16 random bytes bound in the create event. Owner/admin authority is the
+actor's identity key; v1 has no separate group signing keys. `epoch` starts at 0 with the
+create event and increments by one per accepted event. The server also assigns a per-group
+`event_seq` in storage order; `event_seq` is a sync cursor only and MUST NOT be included
+in `mh`, event hashes, signatures, or envelope AAD.
+
+**Membership event.**
+
+```
+GroupEvent = {
+  1: "Syna/v0.1/group-event",
+  2: gid: bstr16, 3: epoch: u64, 4: prev_hash: bstr32,
+  5: action: u8,       ; 1 create, 2 add, 3 remove, 4 update-name,
+                       ; 5 update-avatar, 6 leave, 7 transfer-owner,
+                       ; 8 role-change
+  6: actor: bstr16,
+  7: changes: [ {1: id: bstr16, 2: role: u8 / null} ],
+  8: name: tstr / null, ; UTF-8, NFC, 1..64 scalar values, <=256 bytes,
+                        ; no controls/bidi overrides
+  9: created_at: u64, 10: nonce: bstr16,
+  11: sig: bstr64
+}
+```
+
+For `create`, `epoch=0`, `prev_hash` is 32 zero bytes, `actor` is the owner, and
+`changes` lists the owner plus initial members. The server MUST reject a `create` whose
+`gid` already exists, and clients MUST reject a second create for a known `gid`; the event
+binds `gid` to the creator as owner. For `add`, it lists
+new members. For `remove`, `leave`, `role_change`, and `transfer_owner`, exactly one
+change identifies the target; `role` is the new role only for role_change. `leave`
+requires `actor == target`. `rename` sets `name` with no changes. Group `name` is signed
+but server-visible metadata in v1; the signature prevents forgery, not server read access,
+and the server MUST NOT log it by default.
+
+Signatures:
+
+```
+sig = Ed25519.Sign(actor_ik, DS("Syna/v0.1/group-event",
+        canonical_cbor(GroupEvent without key 11)))
+event_hash = H(DS("Syna/v0.1/group-event-hash",
+        canonical_cbor(GroupEvent without key 11)))
+mh_0 = event_hash(create)
+mh_n = H(DS("Syna/v0.1/group-mh", mh_{n-1} || event_hash_n))
+prev_hash_n = event_hash_{n-1}
+```
+
+**Authorization.**
+
+| Action | Owner | Admin | Member |
+|---|---|---|---|
+| create | creator only | — | — |
+| add | yes | yes | no |
+| remove member | yes | yes | no |
+| remove admin | yes | no | no |
+| remove owner | no (transfer only) | no | no |
+| rename | yes | yes | no |
+| promote/demote admin | yes | no | no |
+| transfer owner | yes | no | no |
+| leave | no (transfer first) | yes | yes |
+
+The owner cannot be removed; one owner exists. `remove` cannot target the actor
+(use `leave`), and an admin cannot remove another admin or the owner. An admin may add
+only `member`; only the owner may add an `admin`. A role_change cannot create an owner;
+ownership moves only via `transfer_owner`, which MUST name a different current member and
+demotes the old owner to `admin`. Invalid targets, duplicates, unknown roles, and
+unauthorized actors are rejected.
+
+**v0.1 delegated-admin implementation note.** The shipped signed-state format differs
+from the target sketch above: `GroupEvent` key 5 is action `8` for a role change, key 7
+is the target, and key 8 carries the new `admin`/`member` role. An owner-signed
+role-change promotes or demotes a current non-owner member and is the only way other than
+`transfer_owner` to move between admin and member. Admin-managed adds, removes, renames,
+and avatar changes keep the signed state owner unchanged but sign the successor state
+with the acting admin key. Verifiers use a dedicated admin transition that binds the
+event and successor state to that admin key, requires the actor to be an admin in the
+previous state, restricts the action to the delegated set, requires the successor owner
+to stay unchanged, and checks that applying the event yields exactly the successor.
+Normal owner-state verification remains unchanged and rejects admin signatures.
+
+**v0.1 admin bootstrap verification note.** A new member with no trusted
+previous state cannot check the admin transition with `apply_event`. When a
+stored predecessor exists, clients MUST fetch it and use the predecessor-bound
+admin verifier. If bootstrap is unavoidable, the verifier checks the event and
+successor signatures against the same admin key, the delegated action set, the
+actor's admin role, the event's group/epoch/revision binding, and the event's
+effect on the successor: an `add` target is present with the event role and
+join time (and, when the client supplies its own Syna ID, the add target must
+be that identity), a `remove` target is absent, and a rename/avatar change
+equals the successor name/avatar. The caller MUST also supply the owner it
+already trusts whenever one is known (for example from the group create event
+or invite); the successor owner must equal it, otherwise the verifier rejects
+the state. If the caller cannot supply the trusted owner or its own member ID,
+the bootstrap result leaves those values unauthenticated; the client SHOULD
+re-fetch the predecessor or signed event chain instead of accepting it. These
+checks do not authenticate the rest of the roster or fields the action does
+not carry, so a relay and admin that collude can still forge additional
+members or unrelated name/avatar metadata in a first-sync state. Clients that
+need full roster authenticity MUST verify the signed event chain from `create`
+or obtain a trusted predecessor, and MUST fail closed on mismatches.
+
+**v0.1 transfer implementation note.** In the shipped format `GroupEvent` key 5 is
+action `7` for `transfer_owner` and key 7 is the target. Because normal owner-state
+verification binds the state signature to the state's owner, the outgoing owner signs
+both the transfer event and the successor state. Verifiers use a dedicated transfer
+transition that binds both signatures to the previous owner key, requires the event actor
+to be the previous state owner, requires the target to be a different current member,
+checks that applying the event yields exactly the submitted successor, and requires
+`old owner -> admin` plus `target -> owner`. Normal owner-signed state verification
+remains unchanged and rejects the transfer successor. No MLS commit or Welcome is
+required for the transfer itself; subsequent membership commits may be submitted by the
+new owner or an admin, as checked against the server's member mirror.
+
+**M1 implementation note:** the shipped server profile is signed by the
+persistent server Ed25519 key and stores name + avatar reference; the server
+avatar is served publicly only after the profile commits it. The shipped group
+avatar is embedded in the signed
+`GroupMembership` (optional keys 9/10) with action `update-avatar`; the separate
+`GroupProfile` design below remains the target for a future revision.
+
+**Group profile.** Group display name, avatar, and profile version are mirrored in a
+signed metadata document independent of the membership chain:
+
+```
+GroupProfile = {
+  1: gid: bstr16,
+  2: name: tstr,                ; UTF-8, NFC, 1..64 scalar values, <=256 bytes,
+                                ; no controls/bidi overrides
+  3: avatar_id: bstr16 / null,
+  4: avatar_hash: bstr32 / null,
+  5: version: u64,              ; starts at 1; +1 per accepted profile update
+  6: actor: bstr16,
+  7: created_at: u64,
+  8: sig: bstr64
+}
+sig = Ed25519.Sign(actor_ik, DS("Syna/v0.1/group-profile",
+        canonical_cbor(GroupProfile without key 8)))
+```
+
+`name` MUST equal the current name in the verified membership log (the latest create or
+`rename` event); a name change still uses the signed `rename` event, and the profile is
+re-signed afterward. A profile whose name disagrees is stale and MUST be rejected by
+clients and by the server (`409 profile_conflict`). The first profile for a group has
+version 1 and later updates increment by one; clients keep the highest version for a
+`gid` and ignore rollback. `avatar_id`/`avatar_hash` follow the §8 avatar rules and must
+resolve to an avatar owned by the signing actor or already referenced by the group's
+current profile. The actor MUST be an owner or admin in
+the verified membership log; clients verify the actor role and signature and MUST NOT
+apply a profile signed by a member or a removed admin. The signed profile is metadata,
+not part of `mh` or the membership chain, and does not change `epoch`. The server stores
+the exact signed bytes and serves them at `GET /v1/groups/{gid}/profile`; it MUST NOT
+alter them. `PUT /v1/groups/{gid}/profile` accepts only an owner/admin-signed profile for
+the current `gid` and version. If no profile has been stored, `GET` returns `404` and
+clients use the membership-log name with a generated group glyph.
+
+**Verification and server mirror.** Accept only a log starting with a valid create where
+every event has `epoch = previous + 1`, `prev_hash = event_hash(previous)`, a valid actor
+signature, an authorized actor, valid targets, and matching `mh`. A gap requests
+`GET /v1/groups/{gid}/events?after_event_seq=...` (§9). Different events at the same
+epoch are a fork: mark `FORKED`, stop sending, warn, and do not choose automatically. v1
+has no automatic fork resolution.
+
+The server stores the exact signed event bytes plus a routing mirror (`groups`,
+`group_members`, `membership_events`). It assigns `event_seq` in storage order and mirrors
+the last accepted signed epoch in `groups.membership_epoch`, starting at 0. The mirror is
+not authoritative: clients verify signatures, role authorization, `epoch`, `prev_hash`,
+and `mh`. A malicious server can withhold or partition events but cannot forge them. The
+server MUST NOT alter signed event bytes.
+
+**Group message.**
+
+```
+GroupMessage = {
+  1: "Syna/v0.1/group-message",
+  2: gid: bstr16, 3: epoch: u64, 4: mh: bstr32,
+  5: mid: bstr16, 6: ts: u64, 7: sender: bstr16,
+  8: body: MessageBody,        ; §6, includes the optional reply reference
+  9: body_hash: bstr32,
+  10: sig: bstr64
+}
+body_hash = H(DS("Syna/v0.1/group-body", canonical_cbor(body)))
+sig = Ed25519.Sign(sender_ik, DS("Syna/v0.1/group-message",
+        canonical_cbor(GroupMessage without key 10)))
+```
+
+`body` is the shared `MessageBody` from §6, so group messages support the same optional
+`ReplyRef` without a second schema. `GroupMessage.mid` MUST be identical in every fan-out copy of the message,
+and recipients dedupe on it after decryption; `hdr.mid` remains the per-envelope ID. The
+pairwise AEAD authenticates the sender to each recipient; the signature
+lets recipients detect a sender showing different bodies to different members. A recipient
+MUST verify the signature, `body_hash`, membership at `epoch`, matching envelope
+`gid/ge/mh`, and dedupe by inner `mid`.
+
+**M1 implementation note.** New M1 groups use MLS (RFC 9420) instead of the pairwise
+fan-out below, and the MLS application plaintext is the raw canonical `MessageBody`
+bytes; the sender-signed `GroupMessage`/`body_hash` wrapper above is not implemented.
+MLS authenticates the application message and sender credential, but the cross-member
+body-hash comparison described here is absent. The legacy pairwise core path tags ratchet
+envelopes with the group routing fields and carries the same raw `MessageBody`, not
+`GroupMessage`. Signed membership `GroupEvent`/`SignedGroupState` objects are implemented
+and covered by `core/tests/group_event_vectors.rs`.
+
+**M1 group invite links.** The shipped group invite is relay control data, not a
+new envelope or encrypted group control message. The relay stores an
+Argon2id-hashed 10-character code and a queue of join requests; redeeming a link
+only creates a pending request. It never adds membership and never authorizes
+`POST /v1/groups/{gid}/events` or an MLS commit. The approving owner's or
+admin's client still signs the owner- or admin-authorized membership update and
+produces the MLS commit/welcome; approval is recorded separately with that
+actor as `decided_by`.
+The optional link is
+`syna://group?v=1&h=<urlencoded-base-url>&fp=<tls-cert-sha256>&gid=<32hex>&c=<code>`;
+it carries only the relay URL, TLS fingerprint, group ID, and code, and a client
+must never treat the link as authority beyond the already pinned TLS channel.
+
+**Fan-out.** For each member device other than the sender, encrypt the same `GroupMessage`
+as a RATCHET payload in that member's 1:1 session, performing a handshake first if
+needed. The sender chooses recipients from its verified event log at the target epoch,
+not from a server-supplied roster; the server mirror is at most a consistency check, and
+a mismatch triggers a re-sync. Group messages use the post-event epoch.
+
+v1 does not send membership events as ratchet payloads. Signed `GroupEvent` bytes go to
+the server, which notifies the group with `group.event`; clients fetch the log over REST.
+The type-6 `group-event` and type-7 `group-sync` payload tags are reserved for v1.1. If a
+future version carries an event in a ratchet envelope, the envelope `ge`/`mh` MUST refer
+to the pre-event state (`event.epoch - 1`) in which the actor is authorized, while the
+event itself carries the new `epoch`. v1 group message envelopes carry the post-event
+`ge`/`mh`; v1 membership events have no envelope.
+
+Failed sessions retry with backoff; one unreachable member does not block others. After
+applying a remove at epoch E, an honest sender MUST NOT encrypt epoch > E messages to the
+removed member. Removal is sender-enforced, not server-enforced: a malicious sender or a
+compromised server can continue to deliver to a removed member. Removed members retain
+past messages/file keys; v1 cannot revoke them, and their clients reject later epochs.
+
+**Join and history.** A new member is added by a signed `add` event from an owner or
+admin. The server stores the event; the new member fetches the log from create to current
+via `GET /v1/groups/{gid}/events`, verifies the chain, fetches the current
+`GET /v1/groups/{gid}/profile` if present, then receives future fan-out. The M1
+implementation adds server-side group invite links and a pending join-request
+queue (see the M1 note below), but those never change membership: joining is
+still a direct owner- or admin-signed add. There are no server-issued bearer group tokens.
+v1 does not backfill past messages by default; an inviter MAY send a bounded
+recent-history bundle (Proposed). The server sees fan-out recipient sets, group
+IDs, epochs, sizes, timing, and group names (metadata), but no message plaintext.
+
+There is no server-wide member directory. Ordinary users see only their groups and the
+members named in their verified event logs; key lookup is by exact Syna ID.
+
+**Encrypted group invites (v1.1).** The type-5 envelope, the `GroupInvite` payload, and
+server-issued bearer group tokens remain reserved for v1.1 and MUST NOT be accepted in v1.
+M1's server-side invite link and join-request queue are relay control data, not a type-5
+envelope or `GroupInvite` payload; they never carry membership authority. An owner or
+admin still adds a member directly with a signed `add` event.
+
+## 8. Attachments
+
+A sender generates a random 32-byte file key and 8-byte file nonce per file, encrypts
+256 KiB plaintext chunks independently, and uploads ciphertext. The file key travels only
+in the E2EE message.
+
+```
+AttachmentDescriptor = {
+  1: blob_id: bstr16,       ; server-issued at reservation
+  2: file_key: bstr32, 3: file_nonce: bstr8,
+  4: plaintext_size: u64, 5: ciphertext_size: u64,
+  6: chunk_size: u32, 7: chunk_count: u32,
+  8: plaintext_hash: bstr32, 9: ciphertext_hash: bstr32,
+  10: name: tstr,           ; UTF-8, NFC, 1..255 bytes, no controls
+  11: mime: tstr,           ; ASCII, 1..127 bytes
+  12: duration_ms: u32 / null ; voice only; 1..300000; null otherwise
+}
+```
+
+Senders MUST enforce these bounds before encryption, and recipients MUST reject a
+descriptor outside them. For chunk `i` of length `L` (last chunk may be shorter):
+
+```
+nonce = file_nonce || u32be(i)                         ; 12 bytes
+ad = DS("Syna/v0.1/blob-chunk", canonical_cbor({
+       blob_id, i, chunk_count, L, plaintext_size }))
+ct_i = AEAD_Encrypt(file_key, nonce, plaintext_i, ad)
+```
+
+`plaintext_hash = H(file_plaintext)` and `ciphertext_hash = H(ct_0 || ... || ct_n)`.
+`blob_id` is 16 random bytes issued by the server at reservation; clients MUST NOT choose
+or reuse one. The server verifies `ciphertext_hash` and the total size at completion;
+recipients verify each chunk tag, then both hashes. A wrong hash deletes the download.
+
+**M1 implementation note.** The shipped descriptor is keys 1-9: `1: blob_id`, `2: key`
+(32 B), `3: nonce_prefix` (4 B), `4: plaintext_size`, `5: ciphertext_size`,
+`6: plaintext_sha256`, `7: mime`, `8: file_name` (nullable), `9: duration_ms` (nullable).
+Chunks are fixed 256 KiB; the nonce is `nonce_prefix || u64be(index)` and the AAD is
+`DS("Syna/v0.1/blob-chunk", u64be(index) || u64be(plaintext_size))`. The §8
+`file_nonce`/`chunk_size`/`chunk_count`/`ciphertext_hash` fields and tagged per-chunk AAD
+are not implemented. Upload and download buffer the whole file; chunked/resumable upload,
+ranges, and the §8 descriptor are future work. Shipped image/file descriptor and
+envelope bytes are covered by `core/tests/wire_vectors.rs`; chunk nonce/AAD/hash vectors
+are still missing.
+
+**Upload.** `POST /v1/blobs` requires the bearer token and carries
+`{ciphertext_size, chunk_size, chunk_count, ciphertext_hash}`. It returns a server-issued
+`{blob_id, upload_token, expires_at}`. The upload token is scoped to that one blob and
+the uploading identity and is presented as `X-Syna-Upload-Token` on chunk and complete
+requests. It expires at blob TTL or completion.
+
+`PUT /v1/blobs/{id}/chunks/{i}` carries the raw ciphertext chunk, the upload token, and a
+required `X-Syna-Chunk-SHA256` header containing the lowercase hex SHA-256 of the chunk
+bytes. The server persists a `blob_chunks(blob_id, chunk_index, chunk_sha256, size,
+received_at, PK(blob_id, chunk_index))` row or an equivalent durable bitmap. A repeated
+chunk index with the same hash is idempotent; the same index with different bytes or hash
+is `409 conflict`; a missing header is `400 invalid_request`. `POST
+/v1/blobs/{id}/complete` verifies that every chunk is present, checks the total hash and
+size, marks the blob committed, and is idempotent. `GET /v1/blobs/{id}/status` requires
+the uploader's bearer token or upload token and returns its state plus the received-chunk
+bitmap for resume.
+
+**Grants and download.** A blob ID alone is not sufficient to download. `POST
+/v1/envelopes` includes the blob IDs referenced by each recipient envelope. In the same
+transaction as each envelope, the server verifies that the sender owns a committed blob
+and creates a `blob_grant` for the recipient mailbox. `GET /v1/blobs/{id}` requires both
+the bearer token and a grant for the authenticated mailbox; without one it returns `404
+not_found` to avoid a blob-existence oracle. Range requests are supported; recipients
+SHOULD request chunk-aligned ranges and resume from the persisted chunk bitmap.
+
+Grants are not deleted on envelope ACK. They expire at blob TTL or after a confirmed
+download, so a recipient cannot lose access by acking before downloading. The server marks
+a grant confirmed when the union of successful Range responses covers the full ciphertext
+and MAY then expire it after a short grace period; a partial download remains authorized
+until TTL. Group fan-out creates one grant per recipient mailbox for the same blob.
+
+**Quotas and limits.** Each identity has a default 1 GiB blob quota, counting reserved
+and committed blobs it owns; the quota is enforced at reservation and completion. A group
+attachment is uploaded once and charged once to the uploader. The v1 limits are 100 MiB
+per file, 256 KiB chunks, and 400 chunks (Proposed); voice messages are additionally
+limited to 10 MiB and 5 minutes. Exceeding a limit returns `413 too_large` or `507
+quota_exceeded`.
+
+**Voice messages.** A voice message sets `MessageBody.kind = "voice"`, `text = null`, and
+a non-null `AttachmentDescriptor` whose `duration_ms` is present (1..300000) and whose
+`mime` is `audio/mp4` (AAC) or `audio/ogg` (Opus). `duration_ms` MUST be null for
+`"text"` and `"attachment"` messages. The plaintext audio is at most 10 MiB and 300000 ms
+(5 minutes); senders MUST enforce this, and recipients reject a larger or longer voice
+message. Recording, pause, seek, and playback speed are client UI. The audio bytes and the
+MIME/duration live only in the E2EE descriptor and ciphertext; the server sees a blob of
+the same chunked-ciphertext form as any attachment and does not receive a voice flag, its
+duration, or its codec; blob size and timing remain metadata. The server therefore cannot
+enforce the voice-specific cap; clients do. Voice messages are charged to the same blob
+quota as attachments.
+
+**Avatars (server-visible metadata).** User, group, and server avatars are images stored
+by the server and served to authenticated clients. They are not E2EE: the server can
+read, store, serve, and moderate the image bytes. Clients MUST NOT use avatars or profile
+text for message content, and the protocol makes no avatar confidentiality or E2EE claim.
+
+`POST /v1/avatars` requires the bearer token and a raw image body with
+`Content-Type: image/jpeg`, `image/png`, or `image/webp`. The local Server GUI MAY upload a
+server-owned avatar with its local admin token through the same endpoint; remote callers
+use a bearer token. The client crops to a square
+before upload and SHOULD strip EXIF/GPS metadata. The server validates the declared type
+and magic bytes, rejects SVG, HTML, and any other media (`415 unsupported_media`), rejects
+an image over 2 MiB (`413 avatar_too_large`), and enforces square dimensions of 64..4096
+pixels per side (Proposed; outside the range is `400 invalid_request`). It stores the
+exact bytes without re-encoding and returns `{avatar_id, avatar_hash, content_type}`,
+where `avatar_id` is a server-issued random 16-byte ID and `avatar_hash` is `H(exact image
+bytes)`. The client MUST verify that the returned hash matches the bytes it uploaded
+before referencing the avatar in a signed profile. `GET /v1/avatars/{id}` requires the
+bearer token, returns the exact bytes with
+the stored `Content-Type` and `ETag: "<avatar_hash hex>"`, supports
+`If-None-Match`/`304`, and sends `Cache-Control: private, max-age=86400` (Proposed).
+There are no blob grants for avatars. Identity avatars are fetchable by any authenticated
+identity that knows the unguessable avatar ID; group avatars are fetchable only by active
+group members; the current server avatar is public via `GET /v1/server/avatar`. Unknown or
+unauthorized IDs return `404 not_found` to avoid an existence oracle. SVG/HTML content is
+never served.
+
+Avatar references are bound by the signed profile that contains them: clients verify
+`avatar_hash` against the fetched bytes and use the signed `avatar_id`. In any profile,
+`avatar_id` and `avatar_hash` are both null or both non-null. A user profile may
+reference only an avatar uploaded by that identity. A group profile may reference an
+avatar uploaded by the signing owner/admin, or keep the group's current avatar when
+another owner/admin re-signs the profile. The server profile may reference only an avatar
+uploaded by an owner/admin and recorded as server-owned; an owner/admin upload becomes
+server-owned when an accepted `ServerProfile` first references it, and a local Server GUI
+upload is server-owned immediately. An avatar that does not resolve is a profile error and
+MUST NOT be displayed. If an avatar is absent, unavailable,
+or fails hash verification, clients show the generated Syna Glyph, group glyph, or server
+monogram rather than untrusted bytes. An avatar referenced by a current profile is retained
+until the profile changes or the group/server is deleted, even if the uploader later
+deletes the identity; unreferenced uploads MAY be garbage-collected after 30 days
+(Proposed). Uploads are rate-limited (Proposed: 5/min and 20/day per identity), fetch is
+rate-limited per identity (Proposed: 120 per minute), and the server caps stored avatars
+per identity (Proposed: 20 active avatars, 40 MiB). Avatar bytes are not message blobs and
+are not counted against the 1 GiB blob quota.
+
+The server avatar uses the same upload and fetch surface. `GET /v1/server/avatar` MAY be
+called without authentication and returns the current server avatar bytes (server
+branding is public metadata), or `404` if none; it uses `Cache-Control: public,
+max-age=86400` and the same ETag. The signed `ServerProfile` carries the corresponding
+`avatar_id`/`avatar_hash` (§9). The server cannot accept an avatar reference that is not a
+server-owned upload.
+
+**Security.** Download requires authentication plus a grant; the file key remains the
+confidentiality boundary. The server sees blob IDs, ciphertext sizes, the uploader, the
+grant recipient mailboxes, IPs, and timing. It does not see plaintext, file names, MIME
+types, or file keys, because the descriptor is inside the E2EE message. Group attachments
+upload once and fan out the same descriptor; no plaintext or key reaches the server.
+Avatars are the deliberate exception: they are server-visible metadata, not E2EE content.
+
+## 9. Server API
+
+All request/response operations use HTTPS (HTTP/2) under `/v1/*`. WebSocket `/v1/events` is
+used only for server-to-client events and liveness; it is not a request/response channel.
+The server is an untrusted relay: it validates framing, auth, routing, quotas, and TTLs,
+never message content.
+
+**REST encoding.** Bodies are JSON. 16-byte IDs (Syna IDs, group IDs, mailbox IDs,
+envelope IDs, blob IDs, avatar IDs) are lowercase hex, 32 characters, including in paths.
+`device_id` is a decimal integer. Public keys, signatures, nonces, hashes, and opaque
+canonical-CBOR values (`Envelope`, `PreKeyBundle`, `GroupEvent`, `IdentityDoc`,
+`GroupProfile`, `ServerProfile`, `ServerBadge`) are unpadded base64url. Four transports
+are deliberately not JSON: avatar `POST` bodies and avatar `GET` responses are raw image
+bytes, blob chunk `PUT` bodies are raw ciphertext, and blob `GET` responses are raw
+ciphertext. The `X-Syna-Chunk-SHA256` header is lowercase hex.
+Timestamps are Unix milliseconds. The inner canonical CBOR is unchanged; JSON does not
+redefine it. Unknown JSON fields are rejected. The server stores 16-byte IDs in one
+representation consistently (hex TEXT or BLOB) and never mixes them. Human `syna:` IDs are
+a display form; REST paths and bodies use raw hex.
+
+**TLS and server identity.** TLS 1.3 carries HTTPS and WebSocket. TLS 0-RTT is not used
+for auth, registration, setup, invite redemption, or envelope submission. App-layer
+pinning of the server identity is mandatory: the client MUST compare the server
+fingerprint with the value from the invite/setup link, QR code, or manual entry before
+authentication. Hostname-valid certificates are recommended; self-signed certificates are
+acceptable only with app-layer pinning; SPKI pinning is optional. Certificate validation
+alone is never the server-identity check.
+
+At setup the server generates an Ed25519 key `server_pub`.
+
+```
+server_id  = H(DS("Syna/v0.1/server-id", server_pub))[0..16]
+fingerprint = checksum_encode(H(DS("Syna/v0.1/server-fp", server_pub))[0..16])
+```
+
+`checksum_encode` is the §2 16-byte-plus-checksum construction: 18 bytes (`raw || check`)
+encoded as 29 lowercase Crockford base32 characters and displayed in groups of five
+(`xxxxx-xxxxx-xxxxx-xxxxx-xxxxx-xxxx`). On REST, `server_id` is lowercase hex; the
+fingerprint is never displayed as hex.
+
+`GET /v1/server` and the WebSocket `hello` return the same `ServerHello` object:
+
+```
+ServerHello = {
+  1: server_pub: bstr32,
+  2: server_id: bstr16,
+  3: fingerprint: tstr,       ; display form above
+  4: nonce_s: bstr32,
+  5: time: u64,
+  6: versions: [u16],
+  7: suites: [u16],
+  8: claimed: bool,
+  9: max_group_members: u16,  ; 1..100
+  10: name: tstr,              ; UTF-8, NFC, 1..10 scalar values, <=40 bytes,
+                              ; no controls/bidi overrides
+  11: avatar_id: bstr16 / null,
+  12: avatar_hash: bstr32 / null,
+  13: profile_version: u64,
+  14: sig: bstr64
+}
+sig = Ed25519.Sign(server_key,
+  DS("Syna/v0.1/server-hello", canonical_cbor(ServerHello without key 14)))
+```
+
+The client MUST recompute `server_id` and the fingerprint from `server_pub`, compare the
+fingerprint with its pin, verify `sig`, and reject a missing or inconsistent
+`server_pub`. `nonce_s` is 32 random bytes, valid 5 minutes, single-use, and consumed
+atomically by the next auth, setup, or registration request. A client MUST reject a
+`nonce_s` it has already used, one older than 5 minutes, or one presented for a different
+`server_id`. A missing `server_pub` is a protocol error. The `name`, `avatar_id`/`avatar_hash`,
+and `profile_version` fields are a signed cached projection of the `ServerProfile` below;
+the signed profile is authoritative if they differ, and a client SHOULD fetch the profile
+when `profile_version` changes. `avatar_id` and `avatar_hash` are both null or both
+non-null.
+
+**Server profile.** The server's name, avatar, description, and admin list are published
+in a signed profile:
+
+```
+ServerProfile = {
+  1: version: 1,               ; profile schema version
+  2: server_pub: bstr32,
+  3: server_id: bstr16,
+  4: name: tstr,               ; UTF-8, NFC, 1..10 scalar values, <=40 bytes,
+                               ; no controls/bidi overrides
+  5: avatar_id: bstr16 / null,
+  6: avatar_hash: bstr32 / null,
+  7: description: tstr,        ; UTF-8, NFC, 0..256 bytes, no controls
+  8: admin_ids: [bstr16],      ; current owner/admin Syna IDs, sorted by raw bytes, unique
+  9: profile_version: u64,
+  10: created_at: u64,
+  11: updated_at: u64,
+  12: sig: bstr64
+}
+sig = Ed25519.Sign(server_key,
+  DS("Syna/v0.1/server-profile", canonical_cbor(ServerProfile without key 12)))
+```
+
+`profile_version` starts at 1 and increments by exactly one on every accepted change to
+`name`, avatar, `description`, or `admin_ids`; clients keep the highest version and ignore
+rollback. `avatar_id`/`avatar_hash` follow §8 and MUST resolve to a server-owned avatar
+uploaded by an owner/admin; both are null if there is no avatar. `admin_ids` is
+informational metadata for display: the server's admin table remains the authorization
+authority, and clients MUST NOT grant authority from this list. The signature proves the
+server key published the values, not that they are honest or moderated. A client verifies
+`server_pub`/`server_id` against its pin and verifies the signature before accepting a
+profile; a mismatch fails closed.
+
+`GET /v1/server/profile` requires auth and returns the exact signed `ServerProfile` plus
+the server's badge attestations:
+
+```
+GET /v1/server/profile
+  -> {"profile": base64url(ServerProfile),
+      "badges": [base64url(ServerBadge), ...]}
+```
+
+The `badges` array is part of the profile response, not the `ServerProfile` signature;
+each attestation is independently signed and may be invalid, in which case clients ignore
+it. `PUT /v1/admin/server/profile` is an owner/admin admin-API request that updates
+`name`, `avatar_id`/`avatar_hash`, and `description`:
+
+```
+PUT /v1/admin/server/profile
+  {"name": tstr, "avatar_id": hex16 / null,
+   "description": tstr, "profile_version": u64}
+  -> {"profile": base64url(ServerProfile)}
+```
+
+The server checks the admin request signature and role, rejects a stale or equal
+`profile_version` with `409 profile_conflict`, verifies that the avatar is a server-owned
+upload, increments the version, updates `updated_at`, re-signs with the server key, and
+returns the new profile. Changes to `admin_ids` follow the §9 admin-key permission rules
+(remote admins cannot change admin keys) and also increment `profile_version`. The server
+MUST NOT accept a profile update from an unauthenticated or
+non-admin caller. Server-profile updates are rate-limited (Proposed: 10 per server per
+hour).
+
+**Server badges.** A badge is a signed attestation by a pinned issuer, not a server
+self-claim:
+
+```
+ServerBadge = {
+  1: version: 1,
+  2: kind: u8,                  ; 1 = gold developer, 2 = blue verified
+  3: issuer_key_id: bstr16,
+  4: issuer_pub: bstr32,        ; Ed25519 issuer key
+  5: subject_server_id: bstr16,
+  6: issued_at: u64,
+  7: expires_at: u64 / null,
+  8: statement: tstr,           ; UTF-8, 1..512 bytes, informational
+  9: sig: bstr64
+}
+sig = Ed25519.Sign(issuer_key,
+  DS("Syna/v0.1/server-badge", canonical_cbor(ServerBadge without key 9)))
+```
+
+The server stores badges as opaque signed attestations; it cannot self-issue one and MUST
+reject or omit an attestation whose `issuer_pub` equals its own `server_pub`. Clients
+verify `kind`, `issuer_key_id`, `issuer_pub`, `subject_server_id`, `issued_at`,
+`expires_at`, and `sig` against issuer keys pinned in the app build. A badge with an
+unknown issuer key, a key that does not match the pinned key ID and allowed kind, a wrong
+subject, an invalid signature, an expired `expires_at`, a future `issued_at` beyond
+5 minutes, or a self-issued badge is treated as absent; `expires_at = null` means no
+expiry. Clients show no badge rather than an error. The profile response may carry zero or
+more badges; clients MAY display at most one, preferring gold. Badges are not covered by
+the `ServerProfile` signature and are not E2EE, moderation, or honesty guarantees. The
+protocol defines only the attestation format
+and client verification; how badges are applied for or granted is left open (§13).
+
+**Server identity rotation.** A server identity change MUST be an explicit signed
+old-to-new proof, never a silent pin change:
+
+```
+ServerRotation = {
+  1: old_server_pub: bstr32, 2: new_server_pub: bstr32,
+  3: old_server_id: bstr16, 4: new_server_id: bstr16,
+  5: new_fingerprint: tstr,
+  6: not_before: u64, 7: not_after: u64, 8: nonce: bstr16,
+  9: old_sig: bstr64, 10: new_sig: bstr64
+}
+```
+
+Both signatures cover keys 1..8 under `DS("Syna/v0.1/server-rotation")`. The client
+verifies both keys, both IDs, the new fingerprint, and the validity window, then displays
+the old and new fingerprints and requires explicit user confirmation. Until confirmation,
+the client MUST refuse to authenticate to the new identity. A server that cannot produce
+the old-key signature is a new identity, not a rotation. The proof is distributed out of
+band (for example by the server GUI or QR code).
+
+**Authentication and bearer tokens.** `POST /v1/auth` and the WebSocket `auth` message
+verify the same challenge signature:
+
+```
+AuthRequest = {
+  syna_id: bstr16, device_id: u16,
+  nonce_s: bstr32, nonce_c: bstr32, tls_exporter: bstr32,
+  sig: bstr64
+}
+sig = Ed25519.Sign(ik_sign,
+  DS("Syna/v0.1/auth", canonical_cbor({
+    server_id, syna_id, device_id, nonce_s, nonce_c, tls_exporter})))
+```
+
+`nonce_s` is the unexpired value from `GET /v1/server` or WS `hello`; `nonce_c` is 32
+fresh random bytes. `tls_exporter` is the 32-byte RFC 9266 exporter for the connection. If
+the exporter is unavailable, authentication MUST fail closed; there is no certificate-hash
+fallback. The server verifies the identity document, signature, nonce freshness, and TLS
+binding, and consumes `nonce_s` atomically. In v1 `device_id` is 0 and the device key is
+`ik_sign`.
+
+`POST /v1/auth` returns `{token, expires_at}`. The token is 32 random bytes, base64url,
+stored hashed, valid 24 hours, and bound to one identity, device (`device_id = 0`), and
+session generation. It is the single bearer credential for REST, blob HTTPS, and the
+WebSocket event channel: `Authorization: Bearer <token>`. Device revocation invalidates
+it; re-authentication rotates it. There is one token format and one token verification
+path. Clients SHOULD re-authenticate before expiry; an expired or revoked token returns
+`401 unauthenticated`. A live token on a stolen unlocked device is device compromise; the
+token is not relay-proof by itself.
+
+**WebSocket event channel.** `/v1/events` is only for events and liveness. The server sends
+`hello` (`ServerHello`). The client then sends either the signed `AuthRequest` above or
+`{token}` for an existing token. Signed auth returns `auth_ok {token, expires_at}` and
+mints the same token format as `POST /v1/auth`; token auth returns `auth_ok {expires_at}`.
+A failed auth closes the socket. WebSocket close codes are transport-level only (`1000`
+normal, `1008` policy, `1011` internal); application errors are `server.notice` messages
+with the §10 string codes, never close codes.
+
+After authentication the server sends only:
+
+```
+envelope.available {mailbox_id: hex16, seq_range: [first, last]}
+group.event      {gid: hex16, event_seq: u64}
+server.notice    {code: string, message: string}
+```
+
+Events never carry ciphertext or plaintext. `envelope.available` is a hint; the client
+fetches envelopes over REST. `group.event` tells the client to fetch events after its last
+`event_seq`. `server.notice` reports token expiry, maintenance, or policy changes. On token
+expiry the server sends `server.notice {code: "unauthenticated"}` and closes; the client
+re-authenticates. WebSocket ping/pong provides liveness.
+
+**UnifiedPush wake channel (optional, non-Google).** A client that has a UnifiedPush
+distributor may register its endpoint with `PUT /v1/push`:
+
+```
+PUT    /v1/push      {"endpoint": "https://…", "instance": "…"?}   (bearer)
+DELETE /v1/push                                                     (bearer)
+```
+
+The endpoint is replacement-keyed by identity, so one identity has at most one active
+endpoint per relay. Registration is HTTPS-only, ≤2048 bytes, without userinfo or a
+fragment, with a public host: localhost/private/link-local IP literals, `.local` names,
+and obvious metadata hosts are rejected. The relay never returns the endpoint in any
+response and never logs it in full. DNS rebinding cannot be solved by hostname checks
+alone and requires resolution-time checks or an egress policy.
+
+On a new mailbox envelope, group message, group join request/decision, or signed group
+change, the relay makes a bounded best-effort HTTPS POST (3 s timeout, no redirects) with
+no message content:
+
+```
+{"server_id": hex16, "mailbox_id": hex16, "ttl": 300}
+{"server_id": hex16, "group_id":  hex16, "ttl": 300}
+```
+
+Wake requests are coalesced to at most one per endpoint per 5 seconds, rate-limited to 6
+per minute per identity with one in flight, and capped at 32 concurrent requests relay-wide.
+Failure updates diagnostic counters and never fails the original append. The payload is
+only a hint: the client still fetches envelopes/group ciphertext over authenticated REST,
+and its existing WebSocket/REST delivery remains the fallback when no distributor is
+installed. The wake body is unencrypted because it carries no content; this requires a
+distributor that accepts plain wake posts (for example ntfy with anonymous write access to
+its `up*` topics). Distributors that require RFC8291 Web Push encryption need the
+connector's `pubKeySet` (public key plus auth secret) stored on the relay and a Web Push
+encryption implementation, which this version does not provide. A distributor app must be
+installed by the user; UnifiedPush is not available on all devices and Syna bundles no
+Google Play Services or Firebase component.
+
+**Canonical client endpoints.**
+
+```
+GET    /v1/server
+GET    /v1/server/profile            (signed ServerProfile + badges)
+GET    /v1/server/avatar             (public server avatar; 404 if none)
+POST   /v1/auth
+POST   /v1/setup
+POST   /v1/invites/redeem
+PUT    /v1/devices/{device_id}/prekeys
+GET    /v1/keys/{syna_id}
+GET    /v1/devices/{device_id}/prekeys/count
+PUT    /v1/profile                   (signed IdentityDoc; profile_version +1)
+GET    /v1/profiles/{syna_id}
+POST   /v1/avatars                   (JPEG/PNG/WebP <=2 MiB; avatar_id/hash)
+GET    /v1/avatars/{id}              (authenticated; no grant)
+POST   /v1/envelopes                 (batch, <=100)
+GET    /v1/mailboxes/{id}/envelopes  (after_seq, limit <=50)
+POST   /v1/mailboxes/{id}/acks       (up_to_seq)
+GET    /v1/envelopes/{id}/status
+POST   /v1/groups
+GET    /v1/groups/{gid}/events       (after_event_seq)
+POST   /v1/groups/{gid}/events       (signed add/remove/role/leave/rename)
+PUT    /v1/groups/{gid}/profile      (signed GroupProfile; owner/admin)
+GET    /v1/groups/{gid}/profile
+POST   /v1/blobs                     (returns server-issued blob_id + upload token)
+PUT    /v1/blobs/{id}/chunks/{i}
+POST   /v1/blobs/{id}/complete
+GET    /v1/blobs/{id}/status
+GET    /v1/blobs/{id}                (Range; requires grant)
+WSS    /v1/events
+```
+
+Account lifecycle adds:
+
+```
+DELETE /v1/identity
+POST   /v1/groups/{gid}/leave        (alias for a signed leave event)
+POST   /v1/owner/transfer            (owner bearer + signed transfer transcript)
+GET    /v1/me                        (authenticated identity's current relay role)
+PUT    /v1/push                      (register UnifiedPush wake endpoint)
+DELETE /v1/push                      (remove UnifiedPush wake endpoint)
+```
+
+**Owner-managed identity bans (M1).** The owner can block an identity from
+authenticating or redeeming an invite:
+
+```
+GET    /v1/bans                      (owner bearer; newest first)
+POST   /v1/bans                      { "syna_id": hex16, "reason": tstr? }
+DELETE /v1/bans/{syna_id}
+```
+
+`POST` is idempotent and caps `reason` at 200 characters; a repeat keeps the
+original row. Bans are checked before identity lookup in `/v1/auth` and before
+invite/setup registration, and all bearer tokens for the identity are deleted in
+the same transaction. Enforcement returns `403 {"code":"banned"}`. A ban does
+not delete the identity, mailbox, or group membership, so the owner should
+remove the member from groups separately. The server owner cannot be banned.
+
+Admin API adds:
+
+```
+PUT    /v1/admin/server/profile      (owner/admin; name/avatar/description)
+```
+
+The admin API is separate under `/v1/admin/*` and is described below.
+
+**Registration and setup.** Registration is invite-only. The setup token is exactly 10
+Crockford base32 characters total (9 random + 1 checksum), displayed `XXXXX-XXXXX`, valid
+15 minutes, one use, and stored only as an Argon2id hash with salt, `token_id`, and an
+attempt count. Exactly one setup token is active. The first successful redemption binds
+the owner identity, which is the initial administrator. The setup code is never accepted
+by the normal join screen. Invite codes are 10 Crockford base32 characters (9 random + 1
+checksum), displayed `XXXXX-XXXXX`, valid 7 days by default, one use (`max_uses = 1`),
+revocable, and stored as an Argon2id hash.
+
+`POST /v1/setup` and `POST /v1/invites/redeem` take the same registration body; only the
+code class and the resulting role differ:
+
+```
+RegistrationRequest = {
+  "syna_id": hex16,
+  "device_id": 0,
+  "idoc": base64url(IdentityDoc),
+  "signed_prekey": base64url(SignedPreKey),
+  "one_time_prekeys": [base64url(OneTimePreKey), ...],
+  "nonce_s": base64url32,
+  "admission_id": hex16 / null,   ; required for an invite, null/absent for setup
+  "code": "XXXXX-XXXXX",
+  "sig": base64url64
+}
+```
+
+The identity document carries the identity public keys, `device_id`, display name,
+avatar ID/hash, and profile version. The request also carries the SPK and 0-100 OPKs. The
+signature binds all registration material:
+
+```
+reg_material = H(DS("Syna/v0.1/reg-material",
+  canonical_cbor({idoc, signed_prekey, one_time_prekeys})))
+token_hash = H(DS("Syna/v0.1/reg-token", utf8(normalized_code)))
+sig = Ed25519.Sign(ik_sign, DS("Syna/v0.1/register",
+  canonical_cbor({server_id, syna_id, device_id, nonce_s,
+                  admission_id, token_hash, reg_material})))
+```
+
+`normalized_code` removes hyphens and uppercases the Crockford characters. `token_hash`
+commits to the presented code without placing the code itself in the signed transcript.
+The server verifies the Syna ID, identity document, profile bounds, prekey signatures and
+expiry, signature, nonce freshness, ban state, and code validity, then consumes the nonce
+and the code atomically in one transaction. An already-consumed nonce is `409 replay`. A
+code that is unknown, expired, revoked, or consumed by another identity is `404
+setup_invalid`/`404 invite_invalid`. A fresh signed retry with the same consumed code and
+identical registration material for the same identity is idempotent and may return a
+rotated token; a different identity or different material is `409 conflict`.
+
+**M1 implementation note.** The shipped admission body is
+`{bundle, code, nonce, signature, invite_id?}`, where `bundle` is the base64url
+canonical `PreKeyBundle` and `nonce` is the 64-hex single-use value from
+`GET /v1/server`. The 128-hex Ed25519 `signature` covers
+`AdmissionTranscript = canonical_cbor({server_id, nonce, mode, invite_id,
+bundle_sha256})` under `DS("Syna/v0.1/admit-identity", …)`, with `mode` 1 for setup
+and 2 for invite and `bundle_sha256 = SHA-256(exact bundle bytes)`. The server verifies
+the bundle, code hash, and document/ID match before consuming the nonce and registering.
+The multi-OPK registration payload and `token_hash` transcript above are the target
+shape, not yet shipped.
+
+`POST /v1/setup` succeeds only while the server is unclaimed and returns
+`{token, expires_at, server_id, role: "owner", identity_id, device_id, mailbox_id}`.
+`POST /v1/invites/redeem` succeeds after the server is claimed and returns the same shape
+with `role: "member"`. The returned token is the normal 24-hour bearer token. The server
+creates the v1 device row as a future-compatible mirror with `device_id = 0`; there is no
+separate device key.
+
+**Invite and setup links.** Links use these fields:
+
+```
+syna://invite?v=1&h=<url>&fp=<fingerprint>&i=<id>&c=<code>
+syna://setup?v=1&h=<url>&fp=<fingerprint>&c=<code>
+```
+
+**M1 implementation note:** the shipped QR/link format is
+`syna://setup?url=<urlencoded-base-url>&code=<code>&mode=setup|invite&fp=<tls-cert-sha256-hex>`.
+The `fp` value is the SHA-256 of the TLS leaf certificate, not the 16-byte Syna server
+identity fingerprint. See `server/AVATARS.md` and `android/app/src/main/java/com/syna/app/data/SetupLink.kt`.
+
+`h` is the percent-encoded HTTPS base URL, `fp` is the §9 Crockford fingerprint, `i` is
+the invite ID as 32 lowercase hex characters (not the inviter's Syna ID), and `c` is the
+code. The invite preview fetches the inviter, role, and expiry from the server. The
+fingerprint commits to `server_pub`; links do not carry `server_pub`. The client fetches
+`GET /v1/server`, verifies that `server_pub` derives `server_id` and `fp`, and only then
+redeems. Setup links are for the Android claim flow (ONB-04 / SRV-00); the setup code is
+displayed by the server GUI and redeemed by the client, never by the normal join screen.
+All `syna://` links are untrusted input: another app can claim the scheme, so the
+fingerprint check, not the link handler, is the security boundary.
+
+**Owner recovery.** A local-only, audited break-glass command
+`reset-owner`/`unclaim` lets the host operator clear a mistaken or malicious first claim.
+It requires filesystem or console access, bypasses the remote admin API, invalidates the
+current owner/admin sessions and tokens, and cannot decrypt content or restore client keys.
+It is not a remote recovery path.
+
+**Prekeys.** Prekey endpoints require the bearer token; `GET /v1/keys/{syna_id}` is
+authenticated so unauthenticated clients cannot drain OPKs.
+
+```
+PUT /v1/devices/{device_id}/prekeys
+  {"signed_prekey": base64url(SignedPreKey),
+   "one_time_prekeys": [base64url(OneTimePreKey), ...]}
+  -> {"opk_count": n, "spk_expires_at": u64}
+
+GET /v1/keys/{syna_id}
+  -> {"bundle": base64url(PreKeyBundle)}   ; at most one OPK
+
+GET /v1/devices/{device_id}/prekeys/count
+  -> {"opk_count": n, "spk_expires_at": u64}
+```
+
+`device_id` MUST be 0 in v1. Upload and count are allowed only for the authenticated
+device; upload validates signatures and stores at most 200 unused OPKs per device.
+`GET /v1/keys/{syna_id}` consumes one OPK in a transaction and never returns it twice; if
+none exists the bundle carries `opk: null`, and the initiator applies the §3 fail-closed
+policy. Prekey fetch is rate-limited per requester/target (Proposed: 3 per pair per day).
+A lost OPK response loses that OPK; the initiator must re-fetch subject to the limit or
+fail, not downgrade.
+
+**Profiles and avatars.** Avatar upload and fetch use the §8 surface:
+
+```
+POST /v1/avatars
+  Content-Type: image/jpeg | image/png | image/webp
+  body: raw image, <=2 MiB
+  -> {"avatar_id": hex16, "avatar_hash": base64url32,
+      "content_type": tstr}
+
+GET /v1/avatars/{id}
+  -> raw image bytes, Content-Type, ETag, Cache-Control
+```
+
+Both require the bearer token; the local Server GUI may use its local admin token for a
+server-owned avatar upload. There are no grants; any authenticated identity may fetch
+an avatar ID it is given. `GET /v1/server/avatar` is the unauthenticated public alias for
+the current server avatar. Avatar validation, dimensions, limits, cache headers, and
+ownership rules are in §8.
+
+A profile update is the full signed identity document:
+
+```
+PUT /v1/profile
+  {"profile": base64url(IdentityDoc)}
+  -> {"profile": base64url(IdentityDoc), "updated_at": u64}
+
+GET /v1/profiles/{syna_id}
+  -> {"profile": base64url(IdentityDoc), "updated_at": u64}
+```
+
+`PUT /v1/profile` requires auth; the authenticated identity MUST match the document's
+`ik_sign`/Syna ID. The server verifies the identity-document signature, name bounds,
+avatar ownership and hash, and that `profile_version` is exactly the stored version + 1
+with a later `created_at`. It stores and returns the exact signed bytes and MUST NOT rewrite
+them. An identical retry is idempotent; a stale, equal, or conflicting version or
+different bytes at the same version is `409 profile_conflict`; an unresolvable avatar is
+`400 invalid_request`. Profile updates are rate-limited (Proposed: 10 per identity per
+hour). `GET /v1/profiles/{syna_id}` requires auth, returns the current signed document,
+and is exact-ID only: there is no profile search or directory. Profiles are
+server-visible metadata; the server may display name/avatar but MUST NOT use them for
+authorization and MUST NOT log them by default. Clients MUST NOT put message plaintext in
+profile fields.
+
+**Groups.** Group events are submitted and fetched over REST.
+
+```
+POST /v1/groups
+  {"event": base64url(GroupEvent)}       ; create, epoch 0
+  -> {"gid": hex16, "event_seq": u64, "epoch": 0}
+
+GET /v1/groups/{gid}/events?after_event_seq=<u64>&limit=<n>
+  -> {"events": [{"event_seq": u64, "event": base64url(GroupEvent)}],
+      "next_after_event_seq": u64, "has_more": bool}
+
+POST /v1/groups/{gid}/events
+  {"event": base64url(GroupEvent)}       ; signed add/remove/role/leave/rename/transfer
+  -> {"event_seq": u64, "epoch": u64}
+```
+
+The server verifies the event signature and `gid`, checks the actor against its mirror,
+rejects a `create` with an existing `gid`, stores the exact signed bytes, and assigns
+`event_seq` in storage order. `event_seq` is only a sync cursor; it never enters `mh`,
+event hashes, signatures, or envelope AAD. A stale or competing event returns `409
+membership_changed` or `409 conflict`; the client re-fetches and re-verifies. Event fetch
+is limited to 100 events or 4 MiB per response. A removed member may fetch up to and
+including its removal event. `POST /v1/groups/{gid}/leave` takes the same
+`{"event": base64url(GroupEvent)}` body with action `leave` and is an alias for
+`/events`.
+
+Group display metadata uses a separate signed profile:
+
+```
+PUT /v1/groups/{gid}/profile
+  {"profile": base64url(GroupProfile)}
+  -> {"profile": base64url(GroupProfile), "updated_at": u64}
+
+GET /v1/groups/{gid}/profile
+  -> {"profile": base64url(GroupProfile), "updated_at": u64}
+```
+
+`PUT` requires auth and a valid `GroupProfile` signature by an actor who is owner/admin
+in the server mirror; the actor's role is not trusted from the document. The server
+verifies the `gid`, the version (first profile is 1, otherwise stored version + 1), that
+`name` matches the current membership-log name (otherwise `409 profile_conflict`; a name
+change still requires the signed `rename` event), and that the avatar is owned by the
+actor or unchanged from the current profile. A non-owner/admin is `403 forbidden`; a stale
+version or name is `409 profile_conflict`. The server stores the exact signed bytes and
+MUST NOT alter them. Group-profile updates are rate-limited (Proposed: 10 per group per
+hour). `GET` is visible to current members and to a former member up to its removal event.
+Clients verify the signature, actor role in their verified event log, name against the
+log, avatar hash, and monotonic version; an invalid or unauthorized profile MUST NOT be
+applied. Group profiles are server-visible metadata and do not change `epoch` or `mh`.
+
+`POST /v1/envelopes` checks a group send's `gid`, `ge`, and optional `mh` against the
+mirror. A stale `ge` returns `409 membership_changed`; the client re-verifies the log and
+re-encrypts with fresh ratchet state, a new `mid`, and a new `envelope_id`. The client
+chooses fan-out recipients from its verified event log, not from a server roster. The
+server is a routing mirror, not a verification authority. There is no server-wide member
+directory endpoint; key lookup is by exact Syna ID and group events are visible only to
+members and former members with a verified event.
+
+**Envelopes and mailboxes.** A mailbox is one recipient Syna ID in v1 (`device_id = 0`).
+`POST /v1/envelopes` is a batch of at most 100 items:
+
+```
+POST /v1/envelopes
+{"envelopes": [
+  {"envelope_id": hex16, "mailbox_id": hex16,
+   "ttl_seconds": u32, "blob_ids": [hex16, ...],
+   "envelope": base64url(Envelope)}
+]}
+-> {"accepted": [{"envelope_id": hex16, "seq": u64,
+                  "accepted_at": u64, "expires_at": u64}],
+     "rejected": [{"envelope_id": hex16, "status": u16, "code": tstr,
+                   "retry_after": u64 / null}]}
+```
+
+`envelope_id` is a client-generated 16 random-byte server-visible idempotency key; `mid`
+remains inside the E2EE envelope for client replay detection. The batch is per-item, not
+atomic: each item is validated and committed independently, so a full or banned mailbox does
+not block delivery to other group members. The response reports accepted and rejected items;
+the client retries a rejected item with the same `envelope_id` and ciphertext. A request-level
+failure (malformed batch, authentication, or size) rejects the whole request; an item-level
+failure rejects only that item. Idempotent duplicates are not errors. The server checks
+`mailbox_id` against `hdr.rid`, the authenticated identity against `hdr.sid`, `did`/`rdid`
+against 0, size, version, suite, and group `gid`/`ge`/`mh`. It may decode the outer `Header` for routing and group checks but
+MUST NOT decrypt or interpret `ct`. It assigns a per-mailbox `seq` in arrival order and
+creates blob grants in the same transaction.
+
+A duplicate `(sender_id, envelope_id)` with identical envelope bytes, mailbox, and
+`blob_ids` returns the original `seq`. The same `envelope_id` with different bytes or
+mailbox is `409 conflict`. Envelope send dedupe is retained 7 days; after that, a retry is
+not idempotent, and clients MUST NOT retry an envelope send after the dedupe window.
+Other request idempotency keys are retained 24 hours; admin request idempotency is retained
+7 days. Client replay and skipped-key state is independent of this server retention: a
+duplicate delivered after the server dedupe window is rejected by the client, not accepted
+as a new message.
+
+```
+GET /v1/mailboxes/{id}/envelopes?after_seq=<u64>&limit=<n>
+  -> {"envelopes": [{"seq": u64, "envelope_id": hex16,
+                     "envelope": base64url(Envelope),
+                     "received_at": u64, "expires_at": u64}],
+      "next_after_seq": u64, "has_more": bool}
+
+POST /v1/mailboxes/{id}/acks
+  {"up_to_seq": u64}
+  -> {"up_to_seq": u64}
+
+GET /v1/envelopes/{envelope_id}/status
+  -> {"envelope_id": hex16, "mailbox_id": hex16, "seq": u64,
+      "state": "pending"|"acked"|"expired", "expires_at": u64}
+```
+
+Fetch and ack require the authenticated mailbox to match `{id}`. Fetch returns ascending
+`seq` and is limited to 50 envelopes or 4 MiB per response, whichever comes first; the
+cursor is `after_seq`. Acks are contiguous and monotonic: `up_to_seq` acknowledges every
+`seq <= up_to_seq`, is idempotent, and is sent only after durable local commit. A duplicate
+ack is `200`, not a `replay` error. Ack does not delete blob grants; the server may delete
+acked envelopes. Status is per recipient envelope and is visible only to the sender: a
+group message may be `acked` for some members and `expired` for an offline member who did
+not return before TTL.
+
+**Ordering, retries, TTL.** Per-mailbox `seq` is the only ordering guarantee; ratchet
+counters handle cryptographic order. Retries use 1 s–5 min jittered backoff; retry 5xx and
+timeouts, not other 4xx except `429 rate_limited` and `503 unavailable` with
+`Retry-After`. TTL default is 30 days, maximum 90 (Proposed). Queues hold at most 10,000
+envelopes or 1 GiB per identity (Proposed); otherwise `507 queue_full`. Expired envelopes
+are marked `expired` in status, then deleted. Only ciphertext and metadata are stored;
+bodies are never logged.
+
+**Server-owner transfer (M1).** The relay owner role (`identities.role`) is separate from
+MLS group ownership. The current owner submits
+`{"syna_id", "timestamp", "nonce", "signature"}` to `POST /v1/owner/transfer` with its
+bearer token. `signature` is Ed25519 over
+`DS("Syna/v0.1/owner-transfer", canonical_cbor({1: server_id bstr16, 2: from bstr16,
+3: to bstr16, 4: timestamp u64, 5: nonce bstr32}))`. The target must be a current unbanned
+member other than the caller; the timestamp must be within five minutes. The server
+consumes the 32-byte client nonce once from a bounded replay cache after signature and
+role checks, then promotes the target and demotes the old owner in one transaction. Tokens
+are identity-bound and survive. Success returns
+`{"owner_id","previous_owner_id"}`; failures are `400 invalid_transfer_signature`,
+`403 forbidden`, `409 owner_transfer_invalid`, or `409 transfer_replay`. `GET /v1/me`
+returns `{"syna_id","role"}` for the authenticated identity. Group roles and membership are
+unchanged by this endpoint.
+
+**Account deletion and leave.** `DELETE /v1/identity` requires a valid bearer token plus
+a fresh identity signature over a canonical deletion transcript containing `server_id`,
+`syna_id`, a single-use nonce, a timestamp, and the action. It is idempotent and returns
+`204`. It is rejected with `409 groups_pending` while the identity is an active group
+member and `409 owner_transfer_required` while it is the server owner; the client must
+leave/transfer first. A server-owner transfer only clears the relay-owner precondition; an
+identity that still owns a group remains blocked by `groups_pending` until the separate
+group transfer or leave flow completes. On success the server erases the profile/display
+name and user
+avatar references, revokes sessions and devices, deletes the mailbox, queued envelopes,
+prekeys, pending uploads, and grants, and marks the identity as a tombstone. Avatars
+referenced by a current group/server profile are retained until replaced or the
+group/server is deleted (§8). Committed blobs uploaded by the identity expire at TTL;
+grants held by other recipients continue until TTL or confirmed download. The tombstone
+keeps the Syna ID and public key while referenced by signed group history and gets a purge
+review after 180 days. The server cannot rewrite signed
+group logs or delete copies held by other members; those members see an unreachable
+identity. The client MUST delete local keys and history as part of the same user action.
+There is no recovery, and deleting on the server does not delete recipients' copies.
+`POST /v1/groups/{gid}/leave` is the explicit leave alias described above.
+
+**Admin boundary.** The local admin API is a Unix socket or loopback listener with a 0600
+token for Compose Desktop. Remote admin requests are Ed25519-signed by an allowlisted
+admin key over canonical CBOR:
+
+```
+AdminRequest = {
+  1: version: 1,
+  2: server_id: bstr16,
+  3: method: tstr,
+  4: path_and_query: tstr,
+  5: timestamp: u64,
+  6: nonce: bstr16,
+  7: body_sha256: bstr32,
+  8: key_id: bstr16
+}
+sig = Ed25519.Sign(admin_key, DS("Syna/v0.1/admin", canonical_cbor(AdminRequest)))
+```
+
+The signature and key ID travel in `X-Syna-Admin-Signature` (base64url) and
+`X-Syna-Admin-Key-Id` (hex); the timestamp and nonce travel in
+`X-Syna-Admin-Timestamp` (decimal Unix milliseconds) and `X-Syna-Admin-Nonce`
+(base64url). The client signs the normalized path and query: an absolute
+path beginning `/`, query parameters sorted by name then value, percent-encoded with
+uppercase hex, and a SHA-256 of the exact body bytes. The server applies the same
+normalization, rejects ambiguous or non-normalized forms, checks `server_id` to prevent
+cross-server replay, checks `timestamp` within ±300 s, and keeps a nonce cache.
+
+Remote admins cannot change admin keys, download or restore backups, rotate the server
+identity, or change network/TLS settings; the local-vs-remote permission matrix in
+`docs/server.md` is normative. Admin endpoints expose metadata, invites, bans, storage,
+backups, and audit logs, and MUST NOT expose envelope/blob plaintext, client keys, or
+decryption endpoints. Actions are append-only audited (actor, action, target, time,
+result) with no content. The local break-glass CLI can reset admin keys/tokens and
+reset-owner/unclaim but cannot decrypt.
+
+**Backup.** Server backups are encrypted with Argon2id + AEAD and contain the database,
+blobs, server identity key, admin configuration, and audit log. They MUST NOT contain live
+bearer tokens, session tokens, or setup tokens; those are rotated on restore. A restore can
+resurrect deleted ciphertext and metadata, and old backups remain sensitive.
+
+## 10. Errors, versioning, and crypto agility
+
+| HTTP | `code` | Meaning | Retry |
+|---|---|---|---|
+| 400 | `invalid_request` | Malformed JSON/CBOR, field, or size | No |
+| 400 | `unsupported_version` | Unknown `v`, suite, or endpoint version | No |
+| 400 | `bad_signature` | Invalid identity, prekey, event, profile, badge, or admin signature | No |
+| 400 | `invalid_transfer_signature` | Malformed, stale, or unverifiable server-owner transfer transcript | No |
+| 400 | `badge_invalid` | Malformed badge in the admin badge store; clients ignore invalid badges | No |
+| 401 | `unauthenticated` | Missing/expired token or bad auth signature | Re-auth |
+| 403 | `forbidden` | Authenticated but not allowed | No |
+| 404 | `not_found` | Unknown identity, profile, avatar, blob, envelope, or grant | No |
+| 404 | `invite_invalid` | Unknown, expired, or used invite | No |
+| 404 | `setup_invalid` | Unknown, expired, used, or already-claimed setup token | No |
+| 409 | `conflict` | `envelope_id` or chunk reuse with different bytes; duplicate registration | No |
+| 409 | `profile_conflict` | Stale/equal profile version or group-profile name mismatch | Re-fetch profile |
+| 409 | `membership_changed` | Stale group epoch or competing event | Re-sync/re-encrypt |
+| 409 | `group_full` | Group member cap reached | No |
+| 409 | `groups_pending` | Active group membership must be left before identity deletion | Leave groups |
+| 409 | `owner_transfer_required` | Server owner must transfer before identity deletion | Transfer |
+| 409 | `owner_transfer_invalid` | Server-owner transfer target is self, unknown, deleted, or banned | No |
+| 409 | `transfer_replay` | Server-owner transfer nonce was already used | No |
+| 409 | `prekey_unavailable` | No OPK; SPK-only disallowed or SPK expired | Re-fetch |
+| 409 | `replay` | Replayed nonce, code, or message | No |
+| 413 | `too_large` | Envelope, header, blob, or batch limit | No |
+| 413 | `avatar_too_large` | Avatar over 2 MiB or over the dimension limit | No |
+| 415 | `unsupported_media` | Avatar is not JPEG/PNG/WebP, including SVG/HTML | No |
+| 429 | `rate_limited` | Rate limit exceeded; `Retry-After` | Yes |
+| 500 | `internal` | Server fault | Yes |
+| 503 | `unavailable` | Overload or maintenance; `Retry-After` | Yes |
+| 507 | `queue_full` | Recipient identity queue full | Later |
+| 507 | `mailbox_full` | Recipient mailbox/device queue full | Later |
+| 507 | `quota_exceeded` | Per-identity blob quota exceeded | No |
+
+Error responses are JSON `{"code": "...", "message": "...", "request_id": "..."}`. `code`
+is stable and is what clients branch on; `message` is human-readable and not stable.
+`Retry-After` is present for `429` and `503`. An idempotent duplicate ack or envelope
+retry returns `200` with the original result; a genuine replay (nonce, code, or
+ciphertext) returns `409 replay`.
+
+The numeric `1000`-series identifiers are not HTTP statuses or WebSocket close codes in
+v0.1. They are reserved only for in-band application errors encoded inside canonical CBOR
+if a future peer-to-peer operation defines them. They MUST NOT be used as WebSocket close
+codes; WebSocket close codes remain transport-level (`1000`, `1008`, `1011`).
+
+**Versioning.** `v = 0x0001` is v0.1; the `/v1` HTTP path is the major transport version.
+Reject a different major. v0.1 rejects unknown fields; a future minor may add negotiated
+optional fields once both sides advertise support. Any non-optional wire change requires a
+major version. `suite` is in the transcript and AAD, so it cannot change without a
+different SK or AEAD failure. Clients use a local allowlist and MUST NOT accept a
+server/peer downgrade.
+
+**Agility.** New suites require a registry value, transcript, vectors, and audit. A
+session never changes suite mid-stream. A future X25519+ML-KEM suite uses a new
+ID and hybrid transcript; v1 makes no post-quantum claim. No home-grown primitive or
+unauthenticated encryption.
+
+## 11. Test-vector plan
+
+Test vectors are checked in as named Rust constants in integration tests with fixed inputs
+and hex outputs; a published JSON manifest may mirror them. Tests never generate expected
+values.
+
+**M1 implementation note.** `core/tests/vectors.rs` ships fixed known-answer tests for
+RFC 8032 Ed25519 test 1, RFC 7748 X25519 test 1, NIST AES-256-GCM cases 13/14, canonical
+CBOR bytes, Syna ID derivation/human encoding, and server ID/fingerprint derivation.
+`core/tests/transcript_vectors.rs` adds the canonical payload, domain-separated signing
+bytes, and Ed25519 signature for auth, admission, and identity-deletion transcripts.
+`core/tests/group_event_vectors.rs` locks create/add event bytes, signatures, the event
+construction input, and the membership hash chain.
+
+`core/tests/wire_vectors.rs` adds fixed regression vectors for the encrypted wire formats:
+canonical `MessageBody` CBOR for text with reply and TTL, text with burn, image and file
+attachment descriptors, and a signed profile body; canonical `Header` and `Envelope` bytes
+plus the exact `envelope-aad` input for 1:1 and group-routed ratchet envelopes; the shipped
+receipt payload (version plus sorted, deduplicated message IDs); and the fixed signed
+`IdentityDoc` carried by a profile body. The vectors cover optional-key omission in
+`MessageBody`, and reject a reordered non-canonical body, a tampered envelope header, a
+tampered ciphertext, and a ciphertext opened under the wrong AAD. Expected values are
+checked-in constants generated once from the fixed inputs shown in the test; they still
+need independent review before the protocol freezes. Tests never generate expected bytes
+or signatures at run time.
+
+`core/tests/control_vectors.rs` adds fixed regression and negative vectors for the
+optional reply and the reaction/edit control bodies. Positive vectors lock canonical
+`MessageBody` bytes for text with reply and TTL, image with reply, plain text that omits
+keys 6-12, a reaction against a fixed `mls:<groupIdHex>:<seq>` target for each of the six
+allow-listed emoji plus a direct `protocolId` target, and an edit with a fixed target and
+replacement text. Each asserts hardcoded hex, decode/re-encode byte equality, top-level
+key order, `version = 1`, and kind 0/1/5/6, plus the nested `ReplyRef` (keys 1-2) and
+`AttachmentDescriptor` (keys 1-9) key order. Negative vectors reject unknown or empty
+reaction emoji, missing/empty/oversized (>96-byte) reaction targets, forbidden text,
+attachment, profile, reply, TTL, burn, and cross-kind fields on reactions and edits,
+replies on profile bodies, missing or oversized edit targets/text, and reordered,
+non-shortest-integer, or trailing-byte CBOR. The text/reply/TTL and bare attachment cases
+in `wire_vectors.rs` are not repeated byte-for-byte; this file uses distinct fixed inputs.
+
+`core/tests/ratchet_vectors.rs` adds fixed session and ratchet known-answer tests. It locks
+the X3DH transcript hash `TH_pre`, `SK`, `session_id`, the `init-nonce` AEAD nonce, and the
+initial root/send chain for fixed Alice/Bob identity and DH secrets, signed-prekey and
+one-time-prekey secrets/IDs, `EK_A`/`RK_A0`, `init_nonce`, server ID, timestamps, and a fixed
+SESSION_INIT envelope; `session::accept` must accept that envelope and reproduce the
+serialized responder state byte-for-byte. `SK` and `TH_pre` have no public accessor; the
+test recomputes them from the documented inputs and checks the derived `session_id` and
+initial state against `accept`. It also locks the first ratchet message key, next
+chain key, nonce, header fields, exact AAD, and fixed ciphertext; a three-message 1:1
+sequence spanning two DH ratchets with fixed message keys, nonces, headers, ciphertexts,
+and post-operation state hashes; canonical session-state bytes/hashes and round-trip for
+fixed initiator, responder, and send-ready states; and rejection without state change of a
+wrong session ID, wrong AAD, tampered header/ciphertext, and replay (including replay after
+state restore). Because `session::initiate` draws random `EK_A`/`RK_A0`/`init_nonce`/`mid`
+and `Session::encrypt` draws a fresh `mid` (and a DH ratchet keypair when starting a sending
+chain) with no test-RNG injection, the fixed SESSION_INIT envelope is assembled from fixed
+`EK_A`/`RK_A0`/`init_nonce` inputs using the documented KDF and validated by `accept`; the
+multi-message envelopes are captured once from production encryption and frozen.
+Encryption-side tests assert the deterministic message keys, nonces, header fields, AAD
+construction, and state hashes; the random 16-byte `mid` and fresh ratchet public keys remain
+non-deterministic on the wire.
+
+**Still open before v1.** Deterministic test-RNG injection for `session::initiate` and
+`Session::encrypt`, so production SESSION_INIT and ratchet wire bytes can be regenerated
+without freezing captured envelopes; out-of-order/skipped-key and replay-window boundary
+vectors; and group-tagged ratchet vectors. The `Payload` union wrapper, `MessagePayload`,
+`TypingPayload`, and `GroupMessage` are not implemented in the current core, so their
+fixed bytes/signatures and the §6 receipt `gid`/`state`/`created_at` form remain
+unshipped; the shipped receipt is `{1: version, 2: [mid…]}` sorted and deduplicated, and
+typing is an empty ratchet payload. New M1 groups use MLS application messages carrying
+raw `MessageBody` bytes, not `GroupMessage`. The current `MessageBody` and
+`AttachmentDescriptor` layouts also differ from the §6/§8 schemas
+(for example, the descriptor has keys 1-9 with `key`, `nonce_prefix`, `mime`, `file_name`,
+and `duration_ms`, not the chunk/ciphertext-hash fields in §8); `expires_in_ms` accepts
+1 ms..7 days instead of the three §6 values; text is capped at 8,000 scalars/16,000 bytes
+rather than 64 KiB; and unknown map fields are not rejected. The v1 null-`sig` rule and the
+rejection of reserved type 5 are also not enforced by the envelope decoder. Schema
+reconciliation and then vectors are required. Padding/unpadding, attachment chunk
+nonce/AAD/hashes, production-`initiate` SESSION_INIT regenerated from injected test RNG
+(the fixed vector here is assembled from fixed inputs and checked by `accept`), target
+`GroupMessage` signature/body hash, `GroupProfile`, server hello/rotation, and
+`ServerProfile`/`ServerBadge` vectors also remain. Control-body gaps also remain:
+receiver-side author/state authorization for edits and reaction aggregation are client
+policy with no vectors, the fixed targets are opaque strings rather than
+reference-construction vectors, and group-routed (MLS application) control bodies have no
+separate vectors; the body decoder also still ignores an unknown control map field instead
+of rejecting it.
+
+- **Primitive vectors:** RFC 7748 X25519 (including all-zero rejection), RFC 8032
+  Ed25519, RFC 5869 HKDF-SHA256 cases, and NIST AES-256-GCM CAVP vectors. Add Wycheproof
+  cases where available.
+- **Syna known-answer tests:** ID derivation/checksum/base32 round-trip; server
+  fingerprint display and `server_id`; identity-document signature with avatar ID/hash and
+  `PUT /v1/profile` version increments/rollback; avatar byte hash, ETag, and
+  media-type/dimension rejection; SPK/OPK signatures; X3DH `SK`, `TH_pre`, and `session_id`,
+  initial ratchet root/chain, per-message `(MK, CK, nonce)`, and a fixed
+  multi-message/multi-DH-ratchet sequence (shipped in `core/tests/ratchet_vectors.rs`);
+  envelope canonical bytes and AAD; payload-union tags and
+  every v1 body (`MessagePayload`, `GroupMessage`, `ReceiptPayload`, `TypingPayload`);
+  voice `AttachmentDescriptor` with `duration_ms`; `MessageBody` TTL/burn `disappearing`
+  settings and the `opened` receipt; burn sender/group completion transitions including
+  the 24-hour fallback; padding/unpadding; group event hash chain and `mh`;
+  group message signature/body hash; `GroupProfile` signature, actor authorization, and
+  version; group leave/transfer authorization; attachment chunk nonce/AAD/hashes and
+  upload-token/grant records; server hello and rotation signatures; `ServerProfile`
+  signature with avatar/profile version; `ServerBadge` verification for gold/blue,
+  wrong/unknown issuer, wrong subject, expiry, and self-issue; auth, setup/register, and
+  admin request signatures; REST ID and base64url round-trips.
+- **Negative tests:** wrong ID, invalid signature, expired SPK, reused OPK, non-canonical
+  CBOR, wrong AAD, wrong session ID, replayed `mid`, replayed `mid` with different `ct`,
+  reused ratchet `dh_pub`, over-skip, epoch gap/fork, removed member envelope,
+  unauthorized role change, `leave` with actor != target, `transfer_owner` without
+  demotion, unknown or mismatched payload tag, receipt-for-receipt, oversized/deep CBOR,
+  bad padding, wrong blob hash, missing blob grant, missing `X-Syna-Chunk-SHA256`,
+  duplicate `envelope_id` with different bytes, replayed setup nonce/code, non-normalized
+  admin path, and cross-server admin replay. Profiles/avatars: SVG/HTML or wrong-magic
+  avatar, over 2 MiB, non-square/out-of-range dimensions, avatar hash or ownership
+  mismatch, `profile_version` rollback, stale group-profile name/version, unauthorized
+  group-profile actor, unauthorized server-profile update, badge signed by the server key
+  or a wrong pin. Voice/disappearing: voice without `duration_ms`, over 5 minutes or
+  10 MiB, invalid audio MIME, burn with receipts disabled, invalid disappearing
+  mode/seconds, and invalid receipt state.
+- **Error KATs:** every §10 `code` maps to its documented HTTP status; duplicate ack and
+  idempotent envelope retry are `200`; genuine replay is `409 replay`; WebSocket close
+  codes are transport-level only.
+- **Property/fuzz:** CBOR and envelope parsers; payload-union dispatch; ratchet state
+  machine with arbitrary reordering/duplication/drops; group event logs with arbitrary
+  interleavings; attachment manifest and range resume. Properties include: every
+  in-window message decrypts once, no key reuse, duplicate `mid` never yields duplicate
+  plaintext, an unknown payload tag never dispatches, and a valid group log has a unique
+  `mh`.
+- **Integration:** Rust core against a test server over HTTPS and WebSocket, including
+  group event log sync/pagination, the setup/register claim flow, and blob grant
+  enforcement; Kotlin only through UniFFI. CI runs formatting, clippy with warnings denied,
+  tests, dependency audit, and vectors. Fuzzing runs continuously on parser and
+  state-machine targets.
+
+## 12. Security considerations
+
+Not audited. These are design requirements, not proofs.
+
+- **Randomness and secrets.** Use the OS CSPRNG, fail closed, zeroize secrets, use
+  constant-time crates, and keep secrets out of logs/crashes.
+- **Nonce reuse.** Ratchet and chunk keys are one-use; init nonces derive from fresh SK
+  and random `init_nonce`, and repeats are rejected. Never reuse a key after a failed
+  send; retry exact ciphertext.
+- **Replay and DoS.** Bounds on skipped keys, message numbers, CBOR size, envelope size,
+  fetch limits (50 envelopes or 4 MiB), and fan-out prevent memory exhaustion. The server
+  rate-limits auth, prekeys, sends, and blobs. A malicious server can still drop, delay,
+  or induce AEAD failures; those are availability and session-reset nuisances, not
+  confidentiality breaks.
+- **Key compromise.** Identity compromise allows impersonation and group-event forgery;
+  v1 has no rotation or revocation, and a reinstall is a new Syna ID. Session compromise
+  is bounded by the ratchet except retained skipped keys. SPK compromise alone does not
+  reveal past sessions. A live 24-hour bearer token on a stolen unlocked device is device
+  compromise; it is bound to the device/session generation but is not relay-proof.
+- **Group split view.** Sender signatures let members compare content/logs out of band,
+  but a malicious server can partition or withhold events; no transparency log or
+  consensus. Removed-member exclusion is sender-enforced, so a malicious sender can keep
+  sending to a removed member.
+- **Metadata.** Server sees mailboxes, recipient sets, group membership, group IDs/epochs,
+  display names, group names, user/group/server avatars, the server name/description/admin
+  list, server-profile and badge attestations, blob grants, timing, sizes, IPs, acks.
+  Names and avatars are signed but server-visible metadata in v1; the server may display
+  them and does not claim it cannot read them. Padding hides lengths within buckets, not
+  relationships/volume; fan-out reveals recipient count.
+- **Attachments.** A blob ID is not a bearer capability. Download requires authentication
+  plus a server-issued grant created at envelope send; grants expire at blob TTL or after
+  a confirmed download, not on ACK. The file key is the confidentiality boundary; the
+  server sees ciphertext, sizes, uploader, and grant recipients. Voice is an attachment
+  with an E2EE descriptor; the server does not receive a voice flag, duration, or codec,
+  though ciphertext size and timing remain metadata.
+- **Avatars, profiles, and badges.** User, group, and server avatars; display names,
+  group names, descriptions, and the server admin list; and badge attestations are
+  server-visible metadata, not E2EE. The server can read, store, serve, replace, or
+  withhold them and can log access. A signed profile binds the name/avatar to an identity
+  or server key, and the avatar hash detects substituted bytes, but this does not hide the
+  image from the server or prove the metadata is honest. Server badges verify only against
+  pinned issuer keys and are absent if invalid; a server cannot self-issue one, and a
+  badge is not a security, moderation, or E2EE guarantee. Clients MUST NOT use profiles or
+  avatars to carry message plaintext.
+- **Disappearing messages.** TTL and burn are client-enforced local deletion policies,
+  not DRM or server recall. A modified client, screenshot, notification preview, backup,
+  or recipient can retain content. TTL uses sender timestamps and local clocks, so skew
+  can shift deletion. Burn receipts coordinate deletion but are not proof of it: the
+  sender deletes on the `opened` receipt or the 24-hour fallback, and group burn waits for
+  all members at the send epoch or the per-member fallback (Proposed). The server expires
+  queued ciphertext at envelope TTL only; it cannot delete delivered copies. Burn requires
+  receipts for that message, and the `opened` receipt reveals that the message was opened.
+- **Server trust.** The server is trusted for routing/availability, not content. Mandatory
+  app-layer fingerprint pinning plus the signed `GET /v1/server`/`hello` proof prevents
+  silent substitution. Server identity rotation requires a signed old-to-new proof and
+  explicit user confirmation. A compromised server key or modified client defeats this.
+- **Backup and restore.** Server backups exclude live bearer, session, and setup tokens,
+  which are rotated on restore. A restore can resurrect deleted ciphertext and metadata;
+  old backups remain sensitive.
+- **Licensing and supply chain.** The closed client MUST NOT link AGPL libraries,
+  including libsignal. Dependencies are pinned, audited, permissive; releases signed. No
+  audit or PQ claim is made before independent verification.
+
+## 13. Open questions for M0 review
+
+1. **CBOR layout.** Freeze every payload map key, nested `hdr`, canonical ordering, and
+   unknown-field policy beyond the schemas fixed in §6-§9.
+2. **Transcript/KDF.** Confirm `T`, labels, HKDF salt/info, and `session_id`; freeze KATs.
+3. **Prekeys.** Confirm per-OPK versus batch signatures and the upload format; confirm
+   SPK-only default (currently fail closed) and the per-pair fetch limit or a ticket
+   alternative.
+4. **Key retention.** Confirm SPK, skipped-key, and session-grace timers.
+5. **Group forks.** Auto-resolve, owner-signed repair, or permanent `FORKED`? v1 currently
+   has no automatic resolution.
+6. **Group lifecycle.** Confirm the per-server cap below the protocol maximum of 100,
+   owner transfer/leave edge cases, admin removal, and new-member history.
+7. **Group mirror.** Define server retention/pruning of signed events and `event_seq`, and
+   how clients detect withheld events beyond request-and-compare.
+8. **Attachments.** Confirm 100 MiB/256 KiB/400-chunk limits, upload-token TTL, and exact
+   grant-confirmation tracking for partial Range downloads.
+9. **Padding/timing.** Buckets are fixed in §6; decide delay/batching and same-bucket
+   fan-out.
+10. **Server rotation.** Define how the old-to-new proof is distributed, its overlap
+    window, and how clients offline during rotation learn the new fingerprint.
+11. **Admin API.** Confirm audit retention, break-glass procedure, setup-token attempt
+    limits, metadata export, and the normative local/remote matrix in `server.md`.
+12. **Queue policy.** Confirm envelope TTLs, per-identity caps, banned recipients, and
+    behavior when a mailbox is full.
+13. **Multi-device.** Define device certificates, device IDs, per-device sessions, and
+    fan-out. This is post-v1; v1 uses `device_id = 0` and `ik_sign`.
+14. **PQ migration.** Choose hybrid suite IDs/transcript; no v1 claim.
+15. **Backup format.** Freeze Argon2id parameters, AEAD framing, restore/rollback, and
+    token rotation on restore.
+16. **Encrypted group invites (v1.1).** If an encrypted invite is still wanted on top of
+    the shipped server-side invite link and join queue, choose envelope type 5 or payload
+    tag 5, then define its signature domain, expiry, use semantics, and whether a server
+    bearer token is used.
+17. **Envelope retry details.** Per-item results are fixed; confirm backoff/retry limits for
+    partial group fan-out and how long a rejected item may be retried.
+18. **Receipts/typing.** Defaults are fixed off; burn forces only the minimal `opened`
+    receipt. Decide whether group receipts/typing are exposed in v1.x or deferred.
+19. **Names metadata.** Name lengths are fixed; confirm retention and admin search/display
+    policy for server-visible display names, group names, and server profile text.
+20. **Account deletion.** Confirm tombstone retention after `DELETE /v1/identity`, how
+    group logs represent a deleted identity, and whether leave-before-delete is required.
+21. **REST schema freeze.** Generate and freeze an OpenAPI schema for the §9 JSON bodies,
+    status codes, and error model.
+22. **Invite binding.** Add an inviter-signed server invite (transport hardening) or
+    document out-of-band fingerprint verification as the v1 requirement.
+23. **Server badges.** Define the issuer application/verification process, blue-badge
+    review, issuer key rotation, and how pinned issuer keys are updated; v0.1 defines only
+    the attestation format and client verification and has no application channel.
+24. **Avatar moderation and limits.** Confirm report/remove policy, whether admins can
+    clear a user/group/server avatar, retention of unreferenced uploads, final
+    dimension/size limits, upload/fetch rate limits, cache TTL, and the per-identity
+    avatar cap.
+25. **Burn fallback and group completion.** Confirm the 24-hour sender fallback, deletion
+    on the next receipt, and whether group completion is all members at the send epoch or
+    a per-member fallback; define behavior for members removed after send.
+26. **Voice codec and duration.** Confirm the `audio/mp4`/AAC and `audio/ogg`/Opus profiles,
+    the 5-minute/10 MiB cap, and whether other audio types are accepted in a later version.
+27. **Server profile update permissions.** Confirm which owner/admin surfaces may call
+    `PUT /v1/admin/server/profile`, whether remote admins are included (the draft currently
+    permits owner/admin), audit requirements, profile-update rate limits, and whether
+    Android admin gets this action.

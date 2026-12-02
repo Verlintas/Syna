@@ -1,0 +1,327 @@
+# Syna Server GUI — M1
+
+A Compose Desktop supervisor for the Rust `syna-server` binary. It starts, stops,
+and restarts the server as a local child process, reads the startup lines it
+prints to stdout, displays setup and invite codes, tails logs, and stores a small
+non-secret local config.
+
+The GUI contains no server, database, or cryptographic logic. It never opens the
+SQLite database, never handles identity keys, and never implements a second server.
+
+## Requirements
+
+- JDK 17, including `jpackage` (`java -version`, `jpackage --version`)
+- Platform packaging tooling for the host format:
+  - macOS: Xcode Command Line Tools (`hdiutil`) for DMG
+  - Windows: WiX Toolset 3.x for MSI
+  - Linux: `dpkg-deb` and `fakeroot` for deb
+- A desktop session for `./gradlew run`
+- The Rust server built locally, or a configured path / `SYNA_SERVER_BIN`
+- Network access on the first Gradle run to download pinned dependencies
+
+`./gradlew build` and `./gradlew test` do not require a display, `jpackage`, or
+the release server binary. Only native packaging needs them.
+
+## Build the server
+
+From the repository root:
+
+```sh
+cargo build -p syna-server
+# Release binary used by native packaging:
+cargo build --release -p syna-server
+```
+
+## Build and run the GUI
+
+```sh
+cd server-gui
+./gradlew build          # compile, test, and assemble; no display needed
+./gradlew test           # unit and process-supervision tests
+./gradlew run            # opens the desktop window
+```
+
+The Gradle wrapper is included with a pinned distribution checksum (Gradle
+8.14.3). Kotlin, Compose, and library versions are pinned in
+`build.gradle.kts`.
+
+## Package a native installer
+
+Build the release relay first, then package for the current host. Only the
+host-native format is configured: DMG on macOS, MSI on Windows, and deb on
+Linux. Cross-building the other formats requires that platform's toolchain and
+is intentionally not attempted.
+
+```sh
+# From the repository root:
+cargo build --release -p syna-server
+
+cd server-gui
+./gradlew packageDistributionForCurrentOS
+# or the concrete host task:
+./gradlew packageDmg     # macOS
+./gradlew packageMsi     # Windows
+./gradlew packageDeb     # Linux
+
+./gradlew verifyReleaseArtifacts
+```
+
+`SYNA_SERVER_BINARY` can replace `target/release/syna-server`. Absolute paths
+are used as-is; relative paths are resolved from the repository root:
+
+```sh
+SYNA_SERVER_BINARY=target/release/syna-server ./gradlew packageDmg
+SYNA_SERVER_BINARY=/opt/syna/bin/syna-server ./gradlew packageDeb
+```
+
+The `prepareBundledServerBinary` task runs automatically for app-image and
+installer builds: it is ordered ahead of `prepareAppResources` and is a
+dependency of `createDistributable`, `runDistributable`, and the three package
+tasks. Plain `run`, `build`, and `test` do not stage it. It copies the relay to
+`build/generated/bundled-app-resources/common/syna-server` (Compose's shared
+resource subdirectory), and the parent directory is configured as Compose
+Desktop's `appResourcesRootDir`; nothing is written into `src/` and no binary is
+committed. If the source binary is missing, packaging stops with a message
+explaining how to build it or point `SYNA_SERVER_BINARY` at it. The staging task
+sets the executable bit on Unix. `jpackage` does not preserve that bit when it
+copies app content, so `ensureBundledServerExecutable` restores it in the app
+image before installers, `runDistributable`, or `verifyReleaseArtifacts` consume
+it.
+
+Artifacts are written under `build/compose/binaries/main/`:
+
+| Host | App image | Installer |
+|---|---|---|
+| macOS | `app/Syna Server.app` | `dmg/Syna Server-1.0.0.dmg` |
+| Windows | `app/Syna Server/` | `msi/Syna Server-0.1.0.msi` |
+| Linux | `app/Syna Server/` | `deb/syna-server-gui_0.1.0_amd64.deb` |
+
+The installer version comes from `project.version`. jpackage rejects a macOS
+app/DMG version with major zero, so a 0.x project uses `1.0.0` for the macOS
+package only; Windows and Linux keep `0.1.0` until the project major version
+advances. `verifyReleaseArtifacts` inspects the app image for the GUI jar, the
+bundled relay, the configured JRE modules, and the absence of databases, TLS
+keys, GUI config, backups, or tokens. It writes
+`build/reports/server-gui/release-artifacts.txt` and depends on
+`createDistributable` and `ensureBundledServerExecutable`.
+
+### Bundled relay location
+
+The relay is inside the app resources, not the JVM classpath:
+
+- macOS: `Syna Server.app/Contents/app/resources/syna-server`
+- Linux/Windows: `lib/app/resources/syna-server` (`.exe` on Windows)
+- Development run: `run` does not set `compose.application.resources.dir`, so it
+  keeps using the repository build.
+
+`ServerBinaryResolver` checks `compose.application.resources.dir`, then the
+application class location and `jpackage.app-path`, and looks for
+`syna-server` (or `syna-server.exe`) there. This makes a packaged install
+self-contained; `./gradlew run` still uses the repository build.
+
+### Signing and distribution caveats
+
+Local packages are unsigned. The build does not create Developer ID, Authenticode,
+GPG, or notarization credentials.
+
+- macOS: an unsigned `Syna Server.app` is blocked by Gatekeeper when copied from
+  a DMG downloaded from the internet. For local testing, right-click **Open** or
+  remove quarantine with `xattr -dr com.apple.quarantine "/Applications/Syna Server.app"`.
+  Public distribution needs a Developer ID certificate, hardened runtime,
+  notarization, and stapling.
+- Windows: unsigned MSI/EXE builds trigger SmartScreen warnings and have no
+  publisher reputation. Public distribution needs Authenticode signing; the MSI
+  is configured for a per-user install.
+- Linux: the deb is not signed and there is no APT repository metadata. Install
+  it explicitly with `sudo apt install ./syna-server-gui_0.1.0_amd64.deb` or
+  `sudo dpkg -i ...`; distributions should add a signed package repository.
+
+The GUI has no auto-update, OS service installation, tray icon, or autostart.
+Packages install a desktop app only; closing it stops the supervised relay, and
+uninstalling the package leaves per-user server data untouched.
+
+## Server binary discovery
+
+The GUI tries these sources in order:
+
+1. The configured path from the wizard or **Settings**.
+2. `SYNA_SERVER_BIN`.
+3. The bundled app resources, normally
+   `Contents/app/resources/syna-server` on macOS or
+   `lib/app/resources/syna-server` on Linux/Windows.
+4. `<repo>/target/debug/syna-server`.
+5. `<repo>/target/release/syna-server`.
+
+The repository root is found by walking up from the working directory and the
+application class location until both `Cargo.toml` and `server/Cargo.toml` exist.
+Missing configured paths fall through to the next source. In an installed app the
+repository is normally absent, so the bundled resource is used; a configured
+path or `SYNA_SERVER_BIN` still overrides it.
+
+If no binary is found, the wizard cannot continue and the dashboard shows the
+full search order with each candidate's status.
+
+## First run
+
+The three-step wizard configures the binary, database path, bind address, and
+TLS certificate directory. TLS 1.3 is enabled by default with a generated
+self-signed certificate. Starting the server displays the values the server
+printed:
+
+- **Setup code** — shown openly with a copy button. Anyone with it can claim the
+  unclaimed server.
+- **Invite code** — masked until **Reveal**, then copyable. The invite is only
+  printed when the server is already claimed and an unused invite exists.
+- **Owner already claimed / invite already used** — shown as reported by the
+  server; no fake invite-creation control is offered.
+- **TLS fingerprint** — the SHA-256 of the served certificate. Compare it with
+  the fingerprint shown in the Android client after the first connection.
+- **Setup QR** — shown when an advertised URL is configured. The QR contains the
+  server URL, setup/invite code, mode, and TLS fingerprint so the Android client
+  can pin before its first request. Invite QRs stay hidden until Reveal.
+
+Codes are displayed in five-character groups for readability. **Copy** copies the
+exact server value, without the display space, preserving case.
+
+## Configuration
+
+Non-secret GUI settings are stored as JSON:
+
+| OS | Path |
+|---|---|
+| macOS | `~/Library/Application Support/Syna/server-gui/server-gui.json` |
+| Linux | `$XDG_CONFIG_HOME/syna/server-gui/server-gui.json` or `~/.config/syna/server-gui/server-gui.json` |
+| Windows | `%APPDATA%\Syna\server-gui\server-gui.json` |
+
+`SYNA_GUI_CONFIG_DIR` overrides the directory (useful for testing and packaged
+deployments).
+
+The file contains only `schemaVersion`, `databasePath`, `bindAddress`,
+`tlsEnabled`, `tlsDirectory`, `blobDirectory`, `avatarDirectory`,
+`advertisedUrl`, `serverBinaryPath`, and `wizardCompleted`. Avatar storage is
+passed to the server as `SYNA_AVATARS`. It never contains pairing codes, tokens,
+keys, or logs. On POSIX systems the directory is written with `0700` and the
+file with `0600` permissions.
+
+Default TLS certificate, blob, and avatar directories are siblings of the
+database under the per-user data directory (`tls/`, `blobs/`, and `avatars/`). The TLS private key is written
+with owner-only permissions; back up `cert.pem`/`key.pem` and the SQLite database
+together if clients have pinned the certificate.
+
+Default database locations:
+
+| OS | Default database |
+|---|---|
+| macOS | `~/Library/Application Support/Syna/syna.db` |
+| Linux | `$XDG_DATA_HOME/syna/syna.db` or `~/.local/share/syna/syna.db` |
+| Windows | `%LOCALAPPDATA%\Syna\syna.db` |
+
+The parent directory is created before launch. Relative paths and a leading `~`
+are resolved by the GUI to an absolute path before it is passed to the server.
+
+## M1 scope
+
+Working surfaces:
+
+- Three-step first-run wizard with binary detection.
+- Start, stop, and restart; process ID, phase, and uptime.
+- Setup code display, copy, and a scannable setup/invite QR that includes the
+  advertised URL, mode, code, and TLS fingerprint.
+- Server ID, effective database path, bind address, TLS fingerprint and
+  certificate path, binary source, config path, and copy buttons.
+- In-memory logs with auto-scroll, copy, and clear.
+- Settings for binary path, database path, bind address, TLS, blob/avatar storage,
+  and the advertised setup-QR URL.
+- **Test URL** probes the advertised endpoint from the GUI host, validates
+  `/v1/server`, the server ID, and the public TLS certificate fingerprint, and
+  never sends tokens or pairing codes.
+- **Backup now** launches a separate short-lived server process and writes a
+  timestamped local backup folder (SQLite snapshot, TLS, blobs, avatars). The
+  folder contains private keys and is not encrypted or uploaded by Syna.
+- **Automatic backups** (optional) run on a persisted interval while the GUI and
+  relay are running, keep a bounded number of `syna-backup-*` folders, and
+  report the last result.
+- **Restore…** verifies the manifest and database SHA-256, creates a safety
+  backup, stops the relay, replaces the database/TLS/blobs/avatars, and restarts
+  when requested.
+- Reachability and NAT guidance: loopback-only binds, missing advertised URLs,
+  plaintext HTTP, and TLS-disabled exposure are called out. The GUI explains
+  that Syna has no built-in NAT traversal and that HTTP proxies terminating TLS
+  are unsupported because clients pin the Syna certificate. Official download
+  links for ChmlFrp, frp, and Tailscale open in the system browser; no
+  third-party tunnel binary is bundled.
+
+Not present in the GUI (some exist in the owner client or headless server):
+
+- Invite creation/rotation, member management, and bans; the owner Android
+  client handles these.
+- Remote administration, health/attach mode, updates, and audit history.
+- Health/attach mode, updates, or audit history.
+- Tray, autostart, crash auto-restart, single-instance focus, auto-update, OS
+  service installation, or a signed update channel. Native DMG/MSI/deb packaging
+  is present, but packages are local/unsigned builds.
+
+There are intentionally no disabled or fake controls for those features.
+
+## Security limits
+
+- **Network exposure.** The GUI can bind the server beyond loopback, but it does
+  not configure a firewall, router port forwarding, DDNS, or a VPN. It also does
+  not implement NAT traversal or a relay. Use a trusted LAN, a VPN overlay, or
+  explicit port forwarding; keep TLS enabled.
+- **Local trust.** Anyone who can use this desktop session can start, stop, and
+  read the supervised server's stdout. There is no GUI login.
+- **Process trust.** The configured binary is executed directly with the current
+  user's privileges. Point it only at a trusted `syna-server` build.
+- **No secrets at rest.** Pairing codes remain in memory only. They are cleared
+  from the model when the process stops, and code values are redacted from the
+  in-memory log panel and copied logs.
+- **Masked invite.** Invite codes are hidden until explicitly revealed. Setup codes
+  are displayed openly because that is their purpose in the claim flow.
+- **Self-signed TLS by default.** The GUI passes `SYNA_TLS=1` and a certificate
+  directory to the server. The certificate is self-signed; clients must compare
+  and pin its fingerprint. Disabling TLS is warned about and should only be used
+  on a trusted local network. The default bind is loopback; binding beyond
+  loopback exposes the server to other machines.
+- **No persistence of logs.** Logs are bounded to the last 3,000 lines in memory.
+- **Child lifetime.** Closing the GUI stops the supervised server (SIGTERM, then a
+  forced kill after a short grace period: five seconds for Stop, two seconds on
+  window close). A hard JVM crash or operating-system kill may leave the child
+  process running; there is no service manager or supervision daemon in M1.
+- **Clipboard.** Copy buttons place plain text on the system clipboard. Clear it
+  after handling a setup or invite code when appropriate.
+- **No telemetry.** The GUI does not collect or upload data.
+
+## Tests
+
+```sh
+./gradlew test
+```
+
+The tests cover:
+
+- Startup parsing for unclaimed, claimed, invite-used, ANSI-colored, and malformed
+  output.
+- Pairing-code redaction and display grouping.
+- Config JSON round-trip and malformed-config fallback.
+- Binary-resolution order, including the bundled app-resources candidate.
+- A real child-process integration test using a fake executable: parsed startup
+  state, redacted logs, stop, and clearing codes.
+- Backup verification/restore plans, scheduled-backup due calculations,
+  retention safety, config migration, and recovery behavior.
+
+The current suite has 98 tests.
+
+## Source map
+
+```text
+src/main/kotlin/dev/syna/servergui/
+  Main.kt                    window and application lifecycle
+  core/AppConfig.kt          non-secret settings and atomic JSON persistence
+  core/PlatformPaths.kt      per-user config/data locations
+  core/ServerBinaryResolver.kt
+  core/StartupOutputParser.kt
+  core/ServerSupervisor.kt   child process, state, bounded redacted logs
+  core/OutputText.kt         ANSI stripping, redaction, display grouping
+  ui/                        theme, components, wizard, dashboard, logs, settings
+```

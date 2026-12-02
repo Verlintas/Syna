@@ -1,0 +1,92 @@
+# Changelog
+
+All notable changes to Syna are recorded here. Syna is **source-available /
+semi-open**, not OSI open source; see [LICENSE.md](LICENSE.md) and
+[docs/licensing.md](docs/licensing.md) for component licenses.
+
+The v1 line is the **Community** release track: official builds are distributed
+through GitHub Releases, the Android APK is self-signed by the operator, and the
+desktop packages are unsigned. v1 Community is **not externally audited** and
+macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
+[audit packet](docs/audit-packet.md) before relying on a build.
+
+## Unreleased
+
+### Added
+
+- Nothing yet. Add future user-visible changes here before cutting the next
+  release.
+
+### Changed
+
+### Security
+
+### Known limitations
+
+## v1.0.0 Community — Unreleased
+
+### Added
+
+- End-to-end encrypted 1:1 messaging with an X3DH-style handshake and a Double
+  Ratchet-style session, plus MLS (RFC 9420) groups for small circles.
+- Android client built with Kotlin and Jetpack Compose, with a self-hosted Rust
+  relay, a Compose Desktop server console, and native DMG/MSI/DEB installers
+  that bundle the relay.
+- Self-hosted relay operations: signed admission, invite codes, owner-managed
+  bans and audit log, owner transfer, bounded storage, and local backup/restore.
+- GitHub Releases distribution for v1 Community artifacts: signed Android
+  APK/AAB, unsigned desktop packages, SHA-256 checksum files, and optional GPG
+  signatures over the Android checksum file.
+- Release tooling and metadata: `scripts/publish-github-release.sh`,
+  [release notes template](docs/release-notes-template.md),
+  [third-party notices](THIRD_PARTY_NOTICES.md), and the
+  [community release checklist](docs/community-release.md).
+
+### Changed
+
+- Official builds are distributed through GitHub Releases instead of an app
+  store; there is no Play Store, App Store, Microsoft Store, or hosted package
+  repository for v1.
+- Component licensing is split: the Android client, FFI bridge, and Server GUI
+  are source-available under the Syna Source-Available License; the Rust core is
+  dual-licensed AGPL-3.0-only or that EULA; the server is AGPL-3.0-only; the
+  protocol is Apache-2.0; documentation is CC BY 4.0. Counsel review is
+  recommended for commercial use.
+
+### Security
+
+- Message content and attachment keys remain on the client; the relay carries
+  ciphertext and routing metadata, not plaintext.
+- TLS certificate pinning, Android Keystore-backed local encryption, encrypted
+  SQLite rows, and `allowBackup=false` limit local and transport exposure.
+- **No external security audit has been performed.** Internal reviews and
+  automated checks are not an audit. See the
+  [audit packet](docs/audit-packet.md) and
+  [M1 implementation status](docs/m1-status.md) for scope and known gaps.
+- The Android APK is signed with the operator's own key; desktop packages are
+  unsigned. macOS is not notarized and Windows packages are not Authenticode
+  signed. Users should verify published checksums before installing.
+
+### Known limitations
+
+- Unaudited cryptography and protocol implementation; do not use for sensitive
+  communications in v1.
+- Single-device v1: no multi-device linking, account recovery, key escrow, or
+  hosted backup. Losing the device means losing the identity.
+- The relay sees metadata such as routing identifiers, group membership, timing,
+  sizes, and ciphertext lengths. v1 does not claim anonymity or traffic-analysis
+  resistance.
+- UnifiedPush wake delivery requires a compatible distributor; without one,
+  Syna falls back to WebSocket/REST delivery.
+- Accessibility, localization, and large-font verification are incomplete.
+- No automatic updates. Android upgrades require the same signing key and a
+  higher `versionCode`; desktop users reinstall the previous package to roll
+  back.
+- v1 Community does not include an external audit, Apple Developer ID or
+  notarization, Authenticode, GPG-signed Linux repository metadata, or a hosted
+  package repository.
+
+For the shipped behavior, deviations, and remaining release gates, see
+[M1 implementation status](docs/m1-status.md), the
+[audit packet](docs/audit-packet.md), and the
+[community release checklist](docs/community-release.md).

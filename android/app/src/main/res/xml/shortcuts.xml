@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="chats"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_chats_short"
+        android:shortcutLongLabel="@string/shortcut_chats_long">
+        <intent
+            android:action="com.syna.app.OPEN_TAB"
+            android:targetPackage="com.syna.app"
+            android:targetClass="com.syna.app.MainActivity">
+            <extra android:name="tab" android:value="chats" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="contacts"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_contacts_short"
+        android:shortcutLongLabel="@string/shortcut_contacts_long">
+        <intent
+            android:action="com.syna.app.OPEN_TAB"
+            android:targetPackage="com.syna.app"
+            android:targetClass="com.syna.app.MainActivity">
+            <extra android:name="tab" android:value="contacts" />
+        </intent>
+    </shortcut>
+</shortcuts>
