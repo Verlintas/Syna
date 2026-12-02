@@ -165,8 +165,8 @@ cd ../server-gui
 
 ## Status
 
-Syna **v1 Community 0.1.0** is published on
-[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.0):
+Syna **v1 Community 0.1.1** is published on
+[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.1):
 self-hosted, single-device, end-to-end encrypted, and distributed outside the
 app stores. The source is semi-open: the server/protocol/documentation are open,
 while the Android client and Rust core are source-available under their
