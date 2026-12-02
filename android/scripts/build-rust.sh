@@ -31,10 +31,11 @@ build_target() {
     rust_target="$1"
     abi="$2"
     clang_prefix="$3"
+    target_env="$(printf '%s' "$rust_target" | tr '[:lower:]-' '[:upper:]_')"
 
-    export "CARGO_TARGET_$(echo "$rust_target" | tr '[:lower:]-' '[:upper:]_')_LINKER=$TOOLCHAIN/${clang_prefix}${API}-clang"
-    export "CC_${rust_target//-/_}=$TOOLCHAIN/${clang_prefix}${API}-clang"
-    export "AR_${rust_target//-/_}=$TOOLCHAIN/llvm-ar"
+    export "CARGO_TARGET_${target_env}_LINKER=$TOOLCHAIN/${clang_prefix}${API}-clang"
+    export "CC_${target_env}=$TOOLCHAIN/${clang_prefix}${API}-clang"
+    export "AR_${target_env}=$TOOLCHAIN/llvm-ar"
 
     "$CARGO" build -p syna-ffi --release --target "$rust_target"
     mkdir -p "$ROOT/android/app/src/main/jniLibs/$abi"
