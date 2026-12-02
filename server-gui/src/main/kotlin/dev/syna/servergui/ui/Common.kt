@@ -2,6 +2,7 @@ package dev.syna.servergui.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,6 +50,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
@@ -79,6 +83,7 @@ import dev.syna.servergui.core.buildSetupQrPayload
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import kotlinx.coroutines.delay
+import org.jetbrains.skia.Image as SkiaImage
 
 val MonoFont: FontFamily = FontFamily.Monospace
 
@@ -128,6 +133,12 @@ fun Modifier.synaFocusRing(cornerRadius: Dp, color: Color = SynaColors.FocusRing
         }
 }
 
+private val synaMarkBitmap: ImageBitmap by lazy {
+    val stream = object {}.javaClass.getResourceAsStream("/syna_mark.png")
+        ?: error("syna_mark.png is missing from the application resources")
+    stream.use { SkiaImage.makeFromEncoded(it.readBytes()).toComposeImageBitmap() }
+}
+
 @Composable
 fun SynaMark(size: Dp = 34.dp) {
     Box(
@@ -138,11 +149,11 @@ fun SynaMark(size: Dp = 34.dp) {
             .background(SynaColors.Coral),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = "S",
-            color = SynaColors.OnCoral,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.ExtraBold,
+        Image(
+            bitmap = synaMarkBitmap,
+            contentDescription = null,
+            modifier = Modifier.size(size * 0.66f),
+            colorFilter = ColorFilter.tint(SynaColors.OnCoral),
         )
     }
 }

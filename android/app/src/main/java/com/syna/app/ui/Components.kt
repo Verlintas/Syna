@@ -83,6 +83,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.heading
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.syna.app.R
 import com.syna.app.data.ForwardTarget
 import com.syna.app.data.ChatMessage
 import com.syna.app.data.MAX_EDIT_TEXT_SCALARS
@@ -348,53 +350,26 @@ fun BrandMark(
     modifier: Modifier = Modifier,
     accent: Color = LocalSynaVisuals.current.accent,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val side = min(this.size.width, this.size.height)
-        val corner = side * 0.30f
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    accent.copy(alpha = 0.82f),
-                    accent,
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.30f))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.82f),
+                        accent,
+                    ),
                 ),
-                start = Offset(0f, 0f),
-                end = Offset(side, side),
             ),
-            size = Size(side, side),
-            cornerRadius = CornerRadius(corner, corner),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.syna_mark),
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.96f),
+            modifier = Modifier.size(size * 0.66f),
         )
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.10f),
-            topLeft = Offset(side * 0.06f, side * 0.06f),
-            size = Size(side * 0.88f, side * 0.42f),
-            cornerRadius = CornerRadius(corner * 0.75f, corner * 0.75f),
-        )
-        val bubbleLeft = side * 0.20f
-        val bubbleTop = side * 0.24f
-        val bubbleWidth = side * 0.60f
-        val bubbleHeight = side * 0.45f
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.97f),
-            topLeft = Offset(bubbleLeft, bubbleTop),
-            size = Size(bubbleWidth, bubbleHeight),
-            cornerRadius = CornerRadius(side * 0.16f, side * 0.16f),
-        )
-        val tail = Path().apply {
-            moveTo(bubbleLeft + bubbleWidth * 0.25f, bubbleTop + bubbleHeight - 1f)
-            lineTo(bubbleLeft + bubbleWidth * 0.17f, bubbleTop + bubbleHeight + side * 0.12f)
-            lineTo(bubbleLeft + bubbleWidth * 0.45f, bubbleTop + bubbleHeight - 1f)
-            close()
-        }
-        drawPath(tail, Color.White.copy(alpha = 0.97f))
-        val dotRadius = side * 0.031f
-        val dotY = bubbleTop + bubbleHeight / 2
-        for (offset in listOf(0.32f, 0.5f, 0.68f)) {
-            drawCircle(
-                color = accent,
-                radius = dotRadius,
-                center = Offset(bubbleLeft + bubbleWidth * offset, dotY),
-            )
-        }
     }
 }
 

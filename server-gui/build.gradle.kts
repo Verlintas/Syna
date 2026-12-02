@@ -28,7 +28,7 @@ plugins {
 }
 
 group = "dev.syna"
-version = "0.1.0"
+version = "0.1.1"
 
 /**
  * Stages the release relay binary in a generated directory that Compose Desktop
