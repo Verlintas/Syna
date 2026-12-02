@@ -409,10 +409,12 @@ compose.desktop {
             macOS {
                 bundleID = "dev.syna.server"
                 minimumSystemVersion = "12.0"
+                iconFile.set(project.file("icons/syna.icns"))
                 dmgPackageVersion = macPackageVersion
                 dmgPackageBuildVersion = macPackageVersion
             }
             windows {
+                iconFile.set(project.file("icons/syna.ico"))
                 perUserInstall = true
                 shortcut = true
                 menu = true
@@ -420,6 +422,7 @@ compose.desktop {
             }
             linux {
                 packageName = "syna-server-gui"
+                iconFile.set(project.file("icons/syna.png"))
                 appCategory = "Utility"
                 debMaintainer = "Syna contributors"
                 shortcut = true

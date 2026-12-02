@@ -30,6 +30,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Use the Syna three-ring mark for the Android in-app brand mark, Android
   notification icon, and the Server GUI sidebar and wizard mark. The old chat
   bubble and letter-tile placeholders are gone.
+- Use the Syna mark for the Server GUI macOS/Windows/Linux app and installer
+  icons and the desktop window icon. The default Kotlin packaging icon is gone.
 - Android `versionCode` is now 2; the release version is `0.1.1`.
 
 ## v0.1.0 Community — 2026-12-02

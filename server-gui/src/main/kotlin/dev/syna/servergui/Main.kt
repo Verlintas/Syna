@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
@@ -48,6 +49,7 @@ fun main() {
                     exitApplication()
                 },
                 title = strings[StringKey.APP_WINDOW_TITLE],
+                icon = painterResource("syna_icon.png"),
                 state = windowState,
             ) {
                 LaunchedEffect(Unit) {
