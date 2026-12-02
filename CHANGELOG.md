@@ -23,7 +23,7 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 
 ### Known limitations
 
-## v1.0.0 Community — Unreleased
+## v0.1.0 Community — 2026-12-02
 
 ### Added
 

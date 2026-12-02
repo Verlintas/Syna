@@ -165,20 +165,21 @@ cd ../server-gui
 
 ## Status
 
-Syna is preparing a **v1 Community release**: self-hosted, single-device,
-end-to-end encrypted, published on **GitHub Releases** outside the Play Store.
-The source is semi-open: the server/protocol/documentation are open, while the
-Android client and Rust core are source-available under their respective
-licenses. The Android APK is signed with the operator's own key; the macOS
-Server GUI is unsigned (or built from source). v1 Community is **not externally
-audited** and is **not notarized by Apple**.
+Syna **v1 Community 0.1.0** is published on
+[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.0):
+self-hosted, single-device, end-to-end encrypted, and distributed outside the
+app stores. The source is semi-open: the server/protocol/documentation are open,
+while the Android client and Rust core are source-available under their
+respective licenses. The Android APK is self-signed; the desktop packages are
+unsigned. v1 Community is **not externally audited** and is **not notarized by
+Apple**.
 
-Remaining v1 Community work:
+The build is code-complete for the v1 Community scope. Follow-up verification
+and post-v1 work:
 
-- self-signed Android APK/AAB release with published checksums,
-- unsigned macOS DMG plus Gatekeeper/source-build instructions,
-- real-device smoke test and release checklist,
-- audit packet and automated security checks.
+- real-device smoke test and distributor/push end-to-end verification,
+- independent security audit and Apple notarization,
+- expanded protocol vectors and the Hardened items below.
 
 Post-v1 / Hardened work is tracked separately:
 
