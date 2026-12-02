@@ -32,6 +32,9 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   bubble and letter-tile placeholders are gone.
 - Use the Syna mark for the Server GUI macOS/Windows/Linux app and installer
   icons and the desktop window icon. The default Kotlin packaging icon is gone.
+- Remove stale "M1" labels and the incorrect "no TLS" claim from the Server
+  GUI; its footer now describes relay supervision, storage/TLS configuration,
+  and local backups accurately.
 - Android `versionCode` is now 2; the release version is `0.1.1`.
 
 ## v0.1.0 Community — 2026-12-02
