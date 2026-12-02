@@ -1,0 +1,82 @@
+name: Attach release assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+        default: v0.1.1
+      android_run_id:
+        description: Android release workflow run ID
+        required: true
+      desktop_run_id:
+        description: Server GUI release workflow run ID
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download built artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh run download "${{ inputs.android_run_id }}" \
+            -R "${{ github.repository }}" \
+            -n syna-signed-release \
+            -D release-assets/android
+          gh run download "${{ inputs.desktop_run_id }}" \
+            -R "${{ github.repository }}" \
+            -n syna-server-windows \
+            -D release-assets/windows
+          gh run download "${{ inputs.desktop_run_id }}" \
+            -R "${{ github.repository }}" \
+            -n syna-server-linux \
+            -D release-assets/linux
+
+      - name: Stage assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets/out
+          cp release-assets/android/apk/release/app-release.apk \
+            "release-assets/out/syna-community-0.1.1.apk"
+          find release-assets/windows -type f -name '*.msi' -exec \
+            cp {} "release-assets/out/syna-server-windows-0.1.1.msi" \;
+          find release-assets/linux -type f -name '*.deb' -exec \
+            cp {} "release-assets/out/syna-server-linux-0.1.1.deb" \;
+          cd release-assets/out
+          sha256sum \
+            syna-community-0.1.1.apk \
+            syna-server-windows-0.1.1.msi \
+            syna-server-linux-0.1.1.deb \
+            > SHA256SUMS
+          ls -lh
+
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "Syna v1 Community 0.1.1" \
+              --notes-file docs/release-notes/v0.1.1.md
+          fi
+          gh release upload "$TAG" \
+            release-assets/out/syna-community-0.1.1.apk \
+            release-assets/out/syna-server-windows-0.1.1.msi \
+            release-assets/out/syna-server-linux-0.1.1.deb \
+            release-assets/out/SHA256SUMS \
+            --clobber
