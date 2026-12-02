@@ -77,6 +77,25 @@ jobs:
             ./gradlew ${{ matrix.gradle_task }} verifyReleaseArtifacts --no-daemon
           fi
 
+      - name: Verify MSI payload extracts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem server-gui/build/compose/binaries/main/msi/*.msi |
+            Select-Object -First 1
+          if (-not $msi) { throw "No MSI artifact was produced." }
+          $target = Join-Path $env:RUNNER_TEMP "syna-msi-extract"
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          $arguments = "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$target`""
+          $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "MSI administrative install failed with exit code $($process.ExitCode)"
+          }
+          $app = Get-ChildItem $target -Recurse -Filter "Syna Server.exe" |
+            Select-Object -First 1
+          if (-not $app) { throw "MSI payload is missing Syna Server.exe." }
+          Write-Host "MSI payload verified: $($app.FullName)"
+
       - name: Generate checksums
         shell: bash
         run: |
