@@ -2,7 +2,6 @@ package dev.syna.servergui.core
 
 import java.io.IOException
 import java.nio.channels.FileChannel
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -104,6 +103,15 @@ object RestorePlanner {
             "blob directory" to blobDirectory,
             "avatar directory" to avatarDirectory,
         )
+        livePathOverlap(
+            listOf(
+                "database path" to database,
+                "TLS directory" to tlsDirectory,
+                "blob directory" to blobDirectory,
+                "avatar directory" to avatarDirectory,
+            ),
+        )?.let { throw RestoreException(it) }
+
         destinations.forEach { (label, destination) ->
             if (Files.isSymbolicLink(destination)) {
                 throw RestoreException(
@@ -135,7 +143,7 @@ object RestorePlanner {
             }
         }
 
-        if (sameOrInside(safety, root)) {
+        if (pathIsSameOrInside(safety, root)) {
             throw RestoreException("The safety backup folder must not be inside the backup being restored.")
         }
         listOf(
@@ -143,7 +151,7 @@ object RestorePlanner {
             "blob directory" to blobDirectory,
             "avatar directory" to avatarDirectory,
         ).forEach { (label, directory) ->
-            if (sameOrInside(safety, directory)) {
+            if (pathIsSameOrInside(safety, directory)) {
                 throw RestoreException(
                     "The safety backup folder must not be inside the live $label: $safety",
                 )
@@ -173,42 +181,46 @@ object RestorePlanner {
             throw RestoreException("The $label path is not valid: ${error.message ?: "invalid path"}")
         }
     }
-
-    private fun pathsOverlap(first: Path, second: Path): Boolean {
-        val a = comparable(first)
-        val b = comparable(second)
-        return a == b || a.startsWith(b) || b.startsWith(a)
-    }
-
-    private fun sameOrInside(child: Path, parent: Path): Boolean =
-        comparable(child).startsWith(comparable(parent))
-
-    /**
-     * Resolves the nearest existing ancestor so overlaps are caught across
-     * `..`, absolute/relative differences, and existing symlinked parents.
-     */
-    private fun comparable(path: Path): Path {
-        val absolute = path.toAbsolutePath().normalize()
-        runCatching { absolute.toRealPath() }.getOrNull()?.let { return it }
-        val parent = absolute.parent ?: return absolute
-        val realParent = runCatching { parent.toRealPath() }.getOrElse { parent }
-        return realParent.resolve(absolute.fileName ?: return realParent).normalize()
-    }
 }
 
 /**
  * Restores a verified backup into the configured live paths.
  *
- * The live database is copied to a temporary file in its destination folder,
- * fsynced, and moved into place. Each tree is copied into a staging folder and
- * swapped in. Existing entries are never traversed through symlinks, and the
- * backup source is never written to.
+ * Every component is copied into a staging path before any live path changes.
+ * A journal is then written, each component is swapped in while its previous
+ * copy is retained, and any failure rolls the replaced components back. A
+ * crash leaves the journal behind so [RestoreRecovery] can finish the rollback
+ * before the relay starts again.
  */
 class RestoreRunner(
     private val safetyBackup: SafetyBackup = SafetyBackup { config, parent ->
         BackupRunner().backup(config, parent)
     },
+    /** Test seam; production callers use the default no-op. */
+    private val beforeCommit: (String) -> Unit = {},
+    /** Test seam called after the previous copy has been moved away. */
+    private val afterPreviousMoved: (String) -> Unit = {},
 ) {
+    private data class RestoreComponent(
+        val label: String,
+        val source: Path,
+        val destination: Path,
+        val database: Boolean,
+        val stage: RestoreStage,
+        val progressMessage: String,
+        val failureHeadline: String,
+    )
+
+    private data class StagedComponent(
+        val component: RestoreComponent,
+        val staging: Path,
+        val previous: Path,
+        val hadPrevious: Boolean,
+    )
+
+    internal fun recoverInterrupted(config: AppConfig): RestoreRecoveryResult =
+        RestoreRecovery.recover(config)
+
     fun restore(
         config: AppConfig,
         source: Path,
@@ -216,6 +228,16 @@ class RestoreRunner(
         onProgress: (RestoreProgress) -> Unit = {},
     ): RestoreResult {
         onProgress(RestoreProgress(RestoreStage.VERIFYING, "Verifying the backup manifest and database SHA-256…"))
+        val recovery = RestoreRecovery.recover(config)
+        if (recovery.problems.isNotEmpty()) {
+            return RestoreResult(
+                success = false,
+                source = source.toAbsolutePath().normalize(),
+                message = "An interrupted restore must be recovered first. " +
+                    recovery.problems.joinToString(" "),
+            )
+        }
+
         val plan = try {
             RestorePlanner.plan(config, source, safetyParent)
         } catch (error: RestoreException) {
@@ -234,6 +256,7 @@ class RestoreRunner(
         }
 
         val warnings = plan.inspection.warnings.toMutableList()
+        recovery.message?.let { warnings += it }
         val liveDatabaseExists = Files.isRegularFile(plan.database, LinkOption.NOFOLLOW_LINKS)
         var safetyBackupResult: BackupResult? = null
 
@@ -269,48 +292,133 @@ class RestoreRunner(
             warnings += "No live database was found, so no safety backup was needed."
         }
 
-        onProgress(RestoreProgress(RestoreStage.COPYING_DATABASE, "Replacing the live SQLite database atomically…"))
-        try {
-            copyDatabaseAtomic(plan.source.resolve(BackupInspector.DATABASE_NAME), plan.database)
-        } catch (error: Exception) {
-            return failedAfterSafety(plan, safetyBackupResult, warnings, "The database could not be replaced", error)
-        }
-
-        val restoredTrees = mutableListOf<String>()
-        if (plan.copyTls) {
-            onProgress(RestoreProgress(RestoreStage.COPYING_TLS, "Restoring the TLS certificate and private key…"))
-            try {
-                copyTreeReplace(plan.source.resolve(BackupInspector.TLS_DIRECTORY), plan.tlsDirectory)
-                restoredTrees += "tls"
-            } catch (error: Exception) {
-                return failedAfterSafety(plan, safetyBackupResult, warnings, "The TLS directory could not be replaced", error)
-            }
-        } else {
+        val components = buildComponents(plan)
+        if (!plan.copyTls) {
             warnings += "The backup does not include TLS; the live TLS directory was left unchanged."
         }
-
-        if (plan.copyBlobs) {
-            onProgress(RestoreProgress(RestoreStage.COPYING_BLOBS, "Restoring encrypted blob files…"))
-            try {
-                copyTreeReplace(plan.source.resolve(BackupInspector.BLOB_DIRECTORY), plan.blobDirectory)
-                restoredTrees += "blobs"
-            } catch (error: Exception) {
-                return failedAfterSafety(plan, safetyBackupResult, warnings, "The blob directory could not be replaced", error)
-            }
-        } else {
+        if (!plan.copyBlobs) {
             warnings += "The backup has no blob directory; the live blob directory was left unchanged."
         }
-
-        if (plan.copyAvatars) {
-            onProgress(RestoreProgress(RestoreStage.COPYING_AVATARS, "Restoring avatar files…"))
-            try {
-                copyTreeReplace(plan.source.resolve(BackupInspector.AVATAR_DIRECTORY), plan.avatarDirectory)
-                restoredTrees += "avatars"
-            } catch (error: Exception) {
-                return failedAfterSafety(plan, safetyBackupResult, warnings, "The avatar directory could not be replaced", error)
-            }
-        } else {
+        if (!plan.copyAvatars) {
             warnings += "The backup has no avatar directory; the live avatar directory was left unchanged."
+        }
+
+        val staged = mutableListOf<StagedComponent>()
+        try {
+            components.forEach { component ->
+                onProgress(RestoreProgress(component.stage, component.progressMessage))
+                val staging = if (component.database) {
+                    stageDatabase(component.source, component.destination).also { stagedDatabase ->
+                        val expected = plan.inspection.manifest?.databaseSha256
+                        if (expected != null &&
+                            !BackupInspector.sha256(stagedDatabase)
+                                .equals(expected, ignoreCase = true)
+                        ) {
+                            throw RestoreException(
+                                "The database changed after verification and no longer " +
+                                    "matches the backup manifest hash.",
+                            )
+                        }
+                    }
+                } else {
+                    stageTree(component.source, component.destination)
+                }
+                val parent = component.destination.parent
+                    ?: throw RestoreException(
+                        "The live ${component.label} path has no parent directory.",
+                    )
+                staged += StagedComponent(
+                    component = component,
+                    staging = staging,
+                    previous = parent.resolve(
+                        ".syna-restore-old-${component.destination.fileName}-${UUID.randomUUID()}",
+                    ),
+                    hadPrevious = pathExistsNoFollow(component.destination),
+                )
+            }
+        } catch (error: Exception) {
+            staged.forEach { item -> runCatching { deleteRestorePath(item.staging) } }
+            return failedBeforeLiveChange(
+                plan,
+                safetyBackupResult,
+                warnings,
+                "The backup could not be staged",
+                error,
+            )
+        }
+
+        val journal = RestoreJournal(
+            source = plan.source.toString(),
+            safetyBackup = safetyBackupResult?.destination?.toString(),
+            components = staged.map { item ->
+                RestoreJournalComponent(
+                    label = item.component.label,
+                    destination = item.component.destination.toString(),
+                    staging = item.staging.toString(),
+                    previous = item.previous.toString(),
+                    hadPrevious = item.hadPrevious,
+                    database = item.component.database,
+                )
+            },
+        )
+        val journalPath = RestoreJournalStore.pathFor(plan.database)
+        try {
+            RestoreJournalStore.write(journalPath, journal)
+        } catch (error: Exception) {
+            staged.forEach { item -> runCatching { deleteRestorePath(item.staging) } }
+            return failedBeforeLiveChange(
+                plan,
+                safetyBackupResult,
+                warnings,
+                "The restore journal could not be written",
+                error,
+            )
+        }
+
+        var currentComponent: RestoreComponent? = null
+        try {
+            staged.forEach { item ->
+                currentComponent = item.component
+                onProgress(RestoreProgress(item.component.stage, item.component.progressMessage))
+                beforeCommit(item.component.label)
+                commitComponent(item)
+            }
+            RestoreJournalStore.write(journalPath, journal.copy(complete = true))
+        } catch (error: Exception) {
+            val rollbackProblems = RestoreRecovery.rollback(journal)
+            if (rollbackProblems.isEmpty()) {
+                runCatching { Files.deleteIfExists(journalPath) }
+            }
+            return failedAfterLiveChange(
+                plan,
+                safetyBackupResult,
+                warnings,
+                currentComponent?.failureHeadline ?: "The restore could not be completed",
+                error,
+                rollbackProblems,
+                journalPath,
+            )
+        }
+
+        val cleanupProblems = mutableListOf<String>()
+        staged.forEach { item ->
+            try {
+                deleteRestorePath(item.previous)
+                if (item.component.database) deleteSqliteSidecars(item.previous)
+            } catch (error: Exception) {
+                cleanupProblems += "Could not remove the previous ${item.component.label}: " +
+                    (error.message ?: "I/O error")
+            }
+        }
+        if (cleanupProblems.isEmpty()) {
+            runCatching { Files.deleteIfExists(journalPath) }
+                .onFailure {
+                    cleanupProblems += "Could not remove $journalPath: ${it.message ?: "I/O error"}"
+                }
+        }
+        if (cleanupProblems.isNotEmpty()) {
+            warnings += cleanupProblems.joinToString(" ") +
+                " The completed restore journal will clean these up on the next start."
         }
 
         onProgress(RestoreProgress(RestoreStage.DONE, "Restore complete."))
@@ -321,12 +429,87 @@ class RestoreRunner(
             inspection = plan.inspection,
             safetyBackup = safetyBackupResult,
             restoredDatabase = plan.database,
-            restoredTrees = restoredTrees,
+            restoredTrees = components.filterNot { it.database }.map { it.label },
             warnings = warnings,
         )
     }
 
-    private fun failedAfterSafety(
+    private fun buildComponents(plan: RestorePlan): List<RestoreComponent> {
+        val components = mutableListOf(
+            RestoreComponent(
+                label = "database",
+                source = plan.source.resolve(BackupInspector.DATABASE_NAME),
+                destination = plan.database,
+                database = true,
+                stage = RestoreStage.COPYING_DATABASE,
+                progressMessage = "Replacing the live SQLite database atomically…",
+                failureHeadline = "The database could not be replaced",
+            ),
+        )
+        if (plan.copyTls) {
+            components += RestoreComponent(
+                label = "tls",
+                source = plan.source.resolve(BackupInspector.TLS_DIRECTORY),
+                destination = plan.tlsDirectory,
+                database = false,
+                stage = RestoreStage.COPYING_TLS,
+                progressMessage = "Restoring the TLS certificate and private key…",
+                failureHeadline = "The TLS directory could not be replaced",
+            )
+        }
+        if (plan.copyBlobs) {
+            components += RestoreComponent(
+                label = "blobs",
+                source = plan.source.resolve(BackupInspector.BLOB_DIRECTORY),
+                destination = plan.blobDirectory,
+                database = false,
+                stage = RestoreStage.COPYING_BLOBS,
+                progressMessage = "Restoring encrypted blob files…",
+                failureHeadline = "The blob directory could not be replaced",
+            )
+        }
+        if (plan.copyAvatars) {
+            components += RestoreComponent(
+                label = "avatars",
+                source = plan.source.resolve(BackupInspector.AVATAR_DIRECTORY),
+                destination = plan.avatarDirectory,
+                database = false,
+                stage = RestoreStage.COPYING_AVATARS,
+                progressMessage = "Restoring avatar files…",
+                failureHeadline = "The avatar directory could not be replaced",
+            )
+        }
+        return components
+    }
+
+    private fun commitComponent(staged: StagedComponent) {
+        val component = staged.component
+        val destination = component.destination
+        val exists = pathExistsNoFollow(destination)
+
+        if (component.database) {
+            if (exists) {
+                moveSqliteSidecars(destination, staged.previous)
+                try {
+                    moveRestorePath(destination, staged.previous)
+                } catch (error: Exception) {
+                    runCatching { moveSqliteSidecars(staged.previous, destination) }
+                    throw error
+                }
+            }
+            afterPreviousMoved(component.label)
+            moveRestorePath(staged.staging, destination)
+            deleteSqliteSidecars(destination)
+        } else {
+            if (exists) {
+                moveRestorePath(destination, staged.previous)
+            }
+            afterPreviousMoved(component.label)
+            moveRestorePath(staged.staging, destination)
+        }
+    }
+
+    private fun failedBeforeLiveChange(
         plan: RestorePlan,
         safety: BackupResult?,
         warnings: List<String>,
@@ -340,10 +523,39 @@ class RestoreRunner(
         restoredDatabase = null,
         warnings = warnings,
         message = "$headline: ${error.message ?: error::class.simpleName.orEmpty()}. " +
+            "The live data was not changed. " +
             "The pre-restore safety backup is at ${safety?.destination ?: "an unavailable path"}.",
     )
 
-    private fun copyDatabaseAtomic(source: Path, destination: Path) {
+    private fun failedAfterLiveChange(
+        plan: RestorePlan,
+        safety: BackupResult?,
+        warnings: List<String>,
+        headline: String,
+        error: Exception,
+        rollbackProblems: List<String>,
+        journalPath: Path,
+    ): RestoreResult {
+        val rollbackMessage = if (rollbackProblems.isEmpty()) {
+            "The live data was rolled back to its pre-restore state."
+        } else {
+            "The live data may be incomplete: ${rollbackProblems.joinToString("; ")}. " +
+                "Restart the GUI to finish recovery from $journalPath, or restore the safety backup."
+        }
+        return RestoreResult(
+            success = false,
+            source = plan.source,
+            inspection = plan.inspection,
+            safetyBackup = safety,
+            restoredDatabase = null,
+            warnings = warnings,
+            message = "$headline: ${error.message ?: error::class.simpleName.orEmpty()}. " +
+                "$rollbackMessage " +
+                "The pre-restore safety backup is at ${safety?.destination ?: "an unavailable path"}.",
+        )
+    }
+
+    private fun stageDatabase(source: Path, destination: Path): Path {
         requireRegularFile(source, "The backup database")
         val parent = destination.toAbsolutePath().normalize().parent
             ?: throw RestoreException("The live database path has no parent directory.")
@@ -358,7 +570,7 @@ class RestoreRunner(
             throw RestoreException("The live database path is not a regular file: $destination")
         }
 
-        val temporary = Files.createTempFile(parent, ".syna-restore-", ".db.tmp")
+        val temporary = Files.createTempFile(parent, ".syna-restore-db-${destination.fileName}-", ".tmp")
         try {
             restrict(temporary, directory = false)
             Files.copy(
@@ -371,44 +583,14 @@ class RestoreRunner(
             FileChannel.open(temporary, StandardOpenOption.WRITE).use { channel ->
                 channel.force(true)
             }
-
-            try {
-                Files.move(
-                    temporary,
-                    destination,
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING)
-            }
-            restrict(destination, directory = false)
-            removeSqliteSidecars(destination)
-        } finally {
-            Files.deleteIfExists(temporary)
+            return temporary
+        } catch (error: Exception) {
+            runCatching { deleteRestorePath(temporary) }
+            throw error
         }
     }
 
-    /**
-     * A WAL or shared-memory file from the previous database must not survive
-     * next to a freshly restored database. The server is stopped at this point.
-     */
-    private fun removeSqliteSidecars(database: Path) {
-        val name = database.fileName?.toString() ?: return
-        listOf("$name-wal", "$name-shm", "$name-journal").forEach { sidecar ->
-            val path = database.resolveSibling(sidecar)
-            try {
-                Files.deleteIfExists(path)
-            } catch (error: Exception) {
-                throw RestoreException(
-                    "Could not remove the stale SQLite sidecar $path: " +
-                        (error.message ?: "I/O error"),
-                )
-            }
-        }
-    }
-
-    private fun copyTreeReplace(source: Path, destination: Path) {
+    private fun stageTree(source: Path, destination: Path): Path {
         requireDirectory(source, "The backup tree")
         val parent = destination.toAbsolutePath().normalize().parent
             ?: throw RestoreException("The live path has no parent directory: $destination")
@@ -423,13 +605,13 @@ class RestoreRunner(
             throw RestoreException("The live path is not a directory: $destination")
         }
 
-        val staging = Files.createTempDirectory(parent, ".syna-restore-${destination.fileName}-")
+        val staging = Files.createTempDirectory(parent, ".syna-restore-staging-${destination.fileName}-")
         try {
             restrict(staging, directory = true)
             copyTreeContents(source, staging)
-            replaceDirectory(staging, destination)
+            return staging
         } catch (error: Exception) {
-            deleteTreeNoFollow(staging)
+            runCatching { deleteRestorePath(staging) }
             throw error
         }
     }
@@ -490,33 +672,6 @@ class RestoreRunner(
         })
     }
 
-    private fun replaceDirectory(staging: Path, destination: Path) {
-        if (!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-            move(staging, destination)
-            return
-        }
-
-        val parent = destination.parent
-            ?: throw RestoreException("The live path has no parent directory: $destination")
-        val previous = parent.resolve(".syna-restore-old-${destination.fileName}-${UUID.randomUUID()}")
-        move(destination, previous)
-        try {
-            move(staging, destination)
-        } catch (error: Exception) {
-            runCatching { move(previous, destination) }
-            throw error
-        }
-        runCatching { deleteTreeNoFollow(previous) }
-    }
-
-    private fun move(source: Path, destination: Path) {
-        try {
-            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(source, destination)
-        }
-    }
-
     private fun requireRegularFile(path: Path, label: String) {
         if (Files.isSymbolicLink(path)) {
             throw RestoreException("$label is a symbolic link: $path")
@@ -548,27 +703,5 @@ class RestoreRunner(
             val permissions = if (directory) "rwx------" else "rw-------"
             Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(permissions))
         }
-    }
-
-    private fun deleteTreeNoFollow(path: Path) {
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
-        Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
-            override fun visitFile(
-                file: Path,
-                attributes: BasicFileAttributes,
-            ): FileVisitResult {
-                Files.deleteIfExists(file)
-                return FileVisitResult.CONTINUE
-            }
-
-            override fun postVisitDirectory(
-                directory: Path,
-                error: IOException?,
-            ): FileVisitResult {
-                if (error != null) throw error
-                Files.deleteIfExists(directory)
-                return FileVisitResult.CONTINUE
-            }
-        })
     }
 }

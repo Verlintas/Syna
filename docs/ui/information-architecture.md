@@ -3,6 +3,13 @@
 Status: M0.1 proposal updated 2026-11-30 from `docs/00-decisions.md` §8 and §8.9 (UI
 feedback round 2). It does not overrule the decisions. **[H]** marks a hypothesis to test.
 
+Implementation note (2026-12-04): Android now has a verified join/claim preview
+(SRV-02, without inviter/badge data), a device-credential App lock (LOCK-01/SET-09),
+a tap-to-view burn cover (CHT-15 recipient side), and a Security view that reports
+device-lock, app-lock, verified-contact, and server-pin state. Server Home, member
+admin, message info, and the desktop admin console remain unimplemented or partial
+as noted below.
+
 ## 1. Principles
 
 1. **Three questions, always answerable.** Which server am I in? Which identity am I

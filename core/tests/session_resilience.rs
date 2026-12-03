@@ -3,11 +3,13 @@
 use syna_core::cbor;
 use syna_core::crypto::X25519KeyPair;
 use syna_core::envelope::Envelope;
-use syna_core::identity::Identity;
+use syna_core::identity::{Identity, IdentityDoc};
 use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
 };
-use syna_core::session::{MAX_USED_RATCHET_PUBS, Session, SessionError, accept, initiate};
+use syna_core::session::{
+    MAX_USED_RATCHET_PUBS, Session, SessionError, accept, accept_replacing, initiate,
+};
 
 const SERVER: [u8; 16] = [9_u8; 16];
 
@@ -47,6 +49,86 @@ fn session_pair() -> (Session, Session) {
     )
     .unwrap();
     (initiation.session, bob_session)
+}
+
+struct InitFixture {
+    alice: Identity,
+    alice_doc: IdentityDoc,
+    bob: Identity,
+    bob_doc: IdentityDoc,
+    signed_prekey: SignedPreKeyRecord,
+    bundle: PreKeyBundle,
+}
+
+impl InitFixture {
+    fn new() -> Self {
+        let alice = Identity::generate().unwrap();
+        let alice_doc = alice.document("Alice", None, 0, 1).unwrap();
+        let bob = Identity::generate().unwrap();
+        let bob_doc = bob.document("Bob", None, 0, 1).unwrap();
+        let signed_prekey = SignedPreKeyRecord::create(&bob, 7, 1, 10_000).unwrap();
+        let bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: bob.syna_id(),
+            device_id: 0,
+            identity_doc: bob_doc.to_bytes().unwrap(),
+            signed_prekey: signed_prekey.public.clone(),
+            one_time_prekey: None,
+            server_id: SERVER,
+        };
+        Self {
+            alice,
+            alice_doc,
+            bob,
+            bob_doc,
+            signed_prekey,
+            bundle,
+        }
+    }
+
+    fn initiation_at(&self, timestamp: u64) -> Envelope {
+        initiate(
+            &self.alice,
+            &self.alice_doc,
+            &self.bundle,
+            &SERVER,
+            timestamp,
+        )
+        .unwrap()
+        .envelope
+    }
+
+    fn accept(&self, initiation: &Envelope, timestamp: u64) -> Result<Session, SessionError> {
+        accept(
+            &self.bob,
+            &self.bob_doc,
+            &self.signed_prekey,
+            None,
+            initiation,
+            &SERVER,
+            timestamp,
+        )
+    }
+
+    fn replace(
+        &self,
+        initiation: &Envelope,
+        existing: &Session,
+        allow_reset: bool,
+        timestamp: u64,
+    ) -> Result<Session, SessionError> {
+        accept_replacing(
+            &self.bob,
+            &self.bob_doc,
+            &self.signed_prekey,
+            None,
+            initiation,
+            &SERVER,
+            timestamp,
+            existing,
+            allow_reset,
+        )
+    }
 }
 
 fn tamper_with_new_ratchet(envelope: &mut Envelope) {
@@ -277,6 +359,91 @@ fn replayed_old_ratchet_public_does_not_step_again() {
     assert_eq!(bob.decrypt(&next).unwrap(), b"next");
     let after = alice.encrypt(b"after", 7).unwrap();
     assert_eq!(bob.decrypt(&after).unwrap(), b"after");
+}
+
+#[test]
+fn replayed_init_cannot_replace_an_advanced_session() {
+    let fixture = InitFixture::new();
+    let initiation = fixture.initiation_at(100);
+    let mut session = fixture.accept(&initiation, 100).unwrap();
+    let session_id = session.session_id();
+
+    // Advance the established ratchet before the replay arrives.
+    let pending = session.prepare_encrypt(b"advance", 101).unwrap();
+    let mut restored = Session::from_state_bytes(&pending.next_state).unwrap();
+    assert_eq!(restored.session_id(), session_id);
+
+    assert!(matches!(
+        fixture.replace(&initiation, &restored, true, 102),
+        Err(SessionError::InitReplay)
+    ));
+    assert_eq!(
+        restored.session_id(),
+        session_id,
+        "a rejected replay must not replace the session"
+    );
+    let next = restored.prepare_encrypt(b"still usable", 103).unwrap();
+    assert!(!next.envelope.ciphertext.is_empty());
+}
+
+#[test]
+fn older_init_cannot_replace_an_established_session() {
+    let fixture = InitFixture::new();
+    let older = fixture.initiation_at(50);
+    let accepted = fixture.initiation_at(100);
+    let session = fixture.accept(&accepted, 100).unwrap();
+
+    assert!(matches!(
+        fixture.replace(&older, &session, true, 101),
+        Err(SessionError::StaleInit)
+    ));
+    assert_eq!(
+        session.session_id(),
+        fixture.accept(&accepted, 100).unwrap().session_id()
+    );
+}
+
+#[test]
+fn new_session_reset_requires_the_explicit_path() {
+    let fixture = InitFixture::new();
+    let first = fixture.initiation_at(100);
+    let existing = fixture.accept(&first, 100).unwrap();
+    let replacement = fixture.initiation_at(200);
+
+    // A caller that only has an existing session cannot silently replace it.
+    assert!(matches!(
+        fixture.replace(&replacement, &existing, false, 201),
+        Err(SessionError::SessionExists)
+    ));
+    assert_eq!(
+        existing.session_id(),
+        fixture.accept(&first, 100).unwrap().session_id()
+    );
+
+    // The explicit reset path accepts a genuinely newer init.
+    let reset = fixture.replace(&replacement, &existing, true, 201).unwrap();
+    assert_ne!(reset.session_id(), existing.session_id());
+    assert_eq!(reset.accepted_init().unwrap().timestamp, 200);
+
+    // The old init remains stale after the reset.
+    assert!(matches!(
+        fixture.replace(&first, &reset, true, 202),
+        Err(SessionError::StaleInit)
+    ));
+}
+
+#[test]
+fn accepted_init_survives_state_round_trip() {
+    let fixture = InitFixture::new();
+    let initiation = fixture.initiation_at(100);
+    let session = fixture.accept(&initiation, 100).unwrap();
+    let state = session.to_state_bytes().unwrap();
+    let restored = Session::from_state_bytes(&state).unwrap();
+    assert_eq!(restored.accepted_init(), session.accepted_init());
+    assert!(matches!(
+        fixture.replace(&initiation, &restored, true, 101),
+        Err(SessionError::InitReplay)
+    ));
 }
 
 #[test]

@@ -28,6 +28,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,6 +93,9 @@ fun SynaApp(repository: SynaRepository) {
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var appLocked by remember { mutableStateOf(false) }
+    var appLeftAt by remember { mutableLongStateOf(0L) }
+    var appUnlockedAt by remember { mutableLongStateOf(0L) }
     var chatPeer by rememberSaveable { mutableStateOf<String?>(null) }
     var chatServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var chatTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -106,6 +111,10 @@ fun SynaApp(repository: SynaRepository) {
     }
 
     LaunchedEffect(Unit) { repository.start() }
+    LaunchedEffect(snapshot.phase, snapshot.state.settings.appLockEnabled) {
+        if (snapshot.phase != Phase.READY) return@LaunchedEffect
+        appLocked = snapshot.state.settings.appLockEnabled
+    }
     LaunchedEffect(snapshot.phase, snapshot.state.serverIdHex, shortcutKey) {
         LauncherShortcutPublisher.update(context, snapshot)
     }
@@ -117,8 +126,15 @@ fun SynaApp(repository: SynaRepository) {
             repository.setActiveChat(null)
         }
     }
-    LaunchedEffect(snapshot.phase, snapshot.state.serverIdHex) {
+    LaunchedEffect(
+        snapshot.phase,
+        snapshot.state.serverIdHex,
+        pendingPeer,
+    ) {
         if (snapshot.phase != Phase.READY) return@LaunchedEffect
+        // A pending notification target is about to open on the new server.
+        // Do not clear it as a stale chat from the previous server.
+        if (pendingPeer != null) return@LaunchedEffect
         val openedOn = chatServerId ?: return@LaunchedEffect
         if (openedOn.equals(snapshot.state.serverIdHex, ignoreCase = true)) {
             return@LaunchedEffect
@@ -185,11 +201,31 @@ fun SynaApp(repository: SynaRepository) {
         }
         if (!targetServer.isNullOrBlank()) SynaNavigation.consumeServer()
     }
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(
+        lifecycleOwner,
+        snapshot.state.settings.appLockEnabled,
+        snapshot.state.settings.appLockTimeoutMs,
+    ) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> repository.setForeground(true)
-                Lifecycle.Event.ON_STOP -> repository.setForeground(false)
+                Lifecycle.Event.ON_START -> {
+                    val timeout = snapshot.state.settings.appLockTimeoutMs
+                    if (snapshot.state.settings.appLockEnabled &&
+                        appLeftAt > 0 &&
+                        (timeout == 0L || SystemClock.elapsedRealtime() - appLeftAt >= timeout) &&
+                        SystemClock.elapsedRealtime() - appUnlockedAt > 1_500
+                    ) {
+                        appLocked = true
+                    }
+                    appLeftAt = 0
+                    repository.setForeground(true)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    if (snapshot.state.settings.appLockEnabled) {
+                        appLeftAt = SystemClock.elapsedRealtime()
+                    }
+                    repository.setForeground(false)
+                }
                 else -> Unit
             }
         }
@@ -200,6 +236,21 @@ fun SynaApp(repository: SynaRepository) {
 
     SynaTheme(settings = snapshot.state.settings) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (appLocked && snapshot.phase == Phase.READY) {
+                AppLockScreen(
+                    onUnlocked = {
+                        appUnlockedAt = SystemClock.elapsedRealtime()
+                        appLeftAt = 0
+                        appLocked = false
+                    },
+                    onDisableLock = {
+                        appLocked = false
+                        repository.updateSettings(
+                            snapshot.state.settings.copy(appLockEnabled = false),
+                        )
+                    },
+                )
+            } else {
             when (snapshot.phase) {
                 Phase.LOADING -> LoadingScreen()
                 Phase.FATAL -> FatalScreen(
@@ -212,6 +263,13 @@ fun SynaApp(repository: SynaRepository) {
                     snapshot = snapshot,
                     onCreateIdentity = { name ->
                         scope.launch { runCatching { repository.createIdentity(name) } }
+                    },
+                    onPreviewServer = { url, fingerprint, acceptUnknownTls ->
+                        repository.previewServer(
+                            url,
+                            expectedTlsFingerprint = fingerprint,
+                            acceptUnknownTls = acceptUnknownTls,
+                        )
                     },
                     onConnectServer = { url, code, setupMode, fingerprint, inviteId, acceptUnknownTls ->
                         scope.launch {
@@ -229,7 +287,11 @@ fun SynaApp(repository: SynaRepository) {
                     },
                 )
                 Phase.READY -> {
-                    val peer = chatPeer
+                    val activeServerId = snapshot.state.serverIdHex
+                    val peer = chatPeer?.takeIf {
+                        chatServerId.isNullOrBlank() ||
+                            chatServerId.equals(activeServerId, ignoreCase = true)
+                    }
                     if (peer == null) {
                         HomeScreen(
                             snapshot = snapshot,
@@ -264,6 +326,13 @@ fun SynaApp(repository: SynaRepository) {
                             onSetBackgroundSync = { enabled -> repository.setBackgroundSync(enabled) },
                             onReconnect = { scope.launch { runCatching { repository.reconnect() } } },
                             onSwitchServer = { serverId -> repository.switchServer(serverId) },
+                            onPreviewServer = { url, fingerprint, acceptUnknownTls ->
+                                repository.previewServer(
+                                    url,
+                                    expectedTlsFingerprint = fingerprint,
+                                    acceptUnknownTls = acceptUnknownTls,
+                                )
+                            },
                             onAddServer = { url, code, setupMode, fingerprint, inviteId, acceptUnknownTls ->
                                 repository.connectServer(
                                     url,
@@ -615,6 +684,7 @@ fun SynaApp(repository: SynaRepository) {
                         )
                     }
                 }
+            }
             }
         }
         pendingShare?.let { shared ->

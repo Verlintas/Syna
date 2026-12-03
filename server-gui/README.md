@@ -238,12 +238,16 @@ Working surfaces:
 - **Backup now** launches a separate short-lived server process and writes a
   timestamped local backup folder (SQLite snapshot, TLS, blobs, avatars). The
   folder contains private keys and is not encrypted or uploaded by Syna.
+  Backups and restores are serialized, so only one data operation runs at a time.
 - **Automatic backups** (optional) run on a persisted interval while the GUI and
   relay are running, keep a bounded number of `syna-backup-*` folders, and
-  report the last result.
+  report the last result. They use the same operation gate as manual backup and
+  restore.
 - **Restore…** verifies the manifest and database SHA-256, creates a safety
   backup, stops the relay, replaces the database/TLS/blobs/avatars, and restarts
-  when requested.
+  when requested. Every component is staged before the swap; a failure rolls
+  the replaced components back, and an interrupted swap is recovered on the next
+  start. The live database, TLS, blob, and avatar paths must not overlap.
 - Reachability and NAT guidance: loopback-only binds, missing advertised URLs,
   plaintext HTTP, and TLS-disabled exposure are called out. The GUI explains
   that Syna has no built-in NAT traversal and that HTTP proxies terminating TLS

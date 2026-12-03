@@ -122,6 +122,7 @@ fun BackupCard(
     config: AppConfig,
     autoStatus: AutoBackupStatus,
     binaryAvailable: Boolean,
+    operationRunning: Boolean,
     tlsEnabled: Boolean,
     serverActive: Boolean,
     relayRunning: Boolean,
@@ -136,6 +137,7 @@ fun BackupCard(
     val running = state is BackupUiState.Running
     val restoreBusy = restoreState is RestoreUiState.Verifying || restoreState is RestoreUiState.Running
     val autoRunning = autoStatus.running
+    val dataOperationBusy = running || restoreBusy || autoRunning || operationRunning
 
     SynaCard(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -175,7 +177,7 @@ fun BackupCard(
                     else -> strings[StringKey.BUTTON_BACKUP_NOW]
                 },
                 onClick = onBackupNow,
-                enabled = binaryAvailable && !running && !autoRunning,
+                enabled = binaryAvailable && !dataOperationBusy,
             )
             SecondaryButton(
                 text = if (restoreState is RestoreUiState.Ready) {
@@ -184,7 +186,7 @@ fun BackupCard(
                     strings[StringKey.BUTTON_RESTORE]
                 },
                 onClick = onRestore,
-                enabled = !restoreBusy && !running && !autoRunning,
+                enabled = !dataOperationBusy,
                 modifier = Modifier.semantics {
                     contentDescription = if (restoreState is RestoreUiState.Ready) {
                         strings[StringKey.ACTION_CHOOSE_ANOTHER_BACKUP_DESC]
@@ -282,6 +284,7 @@ fun BackupCard(
             state = restoreState,
             progress = restoreProgress,
             serverActive = serverActive,
+            blocked = running || autoRunning || operationRunning,
             onConfirmRestore = onConfirmRestore,
             onDismiss = onDismissRestore,
         )
@@ -706,6 +709,7 @@ private fun RestoreSection(
     state: RestoreUiState,
     progress: RestoreProgress?,
     serverActive: Boolean,
+    blocked: Boolean,
     onConfirmRestore: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -839,6 +843,7 @@ private fun RestoreSection(
             RestoreConfirmation(
                 source = inspection.source,
                 serverActive = serverActive,
+                blocked = blocked,
                 onConfirmRestore = onConfirmRestore,
                 onDismiss = onDismiss,
                 focusRequester = confirmationFocusRequester,
@@ -986,6 +991,7 @@ private fun RestoreSection(
 private fun RestoreConfirmation(
     source: Path,
     serverActive: Boolean,
+    blocked: Boolean,
     onConfirmRestore: () -> Unit,
     onDismiss: () -> Unit,
     focusRequester: FocusRequester,
@@ -1030,7 +1036,7 @@ private fun RestoreConfirmation(
                 } else {
                     strings[StringKey.BUTTON_RESTORE_FROM_BACKUP]
                 },
-                enabled = confirmation == "RESTORE",
+                enabled = confirmation == "RESTORE" && !blocked,
                 onClick = onConfirmRestore,
             )
             SecondaryButton(

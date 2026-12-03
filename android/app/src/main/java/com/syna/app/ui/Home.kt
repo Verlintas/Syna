@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -175,6 +176,7 @@ fun HomeScreen(
     onClearAvatar: suspend () -> Unit,
     onReconnect: () -> Unit,
     onSwitchServer: suspend (String) -> Unit,
+    onPreviewServer: suspend (String, String?, Boolean) -> com.syna.app.data.ServerJoinPreview,
     onAddServer: suspend (String, String, Boolean, String?, String?, Boolean) -> Unit,
     onSetServerBackgroundSync: suspend (String, Boolean) -> Unit,
     onCreateInvite: suspend () -> CreatedInvite,
@@ -297,6 +299,7 @@ fun HomeScreen(
                             onUpdateName = onUpdateName,
                             onUpdateAvatar = onUpdateAvatar,
                             onClearAvatar = onClearAvatar,
+                            onUpdateSettings = onUpdateSettings,
                             onShowIdentity = { showIdentitySheet = true },
                             onShowServer = { showServerSheet = true },
                             onShowSettings = { showSettingsSheet = true },
@@ -336,6 +339,7 @@ fun HomeScreen(
         AddServerSheet(
             snapshot = snapshot,
             onDismiss = { showAddServerSheet = false },
+            onPreview = onPreviewServer,
             onConnect = onAddServer,
         )
     }
@@ -1811,6 +1815,7 @@ private fun ProfileTab(
     onUpdateName: suspend (String) -> Unit,
     onUpdateAvatar: suspend (Uri) -> Unit,
     onClearAvatar: suspend () -> Unit,
+    onUpdateSettings: (Settings) -> Unit,
     onShowIdentity: () -> Unit,
     onShowServer: () -> Unit,
     onShowSettings: () -> Unit,
@@ -1824,6 +1829,7 @@ private fun ProfileTab(
     val state = snapshot.state
     val scope = rememberCoroutineScope()
     var showEditName by remember { mutableStateOf(false) }
+    var showAppLock by remember { mutableStateOf(false) }
     var showRemoveAvatar by remember { mutableStateOf(false) }
     var avatarBusy by remember { mutableStateOf(false) }
     val avatarPicker = rememberLauncherForActivityResult(
@@ -1905,6 +1911,15 @@ private fun ProfileTab(
                     )
                     RowDivider()
                     SettingRow(
+                        title = "App lock",
+                        value = if (state.settings.appLockEnabled) "On" else "Off",
+                        subtitle = "Require the device screen lock",
+                        icon = Icons.Outlined.Lock,
+                        onClick = { showAppLock = true },
+                        trailing = { Chevron() },
+                    )
+                    RowDivider()
+                    SettingRow(
                         title = "Security",
                         subtitle = "No recovery · no backup",
                         icon = Icons.Outlined.Shield,
@@ -1949,6 +1964,13 @@ private fun ProfileTab(
             current = snapshot.identityName,
             onDismiss = { showEditName = false },
             onSave = onUpdateName,
+        )
+    }
+    if (showAppLock) {
+        AppLockSheet(
+            settings = state.settings,
+            onSettingsChange = onUpdateSettings,
+            onDismiss = { showAppLock = false },
         )
     }
     if (showRemoveAvatar) {
@@ -2841,6 +2863,7 @@ private fun ServersSheet(
 private fun AddServerSheet(
     snapshot: UiSnapshot,
     onDismiss: () -> Unit,
+    onPreview: suspend (String, String?, Boolean) -> com.syna.app.data.ServerJoinPreview,
     onConnect: suspend (String, String, Boolean, String?, String?, Boolean) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
@@ -2852,6 +2875,8 @@ private fun AddServerSheet(
     var inviteId by rememberSaveable { mutableStateOf<String?>(null) }
     var acceptUnknownTls by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<com.syna.app.data.ServerJoinPreview?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val scanner = rememberSynaQrScanner { raw ->
@@ -3003,25 +3028,45 @@ private fun AddServerSheet(
             }
             Spacer(Modifier.height(16.dp))
             SynaPrimaryButton(
-                text = "Add server",
+                text = "Review server",
                 onClick = {
                     scope.launch {
-                        busy = true
+                        previewBusy = true
                         error = null
                         try {
-                            onConnect(url, code, setupMode, fingerprint, inviteId, acceptUnknownTls)
-                            onDismiss()
+                            preview = onPreview(url, fingerprint, acceptUnknownTls)
                         } catch (failure: Exception) {
-                            error = failure.message ?: "The server could not be added."
+                            error = failure.message ?: "The server could not be verified."
                         } finally {
-                            busy = false
+                            previewBusy = false
                         }
                     }
                 },
                 enabled = canConnect,
-                busy = busy,
+                busy = busy || previewBusy,
             )
         }
+    }
+    preview?.let { verified ->
+        ServerJoinPreviewDialog(
+            preview = verified,
+            onDismiss = { preview = null },
+            onConfirm = {
+                preview = null
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        onConnect(url, code, setupMode, fingerprint, inviteId, acceptUnknownTls)
+                        onDismiss()
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "The server could not be added."
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -3399,12 +3444,49 @@ private fun InfoSheet(
 
 @Composable
 private fun SecurityContent(snapshot: UiSnapshot) {
+    val context = LocalContext.current
+    val state = snapshot.state
+    val keyguard = remember { context.getSystemService(KeyguardManager::class.java) }
+    val deviceLock = keyguard?.isDeviceSecure == true
+    val verifiedContacts = state.contacts.count { it.verified && !it.hidden }
+    val unknownContacts = state.contacts.count { !it.verified && !it.hidden }
+    val appLock = when {
+        !state.settings.appLockEnabled -> "Off"
+        state.settings.appLockTimeoutMs == 0L -> "On · locks immediately"
+        else -> "On · after ${state.settings.appLockTimeoutMs / 1000}s"
+    }
+    val tls = when {
+        state.serverUrl.startsWith("http://") -> "Plain HTTP · not pinned"
+        state.tlsFingerprintHex.isBlank() -> "Not pinned"
+        else -> "Pinned · ${state.tlsFingerprintHex.take(16)}…"
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SecurityLine(
+            if (deviceLock) "Device screen lock · set" else "Device screen lock · missing",
+            if (deviceLock) {
+                "Android can require the device credential before Syna opens."
+            } else {
+                "Set a device screen lock. Syna cannot protect an unlocked device."
+            },
+        )
+        SecurityLine("App lock · $appLock", "Configure this in Profile → App lock.")
+        SecurityLine(
+            "Verified contacts · $verifiedContacts",
+            if (unknownContacts > 0) {
+                "$unknownContacts contact${if (unknownContacts == 1) "" else "s"} still need a safety-number check."
+            } else {
+                "Every visible contact has a verified safety number."
+            },
+        )
+        SecurityLine(
+            "Server identity",
+            "${state.serverName.ifBlank { state.serverUrl }} · ${tls}",
+        )
         SecurityLine("No recovery", "The identity key never leaves this device and cannot be restored.")
         SecurityLine("No backup", "Android backup and device transfer are disabled for Syna state.")
         SecurityLine("No multi-device", "This identity exists on one device only in v1.")
         SecurityLine("Pre-release", "The protocol and app are not audited. Do not use them for sensitive communication.")
-        if (snapshot.state.serverUrl.startsWith("http://")) {
+        if (state.serverUrl.startsWith("http://")) {
             SecurityLine(
                 "Development transport",
                 "This server uses plain HTTP. TLS and certificate pinning are not active on this connection.",

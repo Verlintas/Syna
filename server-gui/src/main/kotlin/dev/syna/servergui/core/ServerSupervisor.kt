@@ -90,7 +90,16 @@ class ServerSupervisor(
     private val _backupRunning = MutableStateFlow(false)
     val backupRunning: StateFlow<Boolean> = _backupRunning.asStateFlow()
 
-    private val backupGate = Mutex()
+    /** True while a restore owns the live data paths. */
+    private val _restoreRunning = MutableStateFlow(false)
+    val restoreRunning: StateFlow<Boolean> = _restoreRunning.asStateFlow()
+
+    /** True while any backup or restore operation is in flight. */
+    private val _operationRunning = MutableStateFlow(false)
+    val operationRunning: StateFlow<Boolean> = _operationRunning.asStateFlow()
+
+    /** Serializes backups and restores; the safety backup runs inside this gate. */
+    private val dataOperationGate = Mutex()
 
     @Volatile
     private var process: Process? = null
@@ -135,22 +144,71 @@ class ServerSupervisor(
             )
         }
 
-        // The automatic scheduler checks this flag before it starts, and this
-        // gate closes the race between a manual action and a due automatic run.
-        if (!backupGate.tryLock()) {
-            return@withContext BackupResult(
-                success = false,
-                message = "Another backup is already running. Wait for it to finish and try again.",
-            )
+        // Serialize manual, automatic, and restore safety backups. The safety
+        // backup itself uses the runner directly while this gate is held.
+        if (!dataOperationGate.tryLock()) {
+            val message = if (_restoreRunning.value) {
+                "A restore is already running. Wait for it to finish and try again."
+            } else {
+                "Another backup is already running. Wait for it to finish and try again."
+            }
+            return@withContext BackupResult(success = false, message = message)
         }
         _backupRunning.value = true
+        _operationRunning.value = true
         try {
+            val recovery = restoreRunner.recoverInterrupted(config.normalized())
+            if (recovery.recovered && recovery.message != null) {
+                appendLog(recovery.message, LogLevel.WARN)
+            }
+            if (recovery.problems.isNotEmpty()) {
+                val result = BackupResult(
+                    success = false,
+                    message = "A previous restore must be recovered before backing up. " +
+                        recovery.problems.joinToString(" "),
+                )
+                recordBackup(result)
+                return@withContext result
+            }
             val result = backupRunner.backup(config, destinationParent)
-            recordBackup(result)
-            result
+            // A zero exit status is not enough: an old binary or wrapper can
+            // exit successfully without writing a restorable backup.
+            val verified = if (result.success && result.destination != null) {
+                val inspection = runCatching {
+                    BackupInspector.inspect(result.destination)
+                }.getOrElse { error ->
+                    recordBackup(
+                        result.copy(
+                            success = false,
+                            message = "The backup could not be verified: " +
+                                (error.message ?: "I/O error"),
+                        ),
+                    )
+                    return@withContext result.copy(
+                        success = false,
+                        message = "The backup could not be verified: " +
+                            (error.message ?: "I/O error"),
+                    )
+                }
+                if (!inspection.verified) {
+                    result.copy(
+                        success = false,
+                        message = "The backup command exited successfully but the backup " +
+                            "failed verification: " +
+                            inspection.problems.joinToString(" "),
+                    )
+                } else {
+                    result
+                }
+            } else {
+                result
+            }
+            recordBackup(verified)
+            verified
         } finally {
             _backupRunning.value = false
-            backupGate.unlock()
+            _operationRunning.value = false
+            dataOperationGate.unlock()
         }
     }
 
@@ -193,7 +251,8 @@ class ServerSupervisor(
     /**
      * Restores a verified local backup after taking a safety backup. The
      * supervised server must be stopped; the UI stops it first and passes
-     * [restartAfter] when it was running before the restore.
+     * [restartAfter] when it was running before the restore. A failure after
+     * the relay was stopped still restarts it after the rollback.
      */
     suspend fun restore(
         config: AppConfig,
@@ -210,36 +269,90 @@ class ServerSupervisor(
             )
         }
 
-        val result = operationMutex.withLock {
-            if (_snapshot.value.phase.isActive) {
-                return@withLock RestoreResult(
-                    success = false,
-                    source = backupDirectory,
-                    message = "Stop the supervised server before restoring a backup.",
-                )
+        if (!dataOperationGate.tryLock()) {
+            val message = if (_backupRunning.value) {
+                "A backup is already running. Wait for it to finish and try again."
+            } else {
+                "Another restore is already running. Wait for it to finish and try again."
             }
-
-            val restored = restoreRunner.restore(config, backupDirectory, safetyParent, onProgress)
-            recordRestore(restored)
-            restored
+            val rejected = RestoreResult(
+                success = false,
+                source = backupDirectory,
+                message = message,
+            )
+            // The UI stops the relay before calling restore. If only a backup
+            // blocked this attempt, restart the relay it stopped.
+            return@withContext if (restartAfter &&
+                !_restoreRunning.value &&
+                !_snapshot.value.phase.isActive
+            ) {
+                restartAfterRestore(config, rejected, onProgress)
+            } else {
+                rejected
+            }
         }
 
-        if (!result.success || !restartAfter) {
-            result
-        } else {
-            onProgress(RestoreProgress(RestoreStage.RESTARTING, "Restarting the relay with the restored data…"))
-            startInternal(config)
-            appendLog("Restart requested after restore.")
-            val restartError = _snapshot.value.error
-            if (_snapshot.value.phase == ServerPhase.FAULT && restartError != null) {
-                result.copy(
-                    serverWasRunning = true,
-                    serverRestarted = true,
-                    warnings = result.warnings + "The server did not restart: $restartError",
-                )
-            } else {
-                result.copy(serverWasRunning = true, serverRestarted = true)
+        _restoreRunning.value = true
+        _operationRunning.value = true
+        try {
+            var shouldRestart = false
+            val result = operationMutex.withLock {
+                if (_snapshot.value.phase.isActive) {
+                    return@withLock RestoreResult(
+                        success = false,
+                        source = backupDirectory,
+                        message = "Stop the supervised server before restoring a backup.",
+                    )
+                }
+
+                shouldRestart = restartAfter
+                val restored = try {
+                    restoreRunner.restore(config, backupDirectory, safetyParent, onProgress)
+                } catch (error: Exception) {
+                    RestoreResult(
+                        success = false,
+                        source = backupDirectory,
+                        message = "The restore failed unexpectedly: " +
+                            (error.message ?: error::class.simpleName.orEmpty()),
+                    )
+                }
+                recordRestore(restored)
+                restored
             }
+
+            if (!shouldRestart) {
+                result
+            } else {
+                restartAfterRestore(config, result, onProgress)
+            }
+        } finally {
+            _restoreRunning.value = false
+            _operationRunning.value = false
+            dataOperationGate.unlock()
+        }
+    }
+
+    private suspend fun restartAfterRestore(
+        config: AppConfig,
+        result: RestoreResult,
+        onProgress: (RestoreProgress) -> Unit,
+    ): RestoreResult {
+        onProgress(
+            RestoreProgress(
+                RestoreStage.RESTARTING,
+                "Restarting the relay after the restore…",
+            ),
+        )
+        startInternal(config)
+        appendLog("Restart requested after restore.")
+        val restartError = _snapshot.value.error
+        val restarted = result.copy(serverWasRunning = true, serverRestarted = true)
+        return if (_snapshot.value.phase == ServerPhase.FAULT && restartError != null) {
+            restarted.copy(
+                warnings = result.warnings + "The server did not restart: $restartError",
+            )
+        } else {
+            restarted
         }
     }
 
@@ -265,6 +378,19 @@ class ServerSupervisor(
         result.warnings.forEach { warning ->
             appendLog("Restore: ${SecretRedaction.redactPairingCodes(warning)}", LogLevel.WARN)
         }
+    }
+
+    /**
+     * The window must stay open while a restore is swapping live data; closing
+     * it would interrupt the journaled rollback. A backup is still cancellable.
+     */
+    fun canClose(): Boolean {
+        if (!_restoreRunning.value) return true
+        appendLog(
+            "Window close blocked while a restore is running. Wait for it to finish.",
+            LogLevel.WARN,
+        )
+        return false
     }
 
     /** Best-effort synchronous shutdown used when the window closes. */
@@ -305,6 +431,23 @@ class ServerSupervisor(
                 bindAddress = normalized.bindAddress,
             )
             appendLog("Cannot start the server: $validationError", LogLevel.ERROR)
+            return@withLock
+        }
+
+        val recovery = restoreRunner.recoverInterrupted(normalized)
+        if (recovery.recovered && recovery.message != null) {
+            appendLog(recovery.message, LogLevel.WARN)
+        }
+        if (recovery.problems.isNotEmpty()) {
+            val message = "An interrupted restore could not be recovered: " +
+                recovery.problems.joinToString(" ")
+            _snapshot.value = ServerSnapshot(
+                phase = ServerPhase.FAULT,
+                error = message,
+                databasePath = normalized.databasePath,
+                bindAddress = normalized.bindAddress,
+            )
+            appendLog(message, LogLevel.ERROR)
             return@withLock
         }
 

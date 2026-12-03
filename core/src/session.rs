@@ -62,6 +62,15 @@ pub enum SessionError {
     /// The handshake transcript or session ID did not match.
     #[error("invalid handshake")]
     InvalidHandshake,
+    /// A SESSION_INIT for an existing session was replayed.
+    #[error("SESSION_INIT was already accepted")]
+    InitReplay,
+    /// A SESSION_INIT is older than the one already accepted.
+    #[error("SESSION_INIT is older than the accepted session")]
+    StaleInit,
+    /// A SESSION_INIT would replace an existing session without an explicit reset.
+    #[error("a session already exists for this peer")]
+    SessionExists,
     /// The session or envelope was addressed to the wrong party.
     #[error("session party mismatch")]
     PartyMismatch,
@@ -228,6 +237,21 @@ impl Drop for SessionState {
     }
 }
 
+/// Metadata for the SESSION_INIT that established a session.
+///
+/// It is retained in serialized session state so a replayed or older init can
+/// be rejected after the ratchet has advanced or the session was restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptedInit {
+    /// Session identifier carried by the accepted init.
+    pub session_id: [u8; 16],
+    /// Random init nonce carried by the accepted init. Legacy restored states
+    /// that predate this metadata use all zeroes.
+    pub init_nonce: [u8; 32],
+    /// Envelope timestamp of the accepted init, or zero for legacy states.
+    pub timestamp: u64,
+}
+
 /// A live 1:1 ratchet session.
 pub struct Session {
     session_id: [u8; 16],
@@ -235,6 +259,7 @@ pub struct Session {
     peer_id: SynaId,
     send_ratchet_priv: Option<X25519KeyPair>,
     state: SessionState,
+    accepted_init: Option<AcceptedInit>,
 }
 
 impl Session {
@@ -248,6 +273,44 @@ impl Session {
     #[must_use]
     pub fn peer_id(&self) -> SynaId {
         self.peer_id
+    }
+
+    /// Returns the SESSION_INIT metadata retained by this session, when known.
+    #[must_use]
+    pub fn accepted_init(&self) -> Option<AcceptedInit> {
+        self.accepted_init
+    }
+
+    /// Checks whether a SESSION_INIT is a replay or older than the accepted init.
+    ///
+    /// This is safe to call before [`accept_replacing`] so callers can reject a
+    /// replayed or stale init without touching an established session.
+    pub fn check_init_replay(&self, initiation: &Envelope) -> Result<(), SessionError> {
+        if initiation.header.kind != EnvelopeType::Init {
+            return Err(SessionError::InvalidHandshake);
+        }
+        let handshake = initiation
+            .header
+            .handshake
+            .as_ref()
+            .ok_or(SessionError::InvalidHandshake)?;
+        let incoming_session = initiation
+            .header
+            .session_id
+            .ok_or(SessionError::InvalidHandshake)?;
+        if incoming_session == self.session_id
+            || self
+                .accepted_init
+                .is_some_and(|accepted| accepted.init_nonce == handshake.init_nonce)
+        {
+            return Err(SessionError::InitReplay);
+        }
+        if let Some(accepted) = self.accepted_init
+            && initiation.header.timestamp < accepted.timestamp
+        {
+            return Err(SessionError::StaleInit);
+        }
+        Ok(())
     }
 
     /// Encrypts a payload into a RATCHET envelope.
@@ -559,7 +622,7 @@ impl Session {
             .iter()
             .map(|public| cbor::bytes(public))
             .collect();
-        let value = cbor::map(vec![
+        let mut entries = vec![
             (1, cbor::uint(1)),
             (2, cbor::bytes(&self.session_id)),
             (3, cbor::bytes(self.self_id.as_bytes())),
@@ -603,7 +666,21 @@ impl Session {
             ),
             (14, cbor::array(skipped)),
             (15, cbor::array(used_ratchet_pubs)),
-        ])?;
+        ];
+        // Key 16 is additive. Legacy states omit it and keep their exact old
+        // serialization for compatibility; new sessions retain the accepted
+        // init so a replay cannot replace an advanced ratchet.
+        if let Some(accepted) = self.accepted_init {
+            entries.push((
+                16,
+                cbor::map(vec![
+                    (1, cbor::bytes(&accepted.session_id)),
+                    (2, cbor::bytes(&accepted.init_nonce)),
+                    (3, cbor::uint(accepted.timestamp)),
+                ])?,
+            ));
+        }
+        let value = cbor::map(entries)?;
         Ok(cbor::encode(&value)?)
     }
 
@@ -685,6 +762,20 @@ impl Session {
             }
             Some(_) => return Err(SessionError::InvalidHandshake),
         };
+        let accepted_init = match cbor::get(&state, 16) {
+            None | Some(Value::Null) => None,
+            Some(entry) => {
+                let accepted_session = fixed_bytes::<16>(cbor::require_bytes(entry, 1)?)?;
+                if accepted_session != session_id {
+                    return Err(SessionError::InvalidHandshake);
+                }
+                Some(AcceptedInit {
+                    session_id: accepted_session,
+                    init_nonce: fixed_bytes::<32>(cbor::require_bytes(entry, 2)?)?,
+                    timestamp: cbor::require_uint(entry, 3)?,
+                })
+            }
+        };
         Ok(Self {
             session_id,
             self_id,
@@ -702,6 +793,7 @@ impl Session {
                 skipped,
                 used_ratchet_pubs,
             },
+            accepted_init,
         })
     }
 }
@@ -951,6 +1043,11 @@ pub fn initiate(
                 skipped: BTreeMap::new(),
                 used_ratchet_pubs: VecDeque::from([bundle.signed_prekey.public]),
             },
+            accepted_init: Some(AcceptedInit {
+                session_id,
+                init_nonce,
+                timestamp: now_ms,
+            }),
         },
         envelope: Envelope {
             header,
@@ -1065,7 +1162,45 @@ pub fn accept(
             skipped: BTreeMap::new(),
             used_ratchet_pubs: VecDeque::from([handshake.ratchet_public]),
         },
+        accepted_init: Some(AcceptedInit {
+            session_id,
+            init_nonce: handshake.init_nonce,
+            timestamp: initiation.header.timestamp,
+        }),
     })
+}
+
+/// Accepts a SESSION_INIT for a peer that already has a session.
+///
+/// A replay of the init that established `existing`, or an init older than the
+/// accepted init, is always rejected. A genuinely newer init is accepted only
+/// when `allow_reset` is true, which must represent an explicit user/client
+/// reset decision. Without it, the established ratchet is never replaced.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_replacing(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    initiation: &Envelope,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    allow_reset: bool,
+) -> Result<Session, SessionError> {
+    existing.check_init_replay(initiation)?;
+    if !allow_reset {
+        return Err(SessionError::SessionExists);
+    }
+    accept(
+        identity,
+        identity_doc,
+        signed_prekey,
+        one_time_prekey,
+        initiation,
+        server_id,
+        now_ms,
+    )
 }
 
 fn session_id(sk: &[u8], transcript_hash: &[u8; 32]) -> [u8; 16] {

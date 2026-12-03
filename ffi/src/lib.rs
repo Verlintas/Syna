@@ -1946,6 +1946,7 @@ pub fn accept_session(
     one_time_prekey_secret: Option<Vec<u8>>,
     initiation_envelope: Vec<u8>,
     now_ms: u64,
+    existing_session: Option<Vec<u8>>,
 ) -> Result<Arc<RatchetSession>, FfiError> {
     let server_id = parse_server_id(&server_id_hex)?;
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
@@ -2000,16 +2001,42 @@ pub fn accept_session(
     if one_time_prekey.is_none() && one_time_prekey_secret.is_some() {
         return Err(FfiError::input("unexpected one-time prekey secret"));
     }
-    let session = session::accept(
-        &identity.identity,
-        &identity.document,
-        &signed_prekey,
-        one_time_prekey.as_ref(),
-        &envelope,
-        &server_id,
-        now_ms,
-    )
-    .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let session = if let Some(existing_bytes) = existing_session {
+        let existing = Session::from_state_bytes(&existing_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        // A peer that lost its ratchet state may send a genuinely fresh init.
+        // Allow replacing an established session only for a recent init; an
+        // older unused init replayed later is rejected as stale/session-exists.
+        let recent = envelope.header.timestamp <= now_ms.saturating_add(INIT_RESET_FRESHNESS_MS)
+            && envelope
+                .header
+                .timestamp
+                .saturating_add(INIT_RESET_FRESHNESS_MS)
+                >= now_ms;
+        session::accept_replacing(
+            &identity.identity,
+            &identity.document,
+            &signed_prekey,
+            one_time_prekey.as_ref(),
+            &envelope,
+            &server_id,
+            now_ms,
+            &existing,
+            recent,
+        )
+        .map_err(|error| FfiError::protocol(error.to_string()))?
+    } else {
+        session::accept(
+            &identity.identity,
+            &identity.document,
+            &signed_prekey,
+            one_time_prekey.as_ref(),
+            &envelope,
+            &server_id,
+            now_ms,
+        )
+        .map_err(|error| FfiError::protocol(error.to_string()))?
+    };
     Ok(Arc::new(RatchetSession {
         inner: Mutex::new(session),
     }))
@@ -2302,6 +2329,10 @@ pub struct MlsCommitResultFfi {
 
 /// Maximum size of an MLS Welcome accepted from the network.
 const MLS_MAX_WELCOME_BYTES: usize = 1024 * 1024;
+
+/// A fresh init may replace an established session only inside this window.
+/// This lets a reinstalled peer recover without accepting a delayed replay.
+const INIT_RESET_FRESHNESS_MS: u64 = 2 * 60 * 1000;
 
 /// Maximum size of an inbound MLS message accepted from the network.
 const MLS_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -2819,6 +2850,7 @@ mod tests {
             bob_prekeys.one_time_prekey_secret,
             initiation.envelope(),
             NOW,
+            None,
         )
         .unwrap();
         let alice_session = initiation.session();
@@ -2855,6 +2887,7 @@ mod tests {
             None,
             initiation.envelope(),
             NOW,
+            None,
         )
         .unwrap();
         let message = initiation
@@ -2961,6 +2994,7 @@ mod tests {
             bob_prekeys.one_time_prekey_secret,
             initiation.envelope(),
             NOW,
+            None,
         )
         .unwrap();
         let message_id = vec![0x42_u8; 16];

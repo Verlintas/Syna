@@ -123,15 +123,26 @@ data class AppConfig(
             return "The avatar path is not a directory."
         }
 
-        if (tlsEnabled) {
-            if (tlsDirectory.isBlank()) return "Choose a TLS certificate directory."
-            val tls = runCatching { PlatformPaths.resolveUserPath(tlsDirectory) }.getOrElse {
+        var tls: Path? = null
+        if (tlsEnabled && tlsDirectory.isBlank()) {
+            return "Choose a TLS certificate directory."
+        }
+        if (tlsDirectory.isNotBlank()) {
+            tls = runCatching { PlatformPaths.resolveUserPath(tlsDirectory) }.getOrElse {
                 return "The TLS directory is not valid: ${it.message ?: "invalid path"}"
             }
-            if (Files.exists(tls) && !Files.isDirectory(tls)) {
+            if (tlsEnabled && Files.exists(tls) && !Files.isDirectory(tls)) {
                 return "The TLS path is not a directory."
             }
         }
+
+        val livePaths = buildList {
+            add("database path" to database)
+            tls?.let { add("TLS directory" to it) }
+            add("blob directory" to blobs)
+            add("avatar directory" to avatars)
+        }
+        livePathOverlap(livePaths)?.let { return it }
 
         if (advertisedUrl.isNotBlank()) {
             if (advertisedUrl.any { it.isWhitespace() }) {
@@ -245,6 +256,7 @@ class AppConfigStore(
         }
     }
 
+    @Synchronized
     fun save(config: AppConfig): Result<Unit> = runCatching {
         Files.createDirectories(directory)
         restrictToOwner(directory, directory = true)

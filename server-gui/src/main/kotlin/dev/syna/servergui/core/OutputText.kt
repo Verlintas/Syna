@@ -13,12 +13,14 @@ object Ansi {
  */
 object SecretRedaction {
     private val setupCode = Regex("""^(\s*)Setup code:.*$""")
+    private val setupLink = Regex("""^(\s*)Setup link:.*$""")
     private val inviteCode = Regex("""^(\s*)Invite code:(?!\s*already used\b).*$""")
 
     fun redactPairingCodes(line: String): String {
         val clean = Ansi.strip(line)
         return clean
             .replace(setupCode) { "${it.groupValues[1]}Setup code: <hidden; see Pairing>" }
+            .replace(setupLink) { "${it.groupValues[1]}Setup link: <hidden; see Pairing>" }
             .replace(inviteCode) { "${it.groupValues[1]}Invite code: <hidden; see Pairing>" }
     }
 }

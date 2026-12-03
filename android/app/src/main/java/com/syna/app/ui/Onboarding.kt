@@ -46,6 +46,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,9 +64,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.rememberSynaQrScanner
 import com.syna.app.data.PatternStyle
+import com.syna.app.data.ServerJoinPreview
 import com.syna.app.data.SetupLink
-import com.syna.app.data.parseSetupLink
 import com.syna.app.data.UiSnapshot
+import com.syna.app.data.parseSetupLink
+import kotlinx.coroutines.launch
 
 private const val STEP_WELCOME = 0
 private const val STEP_NAME = 1
@@ -74,6 +78,7 @@ private const val STEP_SERVER = 2
 fun OnboardingScreen(
     snapshot: UiSnapshot,
     onCreateIdentity: (String) -> Unit,
+    onPreviewServer: suspend (String, String?, Boolean) -> ServerJoinPreview,
     onConnectServer: (String, String, Boolean, String?, String?, Boolean) -> Unit,
 ) {
     val state = snapshot.state
@@ -173,6 +178,7 @@ fun OnboardingScreen(
                         },
                         busy = snapshot.busy,
                         error = snapshot.error,
+                        onPreview = onPreviewServer,
                         onConnect = { acceptUnknownTls ->
                             onConnectServer(
                                 serverUrl,
@@ -430,18 +436,39 @@ private fun ServerStep(
     onScan: (SetupLink) -> Unit,
     busy: Boolean,
     error: String?,
+    onPreview: suspend (String, String?, Boolean) -> ServerJoinPreview,
     onConnect: (Boolean) -> Unit,
 ) {
     val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val scanner = rememberSynaQrScanner { raw ->
         parseSetupLink(raw)?.let(onScan)
     }
     val visuals = LocalSynaVisuals.current
     var acceptUnknownTls by rememberSaveable { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<ServerJoinPreview?>(null) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf<String?>(null) }
     val https = serverUrl.trim().lowercase().startsWith("https://")
     val needsFirstUseConfirmation = https && scannedFingerprint == null && serverUrl.isNotBlank()
     val canConnect = serverUrl.isNotBlank() && code.length >= 6 && !busy &&
-        (!needsFirstUseConfirmation || acceptUnknownTls)
+        !previewBusy && (!needsFirstUseConfirmation || acceptUnknownTls)
+    val requestPreview = {
+        focus.clearFocus()
+        previewError = null
+        previewBusy = true
+        scope.launch {
+            runCatching {
+                onPreview(serverUrl, scannedFingerprint, acceptUnknownTls)
+            }.onSuccess { preview = it }
+                .onFailure {
+                    previewError = it.message?.takeIf(String::isNotBlank)
+                        ?: "Could not verify this server."
+                }
+            previewBusy = false
+        }
+        Unit
+    }
     val plainHttp = serverUrl.isNotBlank() && !https
     Column(
         modifier = Modifier
@@ -548,8 +575,7 @@ private fun ServerStep(
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(onDone = {
-                focus.clearFocus()
-                if (canConnect) onConnect(acceptUnknownTls)
+                if (canConnect) requestPreview()
             }),
         )
         if (scannedFingerprint != null) {
@@ -615,21 +641,21 @@ private fun ServerStep(
                 }
             }
         }
-        AnimatedVisibility(visible = error != null) {
+        AnimatedVisibility(visible = error != null || previewError != null) {
             Column {
                 Spacer(Modifier.height(14.dp))
-                InlineNotice(text = error.orEmpty(), tone = NoticeTone.ERROR)
+                InlineNotice(
+                    text = previewError ?: error.orEmpty(),
+                    tone = NoticeTone.ERROR,
+                )
             }
         }
         Spacer(Modifier.height(22.dp))
         SynaPrimaryButton(
-            text = "Connect and finish",
-            onClick = {
-                focus.clearFocus()
-                onConnect(acceptUnknownTls)
-            },
+            text = "Review server",
+            onClick = requestPreview,
             enabled = canConnect,
-            busy = busy,
+            busy = busy || previewBusy,
         )
         Spacer(Modifier.height(14.dp))
         Text(
@@ -640,6 +666,16 @@ private fun ServerStep(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(20.dp))
+    }
+    preview?.let { verified ->
+        ServerJoinPreviewDialog(
+            preview = verified,
+            onDismiss = { preview = null },
+            onConfirm = {
+                preview = null
+                onConnect(acceptUnknownTls)
+            },
+        )
     }
 }
 

@@ -407,7 +407,10 @@ fun ChatScreen(
                 .collect { indices ->
                     onBurnVisible(
                         indices.mapNotNull { index ->
-                            (rows.getOrNull(index) as? ChatRow.Message)?.message?.id
+                            val message = (rows.getOrNull(index) as? ChatRow.Message)?.message
+                            message?.id?.takeUnless {
+                                message.burnAfterReadMs > 0 && message.expiresAt == 0L
+                            }
                         }.toSet(),
                     )
                 }
@@ -605,6 +608,7 @@ fun ChatScreen(
                                     },
                                     onRetry = onRetry,
                                     onDownload = onDownloadAttachment,
+                                    onRevealBurn = { onBurnVisible(setOf(it.id)) },
                                     onLongPress = { actionMessage = it },
                                 )
                             }
@@ -1103,9 +1107,12 @@ private fun MessageBubble(
     onToggleReaction: (String) -> Unit,
     onRetry: (String) -> Unit,
     onDownload: (String) -> Unit,
+    onRevealBurn: (ChatMessage) -> Unit,
     onLongPress: (ChatMessage) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
+    val awaitingBurnReveal =
+        !message.outgoing && message.burnAfterReadMs > 0 && message.expiresAt == 0L
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val bubbleMax = maxWidth * 0.78f
         val bubbleShape = if (message.outgoing) {
@@ -1133,11 +1140,19 @@ private fun MessageBubble(
                     },
                     modifier = Modifier.combinedClickable(
                         onLongClickLabel = "Message actions",
-                        onLongClick = { onLongPress(message) },
-                        onClick = {},
+                        onLongClick = { if (!awaitingBurnReveal) onLongPress(message) },
+                        onClickLabel = if (awaitingBurnReveal) {
+                            "Reveal burn-after-reading message"
+                        } else {
+                            null
+                        },
+                        onClick = { if (awaitingBurnReveal) onRevealBurn(message) },
                     ),
                 ) {
                     Column {
+                        if (awaitingBurnReveal) {
+                            BurnCover(burnAfterReadMs = message.burnAfterReadMs)
+                        } else {
                         if (replySenderName != null && message.replyToPreview != null) {
                             QuotedMessageStrip(
                                 senderName = replySenderName,
@@ -1156,6 +1171,7 @@ private fun MessageBubble(
                                 color = if (message.outgoing) visuals.outgoingText else visuals.incomingText,
                                 modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                             )
+                        }
                         }
                     }
                 }

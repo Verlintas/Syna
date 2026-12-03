@@ -1,5 +1,6 @@
 package dev.syna.servergui.core
 
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
@@ -304,6 +305,158 @@ class RestoreRunnerTest {
     }
 
     @Test
+    fun `rejects overlapping live paths before touching any live file`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val before = snapshotTree(live)
+        var safetyBackupCalled = false
+
+        val runner = RestoreRunner(
+            SafetyBackup { _, _ ->
+                safetyBackupCalled = true
+                BackupResult(success = false, message = "should not run")
+            },
+        )
+        val base = restoreTestConfig(live)
+        val cases = listOf(
+            "database inside blobs" to base.copy(
+                databasePath = live.resolve("blobs/syna.db").toString(),
+            ),
+            "database inside TLS" to base.copy(
+                databasePath = live.resolve("tls/syna.db").toString(),
+            ),
+            "database inside avatars" to base.copy(
+                databasePath = live.resolve("avatars/syna.db").toString(),
+            ),
+            "TLS inside blobs" to base.copy(
+                tlsDirectory = live.resolve("blobs/tls").toString(),
+            ),
+            "blobs inside TLS" to base.copy(
+                blobDirectory = live.resolve("tls/blobs").toString(),
+            ),
+            "equal TLS and blob paths" to base.copy(
+                tlsDirectory = live.resolve("shared").toString(),
+                blobDirectory = live.resolve("shared").toString(),
+            ),
+            "equal database and blob paths" to base.copy(
+                databasePath = live.resolve("shared").toString(),
+                blobDirectory = live.resolve("shared").toString(),
+            ),
+        )
+
+        cases.forEach { (label, config) ->
+            val error = assertFailsWith<RestoreException>(label) {
+                RestorePlanner.plan(config, backup, live)
+            }
+            assertTrue(error.message.orEmpty().contains("must not overlap"), "$label: ${error.message}")
+
+            val result = runner.restore(config, backup, live)
+            assertFalse(result.success, label)
+            assertTrue(result.message.contains("must not overlap"), "$label: ${result.message}")
+            assertEquals(before, snapshotTree(live), "$label touched live files")
+        }
+        assertFalse(safetyBackupCalled, "a rejected layout must not start a safety backup")
+    }
+
+    @Test
+    fun `a mid restore failure rolls back every replaced component`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val safetyParent = directory.resolve("safety").also(Files::createDirectories)
+        var safetyCreated = false
+
+        val runner = RestoreRunner(
+            safetyBackup = SafetyBackup { _, parent ->
+                safetyCreated = true
+                val safety = parent.resolve("syna-backup-20261201-010101")
+                Files.createDirectories(safety)
+                Files.writeString(safety.resolve("marker"), "safety backup")
+                BackupResult(success = true, destination = safety, message = "Safety backup written.")
+            },
+            beforeCommit = { label ->
+                if (label == "blobs") throw IOException("injected blob replacement failure")
+            },
+        )
+
+        val result = runner.restore(restoreTestConfig(live), backup, safetyParent)
+
+        assertFalse(result.success)
+        assertTrue(safetyCreated, "a live database means the safety backup must run")
+        assertTrue(result.message.contains("The blob directory could not be replaced"), result.message)
+        assertTrue(result.message.contains("rolled back"), result.message)
+        assertEquals("old database", Files.readString(live.resolve("syna.db")))
+        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertEquals("old tls cert", Files.readString(live.resolve("tls/cert.pem")))
+        assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
+        assertEquals("stale avatar", Files.readString(live.resolve("avatars/stale.png")))
+        assertFalse(Files.exists(live.resolve("blobs/nested/blob-1.bin")))
+        assertFalse(Files.exists(live.resolve("syna.db-wal")))
+        assertNoRestoreArtifacts(live)
+    }
+
+    @Test
+    fun `startup recovery finishes the swap after a crash between moving old and staging in`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val safetyParent = directory.resolve("safety").also(Files::createDirectories)
+
+        val runner = RestoreRunner(
+            safetyBackup = SafetyBackup { _, parent ->
+                val safety = parent.resolve("syna-backup-20261201-020202")
+                Files.createDirectories(safety)
+                Files.writeString(safety.resolve("marker"), "safety backup")
+                BackupResult(success = true, destination = safety, message = "Safety backup written.")
+            },
+            afterPreviousMoved = { label ->
+                if (label == "tls") throw SimulatedCrash()
+            },
+        )
+
+        assertFailsWith<SimulatedCrash> {
+            runner.restore(restoreTestConfig(live), backup, safetyParent)
+        }
+
+        assertTrue(Files.isRegularFile(live.resolve(".syna-restore-journal.json")))
+        assertFalse(Files.exists(live.resolve("tls")), "the TLS tree is missing in the crash window")
+        assertTrue(Files.isRegularFile(live.resolve("syna.db")))
+
+        val recovery = runner.recoverInterrupted(restoreTestConfig(live))
+
+        assertTrue(recovery.recovered, recovery.problems.joinToString())
+        assertEquals("old database", Files.readString(live.resolve("syna.db")))
+        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertEquals("old tls cert", Files.readString(live.resolve("tls/cert.pem")))
+        assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
+        assertEquals("stale avatar", Files.readString(live.resolve("avatars/stale.png")))
+        assertNoRestoreArtifacts(live)
+    }
+
+    @Test
+    fun `startup recovery restores an old swap directory that has no journal`() {
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val old = live.resolve(".syna-restore-old-blobs-11111111-1111-1111-1111-111111111111")
+        Files.move(live.resolve("blobs"), old)
+        Files.createDirectories(live.resolve("blobs"))
+        Files.writeString(live.resolve("blobs/new-partial.bin"), "new but incomplete")
+        val staging = live.resolve(".syna-restore-staging-blobs-22222222-2222-2222-2222-222222222222")
+        Files.createDirectories(staging)
+        Files.writeString(staging.resolve("partial"), "incomplete")
+
+        val recovery = RestoreRecovery.recover(restoreTestConfig(live))
+
+        assertTrue(recovery.recovered, recovery.problems.joinToString())
+        assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
+        assertFalse(Files.exists(live.resolve("blobs/new-partial.bin")))
+        assertFalse(Files.exists(old))
+        assertFalse(Files.exists(staging))
+        assertNoRestoreArtifacts(live)
+    }
+
+    @Test
     fun `rejects a symlinked live destination`() {
         assumeFalse("symlink test", PlatformPaths.isWindows)
 
@@ -320,5 +473,16 @@ class RestoreRunnerTest {
         }
 
         assertTrue(error.message.orEmpty().contains("symbolic link"), error.message)
+    }
+}
+
+private class SimulatedCrash : Error("simulated crash")
+
+private fun assertNoRestoreArtifacts(root: Path) {
+    Files.walk(root).use { paths ->
+        assertFalse(
+            paths.anyMatch { it.fileName.toString().startsWith(".syna-restore") },
+            "restore journal, staging, and previous-copy paths should be gone",
+        )
     }
 }

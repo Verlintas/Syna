@@ -770,6 +770,70 @@ class SynaRepository(context: Context) {
         sendProfileUpdatesLocked(id)
     }
 
+    /**
+     * Fetches and verifies the public identity and signed profile of a server
+     * without admitting this identity or changing any saved state.
+     *
+     * The caller must show this preview and call [connectServer] only after the
+     * person confirms the server ID, fingerprint, name, and claim/setup mode.
+     */
+    suspend fun previewServer(
+        rawUrl: String,
+        expectedTlsFingerprint: String? = null,
+        acceptUnknownTls: Boolean = false,
+    ): ServerJoinPreview = mutex.withLock {
+        val baseUrl = normalizeServerUrl(rawUrl)
+        val pinnedFingerprint = expectedTlsFingerprint
+            ?.let(::normalizeTlsFingerprint)
+            ?.takeIf { it.isNotBlank() }
+        val client = SynaApi(
+            baseUrl,
+            pinnedTlsFingerprint = pinnedFingerprint,
+            allowUnknownCertificate = pinnedFingerprint == null && acceptUnknownTls,
+        )
+        val info = client.serverInfo()
+        val addingServer = current.onboardingComplete && current.serverIdHex.isNotBlank()
+        val allowNewServerIdentity = allowServerIdentityChangeForConnect(
+            storedServerId = current.serverIdHex,
+            storedFingerprint = current.serverFingerprintHex,
+            addingServer = addingServer,
+        )
+        val tlsFingerprint = verifyServerInfoLocked(
+            client,
+            baseUrl,
+            info,
+            allowServerChange = allowNewServerIdentity,
+        )
+        val response = client.getServerProfile()
+        val profileBytes = response.profile.base64UrlBytes()
+        val serverPublicKey = response.serverPub.hexToBytes()
+        try {
+            requireServerPublicKeyIdentity(
+                serverPublicKey = serverPublicKey,
+                expectedServerId = info.serverId,
+                expectedFingerprint = info.fingerprint,
+            )
+            val profile = verifyServerProfile(profileBytes, serverPublicKey)
+            require(profile.serverIdHex.equals(info.serverId, ignoreCase = true) &&
+                response.serverId.equals(info.serverId, ignoreCase = true)
+            ) {
+                "The server profile belongs to a different server."
+            }
+            ServerJoinPreview(
+                serverUrl = baseUrl,
+                serverIdHex = info.serverId.lowercase(),
+                serverFingerprintHex = info.fingerprint.lowercase(),
+                tlsFingerprintHex = tlsFingerprint.lowercase(),
+                name = profile.name,
+                claimed = info.claimed,
+                setupRequired = info.setupRequired,
+            )
+        } finally {
+            profileBytes.wipe()
+            serverPublicKey.wipe()
+        }
+    }
+
     suspend fun connectServer(
         rawUrl: String,
         code: String,
@@ -843,7 +907,9 @@ class SynaRepository(context: Context) {
                 )
                 if (addingServer &&
                     (info.serverId.equals(previousServerId, ignoreCase = true) ||
-                        current.serverStates.containsKey(info.serverId))
+                        current.serverStates.keys.any {
+                            it.equals(info.serverId, ignoreCase = true)
+                        })
                 ) {
                     throw IllegalStateException("That server is already added.")
                 }
@@ -938,7 +1004,18 @@ class SynaRepository(context: Context) {
                 }
                 val admitted = admission ?: throw (admissionFailure
                     ?: IllegalStateException("The server did not admit this identity."))
+                require(admitted.synaId.equals(id.synaIdHex(), ignoreCase = true)) {
+                    "The server admitted a different identity."
+                }
+                require(OwnerTransferPolicy.isKnownRole(admitted.role)) {
+                    "The server returned an unknown server role."
+                }
                 val authInfo = client.serverInfo()
+                require(authInfo.serverId.equals(info.serverId, ignoreCase = true) &&
+                    authInfo.fingerprint.equals(info.fingerprint, ignoreCase = true)
+                ) {
+                    "The server identity changed during admission."
+                }
                 tlsFingerprint = verifyServerInfoLocked(
                     client,
                     baseUrl,
@@ -7318,16 +7395,22 @@ class SynaRepository(context: Context) {
             null
         }
         if (BuildConfig.DEBUG) Log.d(TAG, "Accepting init from ${info.senderIdHex} (opk=${info.usesOneTimePrekey})")
+        val existingState = sessions[info.senderIdHex]?.stateBytes()
         try {
-            val session = acceptSession(
-                id,
-                prekeys.bundle.base64UrlBytes(),
-                current.serverIdHex,
-                signedSecret,
-                oneTimeSecret,
-                envelope,
-                nowMs().toULong(),
-            )
+            val session = try {
+                acceptSession(
+                    id,
+                    prekeys.bundle.base64UrlBytes(),
+                    current.serverIdHex,
+                    signedSecret,
+                    oneTimeSecret,
+                    envelope,
+                    nowMs().toULong(),
+                    existingState,
+                )
+            } finally {
+                existingState?.wipe()
+            }
             sessions[info.senderIdHex]?.close()
             sessions[info.senderIdHex] = session
             if (!blocked) {

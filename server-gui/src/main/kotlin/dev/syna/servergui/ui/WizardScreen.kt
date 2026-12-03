@@ -53,7 +53,7 @@ fun FirstRunWizard(
     snapshot: ServerSnapshot,
     resolver: ServerBinaryResolver,
     configNotice: String?,
-    onPersist: (AppConfig) -> Unit,
+    onPersist: (AppConfig) -> Boolean,
     onStart: (AppConfig) -> Unit,
     onStop: () -> Unit,
     onFinish: (AppConfig) -> Boolean,
@@ -139,8 +139,9 @@ fun FirstRunWizard(
                             onStart = {
                                 val candidate = draft.normalized()
                                 draft = candidate
-                                onPersist(candidate)
-                                onStart(candidate)
+                                if (onPersist(candidate)) {
+                                    onStart(candidate)
+                                }
                             },
                             onStop = onStop,
                         )

@@ -26,9 +26,13 @@ data class Settings(
     val pattern: PatternStyle = PatternStyle.DOTS,
     val wallpaper: ChatWallpaper = ChatWallpaper.NONE,
     val wallpaperPath: String = "",
-    val readReceipts: Boolean = false,
-    val typingIndicators: Boolean = false,
+    val readReceipts: Boolean = true,
+    val typingIndicators: Boolean = true,
     val hideNotificationDetails: Boolean = false,
+    /** Require the device screen lock before showing app content again. */
+    val appLockEnabled: Boolean = false,
+    /** Grace period after leaving the app before it locks; 0 means immediately. */
+    val appLockTimeoutMs: Long = 60_000,
     /**
      * Conversations pinned in the Chats list, qualified by server as
      * `"<serverIdHex>:<peerIdHex>"`. The list is global because settings are
@@ -838,6 +842,17 @@ data class ServerSummary(
     val active: Boolean,
     val backgroundSync: Boolean,
     val unread: Int,
+)
+
+/** Verified public server facts shown before an admission is committed. */
+data class ServerJoinPreview(
+    val serverUrl: String,
+    val serverIdHex: String,
+    val serverFingerprintHex: String,
+    val tlsFingerprintHex: String,
+    val name: String,
+    val claimed: Boolean,
+    val setupRequired: Boolean,
 )
 
 data class CreatedInvite(

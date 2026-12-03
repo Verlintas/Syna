@@ -78,24 +78,31 @@ class ModelsTest {
     }
 
     @Test
-    fun privacySettingsDefaultOffAndDecodeLegacyState() {
+    fun privacySettingsDefaultReadReceiptsAndTypingOnAndDecodeLegacyState() {
         val defaults = Settings()
-        assertFalse(defaults.readReceipts)
-        assertFalse(defaults.typingIndicators)
+        assertTrue(defaults.readReceipts)
+        assertTrue(defaults.typingIndicators)
         assertFalse(defaults.hideNotificationDetails)
+        assertFalse(defaults.appLockEnabled)
+        assertEquals(60_000L, defaults.appLockTimeoutMs)
         val decoded = Json { ignoreUnknownKeys = true }
             .decodeFromString<PersistedState>("""{"version":2}""")
-        assertFalse(decoded.settings.readReceipts)
-        assertFalse(decoded.settings.typingIndicators)
+        assertTrue(decoded.settings.readReceipts)
+        assertTrue(decoded.settings.typingIndicators)
+        assertFalse(decoded.settings.appLockEnabled)
         val enabled = defaults.copy(
             readReceipts = true,
             typingIndicators = true,
             hideNotificationDetails = true,
+            appLockEnabled = true,
+            appLockTimeoutMs = 30_000L,
         )
         val roundTrip = Json.decodeFromString<Settings>(Json.encodeToString(enabled))
         assertTrue(roundTrip.readReceipts)
         assertTrue(roundTrip.typingIndicators)
         assertTrue(roundTrip.hideNotificationDetails)
+        assertTrue(roundTrip.appLockEnabled)
+        assertEquals(30_000L, roundTrip.appLockTimeoutMs)
     }
 
     @Test

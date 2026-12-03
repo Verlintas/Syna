@@ -103,6 +103,19 @@ const B0_STATE: &str = concat!(
 );
 const B0_HASH: &str = "e17e529057708bcc62f053121d9966f1db0c2f51f3df7e77d294e76631de0b98";
 
+// Current accept output retains the accepted SESSION_INIT under state key 16.
+// B0 above remains the legacy state schema used by round-trip compatibility
+// tests; this vector locks down the additive metadata.
+const B0_ACCEPT_STATE: &str = concat!(
+    "b00101025032c1150e746c03314106e150ebd43f9e035048cca97f8993ffaebcac9728d7f94f71045010ba682c8ad135",
+    "13971e8b56881aab8b0558208f4fe45ae70ac1a062ecfc409c8f40711bce3704049ee4c8302846af1819236206f60758",
+    "20f7f75a4d726c8513c8ee99f585cd6ef74564e4f474a26b7d881918135b44621b080009000a000bf60cf60d58204049",
+    "502db92ca2342c3f92dac5d6de7c85db5df5407a5b4996ce39f2efb7e8270e800f8158204049502db92ca2342c3f92da",
+    "c5d6de7c85db5df5407a5b4996ce39f2efb7e82710a3015032c1150e746c03314106e150ebd43f9e0258207171717171",
+    "717171717171717171717171717171717171717171717171717171031b0000018bcfe56864",
+);
+const B0_ACCEPT_HASH: &str = "7c710f774568e58dae992f24fda6048c6ba701610b687eeb4623d51996cd79d5";
+
 const B_SEND_STATE: &str = concat!(
     "af0101025032c1150e746c03314106e150ebd43f9e035048cca97f8993ffaebcac9728d7f94f71045010ba68",
     "2c8ad13513971e8b56881aab8b0558200339fae9a45c73cc752a66d934af40d2814db7233b6aaa1772e7f403",
@@ -598,11 +611,11 @@ fn x3dh_handshake_known_answer() {
     assert_eq!(bob_session.session_id(), hex16(SESSION_ID));
     assert_eq!(bob_session.peer_id(), alice.syna_id());
     let responder_state = bob_session.to_state_bytes().expect("responder state");
-    assert_eq!(hex::encode(&responder_state), B0_STATE);
-    assert_state_hash(&bob_session, B0_HASH);
+    assert_eq!(hex::encode(&responder_state), B0_ACCEPT_STATE);
+    assert_state_hash(&bob_session, B0_ACCEPT_HASH);
 
     let state = cbor::decode(&responder_state).expect("canonical responder state");
-    assert_eq!(map_keys(&state), (1..=15).collect::<Vec<u64>>());
+    assert_eq!(map_keys(&state), (1..=16).collect::<Vec<u64>>());
     assert_eq!(cbor::require_uint(&state, 1).unwrap(), 1);
     assert_eq!(
         hex::encode(cbor::require_bytes(&state, 2).unwrap()),
@@ -653,6 +666,7 @@ fn session_state_serialization_round_trip() {
     for (encoded, expected_hash) in [
         (A0_STATE, A0_HASH),
         (B0_STATE, B0_HASH),
+        (B0_ACCEPT_STATE, B0_ACCEPT_HASH),
         (B_SEND_STATE, B_SEND_HASH),
         (A_SEND_STATE, A_SEND_HASH),
     ] {

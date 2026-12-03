@@ -407,7 +407,10 @@ fun GroupChatScreen(
                 .collect { indices ->
                     onBurnVisible(
                         indices.mapNotNull { index ->
-                            (rows.getOrNull(index) as? GroupRow.Message)?.message?.id
+                            val message = (rows.getOrNull(index) as? GroupRow.Message)?.message
+                            message?.id?.takeUnless {
+                                message.burnAfterReadMs > 0 && message.expiresAt == 0L
+                            }
                         }.toSet(),
                     )
                 }
@@ -594,6 +597,7 @@ fun GroupChatScreen(
                                         },
                                         onRetry = onRetry,
                                         onDownload = onDownloadAttachment,
+                                        onRevealBurn = { onBurnVisible(setOf(it.id)) },
                                         onLongPress = { actionMessage = it },
                                     )
                                 }
@@ -1041,9 +1045,12 @@ private fun GroupBubble(
     onToggleReaction: (String) -> Unit,
     onRetry: (String) -> Unit,
     onDownload: (String) -> Unit,
+    onRevealBurn: (ChatMessage) -> Unit,
     onLongPress: (ChatMessage) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
+    val awaitingBurnReveal =
+        !message.outgoing && message.burnAfterReadMs > 0 && message.expiresAt == 0L
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val bubbleMax = maxWidth * 0.78f
         Row(
@@ -1087,26 +1094,35 @@ private fun GroupBubble(
                     },
                     modifier = Modifier.combinedClickable(
                         onLongClickLabel = "Message actions",
-                        onLongClick = { onLongPress(message) },
-                        onClick = {},
+                        onLongClick = { if (!awaitingBurnReveal) onLongPress(message) },
+                        onClickLabel = if (awaitingBurnReveal) {
+                            "Reveal burn-after-reading message"
+                        } else {
+                            null
+                        },
+                        onClick = { if (awaitingBurnReveal) onRevealBurn(message) },
                     ),
                 ) {
                     Column {
-                        if (replySenderName != null && message.replyToPreview != null) {
-                            QuotedMessageStrip(
-                                senderName = replySenderName,
-                                preview = message.replyToPreview,
-                            )
-                        }
-                        if (message.attachment != null) {
-                            AttachmentContent(message = message, onDownload = onDownload)
+                        if (awaitingBurnReveal) {
+                            BurnCover(burnAfterReadMs = message.burnAfterReadMs)
                         } else {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (message.outgoing) visuals.outgoingText else visuals.incomingText,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                            )
+                            if (replySenderName != null && message.replyToPreview != null) {
+                                QuotedMessageStrip(
+                                    senderName = replySenderName,
+                                    preview = message.replyToPreview,
+                                )
+                            }
+                            if (message.attachment != null) {
+                                AttachmentContent(message = message, onDownload = onDownload)
+                            } else {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (message.outgoing) visuals.outgoingText else visuals.incomingText,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                                )
+                            }
                         }
                     }
                 }

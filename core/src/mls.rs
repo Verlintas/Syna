@@ -260,13 +260,14 @@ impl MlsClient {
     /// but missing from the tracked set is adopted into the set.
     pub fn select_group(&mut self, group_id: [u8; 16]) -> Result<(), MlsError> {
         let group_id = GroupId::from_slice(&group_id);
-        if MlsGroup::load(self.provider.storage(), &group_id)?.is_none() {
+        let Some(group) = MlsGroup::load(self.provider.storage(), &group_id)? else {
             self.groups.remove(&group_id);
             if self.active_group.as_ref() == Some(&group_id) {
                 self.active_group = None;
             }
             return Err(MlsError::MissingGroup);
-        }
+        };
+        validate_members(group.members())?;
         self.groups.insert(group_id.clone());
         self.active_group = Some(group_id);
         Ok(())

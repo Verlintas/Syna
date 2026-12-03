@@ -19,14 +19,14 @@ class ServerSupervisorBackupTest {
         val binary = directory.resolve("fake-syna-server")
         val database = directory.resolve("syna.db")
         Files.writeString(database, "fake database for backup planning")
+        val validBackup = writeBackupFolder(directory.resolve("valid-backup"))
         Files.writeString(
             binary,
             """
             #!/bin/sh
             if [ -n "${'$'}SYNA_BACKUP_DIR" ]; then
+              cp -R "$validBackup/." "${'$'}SYNA_BACKUP_DIR/"
               echo "Backup written to ${'$'}SYNA_BACKUP_DIR"
-              echo "Copied 0 blob files and 0 avatar files; TLS included: false."
-              echo "manifest" > "${'$'}SYNA_BACKUP_DIR/backup.json"
               exit 0
             fi
             echo "Setup code: abcdefghij"

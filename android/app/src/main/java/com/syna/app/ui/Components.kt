@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
@@ -133,6 +134,40 @@ fun formatBurnAfterRead(ms: Long): String = when (ms) {
     30_000L -> "30 seconds"
     120_000L -> "2 minutes"
     else -> "Off"
+}
+
+/** Recipient-facing cover shown until a burn-after-reading message is tapped. */
+@Composable
+fun BurnCover(
+    burnAfterReadMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalSynaVisuals.current
+    Row(
+        modifier = modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Icon(
+            Icons.Outlined.Lock,
+            contentDescription = null,
+            tint = visuals.accent,
+            modifier = Modifier.size(20.dp),
+        )
+        Column {
+            Text(
+                "Burn after reading",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = visuals.incomingText,
+            )
+            Text(
+                "Tap to view. It deletes ${formatBurnAfterRead(burnAfterReadMs)} after opening.",
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+            )
+        }
+    }
 }
 
 /** Local date and time for a timed mute, matching the rest of the UI's locale. */
@@ -583,7 +618,7 @@ fun ServerChip(
 ) {
     Surface(
         modifier = modifier
-            .widthIn(min = 136.dp, max = 216.dp)
+            .widthIn(min = 128.dp, max = 180.dp)
             .clickable(
                 onClickLabel = "Open server menu",
                 role = Role.Button,

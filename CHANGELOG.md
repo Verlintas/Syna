@@ -14,12 +14,35 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 
 ### Added
 
-- Nothing yet. Add future user-visible changes here before cutting the next
-  release.
+- Android: review a joined or claimed server before admission. The preview shows
+  the signed server name, Syna ID, identity fingerprint, and TLS fingerprint.
+- Android: App lock can require the device screen lock after leaving the app.
+- Android: burn-after-reading messages stay behind a tap-to-view cover until the
+  recipient opens them; scrolling past a message no longer starts its timer.
 
 ### Changed
 
+- Read receipts and typing indicators now default to on for new and migrated
+  settings. They remain user-configurable under Settings.
+- Android keeps an open chat, composer, and draft scoped to the server where it
+  was opened. Switching servers cannot route a draft, read receipt, or message
+  to the new server.
+
 ### Security
+
+- MLS leaves are now bound to the Syna ID derived from their Ed25519 signing
+  key. Adding a member requires the expected Syna ID, and Welcome/Commit leaves,
+  add/update proposals, commit update paths, and application senders are
+  validated against that binding and the signed roster.
+- A replayed `SESSION_INIT` or an init older than the accepted session can no
+  longer reset an established 1:1 ratchet. A genuinely fresh init can replace a
+  session only inside a short freshness window.
+- Android no longer attributes inactive-server background-sync messages to the
+  active server, keeps shared attachment blobs for forwarded copies, and keeps
+  inactive-server upload staging across restarts.
+- Server GUI restores now stage and journal every component, roll back on
+  failure, recover interrupted swaps, reject overlapping live paths, and
+  serialize backup with restore.
 
 ### Known limitations
 

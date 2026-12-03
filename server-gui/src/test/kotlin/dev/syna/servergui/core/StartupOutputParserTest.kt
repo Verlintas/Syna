@@ -103,6 +103,12 @@ class OutputTextTest {
             "Invite code: <hidden; see Pairing>",
             SecretRedaction.redactPairingCodes("Invite code: a1b2c3d4e5"),
         )
+        assertEquals(
+            "Setup link: <hidden; see Pairing>",
+            SecretRedaction.redactPairingCodes(
+                "Setup link: syna://setup?url=https%3A%2F%2Frelay.test&code=secret",
+            ),
+        )
     }
 
     @Test

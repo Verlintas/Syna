@@ -1090,7 +1090,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_state_bytes(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1303,7 +1303,7 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if ((lib.uniffi_syna_ffi_checksum_func_accept_session() and 0xFFFF) != 54487) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_session() and 0xFFFF) != 31866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_add_group_member() and 0xFFFF) != 52640) {
@@ -6468,7 +6468,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         /**
          * Accepts a SESSION_INIT envelope using locally stored prekeys.
          */
-    @Throws(FfiException::class) fun `acceptSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong): RatchetSession {
+    @Throws(FfiException::class) fun `acceptSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?): RatchetSession {
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_session(
@@ -6480,7 +6480,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterByteArray.lower(`signedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
         FfiConverterByteArray.lower(`initiationEnvelope`),
-        FfiConverterULong.lower(`nowMs`),_status)
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterOptionalByteArray.lower(`existingSession`),_status)
 }
     )
     }

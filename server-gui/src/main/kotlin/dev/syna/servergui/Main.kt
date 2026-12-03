@@ -44,7 +44,8 @@ fun main() {
                 UiStrings.of(languagePreference.resolveLanguage())
             }
             Window(
-                onCloseRequest = {
+                onCloseRequest = close@{
+                    if (!supervisor.canClose()) return@close
                     supervisor.shutdownNow()
                     exitApplication()
                 },

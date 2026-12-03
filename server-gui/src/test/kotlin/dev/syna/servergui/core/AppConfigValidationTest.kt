@@ -18,6 +18,89 @@ class AppConfigValidationTest {
     }
 
     @Test
+    fun `live data paths must not overlap`() {
+        val root = Files.createTempDirectory("syna-live-path-validation")
+        try {
+            val database = root.resolve("syna.db")
+            val tls = root.resolve("tls")
+            val blobs = root.resolve("blobs")
+            val avatars = root.resolve("avatars")
+
+            fun config(
+                databasePath: String = database.toString(),
+                tlsDirectory: String = tls.toString(),
+                blobDirectory: String = blobs.toString(),
+                avatarDirectory: String = avatars.toString(),
+            ): AppConfig = AppConfig(
+                databasePath = databasePath,
+                tlsEnabled = true,
+                tlsDirectory = tlsDirectory,
+                blobDirectory = blobDirectory,
+                avatarDirectory = avatarDirectory,
+            )
+
+            fun assertOverlap(
+                label: String,
+                candidate: AppConfig,
+                first: String,
+                second: String,
+            ) {
+                val message = assertNotNull(candidate.validate(), label)
+                assertTrue(message.contains("must not overlap"), "$label: $message")
+                assertTrue(message.contains(first, ignoreCase = true), "$label: $message")
+                assertTrue(message.contains(second, ignoreCase = true), "$label: $message")
+            }
+
+            assertOverlap(
+                "database inside blobs",
+                config(databasePath = blobs.resolve("syna.db").toString()),
+                "database",
+                "blob",
+            )
+            assertOverlap(
+                "database inside TLS",
+                config(databasePath = tls.resolve("syna.db").toString()),
+                "database",
+                "TLS",
+            )
+            assertOverlap(
+                "database inside avatars",
+                config(databasePath = avatars.resolve("syna.db").toString()),
+                "database",
+                "avatar",
+            )
+            assertOverlap(
+                "TLS inside blobs",
+                config(tlsDirectory = blobs.resolve("tls").toString()),
+                "TLS",
+                "blob",
+            )
+            assertOverlap(
+                "blobs inside TLS",
+                config(blobDirectory = tls.resolve("blobs").toString()),
+                "TLS",
+                "blob",
+            )
+            assertOverlap(
+                "equal TLS and blob paths",
+                config(tlsDirectory = blobs.toString(), blobDirectory = blobs.toString()),
+                "TLS",
+                "blob",
+            )
+            assertOverlap(
+                "equal database and blob paths",
+                config(databasePath = blobs.toString(), blobDirectory = blobs.toString()),
+                "database",
+                "blob",
+            )
+
+            assertNull(config().validate())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `bind host must be an IP literal`() {
         assertNotNull(AppConfig(bindAddress = "localhost:8443").validate())
         assertNotNull(AppConfig(bindAddress = "relay.example.test:8443").validate())
