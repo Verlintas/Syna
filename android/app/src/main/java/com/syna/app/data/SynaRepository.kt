@@ -826,11 +826,15 @@ class SynaRepository(context: Context) {
                     allowUnknownCertificate = allowTrustOnFirstUse,
                 )
                 val info = client.serverInfo()
+                // connectServer is an explicit claim/add flow. A fresh install or
+                // the first server after removing the last one has no stored
+                // identity yet; the TLS pin and signed hello are still verified,
+                // but the empty stored ID must not be treated as a mismatch.
                 var tlsFingerprint = verifyServerInfoLocked(
                     client,
                     baseUrl,
                     info,
-                    allowServerChange = addingServer,
+                    allowServerChange = true,
                 )
                 if (addingServer &&
                     (info.serverId.equals(previousServerId, ignoreCase = true) ||
@@ -906,7 +910,7 @@ class SynaRepository(context: Context) {
                                 client,
                                 baseUrl,
                                 retryInfo,
-                                allowServerChange = addingServer,
+                                allowServerChange = true,
                             )
                         }
                     }
@@ -934,7 +938,7 @@ class SynaRepository(context: Context) {
                     client,
                     baseUrl,
                     authInfo,
-                    allowServerChange = addingServer,
+                    allowServerChange = true,
                 )
                 val auth = authenticateWith(
                     client,
