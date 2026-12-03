@@ -25,6 +25,12 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 
 ## v0.1.1 Community — 2026-12-02
 
+### Fixed
+
+- Android first-server claim after a fresh install or after removing the last
+  saved server. The connect flow now accepts the initial server identity while
+  still verifying the TLS pin and signed server hello. APK versionCode is 3.
+
 ### Changed
 
 - Use the Syna three-ring mark for the Android in-app brand mark, Android
