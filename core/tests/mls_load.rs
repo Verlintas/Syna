@@ -76,11 +76,12 @@ impl TestGroup {
                     .expect("create key package")
             })
             .collect();
+        let expected_ids: Vec<Vec<u8>> = newcomers.iter().map(Participant::id).collect();
 
         let epoch_before = self.epoch();
         let add = self
             .owner
-            .add_members(&self.owner_identity, &key_packages)
+            .add_members(&self.owner_identity, &key_packages, &expected_ids)
             .expect("owner adds members");
         let epoch_after = self.epoch();
         assert_eq!(epoch_after, epoch_before + 1, "Add must advance one epoch");
@@ -102,7 +103,7 @@ impl TestGroup {
         for (index, newcomer) in newcomers.iter_mut().enumerate() {
             newcomer
                 .client
-                .join_from_welcome(&newcomer.identity, &add.welcome)
+                .join_from_welcome(&newcomer.identity, &add.welcome, add.group_id)
                 .unwrap_or_else(|error| panic!("newcomer {index} failed to join Welcome: {error}"));
             assert_eq!(newcomer.client.epoch().expect("joiner epoch"), epoch_after);
         }

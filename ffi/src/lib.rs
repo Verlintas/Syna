@@ -2363,24 +2363,38 @@ impl MlsHandle {
 
     /// Adds members from TLS-serialized key packages to the active group.
     ///
-    /// The owner's pending commit is merged immediately. The returned commit
-    /// must be delivered to existing members and the Welcome to the new ones.
+    /// `expected_member_ids` must name the 16-byte Syna ID expected for each
+    /// key package. The core rejects a package whose credential and signing key
+    /// do not derive the same Syna ID, or whose credential is a different
+    /// member. The owner's pending commit is merged immediately. The returned
+    /// commit must be delivered to existing members and the Welcome to the new
+    /// ones.
     pub fn add_members(
         &self,
         identity: Arc<LocalIdentity>,
         key_packages: Vec<Vec<u8>>,
+        expected_member_ids: Vec<Vec<u8>>,
     ) -> Result<MlsAddResultFfi, FfiError> {
         if key_packages.len() > MLS_MAX_KEY_PACKAGES {
             return Err(FfiError::input(format!(
                 "at most {MLS_MAX_KEY_PACKAGES} key packages are allowed"
             )));
         }
+        if key_packages.len() != expected_member_ids.len() {
+            return Err(FfiError::input(
+                "one expected Syna ID is required for each key package",
+            ));
+        }
         for key_package in &key_packages {
             ensure_mls_size(key_package, MLS_MAX_KEY_PACKAGE_BYTES, "key package")?;
         }
+        let expected_member_ids = expected_member_ids
+            .iter()
+            .map(|member| fixed_array::<16>(member, "expected member ID").map(|id| id.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut client = self.lock()?;
         let result = client
-            .add_members(&identity.identity, &key_packages)
+            .add_members(&identity.identity, &key_packages, &expected_member_ids)
             .map_err(mls_error)?;
         Ok(MlsAddResultFfi {
             commit: result.commit,
@@ -2443,16 +2457,21 @@ impl MlsHandle {
         client.forget_group(group_id).map_err(mls_error)
     }
 
-    /// Joins a group from a TLS-serialized Welcome and selects it.
+    /// Joins the expected group from a TLS-serialized Welcome and selects it.
+    ///
+    /// Every leaf in the Welcome must carry a credential derived from its
+    /// signing key, and the Welcome's group ID must equal `group_id`.
     pub fn join_from_welcome(
         &self,
         identity: Arc<LocalIdentity>,
         welcome: Vec<u8>,
+        group_id: Vec<u8>,
     ) -> Result<(), FfiError> {
+        let group_id = mls_group_id(&group_id)?;
         ensure_mls_size(&welcome, MLS_MAX_WELCOME_BYTES, "MLS welcome")?;
         let mut client = self.lock()?;
         client
-            .join_from_welcome(&identity.identity, &welcome)
+            .join_from_welcome(&identity.identity, &welcome, group_id)
             .map_err(mls_error)
     }
 
@@ -2628,6 +2647,15 @@ fn mls_error(error: MlsError) -> FfiError {
         }
         MlsError::IdentityMismatch => {
             FfiError::protocol("MLS identity does not match the group credential")
+        }
+        MlsError::MemberTargetMismatch => {
+            FfiError::protocol("MLS KeyPackage does not match the expected member")
+        }
+        MlsError::GroupMismatch => {
+            FfiError::protocol("MLS Welcome does not match the expected group")
+        }
+        MlsError::UnauthorizedSender => {
+            FfiError::protocol("MLS application sender is not a group member")
         }
         MlsError::MemberNotFound => FfiError::input("MLS member is not in the active group"),
         MlsError::EmptyMemberList => FfiError::input("MLS member list is empty"),
@@ -3891,10 +3919,14 @@ mod tests {
             .create_group(alice.clone(), group_id.to_vec())
             .unwrap();
         let added = alice_handle
-            .add_members(alice.clone(), vec![bob_package])
+            .add_members(
+                alice.clone(),
+                vec![bob_package],
+                vec![decode_hex(&bob.syna_id_hex()).unwrap()],
+            )
             .unwrap();
         bob_handle
-            .join_from_welcome(bob.clone(), added.welcome)
+            .join_from_welcome(bob.clone(), added.welcome, group_id.to_vec())
             .unwrap();
         MlsPair {
             alice,
@@ -4015,10 +4047,20 @@ mod tests {
         alice_handle
             .create_group(alice.clone(), group_id.to_vec())
             .unwrap();
-        let added = alice_handle.add_members(alice, vec![bob_package]).unwrap();
+        let added = alice_handle
+            .add_members(
+                alice,
+                vec![bob_package],
+                vec![decode_hex(&bob.syna_id_hex()).unwrap()],
+            )
+            .unwrap();
         let mut tampered_welcome = added.welcome;
         *tampered_welcome.last_mut().unwrap() ^= 0x01;
-        assert!(bob_handle.join_from_welcome(bob, tampered_welcome).is_err());
+        assert!(
+            bob_handle
+                .join_from_welcome(bob, tampered_welcome, group_id.to_vec())
+                .is_err()
+        );
         assert!(bob_handle.groups().is_empty());
 
         let pair = mls_pair();
@@ -4065,19 +4107,32 @@ mod tests {
         );
         assert!(
             handle
-                .join_from_welcome(identity.clone(), vec![0_u8; MLS_MAX_WELCOME_BYTES + 1])
+                .join_from_welcome(
+                    identity.clone(),
+                    vec![0_u8; MLS_MAX_WELCOME_BYTES + 1],
+                    [0_u8; 16].to_vec(),
+                )
                 .is_err()
         );
         assert!(
             handle
                 .add_members(
                     identity.clone(),
-                    vec![vec![0_u8; 1]; MLS_MAX_KEY_PACKAGES + 1]
+                    vec![vec![0_u8; 1]; MLS_MAX_KEY_PACKAGES + 1],
+                    vec![vec![0_u8; 16]; MLS_MAX_KEY_PACKAGES + 1],
                 )
                 .is_err()
         );
         let mut packages = vec![vec![0_u8; 1]; MLS_MAX_KEY_PACKAGES];
         packages[0] = vec![0_u8; MLS_MAX_KEY_PACKAGE_BYTES + 1];
-        assert!(handle.add_members(identity, packages).is_err());
+        assert!(
+            handle
+                .add_members(
+                    identity,
+                    packages,
+                    vec![vec![0_u8; 16]; MLS_MAX_KEY_PACKAGES]
+                )
+                .is_err()
+        );
     }
 }

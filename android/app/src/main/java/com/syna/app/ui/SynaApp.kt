@@ -92,6 +92,7 @@ fun SynaApp(repository: SynaRepository) {
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var chatPeer by rememberSaveable { mutableStateOf<String?>(null) }
+    var chatServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var chatTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var shortcutNotice by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingPeer by SynaNavigation.openPeer.collectAsStateWithLifecycle()
@@ -111,9 +112,23 @@ fun SynaApp(repository: SynaRepository) {
     LaunchedEffect(snapshot.phase) {
         if (snapshot.phase != Phase.READY) {
             chatPeer = null
+            chatServerId = null
             chatTargetMessageId = null
             repository.setActiveChat(null)
         }
+    }
+    LaunchedEffect(snapshot.phase, snapshot.state.serverIdHex) {
+        if (snapshot.phase != Phase.READY) return@LaunchedEffect
+        val openedOn = chatServerId ?: return@LaunchedEffect
+        if (openedOn.equals(snapshot.state.serverIdHex, ignoreCase = true)) {
+            return@LaunchedEffect
+        }
+        // Peer IDs are global, so the same contact can exist on two servers.
+        // Never carry an open chat, composer, or draft across a server switch.
+        repository.setActiveChat(null)
+        chatPeer = null
+        chatServerId = null
+        chatTargetMessageId = null
     }
     LaunchedEffect(pendingShortcutTab, snapshot.phase) {
         val targetTab = pendingShortcutTab ?: return@LaunchedEffect
@@ -162,9 +177,10 @@ fun SynaApp(repository: SynaRepository) {
                 return@LaunchedEffect
             }
             chatPeer = peer
+            chatServerId = snapshot.state.serverIdHex
             chatTargetMessageId = null
             repository.setActiveChat(peer)
-            repository.markRead(peer)
+            repository.markRead(peer, expectedServerId = snapshot.state.serverIdHex)
             SynaNavigation.consumePeer()
         }
         if (!targetServer.isNullOrBlank()) SynaNavigation.consumeServer()
@@ -221,11 +237,13 @@ fun SynaApp(repository: SynaRepository) {
                             onTabSelected = { tab = it },
                             onOpenChat = { peerId ->
                                 chatPeer = peerId
+                                chatServerId = snapshot.state.serverIdHex
                                 chatTargetMessageId = null
                                 repository.setActiveChat(peerId)
                             },
                             onOpenMessage = { peerId, messageId ->
                                 chatPeer = peerId
+                                chatServerId = snapshot.state.serverIdHex
                                 chatTargetMessageId = messageId
                                 repository.setActiveChat(peerId)
                             },
@@ -273,6 +291,7 @@ fun SynaApp(repository: SynaRepository) {
                                 repository.resetAccount()
                                 tab = 0
                                 chatPeer = null
+                                chatServerId = null
                                 chatTargetMessageId = null
                             },
                             onDismissMessage = repository::dismissError,
@@ -284,12 +303,18 @@ fun SynaApp(repository: SynaRepository) {
                             onBack = {
                                 repository.setActiveChat(null)
                                 chatPeer = null
+                                chatServerId = null
                                 chatTargetMessageId = null
                             },
                             onSend = { text, reply ->
                                 scope.launch {
                                     runCatching {
-                                        repository.sendGroupMessage(peer, text, reply = reply)
+                                        repository.sendGroupMessage(
+                                            peer,
+                                            text,
+                                            reply = reply,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -298,7 +323,9 @@ fun SynaApp(repository: SynaRepository) {
                                     runCatching { repository.retryMessage(messageId) }
                                 }
                             },
-                            onMarkRead = { repository.markRead(peer) },
+                            onMarkRead = {
+                                repository.markRead(peer, expectedServerId = chatServerId)
+                            },
                             onMarkUnread = {
                                 scope.launch { runCatching { repository.markUnread(peer) } }
                             },
@@ -386,7 +413,13 @@ fun SynaApp(repository: SynaRepository) {
                             },
                             onDraftChange = { text ->
                                 scope.launch {
-                                    runCatching { repository.setDraft(peer, text) }
+                                    runCatching {
+                                        repository.setDraft(
+                                            peer,
+                                            text,
+                                            expectedServerId = chatServerId,
+                                        )
+                                    }
                                 }
                             },
                             onForward = { messageId, targetId ->
@@ -426,12 +459,18 @@ fun SynaApp(repository: SynaRepository) {
                             onBack = {
                                 repository.setActiveChat(null)
                                 chatPeer = null
+                                chatServerId = null
                                 chatTargetMessageId = null
                             },
                             onSend = { text, reply ->
                                 scope.launch {
                                     runCatching {
-                                        repository.sendMessage(peer, text, reply)
+                                        repository.sendMessage(
+                                            peer,
+                                            text,
+                                            reply,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -440,7 +479,9 @@ fun SynaApp(repository: SynaRepository) {
                                     runCatching { repository.retryMessage(messageId) }
                                 }
                             },
-                            onMarkRead = { repository.markRead(peer) },
+                            onMarkRead = {
+                                repository.markRead(peer, expectedServerId = chatServerId)
+                            },
                             onMarkUnread = {
                                 scope.launch { runCatching { repository.markUnread(peer) } }
                             },
@@ -534,7 +575,13 @@ fun SynaApp(repository: SynaRepository) {
                             },
                             onDraftChange = { text ->
                                 scope.launch {
-                                    runCatching { repository.setDraft(peer, text) }
+                                    runCatching {
+                                        repository.setDraft(
+                                            peer,
+                                            text,
+                                            expectedServerId = chatServerId,
+                                        )
+                                    }
                                 }
                             },
                             onForward = { messageId, targetId ->

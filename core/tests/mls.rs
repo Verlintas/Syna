@@ -14,7 +14,13 @@ fn add_member(
     member: &Identity,
 ) -> (MlsClient, MlsAddResult) {
     let (member_client, key_package) = new_key_package(member);
-    let result = owner.add_members(owner_identity, &[key_package]).unwrap();
+    let result = owner
+        .add_members(
+            owner_identity,
+            &[key_package],
+            &[member.syna_id().as_bytes().to_vec()],
+        )
+        .unwrap();
     (member_client, result)
 }
 
@@ -37,7 +43,9 @@ fn two_member_group_round_trip() {
     alice_client.create_group(&alice, [1_u8; 16]).unwrap();
 
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     assert_eq!(alice_client.epoch().unwrap(), 1);
     assert_eq!(bob_client.epoch().unwrap(), 1);
@@ -70,7 +78,9 @@ fn third_member_join_and_existing_member_process_commit() {
     alice_client.create_group(&alice, [2_u8; 16]).unwrap();
 
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
     let processed = bob_client.process_message(&add.commit).unwrap();
@@ -79,7 +89,7 @@ fn third_member_join_and_existing_member_process_commit() {
     assert_eq!(bob_client.epoch().unwrap(), 2);
 
     charlie_client
-        .join_from_welcome(&charlie, &add.welcome)
+        .join_from_welcome(&charlie, &add.welcome, add.group_id)
         .unwrap();
     assert_eq!(charlie_client.epoch().unwrap(), 2);
 
@@ -111,7 +121,9 @@ fn export_import_preserves_group_and_epoch() {
     let mut alice_client = MlsClient::new();
     alice_client.create_group(&alice, [3_u8; 16]).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     let alice_state = alice_client.export_state().unwrap();
     let bob_state = bob_client.export_state().unwrap();
@@ -159,7 +171,9 @@ fn commit_advances_epoch_and_member_list() {
     assert_eq!(alice_client.epoch().unwrap(), 1);
     assert_eq!(member_ids(&alice_client), expected_ids(&[&alice, &bob]));
 
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
     assert_eq!(bob_client.epoch().unwrap(), 1);
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
@@ -173,7 +187,7 @@ fn commit_advances_epoch_and_member_list() {
     );
 
     charlie_client
-        .join_from_welcome(&charlie, &add.welcome)
+        .join_from_welcome(&charlie, &add.welcome, add.group_id)
         .unwrap();
     assert_eq!(charlie_client.epoch().unwrap(), 2);
     assert_eq!(
@@ -192,15 +206,19 @@ fn fifty_member_group_smoke() {
 
     let mut members = Vec::with_capacity(MEMBER_COUNT);
     let mut key_packages = Vec::with_capacity(MEMBER_COUNT);
+    let mut expected_member_ids = Vec::with_capacity(MEMBER_COUNT);
     for _ in 0..MEMBER_COUNT {
         let identity = Identity::generate().unwrap();
         let client = MlsClient::new();
         let key_package = client.create_key_package(&identity).unwrap();
         key_packages.push(key_package);
+        expected_member_ids.push(identity.syna_id().as_bytes().to_vec());
         members.push((identity, client));
     }
 
-    let add = alice_client.add_members(&alice, &key_packages).unwrap();
+    let add = alice_client
+        .add_members(&alice, &key_packages, &expected_member_ids)
+        .unwrap();
     assert!(!add.commit.is_empty());
     assert!(!add.welcome.is_empty());
     assert_eq!(alice_client.epoch().unwrap(), 1);
@@ -208,7 +226,7 @@ fn fifty_member_group_smoke() {
 
     for (identity, client) in &mut members {
         client
-            .join_from_welcome(identity, &add.welcome)
+            .join_from_welcome(identity, &add.welcome, add.group_id)
             .expect("welcome should be accepted");
         assert_eq!(client.epoch().unwrap(), 1);
     }
@@ -248,12 +266,14 @@ fn one_client_can_hold_two_groups_and_message_independently() {
 
     alice_client.select_group(GROUP_A).unwrap();
     let (mut bob_client, add_a) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add_a.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add_a.welcome, add_a.group_id)
+        .unwrap();
 
     alice_client.select_group(GROUP_B).unwrap();
     let (mut charlie_client, add_b) = add_member(&mut alice_client, &alice, &charlie);
     charlie_client
-        .join_from_welcome(&charlie, &add_b.welcome)
+        .join_from_welcome(&charlie, &add_b.welcome, add_b.group_id)
         .unwrap();
 
     alice_client.select_group(GROUP_A).unwrap();
@@ -329,16 +349,20 @@ fn join_two_welcomes_from_one_client() {
     let package_b = dave_client.create_key_package(&dave).unwrap();
     assert_eq!(dave_client.key_package_count(), 2);
 
-    let add_a = alice_client.add_members(&alice, &[package_a]).unwrap();
-    let add_b = bob_client.add_members(&bob, &[package_b]).unwrap();
+    let add_a = alice_client
+        .add_members(&alice, &[package_a], &[dave.syna_id().as_bytes().to_vec()])
+        .unwrap();
+    let add_b = bob_client
+        .add_members(&bob, &[package_b], &[dave.syna_id().as_bytes().to_vec()])
+        .unwrap();
 
     dave_client
-        .join_from_welcome(&dave, &add_a.welcome)
+        .join_from_welcome(&dave, &add_a.welcome, add_a.group_id)
         .unwrap();
     assert_eq!(dave_client.active_group(), Some(GROUP_A));
     assert_eq!(dave_client.key_package_count(), 1);
     dave_client
-        .join_from_welcome(&dave, &add_b.welcome)
+        .join_from_welcome(&dave, &add_b.welcome, add_b.group_id)
         .unwrap();
     assert_eq!(dave_client.active_group(), Some(GROUP_B));
     assert_eq!(dave_client.key_package_count(), 0);
@@ -394,12 +418,14 @@ fn owner_removes_member_and_existing_members_process_commit() {
     alice_client.create_group(&alice, [30_u8; 16]).unwrap();
 
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
     bob_client.process_message(&add.commit).unwrap();
     charlie_client
-        .join_from_welcome(&charlie, &add.welcome)
+        .join_from_welcome(&charlie, &add.welcome, add.group_id)
         .unwrap();
     assert_eq!(alice_client.epoch().unwrap(), 2);
 
@@ -446,12 +472,14 @@ fn member_can_propose_self_remove_and_another_member_commits() {
     alice_client.create_group(&alice, [31_u8; 16]).unwrap();
 
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
     bob_client.process_message(&add.commit).unwrap();
     charlie_client
-        .join_from_welcome(&charlie, &add.welcome)
+        .join_from_welcome(&charlie, &add.welcome, add.group_id)
         .unwrap();
     assert_eq!(bob_client.epoch().unwrap(), 2);
 
@@ -516,7 +544,9 @@ fn remove_members_rejects_self() {
     let mut alice_client = MlsClient::new();
     alice_client.create_group(&alice, [35_u8; 16]).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
     let epoch_before = alice_client.epoch().unwrap();
     let alice_id = alice.syna_id().as_bytes().to_vec();
     let bob_id = bob.syna_id().as_bytes().to_vec();
@@ -551,7 +581,9 @@ fn removing_unknown_member_fails_without_state_change() {
     let mut alice_client = MlsClient::new();
     alice_client.create_group(&alice, [32_u8; 16]).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
     let epoch_before = alice_client.epoch().unwrap();
 
     let error = alice_client
@@ -579,7 +611,9 @@ fn removing_duplicate_ids_rejected() {
     let mut alice_client = MlsClient::new();
     alice_client.create_group(&alice, [33_u8; 16]).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
     let epoch_before = alice_client.epoch().unwrap();
     let bob_id = bob.syna_id().as_bytes().to_vec();
 
@@ -610,7 +644,9 @@ fn application_message_reports_authenticated_sender_credential() {
     let mut alice_client = MlsClient::new();
     alice_client.create_group(&alice, [34_u8; 16]).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     // A server-style sender label in the payload is attacker-controlled data.
     // It must not influence the MLS-authenticated sender reported below.
@@ -655,7 +691,7 @@ fn tampered_welcome_or_message_rejected() {
     tampered_welcome[last] ^= 1;
     assert!(
         bob_client
-            .join_from_welcome(&bob, &tampered_welcome)
+            .join_from_welcome(&bob, &tampered_welcome, add.group_id)
             .is_err()
     );
 
@@ -664,7 +700,9 @@ fn tampered_welcome_or_message_rejected() {
     let mut alice_client = MlsClient::new();
     alice_client.create_group(&alice, [7_u8; 16]).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     let message = alice_client.create_message(&alice, b"tamper me").unwrap();
     let mut tampered_message = message.clone();
@@ -688,7 +726,9 @@ fn authorized_processing_rejects_member_commit() {
     let group_id = [7_u8; 16];
     alice_client.create_group(&alice, group_id).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     // Bob can build a valid MLS removal commit even though the signed group
     // policy says only the owner may change membership.
@@ -719,10 +759,12 @@ fn authorized_members_accept_admin_commit_and_reject_plain_member_commit() {
     let group_id = [9_u8; 16];
     alice_client.create_group(&alice, group_id).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
     let (mut charlie_client, charlie_add) = add_member(&mut alice_client, &alice, &charlie);
     charlie_client
-        .join_from_welcome(&charlie, &charlie_add.welcome)
+        .join_from_welcome(&charlie, &charlie_add.welcome, charlie_add.group_id)
         .unwrap();
     bob_client
         .process_message(&charlie_add.commit)
@@ -777,7 +819,9 @@ fn authorized_processing_accepts_owner_commit() {
     let group_id = [8_u8; 16];
     alice_client.create_group(&alice, group_id).unwrap();
     let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
-    bob_client.join_from_welcome(&bob, &add.welcome).unwrap();
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
 
     let (_charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
     let processed = bob_client

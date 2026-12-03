@@ -50,6 +50,44 @@ class StatePayloadsTest {
     )
 
     @Test
+    fun splitAttributesBackgroundSweepMessagesToTheLoadedServer() {
+        val state = sampleState().copy(
+            activeServerId = "aaaa",
+            serverIdHex = "bbbb",
+            serverStates = linkedMapOf(
+                "aaaa" to PersistedServerState(
+                    serverUrl = "https://other.test",
+                    serverName = "Other",
+                    messages = listOf(message("a-message", "peer-a")),
+                ),
+                "bbbb" to PersistedServerState(
+                    serverUrl = "https://relay.test",
+                    serverName = "Syna Test",
+                    messages = emptyList(),
+                ),
+            ),
+            messages = listOf(message("b-message", "peer-b")),
+        )
+
+        val split = StatePayloads.split(state, hasher, codec)
+        val rowsA = split.messageRowsByServerId.getValue("aaaa")
+        val rowsB = split.messageRowsByServerId.getValue("bbbb")
+
+        assertEquals(listOf("a-message"), rowsA.map { it.metadata.messageId })
+        assertEquals(listOf("b-message"), rowsB.map { it.metadata.messageId })
+        assertEquals(setOf("aaaa", "bbbb"), split.messageRowsByServerId.keys)
+    }
+
+    private fun message(id: String, peer: String): ChatMessage = ChatMessage(
+        id = id,
+        peerIdHex = peer,
+        outgoing = false,
+        text = id,
+        timestamp = 1,
+        status = MessageStatus.RECEIVED,
+    )
+
+    @Test
     fun splitSeparatesMetaAndServerRows() {
         val original = sampleState()
         val split = StatePayloads.split(original, hasher, codec)

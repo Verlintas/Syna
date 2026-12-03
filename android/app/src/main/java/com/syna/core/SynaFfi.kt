@@ -1028,7 +1028,7 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_syna_ffi_fn_method_mlshandle_active_group(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_add_members(`ptr`: Long,`identity`: Long,`keyPackages`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_add_members(`ptr`: Long,`identity`: Long,`keyPackages`: RustBuffer.ByValue,`expectedMemberIds`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_mlshandle_commit_pending_proposals(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1046,7 +1046,7 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_syna_ffi_fn_method_mlshandle_groups(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_join_from_welcome(`ptr`: Long,`identity`: Long,`welcome`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_join_from_welcome(`ptr`: Long,`identity`: Long,`welcome`: RustBuffer.ByValue,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
     external fun uniffi_syna_ffi_fn_method_mlshandle_key_package_count(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
@@ -1510,7 +1510,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_active_group() and 0xFFFF) != 5062) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_add_members() and 0xFFFF) != 21364) {
+    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_add_members() and 0xFFFF) != 40089) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_commit_pending_proposals() and 0xFFFF) != 31617) {
@@ -1537,7 +1537,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_groups() and 0xFFFF) != 41034) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_join_from_welcome() and 0xFFFF) != 31123) {
+    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_join_from_welcome() and 0xFFFF) != 51321) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_key_package_count() and 0xFFFF) != 19157) {
@@ -3549,10 +3549,14 @@ public interface MlsHandleInterface {
     /**
      * Adds members from TLS-serialized key packages to the active group.
      *
-     * The owner's pending commit is merged immediately. The returned commit
-     * must be delivered to existing members and the Welcome to the new ones.
+     * `expected_member_ids` must name the 16-byte Syna ID expected for each
+     * key package. The core rejects a package whose credential and signing key
+     * do not derive the same Syna ID, or whose credential is a different
+     * member. The owner's pending commit is merged immediately. The returned
+     * commit must be delivered to existing members and the Welcome to the new
+     * ones.
      */
-    fun `addMembers`(`identity`: LocalIdentity, `keyPackages`: List<kotlin.ByteArray>): MlsAddResultFfi
+    fun `addMembers`(`identity`: LocalIdentity, `keyPackages`: List<kotlin.ByteArray>, `expectedMemberIds`: List<kotlin.ByteArray>): MlsAddResultFfi
     
     /**
      * Commits all pending proposals and returns the commit for the group.
@@ -3600,9 +3604,12 @@ public interface MlsHandleInterface {
     fun `groups`(): List<kotlin.ByteArray>
     
     /**
-     * Joins a group from a TLS-serialized Welcome and selects it.
+     * Joins the expected group from a TLS-serialized Welcome and selects it.
+     *
+     * Every leaf in the Welcome must carry a credential derived from its
+     * signing key, and the Welcome's group ID must equal `group_id`.
      */
-    fun `joinFromWelcome`(`identity`: LocalIdentity, `welcome`: kotlin.ByteArray)
+    fun `joinFromWelcome`(`identity`: LocalIdentity, `welcome`: kotlin.ByteArray, `groupId`: kotlin.ByteArray)
     
     /**
      * Returns the number of stored KeyPackages.
@@ -3800,10 +3807,14 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     /**
      * Adds members from TLS-serialized key packages to the active group.
      *
-     * The owner's pending commit is merged immediately. The returned commit
-     * must be delivered to existing members and the Welcome to the new ones.
+     * `expected_member_ids` must name the 16-byte Syna ID expected for each
+     * key package. The core rejects a package whose credential and signing key
+     * do not derive the same Syna ID, or whose credential is a different
+     * member. The owner's pending commit is merged immediately. The returned
+     * commit must be delivered to existing members and the Welcome to the new
+     * ones.
      */
-    @Throws(FfiException::class)override fun `addMembers`(`identity`: LocalIdentity, `keyPackages`: List<kotlin.ByteArray>): MlsAddResultFfi {
+    @Throws(FfiException::class)override fun `addMembers`(`identity`: LocalIdentity, `keyPackages`: List<kotlin.ByteArray>, `expectedMemberIds`: List<kotlin.ByteArray>): MlsAddResultFfi {
             return FfiConverterTypeMlsAddResultFfi.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
@@ -3811,7 +3822,8 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
         it,
         
         FfiConverterTypeLocalIdentity.lower(`identity`),
-        FfiConverterSequenceByteArray.lower(`keyPackages`),_status)
+        FfiConverterSequenceByteArray.lower(`keyPackages`),
+        FfiConverterSequenceByteArray.lower(`expectedMemberIds`),_status)
 }
     }
     )
@@ -3965,9 +3977,12 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
 
     
     /**
-     * Joins a group from a TLS-serialized Welcome and selects it.
+     * Joins the expected group from a TLS-serialized Welcome and selects it.
+     *
+     * Every leaf in the Welcome must carry a credential derived from its
+     * signing key, and the Welcome's group ID must equal `group_id`.
      */
-    @Throws(FfiException::class)override fun `joinFromWelcome`(`identity`: LocalIdentity, `welcome`: kotlin.ByteArray)
+    @Throws(FfiException::class)override fun `joinFromWelcome`(`identity`: LocalIdentity, `welcome`: kotlin.ByteArray, `groupId`: kotlin.ByteArray)
         = 
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
@@ -3975,7 +3990,8 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
         it,
         
         FfiConverterTypeLocalIdentity.lower(`identity`),
-        FfiConverterByteArray.lower(`welcome`),_status)
+        FfiConverterByteArray.lower(`welcome`),
+        FfiConverterByteArray.lower(`groupId`),_status)
 }
     }
     

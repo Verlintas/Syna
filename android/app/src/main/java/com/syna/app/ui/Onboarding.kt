@@ -159,7 +159,10 @@ fun OnboardingScreen(
                             scannedInviteId = null
                         },
                         setupMode = setupMode,
-                        onModeChange = { setupMode = it },
+                        onModeChange = {
+                            setupMode = it
+                            scannedInviteId = null
+                        },
                         scannedFingerprint = scannedFingerprint,
                         onScan = { link ->
                             serverUrl = link.serverUrl

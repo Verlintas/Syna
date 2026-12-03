@@ -26,14 +26,16 @@
 //! The storage map contains OpenMLS secrets, including private key material.
 //! Callers must treat the snapshot as sensitive and encrypt it at rest.
 
+use crate::SynaId;
 use crate::cbor::{self, CborError};
 use crate::identity::Identity;
 use ciborium::value::Value;
 use openmls::prelude::tls_codec::{Deserialize as TlsDeserialize, Serialize as TlsSerialize};
 use openmls::prelude::{
-    BasicCredential, Ciphersuite, CredentialWithKey, GroupId, KeyPackage, KeyPackageIn, MlsGroup,
-    MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn, MlsMessageIn, OpenMlsProvider,
-    ProcessedMessageContent, ProtocolVersion, Sender, StagedWelcome,
+    BasicCredential, Ciphersuite, Credential, CredentialWithKey, GroupId, KeyPackage, KeyPackageIn,
+    LeafNode, Member, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn,
+    MlsMessageIn, OpenMlsProvider, ProcessedMessageContent, Proposal, ProtocolVersion, Sender,
+    StagedCommit, StagedWelcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::{MemoryStorageError, OpenMlsRustCrypto};
@@ -86,14 +88,23 @@ pub enum MlsError {
     /// The identity does not match the credential in the joined group.
     #[error("MLS identity does not match the group credential")]
     IdentityMismatch,
+    /// A KeyPackage was not issued for the member the caller intended to add.
+    #[error("MLS KeyPackage does not match the expected member")]
+    MemberTargetMismatch,
+    /// A Welcome belongs to a different group than the one requested.
+    #[error("MLS Welcome does not match the expected group")]
+    GroupMismatch,
+    /// An application message was not authored by a current group member.
+    #[error("MLS application sender is not a group member")]
+    UnauthorizedSender,
     /// A requested member credential is not present in the active group.
     #[error("MLS member not found in the active group")]
     MemberNotFound,
     /// A member removal request did not name any members.
     #[error("MLS member removal list is empty")]
     EmptyMemberList,
-    /// A member removal request names the same credential more than once.
-    #[error("MLS member removal list contains duplicate credentials")]
+    /// A member list names the same credential more than once.
+    #[error("MLS member list contains duplicate credentials")]
     DuplicateMember,
     /// A commit was authored by a member other than the signed group owner or
     /// an authorized group admin.
@@ -115,6 +126,8 @@ impl MlsError {
 
 /// The commit and Welcome produced by adding members.
 pub struct MlsAddResult {
+    /// 16-byte MLS group ID that the commit and Welcome belong to.
+    pub group_id: [u8; 16],
     /// TLS-serialized MLS commit that existing members must process.
     pub commit: Vec<u8>,
     /// TLS-serialized MLS Welcome for the newly added members.
@@ -324,31 +337,64 @@ impl MlsClient {
     /// Adds members to the active group from TLS-serialized key packages and
     /// merges the owner's pending commit.
     ///
+    /// `expected_member_ids` must contain the 16-byte Syna ID that each KeyPackage
+    /// is expected to belong to. A KeyPackage is accepted only when its leaf
+    /// credential is the Syna ID derived from its Ed25519 signature key and
+    /// matches the expected ID. This prevents a relay or a member from
+    /// substituting a package that carries someone else's credential.
+    ///
     /// The returned commit must be delivered to every existing member. The
     /// Welcome must be delivered to the newly added members.
     pub fn add_members(
         &mut self,
         identity: &Identity,
         key_packages: &[Vec<u8>],
+        expected_member_ids: &[Vec<u8>],
     ) -> Result<MlsAddResult, MlsError> {
+        if key_packages.len() != expected_member_ids.len() {
+            return Err(MlsError::MemberTargetMismatch);
+        }
+        let mut expected = BTreeSet::new();
+        for member_id in expected_member_ids {
+            let member_id = fixed_id(member_id)?;
+            if !expected.insert(member_id) {
+                return Err(MlsError::DuplicateMember);
+            }
+        }
         let key_packages = key_packages
             .iter()
             .map(|bytes| -> Result<KeyPackage, MlsError> {
                 let key_package = KeyPackageIn::tls_deserialize_exact(bytes)?;
-                key_package
+                let key_package = key_package
                     .validate(self.provider.crypto(), ProtocolVersion::Mls10)
-                    .map_err(MlsError::openmls)
+                    .map_err(MlsError::openmls)?;
+                let member_id = validate_leaf_node(key_package.leaf_node())?;
+                if !expected.remove(&member_id) {
+                    return Err(MlsError::MemberTargetMismatch);
+                }
+                Ok(key_package)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if !expected.is_empty() {
+            return Err(MlsError::MemberTargetMismatch);
+        }
         let signer = signer(identity);
         let mut group = self.group()?;
+        validate_members(group.members())?;
         let (commit, welcome, _group_info) = group
             .add_members(&self.provider, &signer, &key_packages)
             .map_err(MlsError::openmls)?;
         group
             .merge_pending_commit(&self.provider)
             .map_err(MlsError::openmls)?;
+        validate_members(group.members())?;
+        let group_id = group
+            .group_id()
+            .as_slice()
+            .try_into()
+            .map_err(|_| MlsError::MalformedState)?;
         Ok(MlsAddResult {
+            group_id,
             commit: commit.tls_serialize_detached()?,
             welcome: welcome.tls_serialize_detached()?,
         })
@@ -482,15 +528,18 @@ impl MlsClient {
         Ok(())
     }
 
-    /// Joins a group from a TLS-serialized Welcome.
+    /// Joins the group identified by `expected_group_id` from a TLS-serialized
+    /// Welcome.
     ///
     /// The joined group is added to the client and becomes the active group.
     /// The Welcome carries the ratchet tree extension, so no separate tree
-    /// fetch is required.
+    /// fetch is required. Every leaf in the Welcome is checked against the
+    /// Syna ID derived from its signing key before the group is accepted.
     pub fn join_from_welcome(
         &mut self,
         identity: &Identity,
         welcome: &[u8],
+        expected_group_id: [u8; 16],
     ) -> Result<(), MlsError> {
         let message = MlsMessageIn::tls_deserialize_exact(welcome)?;
         let MlsMessageBodyIn::Welcome(welcome) = message.extract() else {
@@ -499,12 +548,17 @@ impl MlsClient {
         let staged = StagedWelcome::new_from_welcome(&self.provider, &join_config(), welcome, None)
             .map_err(MlsError::openmls)?;
         let group_id = group_id_from_bytes(staged.group_context().group_id().as_slice())?;
+        if group_id.as_slice() != expected_group_id.as_slice() {
+            return Err(MlsError::GroupMismatch);
+        }
         let own_leaf = staged.own_leaf_node().ok_or(MlsError::MalformedState)?;
-        if own_leaf.credential().serialized_content() != identity.syna_id().as_bytes()
+        let own_id = validate_leaf_node(own_leaf)?;
+        if own_id != *identity.syna_id().as_bytes()
             || own_leaf.signature_key().as_slice() != identity.signing_public().as_slice()
         {
             return Err(MlsError::IdentityMismatch);
         }
+        validate_members(staged.members())?;
         let group = staged
             .into_group(&self.provider)
             .map_err(MlsError::openmls)?;
@@ -620,12 +674,23 @@ impl MlsClient {
             Sender::External(_) | Sender::NewMemberCommit | Sender::NewMemberProposal => None,
         };
         match processed.into_content() {
-            ProcessedMessageContent::ApplicationMessage(application) => Ok(MlsProcessed {
-                application: Some(application.into_bytes()),
-                epoch_advanced: false,
-                sender,
-            }),
+            ProcessedMessageContent::ApplicationMessage(application) => {
+                if sender.is_none() {
+                    return Err(MlsError::UnauthorizedSender);
+                }
+                Ok(MlsProcessed {
+                    application: Some(application.into_bytes()),
+                    epoch_advanced: false,
+                    sender,
+                })
+            }
             ProcessedMessageContent::ProposalMessage(proposal) => {
+                validate_proposal(proposal.proposal())?;
+                if proposal_requires_manager(proposal.proposal())
+                    && !sender_is_authorized(sender.as_deref(), commit_members)
+                {
+                    return Err(MlsError::UnauthorizedCommit);
+                }
                 group
                     .store_pending_proposal(self.provider.storage(), *proposal)
                     .map_err(MlsError::Storage)?;
@@ -636,6 +701,12 @@ impl MlsClient {
                 })
             }
             ProcessedMessageContent::ExternalJoinProposalMessage(proposal) => {
+                validate_proposal(proposal.proposal())?;
+                if proposal_requires_manager(proposal.proposal())
+                    && !sender_is_authorized(sender.as_deref(), commit_members)
+                {
+                    return Err(MlsError::UnauthorizedCommit);
+                }
                 group
                     .store_pending_proposal(self.provider.storage(), *proposal)
                     .map_err(MlsError::Storage)?;
@@ -653,9 +724,11 @@ impl MlsClient {
                 {
                     return Err(MlsError::UnauthorizedCommit);
                 }
+                validate_staged_commit(&commit)?;
                 group
                     .merge_staged_commit(&self.provider, *commit)
                     .map_err(MlsError::openmls)?;
+                validate_members(group.members())?;
                 Ok(MlsProcessed {
                     application: None,
                     epoch_advanced: true,
@@ -789,6 +862,87 @@ impl MlsClient {
     }
 }
 
+/// Parses and validates a 16-byte Syna ID.
+fn fixed_id(bytes: &[u8]) -> Result<[u8; 16], MlsError> {
+    bytes.try_into().map_err(|_| MlsError::IdentityMismatch)
+}
+
+/// Verifies that a leaf credential is the Syna ID derived from the leaf's
+/// Ed25519 signature key.
+fn validate_leaf_binding(
+    credential: &Credential,
+    signature_key: &[u8],
+) -> Result<[u8; 16], MlsError> {
+    let credential =
+        BasicCredential::try_from(credential.clone()).map_err(|_| MlsError::IdentityMismatch)?;
+    let member_id = fixed_id(credential.identity())?;
+    let signature_key: [u8; 32] = signature_key
+        .try_into()
+        .map_err(|_| MlsError::IdentityMismatch)?;
+    if SynaId::from_public_key(&signature_key).as_bytes() != &member_id {
+        return Err(MlsError::IdentityMismatch);
+    }
+    Ok(member_id)
+}
+
+fn validate_leaf_node(leaf: &LeafNode) -> Result<[u8; 16], MlsError> {
+    validate_leaf_binding(leaf.credential(), leaf.signature_key().as_slice())
+}
+
+fn validate_member(member: &Member) -> Result<[u8; 16], MlsError> {
+    validate_leaf_binding(&member.credential, &member.signature_key)
+}
+
+fn validate_members(members: impl Iterator<Item = Member>) -> Result<(), MlsError> {
+    let mut seen = BTreeSet::new();
+    for member in members {
+        let member_id = validate_member(&member)?;
+        if !seen.insert(member_id) {
+            return Err(MlsError::DuplicateMember);
+        }
+    }
+    Ok(())
+}
+
+fn proposal_requires_manager(proposal: &Proposal) -> bool {
+    matches!(proposal, Proposal::Add(_) | Proposal::Update(_))
+}
+
+fn sender_is_authorized(sender: Option<&[u8]>, authorized: Option<&[Vec<u8>]>) -> bool {
+    match authorized {
+        None => true,
+        Some(authorized) => {
+            sender.is_some_and(|sender| authorized.iter().any(|member| member.as_slice() == sender))
+        }
+    }
+}
+
+fn validate_proposal(proposal: &Proposal) -> Result<(), MlsError> {
+    match proposal {
+        Proposal::Add(add) => {
+            validate_leaf_node(add.key_package().leaf_node())?;
+        }
+        Proposal::Update(update) => {
+            validate_leaf_node(update.leaf_node())?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_staged_commit(commit: &StagedCommit) -> Result<(), MlsError> {
+    if let Some(leaf) = commit.update_path_leaf_node() {
+        validate_leaf_node(leaf)?;
+    }
+    for proposal in commit.add_proposals() {
+        validate_leaf_node(proposal.add_proposal().key_package().leaf_node())?;
+    }
+    for proposal in commit.update_proposals() {
+        validate_leaf_node(proposal.update_proposal().leaf_node())?;
+    }
+    Ok(())
+}
+
 fn group_id_from_bytes(bytes: &[u8]) -> Result<GroupId, MlsError> {
     if bytes.len() != 16 {
         return Err(MlsError::MalformedState);
@@ -915,5 +1069,178 @@ mod tests {
             MlsClient::import_state(&cbor::encode(&duplicate).unwrap()),
             Err(MlsError::MalformedState)
         ));
+    }
+
+    fn forged_key_package(
+        client: &MlsClient,
+        signing_identity: &Identity,
+        claimed_identity: &Identity,
+    ) -> Vec<u8> {
+        let signer = signer(signing_identity);
+        let bundle = KeyPackage::builder()
+            .build(
+                CIPHERSUITE,
+                &client.provider,
+                &signer,
+                CredentialWithKey {
+                    credential: BasicCredential::new(
+                        claimed_identity.syna_id().as_bytes().to_vec(),
+                    )
+                    .into(),
+                    signature_key: signing_identity.signing_public().to_vec().into(),
+                },
+            )
+            .unwrap();
+        bundle.key_package().tls_serialize_detached().unwrap()
+    }
+
+    #[test]
+    fn add_members_rejects_forged_key_package_credential() {
+        let owner = Identity::generate().unwrap();
+        let attacker = Identity::generate().unwrap();
+        let attacker_client = MlsClient::new();
+        let forged = forged_key_package(&attacker_client, &attacker, &owner);
+        let mut owner_client = MlsClient::new();
+        owner_client.create_group(&owner, [0x61_u8; 16]).unwrap();
+
+        let error = owner_client
+            .add_members(&owner, &[forged], &[attacker.syna_id().as_bytes().to_vec()])
+            .unwrap_err();
+        assert!(matches!(error, MlsError::IdentityMismatch));
+        assert_eq!(
+            owner_client.members().unwrap(),
+            vec![owner.syna_id().as_bytes().to_vec()]
+        );
+    }
+
+    #[test]
+    fn add_members_rejects_a_package_for_another_member() {
+        let owner = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        let charlie = Identity::generate().unwrap();
+        let bob_client = MlsClient::new();
+        let bob_package = bob_client.create_key_package(&bob).unwrap();
+        let mut owner_client = MlsClient::new();
+        owner_client.create_group(&owner, [0x62_u8; 16]).unwrap();
+
+        let error = owner_client
+            .add_members(
+                &owner,
+                &[bob_package],
+                &[charlie.syna_id().as_bytes().to_vec()],
+            )
+            .unwrap_err();
+        assert!(matches!(error, MlsError::MemberTargetMismatch));
+        assert_eq!(owner_client.epoch().unwrap(), 0);
+    }
+
+    #[test]
+    fn join_rejects_a_welcome_for_another_group() {
+        let owner = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        let mut bob_handle = MlsClient::new();
+        let bob_package = bob_handle.create_key_package(&bob).unwrap();
+        let mut owner_client = MlsClient::new();
+        owner_client.create_group(&owner, [0x63_u8; 16]).unwrap();
+        let added = owner_client
+            .add_members(&owner, &[bob_package], &[bob.syna_id().as_bytes().to_vec()])
+            .unwrap();
+
+        let error = bob_handle
+            .join_from_welcome(&bob, &added.welcome, [0x64_u8; 16])
+            .unwrap_err();
+        assert!(matches!(error, MlsError::GroupMismatch));
+        assert!(bob_handle.groups().is_empty());
+    }
+
+    #[test]
+    fn ordinary_member_cannot_queue_an_add_proposal() {
+        let owner = Identity::generate().unwrap();
+        let member = Identity::generate().unwrap();
+        let newcomer = Identity::generate().unwrap();
+        let group_id = [0x66_u8; 16];
+        let mut owner_client = MlsClient::new();
+        owner_client.create_group(&owner, group_id).unwrap();
+        let mut member_client = MlsClient::new();
+        let member_package = member_client.create_key_package(&member).unwrap();
+        let added = owner_client
+            .add_members(
+                &owner,
+                &[member_package],
+                &[member.syna_id().as_bytes().to_vec()],
+            )
+            .unwrap();
+        member_client
+            .join_from_welcome(&member, &added.welcome, group_id)
+            .unwrap();
+
+        let newcomer_client = MlsClient::new();
+        let newcomer_package = newcomer_client.create_key_package(&newcomer).unwrap();
+        let newcomer_package = KeyPackageIn::tls_deserialize_exact(&newcomer_package)
+            .unwrap()
+            .validate(newcomer_client.provider.crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+        let mut member_group = member_client.group().unwrap();
+        let member_signer = signer(&member);
+        let (proposal, _) = member_group
+            .propose_add_member(&member_client.provider, &member_signer, &newcomer_package)
+            .unwrap();
+        let proposal = proposal.tls_serialize_detached().unwrap();
+
+        let error = owner_client
+            .process_message_for_group_authorized_members(
+                group_id,
+                &proposal,
+                &[owner.syna_id().as_bytes().to_vec()],
+            )
+            .unwrap_err();
+        assert!(matches!(error, MlsError::UnauthorizedCommit));
+        assert_eq!(
+            owner_client.members().unwrap(),
+            vec![
+                owner.syna_id().as_bytes().to_vec(),
+                member.syna_id().as_bytes().to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn join_rejects_a_welcome_with_a_forged_leaf() {
+        let owner = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        let attacker = Identity::generate().unwrap();
+        let attacker_client = MlsClient::new();
+        let forged = forged_key_package(&attacker_client, &attacker, &owner);
+        let forged = KeyPackageIn::tls_deserialize_exact(&forged)
+            .unwrap()
+            .validate(attacker_client.provider.crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+
+        let mut bob_client = MlsClient::new();
+        let bob_package = bob_client.create_key_package(&bob).unwrap();
+        let bob_package = KeyPackageIn::tls_deserialize_exact(&bob_package)
+            .unwrap()
+            .validate(bob_client.provider.crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+
+        let mut owner_client = MlsClient::new();
+        let group_id = [0x65_u8; 16];
+        owner_client.create_group(&owner, group_id).unwrap();
+        let mut group = owner_client.group().unwrap();
+        let owner_signer = signer(&owner);
+        let (_commit, welcome, _group_info) = group
+            .add_members(
+                &owner_client.provider,
+                &owner_signer,
+                &[bob_package, forged],
+            )
+            .unwrap();
+        let welcome = welcome.tls_serialize_detached().unwrap();
+
+        let error = bob_client
+            .join_from_welcome(&bob, &welcome, group_id)
+            .unwrap_err();
+        assert!(matches!(error, MlsError::IdentityMismatch));
+        assert!(bob_client.groups().is_empty());
     }
 }

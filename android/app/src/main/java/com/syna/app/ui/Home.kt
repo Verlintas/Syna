@@ -2932,7 +2932,10 @@ private fun AddServerSheet(
                         modifier = Modifier.selectable(
                             selected = setupMode == mode,
                             role = Role.RadioButton,
-                            onClick = { setupMode = mode },
+                            onClick = {
+                                setupMode = mode
+                                inviteId = null
+                            },
                         ),
                     ) {
                         Text(

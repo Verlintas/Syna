@@ -5,6 +5,7 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -156,6 +157,45 @@ class ServerIdentityBindingTest {
                 allowServerChange = true,
             )
         }
+    }
+
+    @Test
+    fun connectPolicyAllowsOnlyPristineFirstClaimOrExplicitAdd() {
+        assertTrue(
+            allowServerIdentityChangeForConnect(
+                storedServerId = "",
+                storedFingerprint = "",
+                addingServer = false,
+            ),
+        )
+        assertTrue(
+            allowServerIdentityChangeForConnect(
+                storedServerId = "11".repeat(16),
+                storedFingerprint = "22".repeat(16),
+                addingServer = true,
+            ),
+        )
+        assertFalse(
+            allowServerIdentityChangeForConnect(
+                storedServerId = "11".repeat(16),
+                storedFingerprint = "22".repeat(16),
+                addingServer = false,
+            ),
+        )
+        assertFalse(
+            allowServerIdentityChangeForConnect(
+                storedServerId = "11".repeat(16),
+                storedFingerprint = "",
+                addingServer = false,
+            ),
+        )
+        assertFalse(
+            allowServerIdentityChangeForConnect(
+                storedServerId = "",
+                storedFingerprint = "22".repeat(16),
+                addingServer = false,
+            ),
+        )
     }
 
     @Test

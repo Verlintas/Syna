@@ -147,6 +147,10 @@ internal object StatePayloads {
         codec: Json = stateStorageCodec,
     ): SplitStatePayload {
         val activeServerId = StateMessageRows.activeServerId(state)
+        // During an inactive-server background sweep, serverIdHex is the server
+        // currently loaded and the flat message list belongs to it, while
+        // activeServerId still points at the UI's active server.
+        val flatMessageServerId = state.serverIdHex.ifBlank { activeServerId }
         val meta = codec
             .encodeToJsonElement(
                 PersistedState.serializer(),
@@ -169,10 +173,9 @@ internal object StatePayloads {
             messagesByServer.getOrPut(serverId) { mutableListOf() }
                 .addAll(serverState.messages)
         }
-        // The flat message list mirrors the active server. Add it last so a
-        // duplicate id (a transient active snapshot in serverStates) prefers
-        // the authoritative flat copy.
-        messagesByServer.getOrPut(activeServerId) { mutableListOf() }
+        // The flat message list mirrors the currently loaded server. Add it
+        // last so a duplicate id prefers the authoritative flat copy.
+        messagesByServer.getOrPut(flatMessageServerId) { mutableListOf() }
             .addAll(state.messages)
 
         val messageRows = LinkedHashMap<String, List<MessageRowWrite>>(messagesByServer.size)

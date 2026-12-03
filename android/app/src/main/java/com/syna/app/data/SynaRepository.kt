@@ -783,6 +783,11 @@ class SynaRepository(context: Context) {
         val admissionCode = code.trim().lowercase()
         require(admissionCode.length in 6..64) { "Enter the setup or invite code shown by the server." }
         val addingServer = current.onboardingComplete && current.serverIdHex.isNotBlank()
+        val allowNewServerIdentity = allowServerIdentityChangeForConnect(
+            storedServerId = current.serverIdHex,
+            storedFingerprint = current.serverFingerprintHex,
+            addingServer = addingServer,
+        )
         val previousServerId = current.serverIdHex
         val previousSnapshot = current.toServerState()
         withBusyLocked {
@@ -834,7 +839,7 @@ class SynaRepository(context: Context) {
                     client,
                     baseUrl,
                     info,
-                    allowServerChange = true,
+                    allowServerChange = allowNewServerIdentity,
                 )
                 if (addingServer &&
                     (info.serverId.equals(previousServerId, ignoreCase = true) ||
@@ -858,7 +863,7 @@ class SynaRepository(context: Context) {
                     val nonceBytes = attemptInfo.nonce.hexToBytes()
                     val bundleDigest = material.bundle.sha256Bytes()
                     val inviteBytes = inviteId
-                        ?.takeIf { it.length == 32 }
+                        ?.takeIf { !setupMode && it.length == 32 }
                         ?.hexToBytes()
                     val admissionSignature = try {
                         signAdmission(
@@ -910,7 +915,7 @@ class SynaRepository(context: Context) {
                                 client,
                                 baseUrl,
                                 retryInfo,
-                                allowServerChange = true,
+                                allowServerChange = allowNewServerIdentity,
                             )
                         }
                     }
@@ -938,7 +943,7 @@ class SynaRepository(context: Context) {
                     client,
                     baseUrl,
                     authInfo,
-                    allowServerChange = true,
+                    allowServerChange = allowNewServerIdentity,
                 )
                 val auth = authenticateWith(
                     client,
@@ -1484,10 +1489,11 @@ class SynaRepository(context: Context) {
         }
         val removed = current.serverStates[serverIdHex]
             ?: throw IllegalStateException("Unknown server.")
-        removed.messages.mapNotNull { it.attachment?.blobId }
-            .distinct()
-            .forEach { blobId -> localAttachments.delete(blobId) }
+        val removedBlobIds = removed.messages.mapNotNull { it.attachment?.blobId }.distinct()
         current = current.copy(serverStates = current.serverStates - serverIdHex)
+        withContext(Dispatchers.IO) {
+            removedBlobIds.forEach { deleteLocalBlobIfUnreferencedLocked(it) }
+        }
         // The endpoint is per relay. Remove it from the server being forgotten
         // when that snapshot still has a usable token; DELETE is idempotent.
         val removedUrl = removed.serverUrl
@@ -1644,7 +1650,13 @@ class SynaRepository(context: Context) {
         peerIdHex: String,
         text: String,
         reply: ReplyTo? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
+        if (expectedServerId != null &&
+            !expectedServerId.equals(current.serverIdHex, ignoreCase = true)
+        ) {
+            throw IllegalStateException("This conversation belongs to another server.")
+        }
         clearDraftLocked(peerIdHex)
         sendMessageLocked(peerIdHex, text, reply = reply)
     }
@@ -2314,7 +2326,11 @@ class SynaRepository(context: Context) {
                     val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
                     handle.createGroup(id, groupIdHex.hexToBytes())
                     val add = try {
-                        handle.addMembers(id, memberPackages)
+                        handle.addMembers(
+                            id,
+                            memberPackages,
+                            members.map { it.hexToBytes() },
+                        )
                     } finally {
                         memberPackages.forEach { it.wipe() }
                     }
@@ -2403,7 +2419,11 @@ class SynaRepository(context: Context) {
                 val lastSeq: Long
                 if (packages.isNotEmpty()) {
                     val add = try {
-                        handle.addMembers(id, packages)
+                        handle.addMembers(
+                            id,
+                            packages,
+                            members.map { it.hexToBytes() },
+                        )
                     } finally {
                         packages.forEach { it.wipe() }
                     }
@@ -2492,7 +2512,11 @@ class SynaRepository(context: Context) {
                     val bytes = packageBytes
                         ?: throw IllegalStateException("MLS KeyPackage is unavailable.")
                     val add = try {
-                        handle.addMembers(id, listOf(bytes))
+                        handle.addMembers(
+                            id,
+                            listOf(bytes),
+                            listOf(member.hexToBytes()),
+                        )
                     } finally {
                         bytes.wipe()
                     }
@@ -2959,7 +2983,13 @@ class SynaRepository(context: Context) {
         text: String,
         ttlMsOverride: Long? = null,
         reply: ReplyTo? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
+        if (expectedServerId != null &&
+            !expectedServerId.equals(current.serverIdHex, ignoreCase = true)
+        ) {
+            throw IllegalStateException("This group belongs to another server.")
+        }
         val body = text.trim()
         require(body.isNotEmpty()) { "Write a message first." }
         require(body.length <= MAX_MESSAGE_CHARS) { "Message is too long." }
@@ -3773,7 +3803,7 @@ class SynaRepository(context: Context) {
      * orphan by ID. It runs under the repository mutex at startup.
      */
     private fun sweepOrphanUploadStagingLocked() {
-        val keep = current.pendingAttachmentUploads.mapTo(mutableSetOf()) { it.uploadId }
+        val keep = pendingUploadStagingIds(current)
         val directory = File(appContext.filesDir, "attachments")
         val files = directory.listFiles() ?: return
         val names = files.filter { it.isFile }.map { it.name }
@@ -4280,9 +4310,14 @@ class SynaRepository(context: Context) {
         }
     }
 
-    fun markRead(peerIdHex: String) {
+    fun markRead(peerIdHex: String, expectedServerId: String? = null) {
         scope.launch {
             mutex.withLock {
+                if (expectedServerId != null &&
+                    !expectedServerId.equals(current.serverIdHex, ignoreCase = true)
+                ) {
+                    return@withLock
+                }
                 // Burn timers start only from actual message visibility
                 // (markBurnVisible), never merely from opening the chat.
                 val toAcknowledge = current.messages.filter {
@@ -4475,7 +4510,16 @@ class SynaRepository(context: Context) {
      * message limits and blank input removes the entry. The write is debounced
      * by the composers so typing does not save on every keystroke.
      */
-    suspend fun setDraft(peerIdHex: String, text: String) = mutex.withLock {
+    suspend fun setDraft(
+        peerIdHex: String,
+        text: String,
+        expectedServerId: String? = null,
+    ) = mutex.withLock {
+        if (expectedServerId != null &&
+            !expectedServerId.equals(current.serverIdHex, ignoreCase = true)
+        ) {
+            return@withLock
+        }
         val stored = draftTextOrNull(text)
         val drafts = if (stored == null) {
             current.draftsByPeer - peerIdHex
@@ -4557,7 +4601,7 @@ class SynaRepository(context: Context) {
         publishLocked()
         withContext(Dispatchers.IO) {
             for (message in removed) {
-                message.attachment?.let { localAttachments.delete(it.blobId) }
+                message.attachment?.let { deleteLocalBlobIfUnreferencedLocked(it.blobId) }
             }
         }
     }
@@ -4582,7 +4626,7 @@ class SynaRepository(context: Context) {
         persistLocked()
         publishLocked()
         withContext(Dispatchers.IO) {
-            message.attachment?.let { localAttachments.delete(it.blobId) }
+            message.attachment?.let { deleteLocalBlobIfUnreferencedLocked(it.blobId) }
         }
     }
 
@@ -4628,7 +4672,7 @@ class SynaRepository(context: Context) {
         publishLocked()
         withContext(Dispatchers.IO) {
             for (message in removedMessages) {
-                message.attachment?.let { localAttachments.delete(it.blobId) }
+                message.attachment?.let { deleteLocalBlobIfUnreferencedLocked(it.blobId) }
             }
         }
     }
@@ -4790,7 +4834,7 @@ class SynaRepository(context: Context) {
             pendingSends = current.pendingSends.filterNot { it.messageId in expiredIds },
         )
         for (message in expired) {
-            message.attachment?.let { localAttachments.delete(it.blobId) }
+            message.attachment?.let { deleteLocalBlobIfUnreferencedLocked(it.blobId) }
         }
         persistLocked()
         publishLocked()
@@ -4995,9 +5039,7 @@ class SynaRepository(context: Context) {
             throw IllegalStateException("The active server changed. Review it again.")
         }
         val removed = current
-        removed.messages.mapNotNull { it.attachment?.blobId }
-            .distinct()
-            .forEach { blobId -> localAttachments.delete(blobId) }
+        val removedBlobIds = removed.messages.mapNotNull { it.attachment?.blobId }.distinct()
         val removedId = current.serverIdHex
         val removedName = current.serverName.ifBlank { current.serverUrl }
         val removedUrl = current.serverUrl
@@ -5031,6 +5073,9 @@ class SynaRepository(context: Context) {
             ).copy(onboardingComplete = true).withServerState(nextState)
         } else {
             PersistedState(identity = remainingIdentity, settings = settings)
+        }
+        withContext(Dispatchers.IO) {
+            removedBlobIds.forEach { deleteLocalBlobIfUnreferencedLocked(it) }
         }
         pinRotation = null
         pinRotationDismissed = false
@@ -7000,6 +7045,10 @@ class SynaRepository(context: Context) {
                 )
             }
         } finally {
+            // Clear the guard before restoration. Any MLS import or API
+            // reconstruction below can throw, and leaving this true would
+            // suppress every later publish and background sweep.
+            backgroundSyncing = false
             sessions.values.forEach { runCatching { it.close() } }
             sessions.clear()
             api = null
@@ -7011,23 +7060,31 @@ class SynaRepository(context: Context) {
             lastServerProfileSync = savedLastServerProfileSync
             lastAvatarRepair = savedLastAvatarRepair
             identityVerifiedThisProcess = savedIdentityVerified
+            // Restore the active snapshot before any fallible reload so a
+            // failure cannot leave the UI pointed at the inactive server.
             val restored = current.serverStates[activeId] ?: activeSnapshot
             current = current
                 .copy(activeServerId = activeId)
                 .withServerState(restored)
-            reloadMlsHandleLocked()
-            restoreSessionsLocked()
-            api = SynaApi(
-                current.serverUrl,
-                pinnedTlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
-                allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
-            )
-            connected = savedConnected
-            syncError = savedSyncError
-            backgroundSyncing = false
-            persistLocked()
-            publishLocked()
-            if (foreground || serviceActive) startEventStreamLocked()
+            try {
+                reloadMlsHandleLocked()
+                restoreSessionsLocked()
+                api = SynaApi(
+                    current.serverUrl,
+                    pinnedTlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                    allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
+                )
+                connected = savedConnected
+                syncError = savedSyncError
+            } catch (failure: Exception) {
+                Log.w(TAG, "Could not restore the active server after background sync", failure)
+                connected = false
+                syncError = displayError(failure)
+            } finally {
+                persistLocked()
+                publishLocked()
+                if (foreground || serviceActive) startEventStreamLocked()
+            }
         }
     }
 
@@ -7956,7 +8013,7 @@ class SynaRepository(context: Context) {
                 if (handle.groups().any { it.contentEquals(gid) }) {
                     handle.forgetGroup(gid)
                 }
-                handle.joinFromWelcome(id, welcomeBytes)
+                handle.joinFromWelcome(id, welcomeBytes, groupIdHex.hexToBytes())
                 mlsEnabled = true
                 epoch = handle.epoch().toLong()
                 lastSeq = welcome.seq
@@ -7996,6 +8053,16 @@ class SynaRepository(context: Context) {
                                 ?: throw IllegalStateException(
                                     "MLS application message has no member sender.",
                                 )
+                            if (!isMlsSenderInSignedRoster(
+                                    senderIdHex = mlsSender,
+                                    ownerIdHex = group.ownerIdHex,
+                                    members = group.members,
+                                )
+                            ) {
+                                throw IllegalStateException(
+                                    "MLS application sender is not in the signed group membership.",
+                                )
+                            }
                             try {
                                 val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
                                 if (decoded == null &&
@@ -8608,6 +8675,17 @@ class SynaRepository(context: Context) {
         }
     }
 
+    /**
+     * Deletes a local encrypted attachment only when no other message or
+     * resumable upload references it. A forwarded outgoing attachment shares
+     * the sender's blob id, so deleting the original must not remove the copy
+     * still used by the forwarded message.
+     */
+    private fun deleteLocalBlobIfUnreferencedLocked(blobId: String) {
+        if (localBlobIsReferenced(current, blobId)) return
+        localAttachments.delete(blobId)
+    }
+
     private fun persistLocked() {
         pruneReactionsLocked()
         prunePinnedMessagesLocked()
@@ -8835,6 +8913,34 @@ internal fun actionableGroupJoinRequests(
     requests: List<GroupJoinRequest>,
     group: StoredGroup?,
 ): List<GroupJoinRequest> = requests.filter { groupJoinRequestAction(it, group) != null }
+
+/**
+ * The connect/claim flow may establish a new server identity only when there
+ * is no saved server at all, or when this is an explicit add-another-server.
+ * A legacy/partial state with a saved ID but onboardingComplete=false must
+ * still fail closed rather than silently replacing the saved server.
+ */
+internal fun allowServerIdentityChangeForConnect(
+    storedServerId: String,
+    storedFingerprint: String,
+    addingServer: Boolean,
+): Boolean = addingServer ||
+    (storedServerId.isBlank() && storedFingerprint.isBlank())
+
+/**
+ * True only when an MLS-authenticated sender is the signed group owner or a
+ * member of the verified signed membership. A valid MLS leaf that is absent
+ * from the signed roster must not be able to inject application messages.
+ */
+internal fun isMlsSenderInSignedRoster(
+    senderIdHex: String,
+    ownerIdHex: String,
+    members: List<GroupMemberRecord>,
+): Boolean {
+    if (senderIdHex.isBlank()) return false
+    if (senderIdHex.equals(ownerIdHex, ignoreCase = true)) return true
+    return members.any { it.synaIdHex.equals(senderIdHex, ignoreCase = true) }
+}
 
 /**
  * Binds a server's signed identity fields to the key that signed them and to
@@ -9072,6 +9178,27 @@ internal suspend fun cancelPendingUploadReservation(
  * Only the store's `.upload-<id>.ct` shape is considered; other attachment
  * files are left untouched.
  */
+/** True when a live message or resumable upload still needs this local blob. */
+internal fun localBlobIsReferenced(state: PersistedState, blobId: String): Boolean {
+    if (state.messages.any { it.attachment?.blobId == blobId }) return true
+    if (state.pendingAttachmentUploads.any { it.blobId == blobId }) return true
+    return state.serverStates.values.any { server ->
+        server.messages.any { it.attachment?.blobId == blobId } ||
+            server.pendingAttachmentUploads.any { it.blobId == blobId }
+    }
+}
+
+/**
+ * Staging ids that must survive startup. Inactive server snapshots are included
+ * because an upload to another server may resume after the user switches back.
+ */
+internal fun pendingUploadStagingIds(state: PersistedState): Set<String> = buildSet {
+    addAll(state.pendingAttachmentUploads.map { it.uploadId })
+    state.serverStates.values.forEach { server ->
+        addAll(server.pendingAttachmentUploads.map { it.uploadId })
+    }
+}
+
 internal fun orphanUploadStagingIds(
     fileNames: Iterable<String>,
     keepUploadIds: Set<String>,
