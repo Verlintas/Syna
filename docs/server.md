@@ -92,6 +92,27 @@ only need a recent Welcome; older Welcome rows can expire too. This is bounded
 relay history, not server-side burn erasure: it does not recall ciphertext
 already delivered to clients, and backups may still contain older rows.
 
+**Group log write quota.** A group keeps at most 10,000 live rows and 256 MiB of
+ciphertext, and one sender may occupy at most 5,000 rows / 128 MiB of that log.
+The per-sender share prevents a single member from denying the log to everyone
+else; a sender at its share receives `409 group_sender_quota`, while other
+members can still append. A group at the aggregate cap receives
+`409 group_log_full`. The group owner can recover space with
+`DELETE /v1/groups/{gid}/messages[?up_to_seq=N]`; the optional cutoff is
+inclusive and omitting it purges the whole log. The purge is audited, never
+rewinds `next_group_seq`, and leaves the group state, membership mirror, and
+clients' local history intact. The retention sweep still removes expired rows
+automatically.
+
+**Avatar pending uploads.** An avatar upload does not become the active avatar
+until a signed identity document, group state, or server profile references its
+ID and hash. The relay keeps at most four uncommitted uploads per identity,
+group, and server, pruning the oldest pending row and file on the next upload.
+Pending rows older than one hour are removed by the startup/five-minute sweeper;
+a committed (signed-state referenced) avatar is never removed by that sweep.
+Deleting an identity or group, or deleting the identity avatar, also removes its
+pending files.
+
 ### 2.1 TLS, identity, rotation
 
 `rustls`, TLS 1.3 only, 0-RTT/renegotiation off, strong AEAD, HTTP/2 API, HTTP/1.1
@@ -903,7 +924,7 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Auth/admin nonce | 15 min; admin replay cache 10 min |
 | Idempotency | 24 h; send dedupe 7 days; admin 7 days |
 | Deleted identity tombstone | ID/pubkey only; purge review after 180 days |
-| Avatar | active while referenced; retired after replacement 30 days, then purged; orphan upload 24 h |
+| Avatar | active while referenced; pending uploads pruned after 1 h; replaced avatar row/file removed after commit |
 | Server/group profile | current signed row; no history beyond audit metadata (180 days) |
 | Badge attestation | until replaced/expired; retain exact bytes 180 days after removal for audit |
 | Voice blob media metadata | with the blob row; purged with the committed/pending blob |
@@ -913,10 +934,13 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 **Idempotency.** Mutations carry `Idempotency-Key`; store request hash + response for 24 h
 (send dedupe 7 days, admin 7 days). Same key with a different body returns
 `409 idempotency_conflict`; the same key and body returns the stored response.
-`envelope_id` is globally unique: a duplicate with the same bytes returns the original
-acceptance (mailbox `seq`), and different bytes return `409 conflict`. Acks are idempotent by
-`up_to_seq`; chunk uploads by `X-Syna-Chunk-SHA256`; blob completion by `blob_id` and total
-hash.
+`envelope_id` is a client-supplied 1..64 lowercase hex key, scoped to
+`(mailbox_id, authenticated sender, envelope_id)`: a retry from the same sender with
+identical bytes returns the original acceptance (mailbox `seq`), while the same id from a
+different sender is an independent message and both are delivered. The same sender reusing
+an id with different bytes returns `409 envelope_id_conflict`. The stored id counts toward
+the mailbox byte quota. Acks are idempotent by `up_to_seq`; chunk uploads by
+`X-Syna-Chunk-SHA256`; blob completion by `blob_id` and total hash.
 
 ## 6. Message lifecycle
 
@@ -1181,12 +1205,13 @@ history is not recalled.
 | Resource | Limit | Exceed |
 |---|---|---|
 | Envelope | 1 MiB body (+16 KiB header) | `413` |
+| Envelope id | 1..64 lowercase hex; bytes count toward mailbox quota | `400 invalid_envelope_id` |
 | Batch | 100 envelopes | `413 too_large` |
 | Fetch | 50 envelopes / 4 MiB per response | Paginate with `after_seq` |
 | Attachment | 100 MiB default, 1 GiB cap | `413` |
 | Voice attachment | 10 MiB; declared duration 1-300000 ms; audio MIME allowlist | `413 too_large` / `422 invalid_media` |
 | Avatar | 2 MiB; square 64-4096 px; JPEG/PNG/WebP only | `413` / `415 avatar_type_unsupported` / `422 avatar_dimensions` |
-| Avatar uploads | 5/min, 20/day, 20 active per identity, 40 MiB | `429 rate_limited` / `507 quota_exceeded` |
+| Avatar uploads | 4 uncommitted per identity/group/server, 1 h pending TTL; shared write bucket 200 burst / 300 min | `429 rate_limited`; older pending rows are pruned |
 | Server profile | name 10 scalar values; description 0-256 bytes | `422 invalid_profile` |
 | Group profile | name 64 scalar values / 256 bytes | `422 invalid_profile` |
 | Blob chunk | 256 KiB per chunk, 400 chunks | `413 too_large` |
@@ -1195,7 +1220,9 @@ history is not recalled.
 | Blob quota | 1 GiB per identity (reserve + complete) | `507 quota_exceeded` |
 | Group | 100 members hard cap; server config may be lower | `409 group_full` |
 | Groups owned per identity | 100 live groups; delete/leave/transfer frees a slot | `409 group_quota` |
-| Send rate | 60/min burst 30, 5,000/day | `429 rate_limited` + `Retry-After` |
+| Group log | 10,000 rows / 256 MiB per group; 5,000 rows / 128 MiB per sender; owner `DELETE /v1/groups/{gid}/messages` recovers | `409 group_log_full` / `409 group_sender_quota` |
+| Authenticated writes | prekey PUT, avatar writes, group state updates share the per-identity send bucket (200 burst / 300 per min) | `429 rate_limited` |
+| Send rate | 200 burst / 300 per min per identity (covers a 100-member fan-out) | `429 rate_limited` + `Retry-After` |
 | Connections/device | 4 | Oldest closed (transport close) |
 | Queue per identity (aggregate) | 10,000 envelopes / 1 GiB | `507 queue_full` |
 | Queue per mailbox/device | 5,000 envelopes / 512 MiB | `507 mailbox_full` |

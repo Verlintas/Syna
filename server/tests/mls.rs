@@ -594,6 +594,78 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn owner_can_purge_group_log_and_members_cannot() {
+    let server = TestServer::new();
+    let parties = onboard(&server, &["Owner", "Member"]).await;
+    let (owner, member) = (&parties[0], &parties[1]);
+    let group = create_group(&server, owner, "Purge Test", &[member]).await;
+
+    let (status, response) = send_message(&server, &group, member.token(), b"member", 0).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let (status, response) = send_message(&server, &group, owner.token(), b"owner", 0).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+
+    let uri = format!("/v1/groups/{}/messages", group.group_id.to_hex());
+    let (status, response) = call(
+        &server.state,
+        request("DELETE", &uri, Some(member.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+
+    let (status, response) = call(
+        &server.state,
+        request(
+            "DELETE",
+            format!("{uri}?up_to_seq=1"),
+            Some(owner.token()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["purged"], 1);
+    let (status, response) = call(
+        &server.state,
+        request("GET", &uri, Some(member.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let remaining = response["messages"].as_array().expect("messages");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["seq"], 2);
+
+    let (status, response) = call(
+        &server.state,
+        request("DELETE", &uri, Some(owner.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["purged"], 1);
+    let (status, response) = call(
+        &server.state,
+        request("GET", &uri, Some(member.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert!(
+        response["messages"]
+            .as_array()
+            .expect("messages")
+            .is_empty()
+    );
+
+    // Repeating the purge after recovery is a no-op.
+    let (status, response) = call(
+        &server.state,
+        request("DELETE", &uri, Some(owner.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["purged"], 0);
+}
+
+#[tokio::test]
 async fn member_can_send_and_fetch_group_messages() {
     let server = TestServer::new();
     let parties = onboard(&server, &["Owner", "Member"]).await;

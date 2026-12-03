@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
-use syna_core::identity::Identity;
+use syna_core::identity::{AvatarRef, Identity};
 use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
 };
@@ -346,6 +346,13 @@ async fn upload_and_fetch_round_trip() {
     assert_eq!(body["mime"], "image/png");
     assert_eq!(body["avatar_hash"], encode_hex(&crypto::sha256(PNG)));
 
+    // An upload is pending until the signed identity document references it.
+    let (status, _, _) = fetch(&server.state, Some(&server.bob_token), &owner, avatar_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let avatar_hash = body["avatar_hash"].as_str().expect("avatar hash");
+    let (status, response) = commit_avatar(&server, avatar_id, avatar_hash, 1).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
     let (status, content_type, bytes) =
         fetch(&server.state, Some(&server.bob_token), &owner, avatar_id).await;
     assert_eq!(status, StatusCode::OK);
@@ -403,9 +410,24 @@ async fn replacement_removes_previous_avatar() {
 
     let (_, first) = upload(&server.state, Some(&server.alice_token), PNG).await;
     let first_id = first["avatar_id"].as_str().unwrap().to_owned();
+    let first_hash = first["avatar_hash"].as_str().unwrap().to_owned();
+    let (status, response) = commit_avatar(&server, &first_id, &first_hash, 1).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    // A new upload is pending and must not displace the signed first avatar.
     let (_, second) = upload(&server.state, Some(&server.alice_token), JPEG).await;
     let second_id = second["avatar_id"].as_str().unwrap().to_owned();
+    let second_hash = second["avatar_hash"].as_str().unwrap().to_owned();
     assert_ne!(first_id, second_id);
+    let (status, _, bytes) =
+        fetch(&server.state, Some(&server.alice_token), &owner, &first_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, PNG);
+    let (status, _, _) = fetch(&server.state, Some(&server.alice_token), &owner, &second_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, response) = commit_avatar(&server, &second_id, &second_hash, 2).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
 
     let (status, _, _) = fetch(&server.state, Some(&server.alice_token), &owner, &first_id).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -421,7 +443,68 @@ async fn replacement_removes_previous_avatar() {
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_file())
         .count();
-    assert_eq!(files, 1, "old avatar file must be deleted");
+    assert_eq!(files, 1, "the replaced avatar file must be deleted");
+}
+
+#[tokio::test]
+async fn pending_uploads_are_pruned_without_touching_the_committed_avatar() {
+    let server = test_server().await;
+    let owner = server.alice.identity.syna_id().to_hex();
+    let (_, committed) = upload(&server.state, Some(&server.alice_token), PNG).await;
+    let committed_id = committed["avatar_id"].as_str().unwrap().to_owned();
+    let committed_hash = committed["avatar_hash"].as_str().unwrap().to_owned();
+    let (status, response) = commit_avatar(&server, &committed_id, &committed_hash, 1).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    let mut pending = Vec::new();
+    for _ in 0..6 {
+        let (status, body) = upload(&server.state, Some(&server.alice_token), JPEG).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        pending.push(body["avatar_id"].as_str().expect("avatar id").to_owned());
+    }
+
+    // Four pending rows fit beside the committed avatar; the two oldest pending
+    // files are pruned on later uploads.
+    let root = server.avatars.path();
+    assert!(root.join(&committed_id).is_file());
+    assert!(!root.join(&pending[0]).exists());
+    assert!(!root.join(&pending[1]).exists());
+    for avatar_id in &pending[2..] {
+        assert!(root.join(avatar_id).is_file(), "{avatar_id} must survive");
+    }
+    let files = std::fs::read_dir(root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_file())
+        .count();
+    assert_eq!(files, 5, "one committed plus four pending files");
+
+    let (status, _, bytes) = fetch(
+        &server.state,
+        Some(&server.bob_token),
+        &owner,
+        &committed_id,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, PNG);
+}
+
+#[tokio::test]
+async fn repeated_avatar_uploads_are_rate_limited() {
+    let server = test_server().await;
+    let mut limited = false;
+    for index in 0..240_u32 {
+        let (status, body) = upload(&server.state, Some(&server.alice_token), PNG).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(body["code"], "rate_limited");
+            assert!(index >= 150, "burst should allow normal profile edits");
+            limited = true;
+            break;
+        }
+        assert_eq!(status, StatusCode::OK, "upload {index}: {body}");
+    }
+    assert!(limited, "repeated avatar writes never hit the rate limit");
 }
 
 async fn put_bundle(
@@ -442,6 +525,37 @@ async fn put_bundle(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+async fn commit_avatar(
+    server: &TestServer,
+    avatar_id: &str,
+    avatar_hash: &str,
+    profile_version: u64,
+) -> (StatusCode, Value) {
+    let document = server
+        .alice
+        .identity
+        .document(
+            "Alice",
+            Some(AvatarRef {
+                id: decode_hex::<16>(avatar_id),
+                hash: decode_hex::<32>(avatar_hash),
+            }),
+            profile_version,
+            now_ms(),
+        )
+        .expect("avatar identity document");
+    let bundle = PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION,
+        syna_id: server.alice.identity.syna_id(),
+        device_id: DEVICE_ID,
+        identity_doc: document.to_bytes().expect("document bytes"),
+        signed_prekey: server.alice.bundle.signed_prekey.clone(),
+        one_time_prekey: server.alice.bundle.one_time_prekey.clone(),
+        server_id: server.state.server_id(),
+    };
+    put_bundle(&server.state, &server.alice_token, &bundle).await
 }
 
 #[tokio::test]

@@ -143,9 +143,10 @@ pub(super) async fn update_server_profile(
         .unchecked_transaction()
         .map_err(|error| ApiError::from_store(store::StoreError::Db(error)))?;
     store::save_server_profile(&transaction, &bytes).map_err(ApiError::from_store)?;
-    if let Some(previous) = previous_avatar_id.as_deref()
-        && Some(previous) != new_avatar_id.as_deref()
-    {
+    if let Some(new_avatar_id) = new_avatar_id.as_deref() {
+        store::commit_server_avatar(&transaction, new_avatar_id, now_ms())
+            .map_err(ApiError::from_store)?;
+    } else if let Some(previous) = previous_avatar_id.as_deref() {
         // Best effort: the signed profile already commits the change.
         let _ = store::delete_server_avatar(&transaction, previous);
     }

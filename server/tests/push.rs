@@ -624,7 +624,7 @@ async fn push_failure_never_breaks_envelope_send() {
         &server.owner_token,
         server.owner.identity.syna_id(),
         recipient,
-        "envelope-failure",
+        "e0000000000000000000000000000001",
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -667,7 +667,7 @@ async fn burst_wakes_are_coalesced_to_one_attempt() {
             &server.owner_token,
             server.owner.identity.syna_id(),
             recipient,
-            &format!("envelope-{index}"),
+            &format!("{index:032x}"),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -709,7 +709,7 @@ async fn unregister_is_idempotent_and_stops_wakes() {
         &server.owner_token,
         server.owner.identity.syna_id(),
         recipient,
-        "envelope-after-unregister",
+        "e0000000000000000000000000000002",
     )
     .await;
     assert_eq!(status, StatusCode::OK);

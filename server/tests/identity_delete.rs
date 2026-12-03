@@ -566,7 +566,7 @@ async fn member_without_groups_deletes_identity() {
         &server.state,
         &server.owner_token,
         server.member.id(),
-        "hello-member",
+        "00000000000000000000000000000001",
         &envelope(server.owner.id(), server.member.id()),
     )
     .await;

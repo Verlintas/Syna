@@ -289,6 +289,7 @@ SessionState {
   previous_send_n: u32,
   skipped: Map<(session_id, ratchet_epoch, dh_pub, n), (MK, expires_at)>,
   used_ratchet_pubs: Set<bstr32>,
+  accepted_init: {session_id: bstr16, init_nonce: bstr32, timestamp: u64}?,
   seen_messages: Map<mid, env_hash>, bounded to 4096 entries (LRU)
 }
 ```
@@ -344,6 +345,18 @@ handshake creates a new `session_id`; the old session is retained for 7 days or 
 messages (Proposed) for in-flight envelopes, and new sends use the new session. Unknown
 `ses` is rejected. SK, root, and chain keys are never reused; lost local state requires a
 new handshake.
+
+**Accepted-init replay.** A session retains the `session_id`, `init_nonce`, and envelope
+timestamp of the SESSION_INIT that created it (serialized session-state key 16). An
+incoming init whose `session_id`/nonce was already accepted is a replay, and one whose
+timestamp is older than the accepted init is stale; both MUST be rejected without changing
+the advanced ratchet. A genuinely newer init replaces an existing session only through
+`session::accept_replacing`, which performs the replay/staleness check and requires an
+explicit reset decision. The Android bridge sets that decision only for an init within a
+two-minute freshness window and passes the existing serialized session; older inits are
+rejected as stale/session-exists. `session::accept` is the first-use path. Legacy serialized
+states without key 16 remain loadable and still reject an init carrying their own
+`session_id`.
 
 ## 6. Envelope
 
@@ -1007,11 +1020,12 @@ MUST NOT be displayed. If an avatar is absent, unavailable,
 or fails hash verification, clients show the generated Syna Glyph, group glyph, or server
 monogram rather than untrusted bytes. An avatar referenced by a current profile is retained
 until the profile changes or the group/server is deleted, even if the uploader later
-deletes the identity; unreferenced uploads MAY be garbage-collected after 30 days
-(Proposed). Uploads are rate-limited (Proposed: 5/min and 20/day per identity), fetch is
-rate-limited per identity (Proposed: 120 per minute), and the server caps stored avatars
-per identity (Proposed: 20 active avatars, 40 MiB). Avatar bytes are not message blobs and
-are not counted against the 1 GiB blob quota.
+deletes the identity; unreferenced uploads are bounded to four pending rows per
+identity/group/server and removed after one hour by the relay sweeper. Uploads share the
+per-identity authenticated-write bucket (200 burst / 300 per minute in the M1 server),
+fetch is rate-limited per identity, and the pending cap is separate from the 1 GiB
+message-blob quota. Avatar bytes are not message blobs and are not counted against the
+1 GiB blob quota.
 
 The server avatar uses the same upload and fetch surface. `GET /v1/server/avatar` MAY be
 called without authentication and returns the current server avatar bytes (server
@@ -1616,7 +1630,10 @@ atomic: each item is validated and committed independently, so a full or banned 
 not block delivery to other group members. The response reports accepted and rejected items;
 the client retries a rejected item with the same `envelope_id` and ciphertext. A request-level
 failure (malformed batch, authentication, or size) rejects the whole request; an item-level
-failure rejects only that item. Idempotent duplicates are not errors. The server checks
+failure rejects only that item. Idempotent duplicates are not errors. Idempotency is scoped
+to `(mailbox_id, authenticated sender, envelope_id)`, so another sender reusing the same
+visible id is an independent message and both are delivered; the id is 1..64 lowercase hex
+and its bytes count toward the mailbox quota. The server checks
 `mailbox_id` against `hdr.rid`, the authenticated identity against `hdr.sid`, `did`/`rdid`
 against 0, size, version, suite, and group `gid`/`ge`/`mh`. It may decode the outer `Header` for routing and group checks but
 MUST NOT decrypt or interpret `ct`. It assigns a per-mailbox `seq` in arrival order and

@@ -351,6 +351,13 @@ impl AppState {
                 "swept expired group log rows at startup"
             );
         }
+        for avatar in store::sweep_pending_avatars(&connection, now_ms())? {
+            let _ = std::fs::remove_file(avatar_file_path(
+                &avatar_dir,
+                avatar.scope,
+                &avatar.avatar_id,
+            ));
+        }
         let seed = store::load_or_create_server_seed(&connection)?;
         // A server is claimed once any identity is registered. This is the
         // persisted "claimed" marker; no separate boolean is needed.
@@ -501,6 +508,16 @@ impl AppState {
                 "swept expired group log rows"
             ),
             Err(error) => tracing::warn!(%error, "group log retention sweep failed"),
+        }
+        match store::sweep_pending_avatars(&db, now_ms()) {
+            Ok(swept) if !swept.is_empty() => {
+                for avatar in swept {
+                    let path = avatar_file_path(&self.avatar_dir, avatar.scope, &avatar.avatar_id);
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "pending avatar sweep failed"),
         }
     }
 
@@ -856,7 +873,7 @@ impl AppState {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
-                "envelope send rate limit exceeded",
+                "request rate limit exceeded; retry later",
             ));
         }
         bucket.tokens -= 1.0;
@@ -1182,6 +1199,18 @@ fn default_avatar_dir() -> PathBuf {
     }
 }
 
+fn avatar_file_path(
+    avatar_dir: &std::path::Path,
+    scope: store::AvatarScope,
+    avatar_id: &str,
+) -> PathBuf {
+    match scope {
+        store::AvatarScope::User => avatar_dir.join(avatar_id),
+        store::AvatarScope::Group => avatar_dir.join("groups").join(avatar_id),
+        store::AvatarScope::Server => avatar_dir.join("server").join(avatar_id),
+    }
+}
+
 fn default_blob_dir() -> PathBuf {
     match std::env::var_os("SYNA_BLOBS") {
         Some(value) if !value.is_empty() => PathBuf::from(value),
@@ -1298,7 +1327,9 @@ pub fn app(state: Arc<AppState>) -> Router {
         )
         .route(
             "/v1/groups/{group_id}/messages",
-            get(fetch_group_messages).post(post_group_message),
+            get(fetch_group_messages)
+                .post(post_group_message)
+                .delete(purge_group_messages),
         )
         .route("/v1/mls/keypackages", put(upload_key_packages))
         .route("/v1/mls/keypackages/{syna_id}", get(fetch_key_package))
@@ -1399,6 +1430,15 @@ impl ApiError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "envelope_too_large",
                 "envelope exceeds the size limit",
+            ),
+            StoreError::EnvelopeIdInvalid => Self::bad_request(
+                "invalid_envelope_id",
+                "envelope_id must be 1 to 64 lowercase hex characters",
+            ),
+            StoreError::EnvelopeIdConflict => Self::new(
+                StatusCode::CONFLICT,
+                "envelope_id_conflict",
+                "envelope_id was already used by this sender with different content",
             ),
             StoreError::MlsMessageEmpty => Self::bad_request(
                 "invalid_mls_message",
@@ -1506,6 +1546,15 @@ impl ApiError {
                 StatusCode::CONFLICT,
                 "group_log_full",
                 "this group's message log has reached its storage limit",
+            ),
+            StoreError::GroupSenderQuota => Self::new(
+                StatusCode::CONFLICT,
+                "group_sender_quota",
+                "sender has reached its share of this group's message log",
+            ),
+            StoreError::AvatarInvalid => Self::bad_request(
+                "invalid_avatar_reference",
+                "avatar was not uploaded or does not match the commit",
             ),
             StoreError::GroupQuota => Self::new(
                 StatusCode::CONFLICT,
@@ -1880,6 +1929,17 @@ struct MlsMessageResponse {
 struct MlsMessageQuery {
     after_seq: Option<u64>,
     limit: Option<u32>,
+}
+
+#[derive(Default, Deserialize)]
+struct PurgeMessagesQuery {
+    /// Optional inclusive sequence cutoff. Absent means purge the whole log.
+    up_to_seq: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct PurgeMessagesResponse {
+    purged: usize,
 }
 
 #[derive(Serialize)]
@@ -3122,6 +3182,7 @@ async fn put_prekeys(
     Json(body): Json<BundleUpdate>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
     if device_id != "0" {
         return Err(ApiError::bad_request(
             "invalid_device",
@@ -3137,30 +3198,46 @@ async fn put_prekeys(
     bundle
         .verify(&state.server_id, now_ms())
         .map_err(|_| ApiError::bad_request("invalid_bundle", "bundle verification failed"))?;
-    let db = state.db()?;
-    // A profile-only update re-uploads the same bundle. Resetting OPK delivery
-    // in that case would hand an already-used one-time prekey to a new sender.
-    let mut opk_changed = true;
-    if let Some(existing_bytes) = store::bundle(&db, caller).map_err(ApiError::from_store)? {
-        let existing = PreKeyBundle::from_bytes(&existing_bytes)
-            .map_err(|_| ApiError::internal("stored bundle is invalid"))?;
-        opk_changed = existing.one_time_prekey != bundle.one_time_prekey;
-        let existing_doc = IdentityDoc::from_bytes(&existing.identity_doc)
-            .map_err(|_| ApiError::internal("stored identity document is invalid"))?;
+    let removed_avatars = {
+        let db = state.db()?;
+        // A profile-only update re-uploads the same bundle. Resetting OPK delivery
+        // in that case would hand an already-used one-time prekey to a new sender.
+        let mut opk_changed = true;
         let new_doc = IdentityDoc::from_bytes(&bundle.identity_doc)
             .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid identity document"))?;
-        if new_doc.profile_version < existing_doc.profile_version {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "profile_rollback",
-                "profile version did not advance",
-            ));
+        if let Some(existing_bytes) = store::bundle(&db, caller).map_err(ApiError::from_store)? {
+            let existing = PreKeyBundle::from_bytes(&existing_bytes)
+                .map_err(|_| ApiError::internal("stored bundle is invalid"))?;
+            opk_changed = existing.one_time_prekey != bundle.one_time_prekey;
+            let existing_doc = IdentityDoc::from_bytes(&existing.identity_doc)
+                .map_err(|_| ApiError::internal("stored identity document is invalid"))?;
+            if new_doc.profile_version < existing_doc.profile_version {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "profile_rollback",
+                    "profile version did not advance",
+                ));
+            }
         }
-    }
-    store::replace_bundle(&db, caller, &bundle_bytes).map_err(ApiError::from_store)?;
-    if opk_changed {
-        store::reset_opk_served(&db, caller).map_err(ApiError::from_store)?;
-    }
+        let now = now_ms();
+        let avatar = new_doc
+            .avatar
+            .map(|avatar| (hex_encode(&avatar.id), avatar.hash));
+        let removed_avatars = store::replace_bundle_and_avatar(
+            &db,
+            caller,
+            &bundle_bytes,
+            avatar.as_ref().map(|(id, _)| id.as_str()),
+            avatar.as_ref().map(|(_, hash)| hash.as_slice()),
+            now,
+        )
+        .map_err(ApiError::from_store)?;
+        if opk_changed {
+            store::reset_opk_served(&db, caller).map_err(ApiError::from_store)?;
+        }
+        removed_avatars
+    };
+    avatars::remove_avatar_files(&state.avatar_dir, &removed_avatars).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3400,6 +3477,15 @@ async fn send_envelope(
     // Charge before parsing so invalid or oversized submissions cannot bypass
     // the per-identity send budget. A 100-member fan-out fits in one burst.
     state.check_send_rate(caller, now)?;
+    if body.envelope_id.is_empty()
+        || body.envelope_id.len() > store::MAX_ENVELOPE_ID_BYTES
+        || !is_lower_hex(&body.envelope_id)
+    {
+        return Err(ApiError::bad_request(
+            "invalid_envelope_id",
+            "envelope_id must be 1 to 64 lowercase hex characters",
+        ));
+    }
     let mailbox_id = parse_syna_id(&body.mailbox_id)?;
     let envelope_bytes = decode_b64(&body.envelope)?;
     if envelope_bytes.len() > store::MAX_ENVELOPE_BYTES {
@@ -3414,6 +3500,10 @@ async fn send_envelope(
     if envelope.header.sender != caller || envelope.header.recipient != mailbox_id {
         return Err(ApiError::forbidden("envelope address mismatch"));
     }
+    // `store::send` performs the sender-scoped idempotency lookup before quota
+    // checks: an identical retry returns its original sequence without consuming
+    // more quota, while the same sender reusing an id with different bytes is a
+    // conflict. Another sender may reuse the id because it is a separate message.
     let mut db = state.db()?;
     if !store::mailbox_exists(&db, mailbox_id).map_err(ApiError::from_store)? {
         return Err(ApiError::new(
@@ -3422,15 +3512,15 @@ async fn send_envelope(
             "unknown mailbox",
         ));
     }
-    // Idempotent retries return the original sequence without consuming
-    // additional mailbox quota.
-    if let Some(seq) = store::envelope_seq(&db, mailbox_id, &body.envelope_id, now)
-        .map_err(ApiError::from_store)?
-    {
-        return Ok(Json(SendResponse { seq }));
-    }
-    let seq = store::send(&mut db, mailbox_id, &body.envelope_id, &envelope_bytes, now)
-        .map_err(ApiError::from_store)?;
+    let seq = store::send(
+        &mut db,
+        mailbox_id,
+        caller,
+        &body.envelope_id,
+        &envelope_bytes,
+        now,
+    )
+    .map_err(ApiError::from_store)?;
     drop(db);
     tracing::debug!(seq, "queued envelope");
     state.publish_event(mailbox_id, seq);
@@ -3629,6 +3719,47 @@ async fn fetch_group_messages(
             })
             .collect(),
     }))
+}
+
+async fn purge_group_messages(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+    Query(query): Query<PurgeMessagesQuery>,
+) -> Result<Json<PurgeMessagesResponse>, ApiError> {
+    let caller = authenticate_bearer(&state, &headers)?;
+    let group_id = parse_group_id(&group_id)?;
+    let now = now_ms();
+    state.check_send_rate(caller, now)?;
+    let db = state.db()?;
+    let role = store::group_member_role(&db, group_id, caller)
+        .map_err(ApiError::from_store)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "group not found"))?;
+    if role != GroupRole::Owner {
+        return Err(ApiError::forbidden(
+            "only the group owner can purge the group message log",
+        ));
+    }
+    let purged = store::purge_group_messages(&db, group_id, query.up_to_seq)
+        .map_err(ApiError::from_store)?;
+    if purged > 0 {
+        let metadata = json!({
+            "up_to_seq": query.up_to_seq,
+            "purged": purged,
+        })
+        .to_string();
+        store::insert_audit(
+            &db,
+            caller,
+            store::AUDIT_GROUP_MESSAGES_PURGE,
+            Some(&group_id.to_hex()),
+            Some(&metadata),
+            now,
+        )
+        .map_err(ApiError::from_store)?;
+    }
+    tracing::debug!(%group_id, purged, up_to_seq = ?query.up_to_seq, "purged group messages");
+    Ok(Json(PurgeMessagesResponse { purged }))
 }
 
 async fn upload_key_packages(
@@ -3929,6 +4060,7 @@ async fn update_group(
     Json(body): Json<GroupStateRequest>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
     let document = caller_document(&state, caller)?;
     let group_id = parse_group_id(&group_id)?;
 
@@ -4118,7 +4250,11 @@ async fn update_group(
         .map_err(|_| ApiError::bad_request("invalid_group_state", "group state encoding failed"))?;
     let updated_at = now_ms();
     let previous_avatar_id = stored.avatar_id.clone();
-    store::update_group(
+    let pending_avatar_id = membership
+        .avatar
+        .filter(|avatar| Some(*avatar) != stored_avatar)
+        .map(|avatar| hex_encode(&avatar.id));
+    if let Err(error) = store::update_group(
         &mut db,
         membership,
         &state_bytes,
@@ -4126,22 +4262,34 @@ async fn update_group(
         event_actor.as_deref(),
         event_actor_public.as_ref().map(|key| key.as_slice()),
         updated_at,
-    )
-    .map_err(ApiError::from_store)?;
-    let new_avatar_id = membership.avatar.map(|avatar| hex_encode(&avatar.id));
-    if let Some(previous) = previous_avatar_id.as_deref()
-        && Some(previous) != new_avatar_id.as_deref()
-    {
-        store::delete_group_avatar(&db, previous).map_err(ApiError::from_store)?;
+    ) {
+        if let Some(avatar_id) = pending_avatar_id.as_deref() {
+            // A failed commit must not leave the pending row consuming quota.
+            let _ = store::delete_group_avatar(&db, avatar_id);
+            if let Ok(path) = avatars::avatar_path(&state.avatar_dir.join("groups"), avatar_id) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        return Err(ApiError::from_store(error));
     }
+    let new_avatar_id = membership.avatar.map(|avatar| hex_encode(&avatar.id));
+    let removed_avatar_ids = if let Some(new_avatar_id) = new_avatar_id.as_deref() {
+        store::commit_group_avatar(&db, group_id, new_avatar_id, updated_at)
+            .map_err(ApiError::from_store)?
+    } else if let Some(previous) = previous_avatar_id.as_deref() {
+        store::delete_group_avatar(&db, previous).map_err(ApiError::from_store)?;
+        vec![previous.to_owned()]
+    } else {
+        Vec::new()
+    };
     drop(db);
-    if let Some(previous) = previous_avatar_id
-        && Some(previous.as_str()) != new_avatar_id.as_deref()
-    {
-        let path = state.avatar_dir.join("groups").join(previous);
-        tokio::spawn(async move {
-            let _ = tokio::fs::remove_file(path).await;
-        });
+    for previous in removed_avatar_ids {
+        if Some(previous.as_str()) != new_avatar_id.as_deref() {
+            let path = state.avatar_dir.join("groups").join(previous);
+            tokio::spawn(async move {
+                let _ = tokio::fs::remove_file(path).await;
+            });
+        }
     }
     tracing::debug!(
         group_id = %membership.group_id,
@@ -5457,7 +5605,7 @@ mod tests {
             signature: None,
         };
         let send_body = json!({
-            "envelope_id": "env-1",
+            "envelope_id": "00000000000000000000000000000001",
             "mailbox_id": bob.syna_id().to_hex(),
             "envelope": encode_b64(&envelope.to_bytes().unwrap()),
         });

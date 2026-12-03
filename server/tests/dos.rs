@@ -201,6 +201,73 @@ async fn test_env() -> TestEnv {
     }
 }
 
+async fn onboard_member(env: &TestEnv, name: &str) -> (Party, String) {
+    let (status, invite) = call(
+        &env.state,
+        request("POST", "/v1/invites", Some(&env.token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "invite create failed: {invite}");
+    let code = invite["code"].as_str().expect("invite code").to_owned();
+    let party = Party::new(name, env.state.server_id());
+    let bundle_bytes = party.bundle.to_bytes().expect("bundle bytes");
+    let bundle_sha256 = crypto::sha256(&bundle_bytes);
+    let (status, info) = call(&env.state, request("GET", "/v1/server", None, None)).await;
+    assert_eq!(status, StatusCode::OK, "server info failed: {info}");
+    let admission_nonce: [u8; 32] = decode_hex(info["nonce"].as_str().expect("nonce"));
+    let server_id = env.state.server_id();
+    let signature = AdmissionTranscript {
+        server_id: &server_id,
+        nonce: &admission_nonce,
+        mode: AdmissionMode::Invite,
+        invite_id: None,
+        bundle_sha256: &bundle_sha256,
+    }
+    .sign(&party.identity)
+    .expect("sign admission transcript");
+    let body = json!({
+        "bundle": encode_b64(&bundle_bytes),
+        "code": code,
+        "nonce": encode_hex(&admission_nonce),
+        "signature": encode_hex(&signature),
+    });
+    let (status, response) = call(
+        &env.state,
+        request("POST", "/v1/invites/redeem", None, Some(&body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "invite redeem failed: {response}");
+
+    let (status, info) = call(&env.state, request("GET", "/v1/server", None, None)).await;
+    assert_eq!(status, StatusCode::OK, "server info failed: {info}");
+    let server_nonce: [u8; 32] = decode_hex(info["nonce"].as_str().expect("nonce"));
+    let client_nonce = [0x44_u8; 32];
+    let exporter = [0_u8; 32];
+    let syna_id = party.identity.syna_id();
+    let signature = AuthTranscript {
+        server_id: &server_id,
+        syna_id: &syna_id,
+        device_id: DEVICE_ID,
+        server_nonce: &server_nonce,
+        client_nonce: &client_nonce,
+        tls_exporter: &exporter,
+    }
+    .sign(&party.identity)
+    .expect("sign auth transcript");
+    let body = json!({
+        "syna_id": syna_id.to_hex(),
+        "device_id": DEVICE_ID,
+        "nonce_s": encode_hex(&server_nonce),
+        "nonce_c": encode_hex(&client_nonce),
+        "tls_exporter": encode_hex(&exporter),
+        "signature": encode_hex(&signature),
+    });
+    let (status, response) = call(&env.state, request("POST", "/v1/auth", None, Some(&body))).await;
+    assert_eq!(status, StatusCode::OK, "auth failed: {response}");
+    let token = response["token"].as_str().expect("token").to_owned();
+    (party, token)
+}
+
 fn envelope(sender: SynaId, recipient: SynaId) -> Envelope {
     Envelope {
         header: Header {
@@ -235,7 +302,7 @@ async fn oversize_envelope_rejected() {
     let mailbox = env.party.identity.syna_id();
     let oversized = vec![0_u8; ENVELOPE_LIMIT_BYTES + 1];
     let body = json!({
-        "envelope_id": "oversize",
+        "envelope_id": "00000000000000000000000000000001",
         "mailbox_id": mailbox.to_hex(),
         "envelope": encode_b64(&oversized),
     });
@@ -253,6 +320,103 @@ async fn oversize_envelope_rejected() {
 }
 
 #[tokio::test]
+async fn envelope_id_must_be_bounded_lowercase_hex() {
+    let env = test_env().await;
+    let mailbox = env.party.identity.syna_id();
+    let encoded = encode_b64(
+        &envelope(mailbox, mailbox)
+            .to_bytes()
+            .expect("envelope bytes"),
+    );
+    for envelope_id in [
+        "a".repeat(65),
+        "A".repeat(32),
+        "not-hex".to_owned(),
+        String::new(),
+    ] {
+        let body = json!({
+            "envelope_id": envelope_id,
+            "mailbox_id": mailbox.to_hex(),
+            "envelope": encoded,
+        });
+        let (status, response) = call(
+            &env.state,
+            request("POST", "/v1/envelopes", Some(&env.token), Some(&body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        assert_eq!(response["code"], "invalid_envelope_id");
+    }
+}
+
+#[tokio::test]
+async fn two_senders_can_deliver_the_same_envelope_id() {
+    let env = test_env().await;
+    let (member, member_token) = onboard_member(&env, "Member").await;
+    let mailbox = member.identity.syna_id();
+    let envelope_id = "00112233445566778899aabbccddeeff";
+    for (token, sender) in [
+        (env.token.as_str(), env.party.identity.syna_id()),
+        (member_token.as_str(), mailbox),
+    ] {
+        let body = json!({
+            "envelope_id": envelope_id,
+            "mailbox_id": mailbox.to_hex(),
+            "envelope": encode_b64(&envelope(sender, mailbox).to_bytes().unwrap()),
+        });
+        let (status, response) = call(
+            &env.state,
+            request("POST", "/v1/envelopes", Some(token), Some(&body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    let (status, response) = call(
+        &env.state,
+        request(
+            "GET",
+            &format!("/v1/mailboxes/{}/envelopes", mailbox.to_hex()),
+            Some(&member_token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let envelopes = response["envelopes"].as_array().expect("envelopes");
+    assert_eq!(envelopes.len(), 2);
+    let senders: Vec<SynaId> = envelopes
+        .iter()
+        .map(|entry| {
+            Envelope::from_bytes(
+                &URL_SAFE_NO_PAD
+                    .decode(entry["envelope"].as_str().expect("envelope"))
+                    .expect("base64"),
+            )
+            .expect("envelope")
+            .header
+            .sender
+        })
+        .collect();
+    assert!(senders.contains(&env.party.identity.syna_id()));
+    assert!(senders.contains(&mailbox));
+
+    let mut changed = envelope(env.party.identity.syna_id(), mailbox);
+    changed.ciphertext = b"different content".to_vec();
+    let body = json!({
+        "envelope_id": envelope_id,
+        "mailbox_id": mailbox.to_hex(),
+        "envelope": encode_b64(&changed.to_bytes().unwrap()),
+    });
+    let (status, response) = call(
+        &env.state,
+        request("POST", "/v1/envelopes", Some(&env.token), Some(&body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(response["code"], "envelope_id_conflict");
+}
+
+#[tokio::test]
 async fn send_rate_limit_rejected() {
     let env = test_env().await;
     let mailbox = env.party.identity.syna_id();
@@ -264,7 +428,7 @@ async fn send_rate_limit_rejected() {
     let mut rejected = false;
     for index in 0..500_u32 {
         let body = json!({
-            "envelope_id": format!("rate-{index}"),
+            "envelope_id": format!("{index:032x}"),
             "mailbox_id": mailbox.to_hex(),
             "envelope": encoded,
         });

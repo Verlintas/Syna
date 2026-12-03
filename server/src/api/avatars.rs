@@ -33,6 +33,7 @@ pub(super) async fn upload_avatar(
     body: Bytes,
 ) -> Result<Json<AvatarResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
     if body.is_empty() || body.len() > MAX_AVATAR_BYTES {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -48,18 +49,13 @@ pub(super) async fn upload_avatar(
     let avatar_id = super::hex_encode(&avatar_id);
     let hash = crypto::sha256(&body);
     write_avatar_file(&state.avatar_dir, &avatar_id, &body).await?;
-    let previous = {
+    let pruned = {
         let db = state.db()?;
-        store::replace_avatar(&db, caller, &avatar_id, &hash, mime, now_ms())
+        store::insert_avatar_upload(&db, caller, &avatar_id, &hash, mime, now_ms())
             .map_err(ApiError::from_store)?
     };
-    if let Some(previous) = previous
-        && previous != avatar_id
-    {
-        let path = avatar_path(&state.avatar_dir, &previous)?;
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored avatar");
+    remove_avatar_files(&state.avatar_dir, &pruned).await;
+    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored avatar upload");
     Ok(Json(AvatarResponse {
         avatar_id,
         avatar_hash: super::hex_encode(&hash),
@@ -107,14 +103,12 @@ pub(super) async fn delete_avatar(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
-    let previous = {
+    state.check_send_rate(caller, now_ms())?;
+    let avatars = {
         let db = state.db()?;
         store::remove_avatar(&db, caller).map_err(ApiError::from_store)?
     };
-    if let Some(previous) = previous {
-        let path = avatar_path(&state.avatar_dir, &previous)?;
-        let _ = tokio::fs::remove_file(path).await;
-    }
+    remove_avatar_files(&state.avatar_dir, &avatars).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -125,6 +119,7 @@ pub(super) async fn upload_group_avatar(
     body: Bytes,
 ) -> Result<Json<AvatarResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
     let group_id = parse_group_id(&group_id)?;
     {
         let db = state.db()?;
@@ -152,11 +147,12 @@ pub(super) async fn upload_group_avatar(
     let avatar_id = super::hex_encode(&avatar_id);
     let hash = crypto::sha256(&body);
     write_avatar_file(&group_avatar_dir(&state), &avatar_id, &body).await?;
-    {
+    let pruned = {
         let db = state.db()?;
         store::insert_group_avatar(&db, &avatar_id, group_id, caller, &hash, mime, now_ms())
-            .map_err(ApiError::from_store)?;
-    }
+            .map_err(ApiError::from_store)?
+    };
+    remove_avatar_files(&group_avatar_dir(&state), &pruned).await;
     tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), %group_id, "stored group avatar");
     Ok(Json(AvatarResponse {
         avatar_id,
@@ -241,6 +237,14 @@ pub(super) fn avatar_path(directory: &FilePath, avatar_id: &str) -> Result<PathB
         return Err(ApiError::internal("invalid avatar identifier"));
     }
     Ok(directory.join(avatar_id))
+}
+
+pub(super) async fn remove_avatar_files(directory: &FilePath, avatar_ids: &[String]) {
+    for avatar_id in avatar_ids {
+        if let Ok(path) = avatar_path(directory, avatar_id) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
 }
 
 pub(super) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {

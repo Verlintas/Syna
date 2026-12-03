@@ -4,7 +4,9 @@
 //! commits the new avatar ID and hash. Fetch is public, but only serves the
 //! avatar currently committed by the signed profile.
 
-use super::avatars::{MAX_AVATAR_BYTES, avatar_path, sniff_image_mime, write_avatar_file};
+use super::avatars::{
+    MAX_AVATAR_BYTES, avatar_path, remove_avatar_files, sniff_image_mime, write_avatar_file,
+};
 use super::server_profile::ensure_server_profile;
 use super::{ApiError, AppState, authenticate_bearer, hex_encode, now_ms};
 use crate::store;
@@ -32,6 +34,7 @@ pub(super) async fn upload_server_avatar(
     body: Bytes,
 ) -> Result<Json<ServerAvatarResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
     {
         let db = state.db()?;
         if !store::identity_is_owner(&db, caller).map_err(ApiError::from_store)? {
@@ -55,11 +58,12 @@ pub(super) async fn upload_server_avatar(
     let avatar_id = hex_encode(&avatar_id);
     let hash = crypto::sha256(&body);
     write_avatar_file(&server_avatar_dir(&state), &avatar_id, &body).await?;
-    {
+    let pruned = {
         let db = state.db()?;
         store::insert_server_avatar(&db, &avatar_id, caller, &hash, mime, now_ms())
-            .map_err(ApiError::from_store)?;
-    }
+            .map_err(ApiError::from_store)?
+    };
+    remove_avatar_files(&server_avatar_dir(&state), &pruned).await;
     tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored server avatar");
     Ok(Json(ServerAvatarResponse {
         avatar_id,

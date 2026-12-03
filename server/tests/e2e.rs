@@ -409,7 +409,7 @@ async fn m1_relay_end_to_end() {
         &state,
         alice.token(),
         bob.identity.syna_id(),
-        "alice-init",
+        "a11ce000000000000000000000000001",
         &initiation.envelope,
     )
     .await;
@@ -422,7 +422,7 @@ async fn m1_relay_end_to_end() {
         &state,
         alice.token(),
         bob.identity.syna_id(),
-        "alice-ratchet-1",
+        "a11ce000000000000000000000000002",
         &text,
     )
     .await;
@@ -470,7 +470,7 @@ async fn m1_relay_end_to_end() {
         &state,
         bob.token(),
         alice.identity.syna_id(),
-        "bob-ratchet-1",
+        "b0b00000000000000000000000000001",
         &reply,
     )
     .await;
