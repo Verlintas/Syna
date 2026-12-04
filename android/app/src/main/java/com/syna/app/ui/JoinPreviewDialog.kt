@@ -15,6 +15,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.syna.app.data.ServerJoinPreview
 import com.syna.core.synaIdHuman
@@ -101,6 +102,7 @@ private fun PreviewRow(
             } else {
                 MaterialTheme.typography.bodySmall
             },
+            textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
         )
     }

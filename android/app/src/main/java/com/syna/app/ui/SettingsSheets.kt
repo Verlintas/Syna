@@ -2241,6 +2241,7 @@ private fun MembersDialog(
                                 if (member.role == "owner") "Owner" else "Member",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (member.role == "owner") visuals.accent else visuals.mutedText,
+                                textAlign = TextAlign.End,
                             )
                         }
                     }

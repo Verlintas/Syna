@@ -21,6 +21,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.syna.app.data.ChatMessage
 import com.syna.app.data.MessageStatus
@@ -128,6 +129,7 @@ private fun InfoLine(
                 MaterialTheme.typography.bodyMedium
             },
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
         )
     }

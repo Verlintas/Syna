@@ -725,6 +725,7 @@ fun SettingRow(
                 text = value,
                 style = MaterialTheme.typography.bodySmall,
                 color = LocalSynaVisuals.current.mutedText,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
         }
         if (trailing != null) {
@@ -756,6 +757,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? 
                 text = trailing,
                 style = MaterialTheme.typography.labelSmall,
                 color = LocalSynaVisuals.current.mutedText,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
         }
     }
