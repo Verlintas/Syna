@@ -20,7 +20,7 @@ if [ ! -d "$NDK" ]; then
     exit 1
 fi
 
-NDK_REVISION="$(sed -n 's/^Pkg.Revision=//p' "$NDK/source.properties" 2>/dev/null | tr -d '\r' | tail -n 1)"
+NDK_REVISION="$(sed -n 's/^Pkg\.Revision[[:space:]]*=[[:space:]]*//p' "$NDK/source.properties" 2>/dev/null | tr -d '\r' | tail -n 1)"
 if [ "$NDK_REVISION" != "$NDK_VERSION" ] && [ "${SYNA_ALLOW_NDK_MISMATCH:-0}" != "1" ]; then
     echo "Android NDK at $NDK has revision '${NDK_REVISION:-unknown}', expected $NDK_VERSION." >&2
     echo "Install the pinned NDK, set SYNA_NDK_PATH to it, or set SYNA_ALLOW_NDK_MISMATCH=1 for a non-release experiment." >&2

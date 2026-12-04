@@ -125,7 +125,7 @@ if ndk:
     source_properties = Path(ndk) / "source.properties"
     if source_properties.is_file():
         for line in source_properties.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("Pkg.Revision="):
+            if "=" in line and line.split("=", 1)[0].strip() == "Pkg.Revision":
                 ndk_revision = line.split("=", 1)[1].strip()
                 break
 

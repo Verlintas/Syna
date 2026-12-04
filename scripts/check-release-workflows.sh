@@ -42,16 +42,34 @@ ATTACH="$ROOT/.github/workflows/attach-release-assets.yml"
 DESKTOP="$ROOT/.github/workflows/server-gui-release.yml"
 CI="$ROOT/.github/workflows/ci.yml"
 
+CACHE_ACTION='actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3'
+NDK_URL='https://dl.google.com/android/repository/android-ndk-r27-linux.zip'
+NDK_SHA1='5e5cd517bdb98d7e0faf2c494a3041291e71bdcc'
+CACHE_KEY='android-ndk-27.0.12077973-${{ runner.os }}'
+
 for workflow in "$CI" "$ANDROID"; do
+    grep -Fq "$CACHE_ACTION" "$workflow" \
+        || fail "$(basename "$workflow") must cache the pinned NDK with the verified actions/cache pin"
+    grep -Fq "$CACHE_KEY" "$workflow" \
+        || fail "$(basename "$workflow") must use the pinned NDK cache key"
     grep -q 'source.properties' "$workflow" \
-        || fail "$(basename "$workflow") must validate the installed NDK source.properties"
+        || fail "$(basename "$workflow") must validate the downloaded NDK source.properties"
     grep -Fq 'Pkg\.Revision' "$workflow" \
         || fail "$(basename "$workflow") must compare Pkg.Revision to NDK_VERSION"
     grep -q 'is incomplete' "$workflow" \
         || fail "$(basename "$workflow") must fail clearly on an incomplete NDK install"
+    grep -Fq "$NDK_URL" "$workflow" \
+        || fail "$(basename "$workflow") must download the pinned Android NDK archive"
+    grep -Fq "$NDK_SHA1" "$workflow" \
+        || fail "$(basename "$workflow") must verify the pinned Android NDK SHA-1"
+    grep -q 'sha1sum' "$workflow" \
+        || fail "$(basename "$workflow") must verify the NDK archive checksum"
 done
-[ "$(grep -c 'SOURCE_PROPERTIES=' "$ANDROID")" -ge 2 ] \
-    || fail "android-release.yml must validate the NDK in both unsigned and signed jobs"
+[ "$(grep -Fc "$NDK_URL" "$ANDROID")" -ge 2 ] \
+    || fail "android-release.yml must install the pinned NDK in both unsigned and signed jobs"
+if grep -q 'sdkmanager' "$CI" "$ANDROID"; then
+    fail "Android CI/release workflows must not rely on sdkmanager for the pinned NDK"
+fi
 
 grep -Eq 'environment: release|name: release' "$ANDROID" \
     || fail "android-release.yml must put signing jobs behind the release environment"
