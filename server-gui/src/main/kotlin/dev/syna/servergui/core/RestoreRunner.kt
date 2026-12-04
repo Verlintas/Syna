@@ -42,7 +42,7 @@ data class RestorePlan(
     val source: Path,
     val inspection: BackupInspection,
     val database: Path,
-    val tlsDirectory: Path,
+    val tlsDirectory: Path?,
     val blobDirectory: Path,
     val avatarDirectory: Path,
     val safetyParent: Path,
@@ -85,10 +85,11 @@ object RestorePlanner {
         }
 
         val normalized = config.normalized()
-        val database = resolveLivePath(normalized.databasePath, "database")
-        val tlsDirectory = resolveLivePath(normalized.tlsDirectory, "TLS")
-        val blobDirectory = resolveLivePath(normalized.blobDirectory, "blob")
-        val avatarDirectory = resolveLivePath(normalized.avatarDirectory, "avatar")
+        val live = resolveLiveLayout(normalized)
+        val database = live.database
+        val tlsDirectory = live.tlsDirectory
+        val blobDirectory = live.blobDirectory
+        val avatarDirectory = live.avatarDirectory
         val safety = safetyParent.toAbsolutePath().normalize()
 
         if (Files.exists(safety, LinkOption.NOFOLLOW_LINKS) &&
@@ -97,27 +98,15 @@ object RestorePlanner {
             throw RestoreException("The safety backup folder is not a directory: $safety")
         }
 
-        val destinations = listOf(
+        val destinations = listOfNotNull(
             "database" to database,
-            "TLS directory" to tlsDirectory,
+            tlsDirectory?.let { "TLS directory" to it },
             "blob directory" to blobDirectory,
             "avatar directory" to avatarDirectory,
         )
-        livePathOverlap(
-            listOf(
-                "database path" to database,
-                "TLS directory" to tlsDirectory,
-                "blob directory" to blobDirectory,
-                "avatar directory" to avatarDirectory,
-            ),
-        )?.let { throw RestoreException(it) }
-
         destinations.forEach { (label, destination) ->
-            if (Files.isSymbolicLink(destination)) {
-                throw RestoreException(
-                    "The live $label is a symbolic link; refusing to replace it: $destination",
-                )
-            }
+            worldWritableParentProblem(destination, "live $label")?.let { throw RestoreException(it) }
+            pathSymlinkProblem(destination, "live $label")?.let { throw RestoreException(it) }
             if (pathsOverlap(root, destination)) {
                 throw RestoreException(
                     "The backup folder overlaps the live $label ($destination). " +
@@ -126,28 +115,11 @@ object RestorePlanner {
             }
         }
 
-        if (Files.exists(database, LinkOption.NOFOLLOW_LINKS) &&
-            !Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS)
-        ) {
-            throw RestoreException("The live database path is not a regular file: $database")
-        }
-        listOf(
-            "TLS directory" to tlsDirectory,
-            "blob directory" to blobDirectory,
-            "avatar directory" to avatarDirectory,
-        ).forEach { (label, directory) ->
-            if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS) &&
-                !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
-            ) {
-                throw RestoreException("The live $label is not a directory: $directory")
-            }
-        }
-
         if (pathIsSameOrInside(safety, root)) {
             throw RestoreException("The safety backup folder must not be inside the backup being restored.")
         }
-        listOf(
-            "TLS directory" to tlsDirectory,
+        listOfNotNull(
+            tlsDirectory?.let { "TLS directory" to it },
             "blob directory" to blobDirectory,
             "avatar directory" to avatarDirectory,
         ).forEach { (label, directory) ->
@@ -158,6 +130,10 @@ object RestorePlanner {
             }
         }
 
+        val backupHasTls = Files.isDirectory(
+            root.resolve(BackupInspector.TLS_DIRECTORY),
+            LinkOption.NOFOLLOW_LINKS,
+        )
         return RestorePlan(
             source = root,
             inspection = inspection,
@@ -167,19 +143,52 @@ object RestorePlanner {
             avatarDirectory = avatarDirectory,
             safetyParent = safety,
             copyTls = inspection.manifest?.tls == true &&
-                Files.isDirectory(root.resolve(BackupInspector.TLS_DIRECTORY), LinkOption.NOFOLLOW_LINKS),
+                backupHasTls && tlsDirectory != null,
             copyBlobs = Files.isDirectory(root.resolve(BackupInspector.BLOB_DIRECTORY), LinkOption.NOFOLLOW_LINKS),
             copyAvatars = Files.isDirectory(root.resolve(BackupInspector.AVATAR_DIRECTORY), LinkOption.NOFOLLOW_LINKS),
         )
     }
 
-    private fun resolveLivePath(raw: String, label: String): Path {
-        if (raw.isBlank()) throw RestoreException("Choose a $label path before restoring.")
-        return try {
-            PlatformPaths.resolveUserPath(raw)
+    /**
+     * Re-resolves and re-checks the live layout. Called again after staging has
+     * created directories, because a missing directory that was safe during the
+     * first check can now exist through a symlinked parent.
+     */
+    fun validateLiveLayout(config: AppConfig) {
+        resolveLiveLayout(config.normalized())
+    }
+
+    private fun resolveLiveLayout(normalized: AppConfig): LiveDataPaths {
+        val live = try {
+            normalized.resolveLivePaths()
         } catch (error: Exception) {
-            throw RestoreException("The $label path is not valid: ${error.message ?: "invalid path"}")
+            throw RestoreException(
+                "A live path is not valid: ${error.message ?: "invalid path"}",
+            )
         }
+        val paths = live.components()
+        livePathOverlap(paths)?.let { throw RestoreException(it) }
+        paths.forEach { (label, path) ->
+            worldWritableParentProblem(path, label)?.let { throw RestoreException(it) }
+            pathSymlinkProblem(path, label)?.let { throw RestoreException(it) }
+        }
+        if (Files.exists(live.database, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isRegularFile(live.database, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw RestoreException("The live database path is not a regular file: ${live.database}")
+        }
+        listOfNotNull(
+            live.tlsDirectory?.let { "TLS directory" to it },
+            "blob directory" to live.blobDirectory,
+            "avatar directory" to live.avatarDirectory,
+        ).forEach { (label, directory) ->
+            if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                throw RestoreException("The live $label is not a directory: $directory")
+            }
+        }
+        return live
     }
 }
 
@@ -194,7 +203,8 @@ object RestorePlanner {
  */
 class RestoreRunner(
     private val safetyBackup: SafetyBackup = SafetyBackup { config, parent ->
-        BackupRunner().backup(config, parent)
+        val result = SafetySnapshot.create(config, parent)
+        result.copy(kind = BackupKind.SAFETY)
     },
     /** Test seam; production callers use the default no-op. */
     private val beforeCommit: (String) -> Unit = {},
@@ -226,9 +236,10 @@ class RestoreRunner(
         source: Path,
         safetyParent: Path,
         onProgress: (RestoreProgress) -> Unit = {},
+        recoveryResult: RestoreRecoveryResult? = null,
     ): RestoreResult {
         onProgress(RestoreProgress(RestoreStage.VERIFYING, "Verifying the backup manifest and database SHA-256…"))
-        val recovery = RestoreRecovery.recover(config)
+        val recovery = recoveryResult ?: RestoreRecovery.recover(config)
         if (recovery.problems.isNotEmpty()) {
             return RestoreResult(
                 success = false,
@@ -257,10 +268,10 @@ class RestoreRunner(
 
         val warnings = plan.inspection.warnings.toMutableList()
         recovery.message?.let { warnings += it }
-        val liveDatabaseExists = Files.isRegularFile(plan.database, LinkOption.NOFOLLOW_LINKS)
+        val liveComponentsExist = SafetySnapshot.hasLiveComponents(config)
         var safetyBackupResult: BackupResult? = null
 
-        if (liveDatabaseExists) {
+        if (liveComponentsExist) {
             onProgress(
                 RestoreProgress(
                     RestoreStage.SAFETY_BACKUP,
@@ -277,6 +288,7 @@ class RestoreRunner(
                         (error.message ?: error::class.simpleName.orEmpty()),
                 )
             }
+            safetyBackupResult = verifySafetyBackup(safetyBackupResult)
             if (safetyBackupResult?.success != true) {
                 return RestoreResult(
                     success = false,
@@ -289,12 +301,17 @@ class RestoreRunner(
                 )
             }
         } else {
-            warnings += "No live database was found, so no safety backup was needed."
+            warnings += "No live data was found, so no safety backup was needed."
         }
 
         val components = buildComponents(plan)
         if (!plan.copyTls) {
-            warnings += "The backup does not include TLS; the live TLS directory was left unchanged."
+            warnings += if (plan.inspection.manifest?.tls == true) {
+                "The backup includes TLS, but TLS is disabled or has no live directory in the " +
+                    "current configuration; the live TLS directory was left unchanged."
+            } else {
+                "The backup does not include TLS; the live TLS directory was left unchanged."
+            }
         }
         if (!plan.copyBlobs) {
             warnings += "The backup has no blob directory; the live blob directory was left unchanged."
@@ -347,6 +364,32 @@ class RestoreRunner(
             )
         }
 
+        try {
+            // Directories created during staging can change the overlap map.
+            RestorePlanner.validateLiveLayout(config)
+            staged.filterNot { it.component.database }.forEach { item ->
+                val expected = plan.inspection.manifest?.treeSha256
+                    ?.get(item.component.label)
+                    ?: return@forEach
+                val actual = BackupInspector.treeSha256(item.staging)
+                if (!actual.equals(expected, ignoreCase = true)) {
+                    throw RestoreException(
+                        "The ${item.component.label} tree changed after verification and " +
+                            "does not match the backup manifest hash.",
+                    )
+                }
+            }
+        } catch (error: Exception) {
+            staged.forEach { item -> runCatching { deleteRestorePath(item.staging) } }
+            return failedBeforeLiveChange(
+                plan,
+                safetyBackupResult,
+                warnings,
+                "The staged data could not be verified",
+                error,
+            )
+        }
+
         val journal = RestoreJournal(
             source = plan.source.toString(),
             safetyBackup = safetyBackupResult?.destination?.toString(),
@@ -383,6 +426,15 @@ class RestoreRunner(
                 beforeCommit(item.component.label)
                 commitComponent(item)
             }
+            // The complete flag is a durability claim: every renamed tree and
+            // database must be forced before it is written.
+            staged.forEach { item ->
+                Durability.fsyncParent(item.component.destination)
+                if (item.component.database) {
+                    deleteSqliteSidecars(item.component.destination)
+                    Durability.fsyncParent(item.component.destination)
+                }
+            }
             RestoreJournalStore.write(journalPath, journal.copy(complete = true))
         } catch (error: Exception) {
             val rollbackProblems = RestoreRecovery.rollback(journal)
@@ -405,6 +457,7 @@ class RestoreRunner(
             try {
                 deleteRestorePath(item.previous)
                 if (item.component.database) deleteSqliteSidecars(item.previous)
+                Durability.fsyncParent(item.component.destination)
             } catch (error: Exception) {
                 cleanupProblems += "Could not remove the previous ${item.component.label}: " +
                     (error.message ?: "I/O error")
@@ -447,10 +500,12 @@ class RestoreRunner(
             ),
         )
         if (plan.copyTls) {
+            val tlsDirectory = plan.tlsDirectory
+                ?: throw RestoreException("The live TLS directory is not configured.")
             components += RestoreComponent(
                 label = "tls",
                 source = plan.source.resolve(BackupInspector.TLS_DIRECTORY),
-                destination = plan.tlsDirectory,
+                destination = tlsDirectory,
                 database = false,
                 stage = RestoreStage.COPYING_TLS,
                 progressMessage = "Restoring the TLS certificate and private key…",
@@ -496,16 +551,51 @@ class RestoreRunner(
                     runCatching { moveSqliteSidecars(staged.previous, destination) }
                     throw error
                 }
+                Durability.fsyncParent(destination)
             }
             afterPreviousMoved(component.label)
             moveRestorePath(staged.staging, destination)
+            Durability.fsyncParent(destination)
             deleteSqliteSidecars(destination)
         } else {
             if (exists) {
                 moveRestorePath(destination, staged.previous)
+                Durability.fsyncParent(destination)
             }
             afterPreviousMoved(component.label)
             moveRestorePath(staged.staging, destination)
+            Durability.fsyncParent(destination)
+        }
+    }
+
+    /**
+     * An exit code is never proof that the safety snapshot is restorable. The
+     * same inspector used for manual backups must accept it, otherwise the
+     * restore stops before touching live data.
+     */
+    private fun verifySafetyBackup(result: BackupResult?): BackupResult? {
+        if (result == null || !result.success) return result
+        val destination = result.destination
+            ?: return result.copy(
+                success = false,
+                message = "The safety backup reported success without a destination.",
+            )
+        val inspection = runCatching { BackupInspector.inspect(destination) }.getOrElse { error ->
+            return result.copy(
+                success = false,
+                message = "The safety backup could not be verified: " +
+                    (error.message ?: "I/O error"),
+            )
+        }
+        return if (inspection.verified) {
+            result.copy(kind = BackupKind.SAFETY)
+        } else {
+            result.copy(
+                success = false,
+                kind = BackupKind.SAFETY,
+                message = "The safety backup failed verification: " +
+                    inspection.problems.joinToString(" "),
+            )
         }
     }
 
@@ -583,6 +673,7 @@ class RestoreRunner(
             FileChannel.open(temporary, StandardOpenOption.WRITE).use { channel ->
                 channel.force(true)
             }
+            Durability.fsyncParent(temporary)
             return temporary
         } catch (error: Exception) {
             runCatching { deleteRestorePath(temporary) }
@@ -609,6 +700,8 @@ class RestoreRunner(
         try {
             restrict(staging, directory = true)
             copyTreeContents(source, staging)
+            Durability.fsyncDirectory(staging, "staged-${destination.fileName}")
+            Durability.fsyncParent(staging)
             return staging
         } catch (error: Exception) {
             runCatching { deleteRestorePath(staging) }
@@ -631,6 +724,17 @@ class RestoreRunner(
                 val target = if (relative.toString().isEmpty()) staging else staging.resolve(relative)
                 Files.createDirectories(target)
                 restrict(target, directory = true)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(
+                directory: Path,
+                error: IOException?,
+            ): FileVisitResult {
+                if (error != null) throw error
+                val relative = source.relativize(directory)
+                val target = if (relative.toString().isEmpty()) staging else staging.resolve(relative)
+                Durability.fsyncDirectory(target, "staged-${source.fileName}-$relative")
                 return FileVisitResult.CONTINUE
             }
 
@@ -660,6 +764,7 @@ class RestoreRunner(
                     LinkOption.NOFOLLOW_LINKS,
                 )
                 restrict(target, directory = false)
+                Durability.fsyncFile(target, "staged-${source.fileName}-${source.relativize(file)}")
                 return FileVisitResult.CONTINUE
             }
 
@@ -692,8 +797,17 @@ class RestoreRunner(
 
     /** Creates a missing parent with owner-only permissions; never chmods an existing parent. */
     private fun ensureDirectory(path: Path) {
-        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path)) {
+                throw RestoreException("A required parent is not a real directory: $path")
+            }
+            return
+        }
+        pathSymlinkProblem(path, "directory")?.let { throw RestoreException(it) }
         Files.createDirectories(path)
+        danglingSymlinkComponent(path)?.let {
+            throw RestoreException("The created directory contains a dangling symbolic link: $it")
+        }
         restrict(path, directory = true)
     }
 

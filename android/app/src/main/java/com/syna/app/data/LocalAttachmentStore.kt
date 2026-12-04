@@ -284,15 +284,29 @@ class LocalAttachmentStore internal constructor(
     @Volatile
     private var cachedKey: SecretKey? = null
 
+    /**
+     * Server whose namespace blank-server UI calls resolve against. Repository
+     * code always passes an explicit server id; this only keeps legacy UI
+     * call sites from searching another server's blobs for the same blob id.
+     */
+    @Volatile
+    private var activeServerId: String = ""
+
     private val downloadDirectory = File(openDirectory.parentFile ?: openDirectory, "syna-download")
 
+    /** Marks the server whose namespaced blobs blank-server UI calls resolve. */
+    fun setActiveServer(serverId: String) {
+        activeServerId = safeServerIdOrNull(serverId).orEmpty()
+    }
+
     /**
-     * Encrypts [plaintext] into `attachments/<blobId>.enc` and returns the
-     * encrypted file path. The path is stored in `MessageAttachment.localPath`
-     * for state compatibility; UI readers resolve by blob id instead.
+     * Encrypts [plaintext] into `attachments/<serverId>/<blobId>.enc` and
+     * returns the encrypted file path. The path is stored in
+     * `MessageAttachment.localPath` for state compatibility; UI readers resolve
+     * by blob id instead. An empty [serverId] uses the active server.
      */
-    fun put(blobId: String, plaintext: ByteArray): String {
-        val writer = beginPut(blobId, plaintext.size.toLong())
+    fun put(blobId: String, plaintext: ByteArray, serverId: String = ""): String {
+        val writer = beginPut(blobId, plaintext.size.toLong(), serverId)
         return try {
             writer.write(plaintext)
             writer.commit()
@@ -305,15 +319,28 @@ class LocalAttachmentStore internal constructor(
      * Starts a streaming encrypted-at-rest write. The caller may write any
      * number of byte slices; only the final short chunk is buffered.
      *
-     * Nothing is visible at `attachments/<blobId>.enc` until [commit] renames
-     * the temporary file atomically. [close] without a commit removes it.
+     * Nothing is visible at `attachments/<serverId>/<blobId>.enc` until
+     * [commit] renames the temporary file atomically. [close] without a commit
+     * removes it. An existing completed blob is never overwritten unless
+     * [replaceExisting] is true; callers must first prove no other attachment
+     * still references it.
      */
-    fun beginPut(blobId: String, plaintextSize: Long): AttachmentWriter {
+    fun beginPut(
+        blobId: String,
+        plaintextSize: Long,
+        serverId: String = "",
+        replaceExisting: Boolean = false,
+    ): AttachmentWriter {
         val safeId = requireSafeBlobId(blobId)
         require(plaintextSize in 0..LocalAttachmentStreamCrypto.MAX_PLAINTEXT_BYTES) {
             "The attachment is too large to store locally."
         }
-        val target = encryptedFile(safeId)
+        val target = encryptedFile(effectiveServerId(serverId), safeId)
+        if (target.exists() && !replaceExisting) {
+            throw LocalAttachmentException(
+                "An attachment with this blob id already exists on this server.",
+            )
+        }
         target.parentFile?.mkdirs()
         val temporary = File(
             target.parentFile,
@@ -323,11 +350,16 @@ class LocalAttachmentStore internal constructor(
     }
 
     /** Streams a plaintext file into the local encrypted store. */
-    fun putFromFile(blobId: String, plaintext: File, plaintextSize: Long) {
+    fun putFromFile(
+        blobId: String,
+        plaintext: File,
+        plaintextSize: Long,
+        serverId: String = "",
+    ) {
         require(plaintext.isFile && plaintext.length() == plaintextSize) {
             "The attachment changed while it was being saved."
         }
-        val writer = beginPut(blobId, plaintextSize)
+        val writer = beginPut(blobId, plaintextSize, serverId)
         try {
             FileInputStream(plaintext).use { input ->
                 val buffer = ByteArray(64 * 1024)
@@ -344,69 +376,132 @@ class LocalAttachmentStore internal constructor(
         }
     }
 
-    /** Encrypted staging file for an in-progress relay upload. */
-    fun uploadStagingFile(uploadId: String): File {
+    /** Encrypted staging file for an in-progress relay upload on [serverId]. */
+    fun uploadStagingFile(uploadId: String, serverId: String = ""): File {
         val safeId = requireSafeBlobId(uploadId)
-        attachmentsDirectory.mkdirs()
-        return File(attachmentsDirectory, ".upload-$safeId.ct")
+        val directory = serverDirectory(effectiveServerId(serverId))
+        directory.mkdirs()
+        return File(directory, ".upload-$safeId.ct")
     }
 
-    fun deleteUploadStaging(uploadId: String) {
+    fun deleteUploadStaging(uploadId: String, serverId: String = "") {
         val safeId = safeBlobIdOrNull(uploadId) ?: return
-        runCatching { File(attachmentsDirectory, ".upload-$safeId.ct").delete() }
+        val effectiveServerId = effectiveServerId(serverId)
+        runCatching {
+            File(serverDirectory(effectiveServerId), ".upload-$safeId.ct").delete()
+        }
+        // Pre-namespace staging files lived directly under attachments/.
+        if (effectiveServerId.isNotBlank()) {
+            runCatching { File(attachmentsDirectory, ".upload-$safeId.ct").delete() }
+        }
     }
 
     /**
      * Ciphertext partial used while downloading a relay blob. It lives in the
      * cache because the relay copy is already encrypted; no plaintext is kept
-     * outside `cache/syna-open`.
+     * outside `cache/syna-open`. The server directory keeps a same blob id on
+     * two relays from resuming into each other's ciphertext.
      */
-    fun downloadPartialFile(blobId: String): File {
+    fun downloadPartialFile(blobId: String, serverId: String = ""): File {
         val safeId = requireSafeBlobId(blobId)
-        downloadDirectory.mkdirs()
-        return File(downloadDirectory, "$safeId.ct")
+        val effectiveServerId = effectiveServerId(serverId)
+        val directory = if (effectiveServerId.isBlank()) {
+            downloadDirectory
+        } else {
+            File(downloadDirectory, requireSafeServerId(effectiveServerId))
+        }
+        directory.mkdirs()
+        return File(directory, "$safeId.ct")
     }
 
-    fun discardDownloadPartial(blobId: String) {
+    fun discardDownloadPartial(blobId: String, serverId: String = "") {
         val safeId = safeBlobIdOrNull(blobId) ?: return
-        runCatching { File(downloadDirectory, "$safeId.ct").delete() }
+        val effectiveServerId = effectiveServerId(serverId)
+        val file = if (effectiveServerId.isBlank()) {
+            File(downloadDirectory, "$safeId.ct")
+        } else {
+            File(File(downloadDirectory, requireSafeServerId(effectiveServerId)), "$safeId.ct")
+        }
+        runCatching { file.delete() }
     }
 
-    fun has(blobId: String): Boolean {
+    /** Namespaced encrypted path used by tests and migration diagnostics. */
+    internal fun encryptedPath(serverId: String, blobId: String): File =
+        encryptedFile(effectiveServerId(serverId), requireSafeBlobId(blobId))
+
+    fun has(blobId: String, serverId: String = ""): Boolean {
         val safeId = safeBlobIdOrNull(blobId) ?: return false
-        val encrypted = encryptedFile(safeId)
-        if (encrypted.isFile &&
-            encrypted.length() >= LocalAttachmentStreamCrypto.HEADER_LEN +
-            LocalAttachmentStreamCrypto.NONCE_LEN
-        ) {
+        val effectiveServerId = effectiveServerId(serverId)
+        if (effectiveServerId.isNotBlank()) {
+            if (encryptedFile(effectiveServerId, safeId).isUsableEncryptedFile()) return true
+            // Legacy root copies are migrated into the active namespace on the
+            // first materialization, but they still count as present.
+            return if (serverId.isBlank()) {
+                legacyEncryptedFile(safeId).isUsableEncryptedFile() ||
+                    legacyFile(safeId).isFile
+            } else {
+                false
+            }
+        }
+        // No active server known yet (legacy callers/tests): any namespace.
+        if (legacyEncryptedFile(safeId).isUsableEncryptedFile() || legacyFile(safeId).isFile) {
             return true
         }
-        // Plaintext files written by older Syna builds are migrated on first
-        // materialization so an upgrade does not strand existing attachments.
-        return legacyFile(safeId).isFile
+        return serverDirectories().any { encryptedFile(it.name, safeId).isUsableEncryptedFile() }
     }
 
-    fun delete(blobId: String) {
+    fun delete(blobId: String, serverId: String = "") {
         val safeId = safeBlobIdOrNull(blobId) ?: return
-        runCatching { encryptedFile(safeId).delete() }
-        runCatching { legacyFile(safeId).delete() }
-        attachmentsDirectory.listFiles()?.forEach { file ->
-            if (file.name.startsWith("$safeId.enc.") && file.name.endsWith(".tmp")) {
-                runCatching { file.delete() }
+        val effectiveServerId = effectiveServerId(serverId)
+        if (effectiveServerId.isBlank()) {
+            runCatching { legacyEncryptedFile(safeId).delete() }
+            runCatching { legacyFile(safeId).delete() }
+            serverDirectories().forEach { directory ->
+                runCatching { File(directory, "$safeId.enc").delete() }
+                deleteTemporaryFiles(directory, safeId)
             }
+        } else {
+            runCatching { encryptedFile(effectiveServerId, safeId).delete() }
+            deleteTemporaryFiles(serverDirectory(effectiveServerId), safeId)
+            runCatching { legacyFile(safeId).delete() }
         }
         deleteOpenCopy(safeId)
     }
 
+    /** Removes every local blob, staging file, and plaintext open copy for one server. */
+    fun wipeServer(serverId: String) {
+        val safeId = safeServerIdOrNull(serverId) ?: return
+        val directory = File(attachmentsDirectory, safeId)
+        directory.listFiles()?.forEach { file ->
+            if (file.name.endsWith(".enc")) {
+                deleteOpenCopy(file.name.removeSuffix(".enc"))
+            }
+        }
+        runCatching { directory.deleteRecursively() }
+        runCatching { File(downloadDirectory, safeId).deleteRecursively() }
+    }
+
     /**
      * Decrypts into `cache/syna-open/<blobId>` and atomically replaces any
-     * previous cache copy. Returns null when the encrypted file is missing or
-     * fails authentication, so the UI can fall back to its download state.
+     * previous cache copy. This compatibility overload resolves the active
+     * server; callers that know the message server should use the explicit
+     * [materialize] overload below.
+     *
+     * Returns null when the encrypted file is missing or fails authentication,
+     * so the UI can fall back to its download state.
      */
-    fun materialize(blobId: String): File? {
+    fun materialize(blobId: String): File? = materialize(blobId, activeServerId)
+
+    /**
+     * Explicit-server materialization. Only [serverIdHex]'s namespace (plus a
+     * pre-namespace root copy during migration) can satisfy the request, so a
+     * same blob id on another server is never decrypted as this attachment.
+     */
+    fun materialize(blobId: String, serverIdHex: String): File? {
         val safeId = safeBlobIdOrNull(blobId) ?: return null
-        if (!ensureEncrypted(safeId)) return null
-        val encrypted = encryptedFile(safeId)
+        val effectiveServerId = effectiveServerId(serverIdHex)
+        if (!ensureEncrypted(safeId, effectiveServerId)) return null
+        val encrypted = findEncryptedFile(safeId, effectiveServerId) ?: return null
         return try {
             openDirectory.mkdirs()
             val temporary = File(openDirectory, "$safeId.${UUID.randomUUID()}.tmp")
@@ -508,16 +603,33 @@ class LocalAttachmentStore internal constructor(
         }
     }
 
-    /** Encrypts a legacy plaintext attachment without materializing a cache copy. */
-    fun migrateLegacy(blobId: String) {
+    /**
+     * Migrates a pre-namespace encrypted or plaintext copy into [serverId]'s
+     * directory without materializing a cache copy. Legacy root files are
+     * removed only after the namespaced copy exists.
+     */
+    fun migrateLegacy(blobId: String, serverId: String = "") {
         val safeId = safeBlobIdOrNull(blobId) ?: return
-        if (encryptedFile(safeId).isFile) {
-            // A crash between the encrypted write and the legacy delete must
+        // Without a target server a legacy plaintext file cannot be assigned
+        // safely; leave it for the per-server migration pass.
+        val targetServerId = effectiveServerId(serverId)
+        if (targetServerId.isBlank()) return
+        val target = encryptedFile(targetServerId, safeId)
+        if (target.isFile) {
+            // A crash between the encrypted write and the legacy cleanup must
             // not leave plaintext behind.
             runCatching { legacyFile(safeId).delete() }
+            runCatching { legacyEncryptedFile(safeId).delete() }
             return
         }
-        ensureEncrypted(safeId)
+        val legacyEncrypted = legacyEncryptedFile(safeId)
+        if (legacyEncrypted.isFile) {
+            target.parentFile?.mkdirs()
+            runCatching { moveAtomically(legacyEncrypted, target) }
+                .onSuccess { runCatching { legacyFile(safeId).delete() } }
+            if (target.isFile) return
+        }
+        ensureEncrypted(safeId, targetServerId)
     }
 
     /** Drops decrypted cache copies that have not been used recently. */
@@ -531,11 +643,19 @@ class LocalAttachmentStore internal constructor(
             }
         }
         // Encrypted download partials survive the startup open-cache wipe so a
-        // Range resume still works after a process restart.
+        // Range resume still works after a process restart. Partials are
+        // namespaced by server, so descend one directory level.
         val downloadMaxAge = if (maxAgeMs < 0) DOWNLOAD_PARTIAL_MAX_AGE_MS else maxAgeMs
-        downloadDirectory.listFiles()?.forEach { entry ->
+        fun pruneDownloadEntry(entry: File) {
             if (entry.isFile && nowMs - entry.lastModified() > downloadMaxAge) {
                 runCatching { entry.delete() }
+            }
+        }
+        downloadDirectory.listFiles()?.forEach { entry ->
+            if (entry.isDirectory) {
+                entry.listFiles()?.forEach(::pruneDownloadEntry)
+            } else {
+                pruneDownloadEntry(entry)
             }
         }
     }
@@ -665,13 +785,13 @@ class LocalAttachmentStore internal constructor(
         }
     }
 
-    private fun ensureEncrypted(safeId: String): Boolean {
-        if (encryptedFile(safeId).isFile) return true
+    private fun ensureEncrypted(safeId: String, serverId: String): Boolean {
+        if (findEncryptedFile(safeId, serverId) != null) return true
         val legacy = legacyFile(safeId)
-        if (!legacy.isFile) return false
+        if (!legacy.isFile || serverId.isBlank()) return false
         val bytes = runCatching { legacy.readBytes() }.getOrNull() ?: return false
         return try {
-            put(safeId, bytes)
+            put(safeId, bytes, serverId)
             runCatching { legacy.delete() }
             true
         } catch (_: Exception) {
@@ -707,9 +827,47 @@ class LocalAttachmentStore internal constructor(
         }
     }
 
-    private fun encryptedFile(safeId: String): File = File(attachmentsDirectory, "$safeId.enc")
+    private fun effectiveServerId(serverId: String): String =
+        serverId.ifBlank { activeServerId }
+
+    private fun serverDirectory(serverId: String): File =
+        if (serverId.isBlank()) {
+            attachmentsDirectory
+        } else {
+            File(attachmentsDirectory, requireSafeServerId(serverId))
+        }
+
+    private fun serverDirectories(): List<File> =
+        attachmentsDirectory.listFiles()?.filter { it.isDirectory }.orEmpty()
+
+    private fun encryptedFile(serverId: String, safeId: String): File =
+        File(serverDirectory(serverId), "$safeId.enc")
+
+    /** Root-layout encrypted file written before per-server namespacing. */
+    private fun legacyEncryptedFile(safeId: String): File =
+        File(attachmentsDirectory, "$safeId.enc")
 
     private fun legacyFile(safeId: String): File = File(attachmentsDirectory, safeId)
+
+    private fun findEncryptedFile(safeId: String, serverId: String): File? {
+        if (serverId.isNotBlank()) {
+            return encryptedFile(serverId, safeId).takeIf { it.isFile }
+        }
+        if (legacyEncryptedFile(safeId).isFile) return legacyEncryptedFile(safeId)
+        return serverDirectories()
+            .sortedBy { it.name }
+            .asSequence()
+            .map { File(it, "$safeId.enc") }
+            .firstOrNull { it.isFile }
+    }
+
+    private fun deleteTemporaryFiles(directory: File, safeId: String) {
+        directory.listFiles()?.forEach { file ->
+            if (file.name.startsWith("$safeId.enc.") && file.name.endsWith(".tmp")) {
+                runCatching { file.delete() }
+            }
+        }
+    }
 
     private fun openFile(safeId: String): File = File(openDirectory, safeId)
 
@@ -757,9 +915,21 @@ class LocalAttachmentStore internal constructor(
             safeBlobIdOrNull(blobId)
                 ?: throw IllegalArgumentException("Invalid attachment blob id.")
 
+        private fun safeServerIdOrNull(serverId: String): String? =
+            serverId.takeIf { it.matches(SAFE_SERVER_ID) }
+
+        private fun requireSafeServerId(serverId: String): String =
+            safeServerIdOrNull(serverId)
+                ?: throw IllegalArgumentException("Invalid attachment server id.")
+
         private val SAFE_BLOB_ID = Regex("^[A-Za-z0-9_-]{1,128}$")
+        private val SAFE_SERVER_ID = Regex("^[A-Za-z0-9_-]{1,128}$")
     }
 }
+
+private fun File.isUsableEncryptedFile(): Boolean =
+    isFile && length() >= LocalAttachmentStreamCrypto.HEADER_LEN +
+        LocalAttachmentStreamCrypto.NONCE_LEN
 
 private fun readFully(input: InputStream, destination: ByteArray) {
     var offset = 0

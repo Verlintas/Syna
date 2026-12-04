@@ -16,7 +16,21 @@ enum class PatternStyle { NONE, DOTS, GRID, CONTOUR }
 enum class ChatWallpaper { NONE, WARM, COOL, SAGE, MIDNIGHT }
 
 @Serializable
-enum class MessageStatus { SENDING, SENT, FAILED, RECEIVED, SEEN }
+enum class MessageStatus {
+    /** The current network send is in flight. */
+    SENDING,
+
+    /**
+     * The message is durably in the outbox after a retryable transport or
+     * relay-availability failure. It will send when the connection returns.
+     */
+    QUEUED,
+
+    SENT,
+    FAILED,
+    RECEIVED,
+    SEEN,
+}
 
 @Serializable
 data class Settings(
@@ -747,6 +761,14 @@ data class PendingAttachmentUpload(
     val uploadId: String,
     /** Stable identity of the picked source (content URI or file path). */
     val sourceKey: String,
+    /**
+     * SHA-256 of the plaintext bytes that were staged from [sourceKey].
+     *
+     * A source URI can be reused with different content and the same size, so
+     * resuming an upload must compare this digest with the current source.
+     * Empty for rows written by older builds; those are never resumed.
+     */
+    val sourceContentSha256: String = "",
     /** Conversation key: the peer id, or `group:<groupId>`. */
     val chatKey: String,
     val peerIdHex: String,
@@ -793,6 +815,12 @@ data class PersistedServerState(
     val token: String = "",
     val tokenExpiresAt: Long = 0,
     val prekeys: StoredPrekeys? = null,
+    /**
+     * Generated prekey material staged for upload. It stays here until the
+     * relay accepts the signed update, so a crash or failed upload retries the
+     * same SPK/OPK generation instead of creating a conflicting id.
+     */
+    val pendingPrekeys: StoredPrekeys? = null,
     val contacts: List<Contact> = emptyList(),
     val messages: List<ChatMessage> = emptyList(),
     val sessions: List<SessionRecord> = emptyList(),
@@ -950,6 +978,8 @@ data class PersistedState(
     val mlsState: String = "",
     val serverStates: Map<String, PersistedServerState> = emptyMap(),
     val prekeys: StoredPrekeys? = null,
+    /** Active server's prekey material staged for upload; see [PersistedServerState]. */
+    val pendingPrekeys: StoredPrekeys? = null,
     val serverUrl: String = "",
     val serverName: String = "",
     val serverIdHex: String = "",
@@ -1196,6 +1226,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     token = token,
     tokenExpiresAt = tokenExpiresAt,
     prekeys = prekeys,
+    pendingPrekeys = pendingPrekeys,
     contacts = contacts,
     messages = messages,
     sessions = sessions,
@@ -1239,6 +1270,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     token = state.token,
     tokenExpiresAt = state.tokenExpiresAt,
     prekeys = state.prekeys,
+    pendingPrekeys = state.pendingPrekeys,
     contacts = state.contacts,
     messages = state.messages,
     sessions = state.sessions,
@@ -1711,6 +1743,12 @@ data class ForwardTarget(
     val name: String,
     val isGroup: Boolean,
     val avatarPath: String = "",
+    /**
+     * Relay server this target was listed for. Sends pass it as
+     * `expectedServerId`, so a server switch after the picker rendered cannot
+     * route the share to the same peer id on another server.
+     */
+    val serverIdHex: String = "",
 )
 
 /** Success or failure for one target of a multi-conversation forward. */
@@ -1778,6 +1816,7 @@ fun forwardBatchSummary(outcomes: List<ForwardOutcome>): String {
  * excluding the conversation it came from.
  */
 fun PersistedState.forwardTargets(excludeConversationId: String? = null): List<ForwardTarget> {
+    val targetServerId = serverIdHex.ifBlank { activeServerId }
     val contacts = visibleContacts()
         .filter { it.synaIdHex != excludeConversationId }
         .map {
@@ -1786,6 +1825,7 @@ fun PersistedState.forwardTargets(excludeConversationId: String? = null): List<F
                 name = it.displayName,
                 isGroup = false,
                 avatarPath = it.avatarPath,
+                serverIdHex = targetServerId,
             )
         }
     val groups = groups
@@ -1796,6 +1836,7 @@ fun PersistedState.forwardTargets(excludeConversationId: String? = null): List<F
                 name = it.name,
                 isGroup = true,
                 avatarPath = it.avatarPath,
+                serverIdHex = targetServerId,
             )
         }
     return (contacts + groups).sortedWith(

@@ -1,0 +1,5 @@
+# Files that are repository/deployment metadata, not public website content.
+README.md
+wrangler.toml
+.assetsignore
+.DS_Store

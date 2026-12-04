@@ -1889,6 +1889,21 @@ async fn ownership_transfer_grants_admin_mls_commit_authority() {
     let (status, response) = call(
         &server.state,
         request(
+            "POST",
+            format!("/v1/groups/{}/ownership/accept", group.group_id.to_hex()),
+            Some(member.token()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "target consent failed: {response}"
+    );
+    let (status, response) = call(
+        &server.state,
+        request(
             "PUT",
             &uri,
             Some(owner.token()),

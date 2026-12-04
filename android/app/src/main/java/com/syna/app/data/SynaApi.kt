@@ -5,6 +5,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -31,6 +34,8 @@ class ApiException(
     val status: Int,
     val code: String,
     val serverMessage: String,
+    /** Parsed `Retry-After` delay in milliseconds, when the server supplied one. */
+    val retryAfterMs: Long? = null,
 ) : IOException(serverMessage.ifBlank { code }) {
     val displayMessage: String
         get() = when (code) {
@@ -55,12 +60,17 @@ class ApiException(
             "owner_transfer_invalid" ->
                 "That identity cannot receive ownership. The target must be a current, " +
                     "unbanned member other than you."
+            "transfer_consent_required" ->
+                "Ask the target to open Group Info → Accept ownership transfer, then retry."
             "invalid_push_endpoint" ->
                 "The relay rejected this device's push endpoint."
             "invalid_push_instance" ->
                 "The relay rejected this device's push registration."
             "transfer_replay" ->
                 "This transfer was already submitted. Generate a new confirmation and retry."
+            "invalid_nonce" ->
+                "The server challenge expired. Refresh and retry."
+            "rate_limited" -> "The server is busy. Try again in a moment."
             "not_found" -> "Not found on this server."
             "forbidden" -> "The server refused that request."
             "unauthenticated" -> "Sign-in with the server failed."
@@ -177,7 +187,13 @@ private data class AuthRequestDto(
 )
 
 @Serializable
-private data class BundleUpdateDto(val bundle: String)
+internal data class BundleUpdateDto(
+    val bundle: String,
+    val nonce: String,
+    val signature: String,
+    @SerialName("update_kind") val updateKind: String,
+    @SerialName("clear_one_time_prekey") val clearOneTimePrekey: Boolean = false,
+)
 
 @Serializable
 private data class SendRequestDto(
@@ -225,6 +241,30 @@ data class ServerHelloProbe(
     val info: ServerInfoDto,
     val certificateFingerprint: String?,
 )
+
+/** Parses a relay `Retry-After` header in whole seconds, bounded to one hour. */
+internal fun parseRetryAfterMs(value: String?): Long? =
+    value
+        ?.trim()
+        ?.toLongOrNull()
+        ?.coerceIn(0, 3_600)
+        ?.times(1_000)
+
+/**
+ * Returns the wake type of a relay event-stream frame, or null when the frame
+ * is malformed or is not a poll trigger.
+ *
+ * The relay sends `envelope` for mailbox appends, `group` for group appends,
+ * `resync` after a lagged broadcast, and `ready` on connect.
+ */
+internal fun eventStreamWakeType(text: String): String? =
+    runCatching {
+        Json.parseToJsonElement(text).jsonObject["type"]?.jsonPrimitive?.contentOrNull
+    }.getOrNull()
+
+/** True when a relay event-stream frame should trigger a poll. */
+internal fun isEventStreamWake(text: String): Boolean =
+    eventStreamWakeType(text) in setOf("envelope", "group", "resync", "ready")
 
 /**
  * Finds the typed pin mismatch inside OkHttp/JSSE handshake wrappers.
@@ -523,12 +563,40 @@ class SynaApi(
         return response.bundle.base64UrlBytes()
     }
 
-    suspend fun uploadPrekeys(bundle: ByteArray, token: String) {
+    /**
+     * Uploads a signed prekey bundle or profile update.
+     *
+     * [nonceHex] must be a fresh 64-hex nonce from `GET /v1/server`;
+     * [signatureHex] signs the canonical prekey-update transcript for this
+     * bundle. The server rejects a replayed or expired nonce.
+     */
+    suspend fun uploadPrekeys(
+        bundle: ByteArray,
+        token: String,
+        nonceHex: String,
+        signatureHex: String,
+        updateKind: String,
+        clearOneTimePrekey: Boolean = false,
+    ) {
         putJson(
             "/v1/devices/0/prekeys",
-            json.encodeToString(BundleUpdateDto.serializer(), BundleUpdateDto(bundle.toBase64Url())),
+            json.encodeToString(
+                BundleUpdateDto.serializer(),
+                BundleUpdateDto(
+                    bundle = bundle.toBase64Url(),
+                    nonce = nonceHex,
+                    signature = signatureHex,
+                    updateKind = updateKind,
+                    clearOneTimePrekey = clearOneTimePrekey,
+                ),
+            ),
             token,
         )
+    }
+
+    /** Records this member's consent to receive ownership of [groupIdHex]. */
+    suspend fun acceptGroupOwnership(groupIdHex: String, token: String) {
+        postJson("/v1/groups/$groupIdHex/ownership/accept", "", token)
     }
 
     suspend fun uploadAvatar(bytes: ByteArray, token: String): AvatarResponseDto =
@@ -1228,7 +1296,11 @@ class SynaApi(
             client.newCall(request).execute().use { response ->
                 val body = response.body?.bytes() ?: ByteArray(0)
                 if (!response.isSuccessful) {
-                    throw apiError(response.code, body)
+                    throw apiError(
+                        response.code,
+                        body,
+                        response.header("Retry-After"),
+                    )
                 }
                 return body
             }
@@ -1240,13 +1312,14 @@ class SynaApi(
         }
     }
 
-    private fun apiError(status: Int, body: ByteArray): ApiException {
+    private fun apiError(status: Int, body: ByteArray, retryAfter: String? = null): ApiException {
         val text = body.toString(Charsets.UTF_8)
         val error = runCatching { json.decodeFromString(ErrorDto.serializer(), text) }.getOrNull()
         return ApiException(
             status,
             error?.code ?: "http_$status",
             error?.message ?: text.take(300),
+            retryAfterMs = parseRetryAfterMs(retryAfter),
         )
     }
 

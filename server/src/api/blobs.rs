@@ -143,8 +143,17 @@ pub(super) async fn reserve_blob(
         .transpose()?;
 
     let now = now_ms();
+    state.ensure_disk_space()?;
     state.check_blob_upload_rate(owner, now, 1.0)?;
     sweep_expired(&state, now).await?;
+    {
+        let db = state.db()?;
+        state.check_identity_storage(
+            &db,
+            owner,
+            body.ciphertext_size.max(store::BLOB_MIN_ACCOUNTING_BYTES),
+        )?;
+    }
 
     let blob_id =
         crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
@@ -224,6 +233,7 @@ pub(super) async fn upload_blob(
         parse_ciphertext_sha256_header(&headers)?,
     )?;
 
+    state.ensure_disk_space()?;
     state.check_blob_upload_rate(preflight.owner, now, 1.0)?;
     let _slot = state.try_acquire_blob_upload_slot(preflight.owner)?;
     let _guard = blob_write_lock(&blob_id).lock().await;
@@ -318,6 +328,7 @@ pub(super) async fn upload_blob_chunk(
     let expected_size = expected_chunk_size(&preflight, chunk_index)?;
     validate_chunk_body(&body, chunk_index, expected_size, &expected_sha256)?;
 
+    state.ensure_disk_space()?;
     state.check_blob_upload_rate(preflight.owner, now, BLOB_CHUNK_REQUEST_COST)?;
     let _slot = state.try_acquire_blob_upload_slot(preflight.owner)?;
     let _guard = blob_write_lock(&blob_id).lock().await;
@@ -457,6 +468,7 @@ pub(super) async fn complete_blob(
     }
     let expected_hash = merge_ciphertext_hash(preflight.ciphertext_hash, request_hash)?;
 
+    state.ensure_disk_space()?;
     state.check_blob_upload_rate(preflight.owner, now, 1.0)?;
     let _slot = state.try_acquire_blob_upload_slot(preflight.owner)?;
     let _guard = blob_write_lock(&blob_id).lock().await;
@@ -527,6 +539,7 @@ pub(super) async fn complete_blob(
             "cannot finalize assembled blob: {error}"
         )));
     }
+    restrict_private_file(&final_path);
 
     let commit_result = {
         let db = state.db()?;
@@ -783,7 +796,7 @@ pub(super) async fn cancel_blob(
 ///
 /// Each file cleanup takes only that blob's shard lock, so a sweep cannot
 /// serialize unrelated uploads or downloads.
-async fn sweep_expired(state: &AppState, now: u64) -> Result<(), ApiError> {
+pub(super) async fn sweep_expired(state: &AppState, now: u64) -> Result<(), ApiError> {
     let removed = {
         let db = state.db()?;
         store::sweep_expired_blobs(&db, now).map_err(ApiError::from_store)?
@@ -1197,6 +1210,30 @@ fn validate_chunk_body(
     Ok(())
 }
 
+fn restrict_private_directory(path: &FsPath) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn restrict_private_file(path: &FsPath) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 fn blob_path(directory: &FsPath, id: &[u8; 16]) -> PathBuf {
     directory.join(hex_encode(id))
 }
@@ -1287,6 +1324,7 @@ async fn write_blob_stream(
         .open(&temp_path)
         .await
         .map_err(|_| ApiError::internal("cannot create blob temporary file"))?;
+    restrict_private_file(&temp_path);
     let write_result = async {
         let mut stream = body.into_data_stream();
         let mut hasher = Sha256::new();
@@ -1331,6 +1369,7 @@ async fn write_blob_stream(
         let _ = tokio::fs::remove_file(&temp_path).await;
         return Err(ApiError::internal(format!("cannot store blob: {error}")));
     }
+    restrict_private_file(&final_path);
     Ok(())
 }
 
@@ -1344,6 +1383,7 @@ async fn write_chunk_file(
     tokio::fs::create_dir_all(&part_dir)
         .await
         .map_err(|_| ApiError::internal("cannot create blob chunk directory"))?;
+    restrict_private_directory(&part_dir);
     let nonce =
         crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
     let temp_path = part_dir.join(format!(".{index}.{}.tmp", hex_encode(&nonce)));
@@ -1354,6 +1394,7 @@ async fn write_chunk_file(
         .open(&temp_path)
         .await
         .map_err(|_| ApiError::internal("cannot create blob chunk file"))?;
+    restrict_private_file(&temp_path);
     let write_result = async {
         file.write_all(bytes).await?;
         file.sync_all().await
@@ -1370,6 +1411,7 @@ async fn write_chunk_file(
             "cannot store blob chunk: {error}"
         )));
     }
+    restrict_private_file(&final_path);
     Ok(())
 }
 
@@ -1424,6 +1466,7 @@ async fn write_assembled_blob(
     tokio::fs::create_dir_all(&part_dir)
         .await
         .map_err(|_| ApiError::internal("cannot create blob chunk directory"))?;
+    restrict_private_directory(&part_dir);
     let nonce =
         crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
     let temp_path = part_dir.join(format!(".complete.{}.tmp", hex_encode(&nonce)));
@@ -1433,6 +1476,7 @@ async fn write_assembled_blob(
         .open(&temp_path)
         .await
         .map_err(|_| ApiError::internal("cannot create blob temporary file"))?;
+    restrict_private_file(&temp_path);
 
     let result = async {
         let mut buffer = vec![0_u8; 64 * 1024];

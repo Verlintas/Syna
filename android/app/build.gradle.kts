@@ -7,6 +7,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.TaskAction
 import java.io.File
+import java.security.MessageDigest
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
@@ -130,6 +131,41 @@ val validateReleaseSigning = tasks.register("validateReleaseSigning") {
             logger.lifecycle(
                 "Release signing not configured; release artifacts will be unsigned. " +
                     "Set ${releaseSigningNames.joinToString(", ")} to sign.",
+            )
+        }
+    }
+}
+
+/**
+ * Fails release packaging when the Android native libraries are absent or
+ * empty. release-local.sh and the release workflow also inspect the final APK
+ * for lib/arm64-v8a/libsyna_ffi.so and lib/x86_64/libsyna_ffi.so.
+ */
+val verifyReleaseNativeLibraries = tasks.register("verifyReleaseNativeLibraries") {
+    group = "verification"
+    description = "Checks that both Rust Android ABI libraries were built before release packaging."
+
+    val jniLibs = layout.projectDirectory.dir("src/main/jniLibs")
+    inputs.dir(jniLibs).withPropertyName("jniLibs").optional()
+
+    doLast {
+        val failures = mutableListOf<String>()
+        for (abi in listOf("arm64-v8a", "x86_64")) {
+            val library = jniLibs.file("$abi/libsyna_ffi.so").asFile
+            if (!library.isFile || library.length() == 0L) {
+                failures += "missing or empty native library: ${library.absolutePath}"
+                continue
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(library.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            logger.lifecycle("Release native library $abi: $digest")
+        }
+        if (failures.isNotEmpty()) {
+            throw GradleException(
+                "Release native libraries are incomplete:\n" +
+                    failures.joinToString("\n") { " - $it" } +
+                    "\nRun ./android/scripts/build-rust.sh (pinned NDK 27.0.12077973) before packaging.",
             )
         }
     }
@@ -312,6 +348,7 @@ androidComponents {
             expectedMinSdk.set(synaMinSdk)
             expectedTargetSdk.set(synaTargetSdk)
             dependsOn(validateReleaseSigning)
+            dependsOn(verifyReleaseNativeLibraries)
         }
 
         tasks.matching {

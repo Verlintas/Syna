@@ -69,12 +69,13 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -152,6 +153,7 @@ import com.syna.app.data.isEditableOnThisDevice
 import com.syna.app.data.isExpired
 import com.syna.app.data.isForwardable
 import com.syna.app.data.isMutedNow
+import com.syna.app.data.ApiException
 import com.syna.app.data.MUTE_UNTIL_ALWAYS
 import com.syna.app.data.shortSynaId
 import com.syna.app.data.pinnedMessageIdsFor
@@ -164,6 +166,7 @@ import com.syna.app.data.resolvePinnedMessages
 import com.syna.app.data.visibleContacts
 import com.syna.app.data.groupFor
 import com.syna.app.data.messagesFor
+import com.syna.core.synaIdHuman
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -183,9 +186,11 @@ fun GroupChatScreen(
     onRemoveMember: suspend (String) -> Unit,
     onSetMemberRole: suspend (String, String) -> Unit,
     onTransferOwner: suspend (String) -> Unit,
+    onAcceptOwnership: suspend () -> Unit,
     onLeaveGroup: suspend (String) -> Unit,
     onClearChat: () -> Unit,
     onRepairMls: suspend () -> Unit,
+    onRepairOwnedGroup: suspend () -> Unit,
     onRename: suspend (String) -> Unit,
     onUpdateAvatar: suspend (Uri) -> Unit,
     onClearAvatar: suspend () -> Unit,
@@ -327,10 +332,13 @@ fun GroupChatScreen(
             )
         }
     }
-    val showScrollToBottom by remember {
+    val showScrollToBottom by remember(rows) {
         derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            rows.isNotEmpty() && lastVisible < rows.lastIndex
+            shouldShowJumpToLatest(
+                totalRows = rows.size,
+                lastVisibleIndex =
+                    listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
+            )
         }
     }
     val searchResults = remember(
@@ -402,10 +410,14 @@ fun GroupChatScreen(
         pendingJumpFromPins = false
     }
 
+    val reducedMotion = isReducedMotion()
     AnimatedContent(
         targetState = infoOpen,
         transitionSpec = {
-            if (targetState) {
+            if (reducedMotion) {
+                fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
+                    fadeOut(tween(SynaMotion.QUICK_MS))
+            } else if (targetState) {
                 (fadeIn(tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard)) +
                     slideInHorizontally(
                         tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
@@ -435,9 +447,11 @@ fun GroupChatScreen(
             onRemoveMember = onRemoveMember,
             onSetMemberRole = onSetMemberRole,
             onTransferOwner = onTransferOwner,
+            onAcceptOwnership = onAcceptOwnership,
             onLeaveGroup = { onLeaveGroup(groupIdHex) },
             onClearChat = onClearChat,
             onRepairMls = onRepairMls,
+            onRepairOwnedGroup = onRepairOwnedGroup,
             onRename = onRename,
             onUpdateAvatar = onUpdateAvatar,
             onClearAvatar = onClearAvatar,
@@ -492,6 +506,8 @@ fun GroupChatScreen(
             Column(modifier = Modifier.fillMaxSize().imePadding()) {
                 GroupHeader(
                     group = group,
+                    serverName = snapshot.state.serverName,
+                    serverIdHex = snapshot.state.serverIdHex,
                     connected = snapshot.connected,
                     pinCount = pinnedMessages.size,
                     menuOpen = menuOpen,
@@ -623,6 +639,7 @@ fun GroupChatScreen(
                                     val senderId = row.message.senderIdHex.orEmpty()
                                     GroupBubble(
                                         message = row.message,
+                                        serverId = state.serverIdHex,
                                         senderName = state.displayNameFor(senderId),
                                         senderAvatarPath = if (senderId == snapshot.identityHex) {
                                             snapshot.identityAvatarPath
@@ -904,9 +921,13 @@ fun GroupChatScreen(
     }
 }
 
+private const val MEMBERSHIP_UNVERIFIED_PREFIX = "A group's membership could not be verified"
+
 @Composable
 private fun GroupHeader(
     group: StoredGroup,
+    serverName: String,
+    serverIdHex: String,
     connected: Boolean,
     pinCount: Int,
     menuOpen: Boolean,
@@ -955,9 +976,16 @@ private fun GroupHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (connected) "${group.members.size} members · encrypted" else "Offline",
+                        if (connected) {
+                            "${group.members.size} members · " +
+                                serverContextLabel(serverName, serverIdHex)
+                        } else {
+                            "Offline · ${formatShortServerId(serverIdHex)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (connected) visuals.mutedText else visuals.danger,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.politeLiveRegion(),
                     )
                 }
@@ -1130,6 +1158,7 @@ private fun GroupSystemRow(label: String) {
 @Composable
 private fun GroupBubble(
     message: ChatMessage,
+    serverId: String,
     senderName: String,
     senderAvatarPath: String,
     replySenderName: String?,
@@ -1215,7 +1244,11 @@ private fun GroupBubble(
                                 )
                             }
                             if (message.attachment != null) {
-                                AttachmentContent(message = message, onDownload = onDownload)
+                                AttachmentContent(
+                                    message = message,
+                                    serverId = serverId,
+                                    onDownload = onDownload,
+                                )
                             } else {
                                 Text(
                                     text = message.text,
@@ -1268,6 +1301,34 @@ private fun GroupBubble(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = visuals.mutedText,
                                 modifier = Modifier.politeLiveRegion(),
+                            )
+                        }
+                        MessageStatus.QUEUED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (edited != null) {
+                                EditedMarker()
+                                Text(
+                                    " · ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = visuals.mutedText,
+                                )
+                            }
+                            Icon(
+                                Icons.Outlined.Schedule,
+                                contentDescription = null,
+                                tint = visuals.accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                "Queued — sends when connected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.accent,
+                                modifier = Modifier
+                                    .clickable(
+                                        onClickLabel = "Send queued message now",
+                                        onClick = { onRetry(message.id) },
+                                    )
+                                    .politeLiveRegion(),
                             )
                         }
                         else -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1422,9 +1483,11 @@ private fun GroupInfoScreen(
     onRemoveMember: suspend (String) -> Unit,
     onSetMemberRole: suspend (String, String) -> Unit,
     onTransferOwner: suspend (String) -> Unit,
+    onAcceptOwnership: suspend () -> Unit,
     onLeaveGroup: suspend () -> Unit,
     onClearChat: () -> Unit,
     onRepairMls: suspend () -> Unit,
+    onRepairOwnedGroup: suspend () -> Unit,
     onRename: suspend (String) -> Unit,
     onUpdateAvatar: suspend (Uri) -> Unit,
     onClearAvatar: suspend () -> Unit,
@@ -1454,8 +1517,14 @@ private fun GroupInfoScreen(
     var showDisappearing by remember { mutableStateOf(false) }
     var showMuteOptions by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var showAcceptOwnership by remember { mutableStateOf(false) }
     var showLeave by remember { mutableStateOf(false) }
+    var showVerifiedRepair by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    val membershipUnverified = isOwner && !group.left && (
+        snapshot.error?.startsWith(MEMBERSHIP_UNVERIFIED_PREFIX) == true ||
+            snapshot.syncError?.startsWith(MEMBERSHIP_UNVERIFIED_PREFIX) == true
+        )
     var removeTarget by remember { mutableStateOf<GroupMemberRecord?>(null) }
     var roleTarget by remember { mutableStateOf<Pair<GroupMemberRecord, String>?>(null) }
     var profileTarget by remember { mutableStateOf<GroupMemberRecord?>(null) }
@@ -1727,6 +1796,7 @@ private fun GroupInfoScreen(
                 Spacer(Modifier.height(22.dp))
                 ConversationMediaSections(
                     messages = messages,
+                    serverId = snapshot.state.serverIdHex,
                     onDownloadAttachment = onDownloadAttachment,
                 )
                 SectionLabel("Notifications")
@@ -1776,6 +1846,41 @@ private fun GroupInfoScreen(
                     )
                 }
                 Spacer(Modifier.height(22.dp))
+                SectionLabel("Server")
+                Spacer(Modifier.height(7.dp))
+                SectionCard {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            snapshot.state.serverName.ifBlank { "Syna server" },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            formatServerIdHuman(snapshot.state.serverIdHex),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            ),
+                            color = visuals.mutedText,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "This group exists only on this server. The server sees " +
+                                "membership and routing metadata, never message contents. " +
+                                "Full details are in Profile → Server.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        InfoPill("Copy server ID") {
+                            copyText(
+                                context,
+                                "Server ID",
+                                formatServerIdHuman(snapshot.state.serverIdHex),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
                 SectionLabel("Membership")
                 Spacer(Modifier.height(7.dp))
                 SectionCard {
@@ -1786,6 +1891,22 @@ private fun GroupInfoScreen(
                                 "group membership and encryption keys do not change.",
                             icon = Icons.Outlined.SwapHoriz,
                             onClick = { showTransfer = true },
+                        )
+                        HorizontalDivider(
+                            color = visuals.outline.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(start = 48.dp),
+                        )
+                    }
+                    if (!isOwner && !group.left) {
+                        SettingRow(
+                            title = "Accept ownership transfer",
+                            subtitle = "Allow the current owner to make you the group owner. " +
+                                "Nothing changes until they transfer it.",
+                            icon = Icons.Outlined.SwapHoriz,
+                            onClick = {
+                                error = null
+                                showAcceptOwnership = true
+                            },
                         )
                         HorizontalDivider(
                             color = visuals.outline.copy(alpha = 0.45f),
@@ -1820,6 +1941,19 @@ private fun GroupInfoScreen(
                 SectionLabel("Encryption")
                 Spacer(Modifier.height(7.dp))
                 SectionCard {
+                    if (membershipUnverified) {
+                        SettingRow(
+                            title = "Repair membership from verified transition",
+                            subtitle = "The relay sent membership state that did not verify. " +
+                                "Re-check it against the last owner-signed state before re-signing.",
+                            icon = Icons.Outlined.Shield,
+                            onClick = { showVerifiedRepair = true },
+                        )
+                        HorizontalDivider(
+                            color = visuals.outline.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(start = 48.dp),
+                        )
+                    }
                     if (isOwner && !group.mlsEnabled) {
                         SettingRow(
                             title = "Retry encryption setup",
@@ -1946,11 +2080,75 @@ private fun GroupInfoScreen(
                         onTransferOwner(target)
                         showTransfer = false
                     } catch (failure: Exception) {
-                        error = failure.message ?: "Ownership could not be transferred."
+                        error = (failure as? ApiException)?.displayMessage
+                            ?: failure.message
+                            ?: "Ownership could not be transferred."
                     } finally {
                         busy = false
                     }
                 }
+            },
+        )
+    }
+    if (showAcceptOwnership) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showAcceptOwnership = false },
+            title = { Text("Accept ownership transfer") },
+            text = {
+                Column {
+                    Text(
+                        "This tells the relay that you are willing to become owner of " +
+                            "${group.name}. Nothing changes until the current owner " +
+                            "chooses you and completes the transfer.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = visuals.mutedText,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Group: ${group.name} · ${formatIdentityGroups(group.groupIdHex)}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        ),
+                        color = visuals.mutedText,
+                    )
+                    if (error != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            error.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.danger,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            error = null
+                            try {
+                                onAcceptOwnership()
+                                showAcceptOwnership = false
+                            } catch (failure: Exception) {
+                                error = (failure as? ApiException)?.displayMessage
+                                    ?: failure.message
+                                    ?: "Consent could not be recorded."
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (busy) "Accepting…" else "Accept")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { showAcceptOwnership = false },
+                ) { Text("Cancel") }
             },
         )
     }
@@ -2080,6 +2278,81 @@ private fun GroupInfoScreen(
             },
         )
     }
+    if (showVerifiedRepair) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showVerifiedRepair = false },
+            title = { Text("Repair group membership?") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "This is only for a membership change that really happened through a " +
+                            "leave or an ownership transfer. Syna will:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = visuals.mutedText,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "1. Verify the last saved membership state under its owner signature.\n" +
+                            "2. Verify the relay's signed change proves " +
+                            "successor = verified predecessor + leave/transfer.\n" +
+                            "3. Confirm this identity is the successor owner.\n" +
+                            "4. Re-sign those exact verified members with an owner no-op event.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.mutedText,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "If any check fails, nothing is written and the local state stays " +
+                            "unchanged. A relay-supplied state alone is never trusted. If the " +
+                            "verification error came from a different group, this action fails " +
+                            "without changing anything.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.danger,
+                    )
+                    if (error != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            error.orEmpty(),
+                            color = visuals.danger,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            error = null
+                            try {
+                                onRepairOwnedGroup()
+                                showVerifiedRepair = false
+                            } catch (failure: Exception) {
+                                error = failure.message
+                                    ?: "The verified membership repair did not complete."
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (busy) "Repairing…" else "Repair membership")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showVerifiedRepair = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
     roleTarget?.let { (target, newRole) ->
         val promoting = GroupPermissions.normalizeRole(newRole) == GroupPermissions.ADMIN
         AlertDialog(
@@ -2160,6 +2433,7 @@ private fun GroupInfoScreen(
             avatarPath = profileAvatar,
             contact = snapshot.state.contactFor(member.synaIdHex),
             groupOwnerIdHex = group.ownerIdHex,
+            isSelf = member.synaIdHex.equals(snapshot.identityHex, ignoreCase = true),
             onDismiss = { profileTarget = null },
         )
     }
@@ -2233,12 +2507,25 @@ private fun TransferOwnershipDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Transfer ownership") },
         text = {
-            Column(modifier = Modifier.heightIn(max = 480.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+            ) {
                 Text(
                     "The new owner controls membership and encryption commits. " +
                         "You become an admin, and only the new owner can transfer ownership back. " +
                         "Group membership and MLS keys do not change.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${group.name} · group ${formatIdentityGroups(group.groupIdHex)}",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    ),
                     color = visuals.mutedText,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -2302,6 +2589,54 @@ private fun TransferOwnershipDialog(
                                     )
                                 }
                             }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = visuals.raised,
+                        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                selected?.let {
+                                    "Target: ${snapshot.state.displayNameFor(it.synaIdHex)}"
+                                } ?: "Target: select a member above",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            selected?.let {
+                                Text(
+                                    runCatching { synaIdHuman(it.synaIdHex) }
+                                        .getOrDefault(it.synaIdHex),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    ),
+                                    color = visuals.mutedText,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Group: ${group.name} · ${formatIdentityGroups(group.groupIdHex)}",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                ),
+                                color = visuals.mutedText,
+                            )
+                            Text(
+                                "Server: " + snapshot.state.serverName.ifBlank { "Syna server" } +
+                                    " · " + formatServerIdHuman(snapshot.state.serverIdHex),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = visuals.mutedText,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Consequence: you become an admin and lose group-owner " +
+                                    "controls. Membership and MLS keys do not change.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = visuals.danger,
+                            )
                         }
                     }
                     Spacer(Modifier.height(10.dp))

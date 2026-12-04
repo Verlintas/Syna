@@ -4,21 +4,21 @@
 # This script never creates, copies, or stores a keystore. Export all four
 # signing variables first (their values are read only from the environment).
 # See docs/release.md and docs/community-release.md.
-
+#
+# It rebuilds the Android native libraries when they are missing or older than
+# the Rust sources, verifies the signed APK certificate against
+# scripts/android-release-signing-cert.sha256, inspects the APK for both native
+# ABIs, and records the native-library hashes.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=scripts/release-common.sh
+. "$ROOT/scripts/release-common.sh"
+
 ANDROID_DIR="$ROOT/android"
 STAGE="$ANDROID_DIR/app/build/outputs/community-release"
-
-fail() {
-    printf 'error: %s\n' "$*" >&2
-    exit 1
-}
-
-note() {
-    printf '%s\n' "$*"
-}
+VERSION_NAME="$(release_version_name "$ROOT")"
+VERSION_CODE="$(release_version_code "$ROOT")"
 
 # shellcheck disable=SC2016  # Print the literal $HOME for the operator's shell.
 KEYTOOL_EXAMPLE='keytool -genkeypair -v \
@@ -57,7 +57,7 @@ case "$SYNA_KEYSTORE" in
     *) KEYSTORE_PATH="$ANDROID_DIR/$SYNA_KEYSTORE" ;;
 esac
 if [ ! -f "$KEYSTORE_PATH" ] || [ ! -r "$KEYSTORE_PATH" ]; then
-    fail "keystore not found or not readable: $KEYSTORE_PATH"
+    release_fail "keystore not found or not readable: $KEYSTORE_PATH"
 fi
 # Gradle resolves a relative SYNA_KEYSTORE against android/; make it explicit.
 export SYNA_KEYSTORE="$KEYSTORE_PATH"
@@ -65,57 +65,76 @@ export SYNA_KEYSTORE="$KEYSTORE_PATH"
 export SYNA_REQUIRE_RELEASE_SIGNING=1
 
 if [ -n "${SYNA_GPG_KEY:-}" ] && ! command -v gpg >/dev/null 2>&1; then
-    fail "SYNA_GPG_KEY is set but gpg is not installed; install gpg or unset SYNA_GPG_KEY"
+    release_fail "SYNA_GPG_KEY is set but gpg is not installed; install gpg or unset SYNA_GPG_KEY"
 fi
 
 if [ -e "$STAGE/SHA256SUMS" ] || [ -e "$STAGE/SHA256SUMS.asc" ]; then
-    fail "refusing to overwrite existing checksums in $STAGE; remove that directory to publish a new build"
+    release_fail "refusing to overwrite existing checksums in $STAGE; remove that directory to publish a new build"
+fi
+mkdir -p "$STAGE"
+
+SDK="$(release_sdk_dir "$ROOT")"
+[ -n "$SDK" ] || release_fail \
+    "Android SDK not found. Set ANDROID_HOME or ANDROID_SDK_ROOT (or android/local.properties)."
+export ANDROID_HOME="${ANDROID_HOME:-$SDK}"
+export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$SDK}"
+APKSIGNER="$(release_require_android_tool apksigner 'apksigner' "${APKSIGNER:-}" "$ROOT")"
+AAPT="$(release_require_android_tool aapt 'aapt' "${AAPT:-}" "$ROOT")"
+export APKSIGNER AAPT
+
+# Tag/version guard. A local build before the tag exists is allowed, but a build
+# made from an existing tag must match it exactly.
+if [ -n "${SYNA_RELEASE_TAG:-}" ]; then
+    "$ROOT/scripts/verify-release-tag.sh" "$SYNA_RELEASE_TAG" \
+        --require-head --require-version --require-clean
+elif TAG_AT_HEAD="$(git -C "$ROOT" describe --tags --exact-match HEAD 2>/dev/null)"; then
+    "$ROOT/scripts/verify-release-tag.sh" "$TAG_AT_HEAD" \
+        --require-head --require-version --require-clean
+else
+    release_note "warning: HEAD is not tagged; the CI release guard will require tag v$VERSION_NAME at publication time" >&2
 fi
 
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [ -z "$SDK" ] && [ -f "$ANDROID_DIR/local.properties" ]; then
-    SDK="$(sed -n 's/^sdk\.dir=//p' "$ANDROID_DIR/local.properties" | tail -n 1)"
-fi
-
-latest_build_tool() {
-    tool_name="$1"
-    [ -n "$SDK" ] || return 1
-    matches=()
-    for candidate in "$SDK"/build-tools/*/"$tool_name"; do
-        if [ -x "$candidate" ]; then
-            matches+=("$candidate")
+native_is_stale() {
+    local so="$1"
+    local path
+    for path in core/src ffi/src; do
+        if find "$ROOT/$path" -type f -newer "$so" -print -quit | grep -q .; then
+            return 0
         fi
     done
-    [ "${#matches[@]}" -gt 0 ] || return 1
-    if printf '1\n2\n' | sort -V >/dev/null 2>&1; then
-        printf '%s\n' "${matches[@]}" | sort -V | tail -n 1
-    else
-        printf '%s\n' "${matches[@]}" | sort | tail -n 1
-    fi
+    for path in Cargo.toml Cargo.lock rust-toolchain.toml core/Cargo.toml ffi/Cargo.toml; do
+        if [ "$ROOT/$path" -nt "$so" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
-file_size() {
-    if stat -f%z "$1" >/dev/null 2>&1; then
-        stat -f%z "$1"
-    else
-        stat -c%s "$1"
+native_stale=0
+for abi in arm64-v8a x86_64; do
+    so="$ANDROID_DIR/app/src/main/jniLibs/$abi/libsyna_ffi.so"
+    if [ ! -s "$so" ] || native_is_stale "$so"; then
+        native_stale=1
     fi
-}
+done
 
-sha256_file() {
-    if command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{print $1}'
-    elif command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
-    else
-        openssl dgst -sha256 "$1" | awk '{print $NF}'
+if [ "$native_stale" -eq 1 ]; then
+    release_note "==> Android native libraries are missing or older than the Rust sources; rebuilding"
+    "$ROOT/android/scripts/build-rust.sh"
+fi
+
+for abi in arm64-v8a x86_64; do
+    so="$ANDROID_DIR/app/src/main/jniLibs/$abi/libsyna_ffi.so"
+    [ -s "$so" ] || release_fail "native library is missing after build: $so"
+    if native_is_stale "$so"; then
+        release_fail "native library is still older than the Rust sources: $so. Re-run android/scripts/build-rust.sh."
     fi
-}
+done
 
 cd "$ANDROID_DIR"
 
-note "==> Building signed release (signing values are never printed)"
-./gradlew --no-daemon \
+release_note "==> Building signed release $VERSION_NAME ($VERSION_CODE); signing values are never printed"
+./gradlew --no-daemon --no-build-cache -Dorg.gradle.caching=false \
     :app:clean \
     :app:testDebugUnitTest \
     :app:lintDebug \
@@ -125,82 +144,82 @@ note "==> Building signed release (signing values are never printed)"
 
 APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
 AAB="$ANDROID_DIR/app/build/outputs/bundle/release/app-release.aab"
-[ -f "$APK" ] || fail "signed APK not found at $APK (release signing did not produce app-release.apk)"
-[ -f "$AAB" ] || fail "signed AAB not found at $AAB (release signing did not produce a signed bundle)"
+[ -f "$APK" ] || release_fail "signed APK not found at $APK (release signing did not produce app-release.apk)"
+[ -f "$AAB" ] || release_fail "signed AAB not found at $AAB (release signing did not produce a signed bundle)"
+
+release_note "==> Verifying APK certificate, version, and native libraries"
+"$ROOT/scripts/verify-apk-release.sh" "$APK" "$VERSION_NAME" "$VERSION_CODE" "$STAGE"
 
 if [ -e "$STAGE/SHA256SUMS" ] || [ -e "$STAGE/SHA256SUMS.asc" ]; then
-    fail "refusing to overwrite existing checksums in $STAGE; remove that directory to publish a new build"
+    release_fail "refusing to overwrite existing checksums in $STAGE; remove that directory to publish a new build"
 fi
-mkdir -p "$STAGE"
+
 cp -f "$APK" "$STAGE/app-release.apk"
 cp -f "$AAB" "$STAGE/app-release.aab"
 
-APKSIGNER="$(latest_build_tool apksigner || true)"
-if [ -n "$APKSIGNER" ]; then
-    note "==> Verifying APK signature with $APKSIGNER"
-    "$APKSIGNER" verify --verbose --print-certs "$STAGE/app-release.apk" \
-        | tee "$STAGE/apksigner-verify.txt"
-    FINGERPRINT="$(awk -F': ' '/certificate SHA-256 digest/ {print $NF; exit}' \
-        "$STAGE/apksigner-verify.txt")"
-    [ -n "$FINGERPRINT" ] || fail "apksigner did not report a signing certificate"
-    printf '%s\n' "$FINGERPRINT" > "$STAGE/signing-cert-sha256.txt"
-else
-    note "warning: apksigner not found under the Android SDK; APK signature was not verified"
-fi
+release_note "==> Writing reproducible build metadata"
+"$ROOT/scripts/generate-build-info.sh" "$STAGE/build-info.json" "v$VERSION_NAME" "$VERSION_NAME" "android"
 
-AAPT="$(latest_build_tool aapt || true)"
-if [ -n "$AAPT" ]; then
-    note "==> Recording APK badging with $AAPT"
-    "$AAPT" dump badging "$STAGE/app-release.apk" > "$STAGE/aapt-badging.txt"
-    if ! grep -E '^(package:|sdkVersion:|targetSdkVersion:|application-label:)' \
-        "$STAGE/aapt-badging.txt"; then
-        note "warning: aapt did not report the expected package/SDK lines"
-    fi
-else
-    note "warning: aapt not found under the Android SDK; APK badging was not checked"
-fi
+(
+    cd "$STAGE"
+    : > SHA256SUMS
+    for artifact in \
+        app-release.apk \
+        app-release.aab \
+        build-info.json \
+        native-libs-sha256.txt \
+        signing-cert-sha256.txt \
+        apksigner-verify.txt \
+        aapt-badging.txt; do
+        [ -f "$artifact" ] || release_fail "staged release file is missing: $STAGE/$artifact"
+        printf '%s  %s\n' "$(release_sha256_file "$artifact")" "$artifact" >> SHA256SUMS
+    done
+)
 
 if command -v unzip >/dev/null 2>&1; then
     AAB_ENTRIES="$(unzip -Z1 "$STAGE/app-release.aab")"
     if ! printf '%s\n' "$AAB_ENTRIES" | grep -qx 'META-INF/MANIFEST.MF'; then
-        fail "AAB has no META-INF/MANIFEST.MF; it is not a signed bundle"
+        release_fail "AAB has no META-INF/MANIFEST.MF; it is not a signed bundle"
     fi
     if ! printf '%s\n' "$AAB_ENTRIES" | grep -qE '^META-INF/[^/]+\.(RSA|DSA|EC)$'; then
-        fail "AAB has no JAR signature block; it is not a signed bundle"
+        release_fail "AAB has no JAR signature block; it is not a signed bundle"
     fi
-    note "==> Signed AAB contains META-INF/MANIFEST.MF and a JAR signature block"
+    if printf '%s\n' "$AAB_ENTRIES" | grep -Eiq \
+        '(^|/)([^/]+\.(db|sqlite|sqlite3|db-wal|db-shm|db-journal|jks|keystore|p12|pfx|pem|key|token|env)|mapping\.txt|configuration\.txt|seeds\.txt|usage\.txt|server-gui\.json)$'; then
+        printf '%s\n' "$AAB_ENTRIES" | grep -Ei \
+            '(^|/)([^/]+\.(db|sqlite|sqlite3|db-wal|db-shm|db-journal|jks|keystore|p12|pfx|pem|key|token|env)|mapping\.txt|configuration\.txt|seeds\.txt|usage\.txt|server-gui\.json)$' >&2
+        release_fail "AAB contains a forbidden user-data, secret, or debug file"
+    fi
+    release_note "==> Signed AAB contains META-INF/MANIFEST.MF and a JAR signature block"
 else
-    note "warning: unzip not found; AAB signature block was not checked"
+    release_fail "unzip is required to verify the AAB signature block"
 fi
 
-APK_SHA="$(sha256_file "$STAGE/app-release.apk")"
-AAB_SHA="$(sha256_file "$STAGE/app-release.aab")"
-printf '%s  %s\n' "$APK_SHA" "app-release.apk" > "$STAGE/SHA256SUMS"
-printf '%s  %s\n' "$AAB_SHA" "app-release.aab" >> "$STAGE/SHA256SUMS"
-
 if [ -n "${SYNA_GPG_KEY:-}" ]; then
-    command -v gpg >/dev/null 2>&1 \
-        || fail "SYNA_GPG_KEY is set but gpg is not installed; install gpg or unset SYNA_GPG_KEY"
-    note "==> Signing SHA256SUMS with GPG key $SYNA_GPG_KEY"
+    release_note "==> Signing SHA256SUMS with GPG key $SYNA_GPG_KEY"
     gpg --batch --yes --local-user "$SYNA_GPG_KEY" \
         --armor --detach-sign --output "$STAGE/SHA256SUMS.asc" "$STAGE/SHA256SUMS"
     gpg --verify "$STAGE/SHA256SUMS.asc" "$STAGE/SHA256SUMS"
 else
-    note "==> GPG signing skipped (SYNA_GPG_KEY is not set); SHA256SUMS is unsigned"
+    release_note "==> GPG signing skipped (SYNA_GPG_KEY is not set); SHA256SUMS is unsigned"
 fi
 
-note ""
-note "Community release artifacts"
-note "  source APK:  $APK"
-note "  source AAB:  $AAB"
-note "  staged APK:  $STAGE/app-release.apk ($(file_size "$STAGE/app-release.apk") bytes)"
-note "  staged AAB:  $STAGE/app-release.aab ($(file_size "$STAGE/app-release.aab") bytes)"
-note "  checksums:   $STAGE/SHA256SUMS"
-note "  APK SHA-256: $APK_SHA"
-note "  AAB SHA-256: $AAB_SHA"
-if [ -f "$STAGE/signing-cert-sha256.txt" ]; then
-    note "  signing certificate SHA-256: $(cat "$STAGE/signing-cert-sha256.txt")"
-fi
+APK_SHA="$(release_sha256_file "$STAGE/app-release.apk")"
+AAB_SHA="$(release_sha256_file "$STAGE/app-release.aab")"
+CERT_SHA="$(cat "$STAGE/signing-cert-sha256.txt")"
+
+release_note ""
+release_note "Community release artifacts ($VERSION_NAME, versionCode $VERSION_CODE)"
+release_note "  source APK:  $APK"
+release_note "  source AAB:  $AAB"
+release_note "  staged APK:  $STAGE/app-release.apk"
+release_note "  staged AAB:  $STAGE/app-release.aab"
+release_note "  checksums:   $STAGE/SHA256SUMS"
+release_note "  build info:  $STAGE/build-info.json"
+release_note "  native libs: $STAGE/native-libs-sha256.txt"
+release_note "  APK SHA-256: $APK_SHA"
+release_note "  AAB SHA-256: $AAB_SHA"
+release_note "  signing certificate SHA-256: $CERT_SHA"
 if [ -f "$STAGE/SHA256SUMS.asc" ]; then
-    note "  GPG signature: $STAGE/SHA256SUMS.asc"
+    release_note "  GPG signature: $STAGE/SHA256SUMS.asc"
 fi

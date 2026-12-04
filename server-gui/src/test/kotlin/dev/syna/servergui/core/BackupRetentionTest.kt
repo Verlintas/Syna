@@ -75,6 +75,34 @@ class BackupRetentionTest {
     }
 
     @Test
+    fun `prunes only automatic backups and keeps manual and safety folders`() {
+        val autoOld = createManagedBackup(parent.resolve("syna-backup-20261101-120000"))
+        val autoNew = createManagedBackup(parent.resolve("syna-backup-20261102-120000"))
+        val manual = createManagedBackup(
+            parent.resolve("syna-backup-20261103-120000"),
+            kind = "manual",
+        )
+        val safety = createManagedBackup(
+            parent.resolve("syna-backup-20261104-120000"),
+            kind = "safety",
+        )
+        val legacy = createManagedBackup(
+            parent.resolve("syna-backup-20261105-120000"),
+            kind = "",
+        )
+
+        val result = BackupRetention.prune(parent, keep = 1)
+
+        assertFalse(Files.exists(autoOld))
+        assertTrue(Files.isDirectory(autoNew))
+        assertTrue(Files.isDirectory(manual))
+        assertTrue(Files.isDirectory(safety))
+        assertTrue(Files.isDirectory(legacy))
+        assertEquals(listOf(autoNew.toAbsolutePath()), result.kept)
+        assertEquals(listOf(autoOld.toAbsolutePath()), result.deleted)
+    }
+
+    @Test
     fun `keep is clamped to at least one backup`() {
         val old = createManagedBackup(parent.resolve("syna-backup-20261101-120000"))
         val newest = createManagedBackup(parent.resolve("syna-backup-20261102-120000"))
@@ -120,9 +148,24 @@ class BackupRetentionTest {
         assertTrue(notDirectory.deleted.isEmpty())
     }
 
-    private fun createManagedBackup(root: Path): Path {
+    private fun createManagedBackup(
+        root: Path,
+        kind: String = "automatic",
+    ): Path {
         createDirectory(root)
-        Files.writeString(root.resolve("backup.json"), "{}\n")
+        Files.writeString(
+            root.resolve("backup.json"),
+            """
+            {
+              "database": "syna.db",
+              "database_sha256": "${"0".repeat(64)}",
+              "blobs": 0,
+              "avatars": 0,
+              "tls": false,
+              "kind": "$kind"
+            }
+            """.trimIndent() + "\n",
+        )
         return root
     }
 

@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import org.junit.Assume.assumeFalse
 
 class AppConfigValidationTest {
     @Test
@@ -126,6 +127,71 @@ class AppConfigValidationTest {
             AppConfig(tlsEnabled = true, advertisedUrl = "https://relay.example.test:8443?x=1")
                 .validate(),
         )
+    }
+
+    @Test
+    fun `a blank TLS directory is valid while TLS is disabled`() {
+        val root = Files.createTempDirectory("syna-blank-tls-validation")
+        try {
+            val config = AppConfig(
+                databasePath = root.resolve("syna.db").toString(),
+                tlsEnabled = false,
+                tlsDirectory = "",
+                blobDirectory = root.resolve("blobs").toString(),
+                avatarDirectory = root.resolve("avatars").toString(),
+            )
+            assertNull(config.validate())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `advertised URL rejects credentials and compares schemes case-insensitively`() {
+        val userInfo = AppConfig(
+            tlsEnabled = true,
+            advertisedUrl = "https://user:secret@relay.example.test:8443",
+        ).validate()
+        assertNotNull(userInfo)
+        assertTrue(userInfo.contains("username or password"), userInfo)
+
+        assertNull(
+            AppConfig(
+                tlsEnabled = true,
+                advertisedUrl = "HTTPS://relay.example.test:8443",
+            ).validate(),
+        )
+        assertNull(
+            AppConfig(
+                tlsEnabled = false,
+                advertisedUrl = "HTTP://relay.example.test:8443",
+            ).validate(),
+        )
+    }
+
+    @Test
+    fun `dangling symlinks in live path components are rejected`() {
+        assumeFalse("symlink test", PlatformPaths.isWindows)
+        val root = Files.createTempDirectory("syna-dangling-live")
+        try {
+            val link = root.resolve("dangling")
+            Files.createSymbolicLink(link, root.resolve("missing-target"))
+            val config = AppConfig(
+                databasePath = root.resolve("syna.db").toString(),
+                tlsEnabled = false,
+                tlsDirectory = "",
+                blobDirectory = link.resolve("blobs").toString(),
+                avatarDirectory = root.resolve("avatars").toString(),
+            )
+
+            val message = assertNotNull(config.validate())
+            assertTrue(
+                message.contains("dangling symbolic link") || message.contains("symbolic link"),
+                message,
+            )
+        } finally {
+            root.toFile().deleteRecursively()
+        }
     }
 
     @Test

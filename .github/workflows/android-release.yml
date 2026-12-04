@@ -1,44 +1,90 @@
 name: Android release
 
 on:
-  workflow_dispatch:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.91.0"
+  NDK_VERSION: "27.0.12077973"
 
 jobs:
+  provenance:
+    name: Verify release tag and version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Require a tag ref and a matching version
+        id: release
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "::error::Release workflows must run from a v* tag ref. Selected ref: ${GITHUB_REF}."
+            echo "Select the release tag in the workflow dispatch UI; branch builds are not release builds."
+            exit 1
+          fi
+          TAG="${GITHUB_REF_NAME}"
+          ./scripts/verify-release-tag.sh "$TAG" \
+            --require-head --require-version --require-clean --require-notes
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+
   unsigned:
     name: Unsigned release check
     runs-on: ubuntu-latest
+    needs: provenance
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          targets: aarch64-linux-android, x86_64-linux-android
+          fetch-depth: 0
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" \
+            --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add --toolchain "$RUST_TOOLCHAIN" \
+            aarch64-linux-android x86_64-linux-android
+          rustc --version
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle with cache
-        uses: gradle/actions/setup-gradle@v4
+      - name: Install pinned Android NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK"
+          NDK="$SDK/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          fi
+          test -d "$NDK"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "SYNA_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 
       - name: Build Rust Android libraries
-        run: |
-          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          test -n "$NDK"
-          SYNA_NDK_PATH="$NDK" ./android/scripts/build-rust.sh
+        run: ./android/scripts/build-rust.sh
 
       - name: Verify generated Kotlin bindings are current
         run: |
@@ -47,13 +93,19 @@ jobs:
 
       - name: Build, test, lint, and verify unsigned release
         run: |
+          set -euo pipefail
           cd android
-          ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
-            :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig \
-            --no-daemon
+          ./gradlew --no-daemon --no-build-cache -Dorg.gradle.caching=false \
+            :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
+            :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig
+
+      - name: Inspect unsigned APK version, ABIs, and native libraries
+        run: |
+          ./scripts/check-apk-contents.sh \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
 
       - name: Upload unsigned artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: syna-unsigned-release
           if-no-files-found: error
@@ -61,70 +113,90 @@ jobs:
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/release/app-release-unsigned.apk
             android/app/build/outputs/bundle/release/app-release.aab
-            android/app/build/outputs/mapping/release/mapping.txt
 
-  signing_check:
-    name: Check release signing secrets
+  signed:
+    name: Signed release
     runs-on: ubuntu-latest
-    outputs:
-      configured: ${{ steps.check.outputs.configured }}
+    needs: [provenance, unsigned]
+    environment:
+      name: release
+    env:
+      SYNA_REQUIRE_RELEASE_SIGNING: "1"
+      RELEASE_TAG: ${{ needs.provenance.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.provenance.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.provenance.outputs.commit }}
     steps:
-      - name: Check secret presence
-        id: check
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Re-verify the release tag in the signing job
+        run: |
+          ./scripts/verify-release-tag.sh "$RELEASE_TAG" \
+            --require-head --require-version --require-clean --require-notes
+
+      - name: Require release signing environment secrets
         env:
           SYNA_KEYSTORE_BASE64: ${{ secrets.SYNA_KEYSTORE_BASE64 }}
           SYNA_KEYSTORE_PASSWORD: ${{ secrets.SYNA_KEYSTORE_PASSWORD }}
           SYNA_KEY_ALIAS: ${{ secrets.SYNA_KEY_ALIAS }}
           SYNA_KEY_PASSWORD: ${{ secrets.SYNA_KEY_PASSWORD }}
         run: |
-          if [ -n "$SYNA_KEYSTORE_BASE64" ] && [ -n "$SYNA_KEYSTORE_PASSWORD" ] \
-            && [ -n "$SYNA_KEY_ALIAS" ] && [ -n "$SYNA_KEY_PASSWORD" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets are not configured; skipping signed release." \
-              >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          missing=()
+          for name in SYNA_KEYSTORE_BASE64 SYNA_KEYSTORE_PASSWORD SYNA_KEY_ALIAS SYNA_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::Missing release signing environment secret(s): ${missing[*]}"
+            echo "Configure the protected 'release' environment before publishing a tag."
+            exit 1
           fi
 
-  signed:
-    name: Signed release
-    runs-on: ubuntu-latest
-    needs: [unsigned, signing_check]
-    if: needs.signing_check.outputs.configured == 'true'
-    env:
-      SYNA_REQUIRE_RELEASE_SIGNING: "1"
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android, x86_64-linux-android
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" \
+            --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add --toolchain "$RUST_TOOLCHAIN" \
+            aarch64-linux-android x86_64-linux-android
+          rustc --version
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle with cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build Rust Android libraries
+      - name: Install pinned Android NDK
         run: |
-          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          test -n "$NDK"
-          SYNA_NDK_PATH="$NDK" ./android/scripts/build-rust.sh
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK"
+          NDK="$SDK/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          fi
+          test -d "$NDK"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "SYNA_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 
       - name: Decode release keystore
         env:
           SYNA_KEYSTORE_BASE64: ${{ secrets.SYNA_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           umask 077
           KEYSTORE="$RUNNER_TEMP/syna-release.jks"
           printf '%s' "$SYNA_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
           test -s "$KEYSTORE"
+
+      - name: Build Rust Android libraries
+        run: ./android/scripts/build-rust.sh
 
       - name: Build signed release
         env:
@@ -133,40 +205,52 @@ jobs:
           SYNA_KEY_ALIAS: ${{ secrets.SYNA_KEY_ALIAS }}
           SYNA_KEY_PASSWORD: ${{ secrets.SYNA_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           cd android
-          ./gradlew :app:clean :app:assembleRelease :app:bundleRelease \
-            :app:verifyReleaseConfig --no-daemon
+          ./gradlew --no-daemon --no-build-cache -Dorg.gradle.caching=false \
+            :app:clean :app:testDebugUnitTest :app:lintDebug \
+            :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig
 
-      - name: Verify signatures
+      - name: Stage and verify signed release
         run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          APKSIGNER="$(find "$SDK/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -x "$APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
-          AAB=android/app/build/outputs/bundle/release/app-release.aab
-          jarsigner -verify "$AAB"
-          # jarsigner exits 0 for unsigned AABs too. Assert the JAR signature
-          # block is actually present instead of trusting its exit code.
-          unzip -Z1 "$AAB" | grep -qx 'META-INF/MANIFEST.MF'
-          unzip -Z1 "$AAB" | grep -qE '^META-INF/[^/]+\.(RSA|DSA|EC)$'
-
-      - name: Generate checksums
-        run: |
-          cd android/app/build/outputs/apk/release
-          sha256sum app-release.apk > app-release.apk.sha256
-          cat app-release.apk.sha256
+          set -euo pipefail
+          STAGE="$GITHUB_WORKSPACE/build/ci-android-release"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp android/app/build/outputs/apk/release/app-release.apk "$STAGE/app-release.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "$STAGE/app-release.aab"
+          unzip -Z1 "$STAGE/app-release.aab" | grep -qx 'META-INF/MANIFEST.MF'
+          unzip -Z1 "$STAGE/app-release.aab" | grep -qE '^META-INF/[^/]+\.(RSA|DSA|EC)$'
+          if unzip -Z1 "$STAGE/app-release.aab" | grep -Eiq \
+            '(^|/)([^/]+\.(db|sqlite|sqlite3|db-wal|db-shm|db-journal|jks|keystore|p12|pfx|pem|key|token|env)|mapping\.txt|configuration\.txt|seeds\.txt|usage\.txt|server-gui\.json)$'; then
+            echo "::error::AAB contains a forbidden user-data, secret, or debug file"
+            exit 1
+          fi
+          ./scripts/verify-apk-release.sh "$STAGE/app-release.apk" "$RELEASE_VERSION" "" "$STAGE"
+          ./scripts/generate-build-info.sh \
+            "$STAGE/build-info.json" "$RELEASE_TAG" "$RELEASE_VERSION" "android"
+          (
+            cd "$STAGE"
+            : > SHA256SUMS
+            for artifact in \
+              app-release.apk \
+              app-release.aab \
+              build-info.json \
+              native-libs-sha256.txt \
+              signing-cert-sha256.txt \
+              apksigner-verify.txt \
+              aapt-badging.txt; do
+              printf '%s  %s\n' "$(sha256sum "$artifact" | awk '{print $1}')" "$artifact" >> SHA256SUMS
+            done
+            sha256sum -c SHA256SUMS
+          )
 
       - name: Upload signed artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: syna-signed-release
           if-no-files-found: error
-          path: |
-            android/app/build/outputs/apk/release/app-release.apk
-            android/app/build/outputs/apk/release/app-release.apk.sha256
-            android/app/build/outputs/bundle/release/app-release.aab
-            android/app/build/outputs/mapping/release/mapping.txt
+          path: build/ci-android-release/*
 
       - name: Remove temporary keystore
         if: always()

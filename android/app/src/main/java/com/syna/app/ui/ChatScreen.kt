@@ -115,6 +115,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -346,10 +347,13 @@ fun ChatScreen(
     }
 
     val rows = remember(messages) { buildChatRows(messages) }
-    val showScrollToBottom by remember {
+    val showScrollToBottom by remember(rows) {
         derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            rows.isNotEmpty() && lastVisible < rows.lastIndex
+            shouldShowJumpToLatest(
+                totalRows = rows.size,
+                lastVisibleIndex =
+                    listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
+            )
         }
     }
     val searchHits = remember(messages, searchQuery) { inChatSearchHits(messages, searchQuery) }
@@ -407,10 +411,14 @@ fun ChatScreen(
         pendingJumpFromPins = false
     }
 
+    val reducedMotion = isReducedMotion()
     AnimatedContent(
         targetState = infoOpen,
         transitionSpec = {
-            if (targetState) {
+            if (reducedMotion) {
+                fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
+                    fadeOut(tween(SynaMotion.QUICK_MS))
+            } else if (targetState) {
                 (fadeIn(tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard)) +
                     slideInHorizontally(
                         tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
@@ -503,6 +511,7 @@ fun ChatScreen(
                     peerId = peerIdHex,
                     avatarPath = contact?.avatarPath,
                     serverName = state.serverName,
+                    serverIdHex = state.serverIdHex,
                     connected = snapshot.connected,
                     verified = contact?.verified == true,
                     typing = peerIdHex in snapshot.typingPeers,
@@ -644,6 +653,7 @@ fun ChatScreen(
                                 is ChatRow.Stamp -> TimeStampRow(row.timestamp)
                                 is ChatRow.Message -> MessageBubble(
                                     message = row.message,
+                                    serverId = state.serverIdHex,
                                     replySenderName = row.message.replyToSenderIdHex
                                         ?.takeIf { row.message.replyToPreview != null }
                                         ?.let {
@@ -974,6 +984,7 @@ private fun ChatHeader(
     peerId: String,
     avatarPath: String?,
     serverName: String,
+    serverIdHex: String,
     connected: Boolean,
     verified: Boolean,
     typing: Boolean,
@@ -1059,9 +1070,9 @@ private fun ChatHeader(
                     } else {
                         Text(
                             text = if (!connected) {
-                                "Offline"
+                                "Offline · ${formatShortServerId(serverIdHex)}"
                             } else {
-                                "${serverName.ifBlank { "Syna" }} · encrypted"
+                                serverContextLabel(serverName, serverIdHex)
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (connected) visuals.mutedText else visuals.danger,
@@ -1212,6 +1223,7 @@ private fun TimeStampRow(timestamp: Long) {
 @Composable
 private fun MessageBubble(
     message: ChatMessage,
+    serverId: String,
     replySenderName: String?,
     showStatus: Boolean,
     highlighted: Boolean,
@@ -1281,6 +1293,7 @@ private fun MessageBubble(
                         if (message.attachment != null) {
                             AttachmentContent(
                                 message = message,
+                                serverId = serverId,
                                 onDownload = onDownload,
                             )
                         } else {
@@ -1339,6 +1352,34 @@ private fun MessageBubble(
                                     .politeLiveRegion(),
                             )
                         }
+                        MessageStatus.QUEUED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (edited != null) {
+                                EditedMarker()
+                                Text(
+                                    text = " · ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = visuals.mutedText,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Schedule,
+                                contentDescription = null,
+                                tint = visuals.accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "Queued — sends when connected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.accent,
+                                modifier = Modifier
+                                    .clickable(
+                                        onClickLabel = "Send queued message now",
+                                        onClick = { onRetry(message.id) },
+                                    )
+                                    .politeLiveRegion(),
+                            )
+                        }
                         else -> Row(verticalAlignment = Alignment.CenterVertically) {
                             if (edited != null) {
                                 EditedMarker()
@@ -1375,6 +1416,7 @@ private fun MessageBubble(
 internal fun rememberMaterializedAttachment(
     blobId: String,
     localPath: String?,
+    serverId: String,
 ): MaterializedAttachment {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { LocalAttachmentStore.forContext(context) }
@@ -1382,10 +1424,11 @@ internal fun rememberMaterializedAttachment(
         initialValue = MaterializedAttachment(file = null, loading = true),
         key1 = blobId,
         key2 = localPath,
+        key3 = serverId,
     ) {
         value = MaterializedAttachment(file = null, loading = true)
         val file = withContext(Dispatchers.IO) {
-            runCatching { store.materialize(blobId) }.getOrNull()
+            runCatching { store.materialize(blobId, serverId) }.getOrNull()
         }
         value = MaterializedAttachment(file = file, loading = false)
     }
@@ -1400,16 +1443,21 @@ internal data class MaterializedAttachment(
 @Composable
 internal fun AttachmentContent(
     message: ChatMessage,
+    serverId: String,
     onDownload: (String) -> Unit,
 ) {
     val attachment = message.attachment ?: return
     val context = LocalContext.current
     val kind = message.kind
     if (kind == "voice") {
-        VoiceContent(message = message, onDownload = onDownload)
+        VoiceContent(message = message, serverId = serverId, onDownload = onDownload)
         return
     }
-    val materialized = rememberMaterializedAttachment(attachment.blobId, attachment.localPath)
+    val materialized = rememberMaterializedAttachment(
+        blobId = attachment.blobId,
+        localPath = attachment.localPath,
+        serverId = serverId,
+    )
     val local = materialized.file
     if (kind == "image") {
         if (local != null) {
@@ -1872,6 +1920,7 @@ private fun ChatInfoScreen(
             item {
                 ConversationMediaSections(
                     messages = messages,
+                    serverId = state.serverIdHex,
                     onDownloadAttachment = onDownloadAttachment,
                 )
                 SectionLabel("Encryption")
@@ -2034,23 +2083,45 @@ private fun ChatInfoScreen(
                     ) {
                         ServerAvatar(
                             size = 42.dp,
-                                    connected = snapshot.connected,
+                            connected = snapshot.connected,
                             avatarPath = state.serverAvatarPath,
                         )
                         Spacer(Modifier.width(12.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = state.serverName.ifBlank { "Syna server" },
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
+                                text = formatServerIdHuman(state.serverIdHex),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = visuals.mutedText,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
                                 text = "This server sees names, avatars, and connection metadata. " +
-                                    "It never sees message contents.",
+                                    "It never sees message contents. Full details are in " +
+                                    "Profile → Server.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = visuals.mutedText,
                             )
                         }
                     }
+                    HorizontalDivider(color = visuals.outline.copy(alpha = 0.45f))
+                    SettingRow(
+                        title = "Copy server ID",
+                        subtitle = "Share this ID only with people who should verify this server.",
+                        icon = Icons.Outlined.ContentCopy,
+                        onClick = {
+                            copyText(
+                                context,
+                                "Server ID",
+                                formatServerIdHuman(state.serverIdHex),
+                            )
+                        },
+                    )
                 }
                 Spacer(Modifier.height(22.dp))
                 Text(

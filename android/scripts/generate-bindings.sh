@@ -20,7 +20,14 @@ cargo run -p syna-ffi --features bindgen --bin uniffi-bindgen -- generate \
 
 # The generated file name does not affect Kotlin, but a stable name is easier
 # to review.
-mv "$ROOT/android/app/src/main/java/com/syna/core/syna_ffi.kt" \
-    "$ROOT/android/app/src/main/java/com/syna/core/SynaFfi.kt"
+BINDINGS="$ROOT/android/app/src/main/java/com/syna/core/SynaFfi.kt"
+mv "$ROOT/android/app/src/main/java/com/syna/core/syna_ffi.kt" "$BINDINGS"
+
+# UniFFI's --no-format output keeps trailing spaces. Strip them through a
+# temporary file so the command works with both BSD/macOS and GNU sed.
+STRIPPED="$(mktemp "${TMPDIR:-/tmp}/syna-ffi.XXXXXX")"
+sed -e 's/[[:space:]]*$//' "$BINDINGS" > "$STRIPPED"
+cat "$STRIPPED" > "$BINDINGS"
+rm -f "$STRIPPED"
 
 echo "Kotlin bindings regenerated."

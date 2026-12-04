@@ -1,5 +1,9 @@
 #!/bin/sh
 # Builds the Rust core for Android and copies the shared libraries into jniLibs.
+#
+# The release NDK is pinned. A local experiment with another NDK is possible by
+# setting SYNA_ALLOW_NDK_MISMATCH=1, but release artifacts must use the pinned
+# revision recorded here and in docs/release.md.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -9,9 +13,17 @@ if [ -z "$ANDROID_HOME" ]; then
     exit 1
 fi
 
-NDK="${SYNA_NDK_PATH:-$ANDROID_HOME/ndk/27.0.12077973}"
+NDK_VERSION="27.0.12077973"
+NDK="${SYNA_NDK_PATH:-$ANDROID_HOME/ndk/$NDK_VERSION}"
 if [ ! -d "$NDK" ]; then
-    echo "Android NDK not found at $NDK; set SYNA_NDK_PATH" >&2
+    echo "Android NDK not found at $NDK; install NDK $NDK_VERSION or set SYNA_NDK_PATH" >&2
+    exit 1
+fi
+
+NDK_REVISION="$(sed -n 's/^Pkg.Revision=//p' "$NDK/source.properties" 2>/dev/null | tr -d '\r' | tail -n 1)"
+if [ "$NDK_REVISION" != "$NDK_VERSION" ] && [ "${SYNA_ALLOW_NDK_MISMATCH:-0}" != "1" ]; then
+    echo "Android NDK at $NDK has revision '${NDK_REVISION:-unknown}', expected $NDK_VERSION." >&2
+    echo "Install the pinned NDK, set SYNA_NDK_PATH to it, or set SYNA_ALLOW_NDK_MISMATCH=1 for a non-release experiment." >&2
     exit 1
 fi
 
@@ -37,13 +49,14 @@ build_target() {
     export "CC_${target_env}=$TOOLCHAIN/${clang_prefix}${API}-clang"
     export "AR_${target_env}=$TOOLCHAIN/llvm-ar"
 
-    "$CARGO" build -p syna-ffi --release --target "$rust_target"
+    "$CARGO" build --locked -p syna-ffi --release --target "$rust_target"
     mkdir -p "$ROOT/android/app/src/main/jniLibs/$abi"
     cp "$ROOT/target/$rust_target/release/libsyna_ffi.so" \
         "$ROOT/android/app/src/main/jniLibs/$abi/libsyna_ffi.so"
 }
 
 cd "$ROOT"
+echo "Using Android NDK $NDK_REVISION from $NDK"
 build_target aarch64-linux-android arm64-v8a aarch64-linux-android
 build_target x86_64-linux-android x86_64 x86_64-linux-android
 echo "Rust Android libraries updated."

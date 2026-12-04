@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,6 +80,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
@@ -92,6 +94,8 @@ import com.syna.app.R
 import com.syna.app.data.AccentTheme
 import com.syna.app.data.Appearance
 import com.syna.app.data.BannedUser
+import com.syna.app.data.displayNameFor
+import com.syna.app.data.isHex32
 import com.syna.core.synaIdHuman
 import com.syna.app.data.ChatWallpaper
 import com.syna.app.data.CreatedInvite
@@ -1211,6 +1215,12 @@ fun ServerDetailsSheet(
     val state = snapshot.state
     val visuals = LocalSynaVisuals.current
     val scope = rememberCoroutineScope()
+    fun resolveMemberName(idHex: String): String? {
+        val normalized = idHex.trim()
+        if (normalized.isBlank()) return null
+        val name = state.displayNameFor(normalized)
+        return name.takeIf { it.isNotBlank() && !it.equals(normalized, ignoreCase = true) }
+    }
     var showEditName by remember { mutableStateOf(false) }
     var showRemoveAvatar by remember { mutableStateOf(false) }
     var showInvites by remember { mutableStateOf(false) }
@@ -1382,9 +1392,10 @@ fun ServerDetailsSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(
                 label = "Server ID",
-                value = state.serverIdHex,
+                value = formatServerIdHuman(state.serverIdHex),
                 copyable = true,
                 copyLabel = "Server ID",
+                monospace = true,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(
@@ -1392,23 +1403,36 @@ fun ServerDetailsSheet(
                 value = state.serverFingerprintHex,
                 copyable = true,
                 copyLabel = "Server fingerprint",
+                monospace = true,
             )
             if (state.tlsFingerprintHex.isNotBlank()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                 DetailRow(
-                    label = "TLS fingerprint",
+                    label = "Certificate fingerprint",
                     value = state.tlsFingerprintHex,
                     copyable = true,
-                    copyLabel = "TLS fingerprint",
+                    copyLabel = "TLS certificate fingerprint",
+                    monospace = true,
+                )
+                Text(
+                    "Recorded on this device. A changed certificate is blocked until you review " +
+                        "it. A recorded fingerprint is not proof that the operator was verified " +
+                        "through another channel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                    modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(
                 label = "Transport",
-                value = if (state.serverUrl.startsWith("https://")) {
-                    "HTTPS · TLS 1.3 · certificate pinned"
-                } else {
-                    "HTTP · development only"
+                value = when {
+                    state.serverUrl.startsWith("https://") &&
+                        state.tlsFingerprintHex.isNotBlank() ->
+                        "HTTPS · certificate fingerprint recorded"
+                    state.serverUrl.startsWith("https://") ->
+                        "HTTPS · no certificate fingerprint recorded"
+                    else -> "HTTP · development only"
                 },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
@@ -1687,7 +1711,13 @@ fun ServerDetailsSheet(
     }
     if (showMembers) {
         MembersDialog(
+            serverName = state.serverName,
+            serverIdHex = state.serverIdHex,
+            identityHex = snapshot.identityHex,
             onList = onListMembers,
+            onCreateBan = onCreateBan,
+            onTransferOwnership = onTransferOwnership,
+            resolveName = ::resolveMemberName,
             onDismiss = { showMembers = false },
         )
     }
@@ -1701,6 +1731,10 @@ fun ServerDetailsSheet(
     }
     if (showBans) {
         BansDialog(
+            serverName = state.serverName,
+            serverIdHex = state.serverIdHex,
+            identityHex = snapshot.identityHex,
+            resolveName = ::resolveMemberName,
             onList = onListBans,
             onCreate = onCreateBan,
             onUnban = onUnban,
@@ -1709,6 +1743,10 @@ fun ServerDetailsSheet(
     }
     if (showTransfer) {
         TransferOwnershipDialog(
+            serverName = state.serverName,
+            serverIdHex = state.serverIdHex,
+            resolveName = ::resolveMemberName,
+            initialTarget = null,
             onTransfer = onTransferOwnership,
             onDismiss = { showTransfer = false },
         )
@@ -1823,6 +1861,7 @@ private fun DetailRow(
     value: String,
     copyable: Boolean = false,
     copyLabel: String = label,
+    monospace: Boolean = false,
 ) {
     val context = LocalContext.current
     Row(
@@ -1840,7 +1879,11 @@ private fun DetailRow(
             Spacer(Modifier.height(3.dp))
             Text(
                 text = value.ifBlank { "—" },
-                style = MaterialTheme.typography.bodyMedium,
+                style = if (monospace) {
+                    MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
@@ -1893,24 +1936,37 @@ fun wallpaperLabel(wallpaper: ChatWallpaper): String = when (wallpaper) {
 
 @Composable
 private fun TransferOwnershipDialog(
+    serverName: String,
+    serverIdHex: String,
+    resolveName: (String) -> String?,
+    initialTarget: String?,
     onTransfer: suspend (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var target by remember { mutableStateOf("") }
+    var target by remember(initialTarget) { mutableStateOf(initialTarget.orEmpty()) }
     var confirmation by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val keyguard = remember { context.getSystemService(KeyguardManager::class.java) }
+    val normalizedTarget = target.trim()
+    val resolvedName = resolveName(normalizedTarget)
+    val targetHuman = when {
+        normalizedTarget.isBlank() -> ""
+        normalizedTarget.startsWith("syna:", ignoreCase = true) -> normalizedTarget
+        isHex32(normalizedTarget) -> runCatching { synaIdHuman(normalizedTarget) }
+            .getOrDefault(normalizedTarget)
+        else -> normalizedTarget
+    }
 
     fun performTransfer() {
         busy = true
         errorText = null
         scope.launch {
             try {
-                onTransfer(target.trim())
+                onTransfer(normalizedTarget)
                 onDismiss()
             } catch (failure: Exception) {
                 errorText = failure.message?.takeIf { it.isNotBlank() }
@@ -1933,7 +1989,7 @@ private fun TransferOwnershipDialog(
     }
 
     fun confirm() {
-        if (target.isBlank()) {
+        if (normalizedTarget.isBlank()) {
             errorText = "Enter the Syna ID of an existing member."
             return
         }
@@ -1963,13 +2019,24 @@ private fun TransferOwnershipDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Transfer server ownership?") },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+            ) {
                 Text(
                     "This happens immediately. The target must already be a member of this " +
                         "server, and cannot be you. You become a member and lose owner controls " +
                         "such as bans, invites, and server profile edits. Only the new owner can " +
                         "transfer it back.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Server: $serverName · ${formatShortServerId(serverIdHex)}",
+                    style = MaterialTheme.typography.bodySmall,
                     color = visuals.mutedText,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -1991,6 +2058,67 @@ private fun TransferOwnershipDialog(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        normalizedTarget.isBlank() -> "Resolved target: enter a member ID."
+                        resolvedName != null -> "Resolved target: $resolvedName"
+                        else -> "Resolved target: no local profile; transferring by ID."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.accent,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+                if (targetHuman.isNotBlank()) {
+                    Text(
+                        targetHuman,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = visuals.mutedText,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = visuals.raised,
+                    border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            "Target: " + (resolvedName ?: if (normalizedTarget.isBlank()) {
+                                "not selected"
+                            } else {
+                                "unknown local profile"
+                            }),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (targetHuman.isNotBlank()) {
+                            Text(
+                                targetHuman,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = visuals.mutedText,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Server: $serverName · ${formatServerIdHuman(serverIdHex)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Consequence: you lose owner controls (bans, invites, server " +
+                                "profile) immediately. The target becomes the only owner.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.danger,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = confirmation,
@@ -2034,7 +2162,7 @@ private fun TransferOwnershipDialog(
             Button(
                 onClick = ::confirm,
                 enabled = !busy &&
-                    target.isNotBlank() &&
+                    normalizedTarget.isNotBlank() &&
                     OwnerTransferPolicy.isConfirmed(confirmation),
             ) {
                 Text(if (busy) "Transferring…" else "Transfer")
@@ -2237,23 +2365,39 @@ private fun InvitesDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MembersDialog(
+    serverName: String,
+    serverIdHex: String,
+    identityHex: String,
     onList: suspend () -> List<ServerMemberSummary>,
+    onCreateBan: suspend (String, String?) -> Unit,
+    onTransferOwnership: suspend (String) -> Unit,
+    resolveName: (String) -> String?,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var members by remember { mutableStateOf<List<ServerMemberSummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var reloadKey by remember { mutableStateOf(0) }
+    var actionTarget by remember { mutableStateOf<ServerMemberSummary?>(null) }
+    var banTarget by remember { mutableStateOf<ServerMemberSummary?>(null) }
+    var transferTarget by remember { mutableStateOf<ServerMemberSummary?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        loading = true
         runCatching { onList() }
             .onSuccess { members = it }
             .onFailure { error = it.message ?: "Members could not be loaded." }
         loading = false
+    }
+    val filtered = members.filter { member ->
+        query.isBlank() ||
+            member.displayName.contains(query, ignoreCase = true) ||
+            member.synaIdHex.contains(query, ignoreCase = true)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2261,16 +2405,30 @@ private fun MembersDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
                     "Only the owner sees this directory. It contains signed profile metadata, " +
-                        "not message content or contact lists.",
+                        "not message content or contact lists. Tap a member for actions.",
                     style = MaterialTheme.typography.bodySmall,
                     color = visuals.mutedText,
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Server: $serverName · ${formatShortServerId(serverIdHex)}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = visuals.mutedText,
+                )
                 Spacer(Modifier.height(10.dp))
+                SynaField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "Search members by name or ID",
+                )
+                Spacer(Modifier.height(8.dp))
                 when {
                     loading -> CircularProgressIndicator(
                         modifier = Modifier
@@ -2289,25 +2447,35 @@ private fun MembersDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = visuals.mutedText,
                     )
-                    else -> members.forEach { member ->
+                    filtered.isEmpty() -> Text(
+                        "No matching members.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.mutedText,
+                    )
+                    else -> filtered.forEach { member ->
+                        val isSelf = member.synaIdHex.equals(identityHex, ignoreCase = true)
+                        val name = member.displayName.ifBlank {
+                            if (isSelf) "You" else "Unnamed member"
+                        }
                         HorizontalDivider(color = visuals.outline.copy(alpha = 0.4f))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable { actionTarget = member }
                                 .padding(vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             InitialAvatar(
-                                name = member.displayName.ifBlank { "Member" },
+                                name = name,
                                 seed = member.synaIdHex,
                                 size = 36.dp,
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    member.displayName.ifBlank { "Unnamed member" },
+                                    name,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                    fontWeight = FontWeight.Medium,
                                 )
                                 Text(
                                     runCatching { synaIdHuman(member.synaIdHex) }
@@ -2321,7 +2489,12 @@ private fun MembersDialog(
                                 )
                             }
                             Text(
-                                if (member.role == "owner") "Owner" else "Member",
+                                when {
+                                    isSelf -> "You"
+                                    member.role == "owner" -> "Owner"
+                                    member.role == "admin" -> "Admin"
+                                    else -> "Member"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (member.role == "owner") visuals.accent else visuals.mutedText,
                                 textAlign = TextAlign.End,
@@ -2335,6 +2508,167 @@ private fun MembersDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
+    actionTarget?.let { member ->
+        ServerMemberActionSheet(
+            member = member,
+            serverName = serverName,
+            serverIdHex = serverIdHex,
+            isSelf = member.synaIdHex.equals(identityHex, ignoreCase = true),
+            onBan = {
+                actionTarget = null
+                banTarget = member
+            },
+            onTransfer = {
+                actionTarget = null
+                transferTarget = member
+            },
+            onDismiss = { actionTarget = null },
+        )
+    }
+    banTarget?.let { member ->
+        BanIdentityDialog(
+            initialId = member.synaIdHex,
+            initialReason = "",
+            serverName = serverName,
+            serverIdHex = serverIdHex,
+            identityHex = identityHex,
+            resolveName = { id ->
+                if (id.equals(member.synaIdHex, ignoreCase = true)) {
+                    member.displayName.ifBlank { resolveName(id) }
+                } else {
+                    resolveName(id)
+                }
+            },
+            onConfirm = { target, reason ->
+                onCreateBan(target, reason)
+                reloadKey++
+            },
+            onDismiss = { banTarget = null },
+        )
+    }
+    transferTarget?.let { member ->
+        TransferOwnershipDialog(
+            serverName = serverName,
+            serverIdHex = serverIdHex,
+            resolveName = { id ->
+                if (id.equals(member.synaIdHex, ignoreCase = true)) {
+                    member.displayName.ifBlank { resolveName(id) }
+                } else {
+                    resolveName(id)
+                }
+            },
+            initialTarget = member.synaIdHex,
+            onTransfer = { target ->
+                onTransferOwnership(target)
+                reloadKey++
+            },
+            onDismiss = { transferTarget = null },
+        )
+    }
+}
+
+/**
+ * Owner action sheet for one server member. The profile facts stay visible so
+ * ban/transfer actions never rely on a raw ID typed from memory.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ServerMemberActionSheet(
+    member: ServerMemberSummary,
+    serverName: String,
+    serverIdHex: String,
+    isSelf: Boolean,
+    onBan: () -> Unit,
+    onTransfer: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val human = runCatching { synaIdHuman(member.synaIdHex) }.getOrDefault(member.synaIdHex)
+    val name = member.displayName.ifBlank { if (isSelf) "You" else "Unnamed member" }
+    val canModerate = !isSelf && member.role != "owner"
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = visuals.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                InitialAvatar(name = name, seed = member.synaIdHex, size = 56.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.headingSemantics(),
+                    )
+                    Text(
+                        human,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = visuals.mutedText,
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                if (isSelf) {
+                    "This is you · server ${formatShortServerId(serverIdHex)}"
+                } else {
+                    "${member.role.replaceFirstChar { it.uppercase() }} · " +
+                        "server ${formatShortServerId(serverIdHex)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+            )
+            if (member.createdAt > 0) {
+                Text(
+                    "Member since ${formatMessageStamp(member.createdAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            TextButton(
+                onClick = { copyText(context, "Server member Syna ID", human) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Copy Syna ID") }
+            if (canModerate) {
+                TextButton(onClick = onBan, modifier = Modifier.fillMaxWidth()) {
+                    Text("Ban member", color = visuals.danger)
+                }
+                TextButton(onClick = onTransfer, modifier = Modifier.fillMaxWidth()) {
+                    Text("Transfer server ownership to this member", color = visuals.danger)
+                }
+            } else if (!isSelf) {
+                Text(
+                    "The current owner cannot be banned or receive ownership again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                Text("Close")
+            }
+            Text(
+                "Server: $serverName",
+                style = MaterialTheme.typography.labelSmall,
+                color = visuals.mutedText,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 private fun inviteExpiry(expiresAt: Long): String =
@@ -2346,6 +2680,10 @@ private fun inviteExpiry(expiresAt: Long): String =
 
 @Composable
 private fun BansDialog(
+    serverName: String,
+    serverIdHex: String,
+    identityHex: String,
+    resolveName: (String) -> String?,
     onList: suspend () -> List<BannedUser>,
     onCreate: suspend (String, String?) -> Unit,
     onUnban: suspend (String) -> Unit,
@@ -2354,11 +2692,10 @@ private fun BansDialog(
     val visuals = LocalSynaVisuals.current
     val scope = rememberCoroutineScope()
     var bans by remember { mutableStateOf<List<BannedUser>>(emptyList()) }
-    var synaId by remember { mutableStateOf("") }
-    var reason by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var addOpen by remember { mutableStateOf(false) }
 
     fun refresh() {
         scope.launch {
@@ -2382,50 +2719,27 @@ private fun BansDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    "A banned identity cannot authenticate or redeem an invite. " +
+                    "A banned identity cannot authenticate or redeem an invite on this server. " +
                         "It does not remove group membership, queued 1:1 envelopes, or group history; " +
                         "those remain available if the ban is lifted. Group owners cannot be banned; " +
                         "have them transfer or delete the group first.",
                     style = MaterialTheme.typography.bodySmall,
                     color = visuals.mutedText,
                 )
-                Spacer(Modifier.height(12.dp))
-                SynaField(
-                    value = synaId,
-                    onValueChange = { synaId = it; error = null },
-                    placeholder = "syna:… or 32-hex ID",
-                    label = "Syna ID",
-                )
-                Spacer(Modifier.height(6.dp))
-                SynaField(
-                    value = reason,
-                    onValueChange = { reason = it.take(200); error = null },
-                    placeholder = "Optional reason",
-                    label = "Reason",
-                )
                 Spacer(Modifier.height(8.dp))
+                Text(
+                    "Server: $serverName · ${formatShortServerId(serverIdHex)}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(10.dp))
                 Button(
-                    onClick = {
-                        if (!busy) {
-                            busy = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    onCreate(synaId, reason)
-                                    synaId = ""
-                                    reason = ""
-                                    refresh()
-                                } catch (failure: Exception) {
-                                    error = failure.message ?: "The identity could not be banned."
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
-                    },
-                    enabled = !busy && synaId.isNotBlank(),
+                    onClick = { addOpen = true },
+                    enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Ban identity") }
+                ) { Text("Ban an identity") }
                 error?.let {
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -2454,16 +2768,27 @@ private fun BansDialog(
                     Text("No banned identities.", style = MaterialTheme.typography.bodySmall, color = visuals.mutedText)
                 } else {
                     bans.forEach { ban ->
+                        val resolved = resolveName(ban.synaIdHex)
                         HorizontalDivider(color = visuals.outline.copy(alpha = 0.4f))
                         Row(
                             modifier = Modifier.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
+                                if (resolved != null) {
+                                    Text(
+                                        resolved,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                                 Text(
                                     runCatching { synaIdHuman(ban.synaIdHex) }
                                         .getOrDefault(ban.synaIdHex),
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = visuals.mutedText,
                                 )
                                 ban.reason?.takeIf { it.isNotBlank() }?.let {
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = visuals.mutedText)
@@ -2497,6 +2822,211 @@ private fun BansDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text("Close") }
+        },
+    )
+    if (addOpen) {
+        BanIdentityDialog(
+            initialId = "",
+            initialReason = "",
+            serverName = serverName,
+            serverIdHex = serverIdHex,
+            identityHex = identityHex,
+            resolveName = resolveName,
+            onConfirm = { target, reason ->
+                onCreate(target, reason)
+                refresh()
+            },
+            onDismiss = { addOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun BanIdentityDialog(
+    initialId: String,
+    initialReason: String,
+    serverName: String,
+    serverIdHex: String,
+    identityHex: String,
+    resolveName: (String) -> String?,
+    onConfirm: suspend (String, String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val scope = rememberCoroutineScope()
+    var id by remember(initialId) { mutableStateOf(initialId) }
+    var reason by remember(initialReason) { mutableStateOf(initialReason) }
+    var confirmation by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val normalized = id.trim()
+    val selfTarget = normalized.isNotBlank() &&
+        normalized.equals(identityHex, ignoreCase = true)
+    val resolvedName = resolveName(normalized)
+    val human = when {
+        normalized.isBlank() -> ""
+        normalized.startsWith("syna:", ignoreCase = true) -> normalized
+        isHex32(normalized) -> runCatching { synaIdHuman(normalized) }.getOrDefault(normalized)
+        else -> normalized
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Ban identity?") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+            ) {
+                Text(
+                    "This ban applies only to this server. It does not remove group membership, " +
+                        "queued 1:1 envelopes, or group history; those remain if the ban is lifted.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Server: $serverName · ${formatShortServerId(serverIdHex)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = id,
+                    onValueChange = {
+                        id = it
+                        error = null
+                    },
+                    label = { Text("Syna ID") },
+                    placeholder = { Text("syna:… or 32-character hex") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        normalized.isBlank() -> "Target: enter a Syna ID."
+                        resolvedName != null -> "Target: $resolvedName"
+                        else -> "Target: no local profile; the ID is banned as entered."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.accent,
+                    modifier = Modifier.politeLiveRegion(),
+                )
+                if (human.isNotBlank()) {
+                    Text(
+                        human,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = visuals.mutedText,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = visuals.raised,
+                    border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            "Target: " + (resolvedName ?: if (normalized.isBlank()) {
+                                "not selected"
+                            } else {
+                                "unknown local profile"
+                            }),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (human.isNotBlank()) {
+                            Text(
+                                human,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = visuals.mutedText,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Server: $serverName · ${formatServerIdHuman(serverIdHex)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Consequence: the identity cannot authenticate or redeem an invite " +
+                                "on this server. Existing memberships and queued ciphertext are " +
+                                "not deleted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.danger,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it.take(200); error = null },
+                    label = { Text("Reason (optional)") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = confirmation,
+                    onValueChange = { confirmation = it.uppercase(); error = null },
+                    label = { Text("Type BAN to confirm") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (selfTarget) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "You cannot ban your own identity on the server you own.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.danger,
+                    )
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        error.orEmpty(),
+                        color = visuals.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy && normalized.isNotBlank() && !selfTarget &&
+                    confirmation.equals("BAN", ignoreCase = true),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        error = null
+                        try {
+                            onConfirm(normalized, reason.trim().takeIf { it.isNotBlank() })
+                            onDismiss()
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "The identity could not be banned."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) {
+                Text(if (busy) "Banning…" else "Ban identity")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
         },
     )
 }

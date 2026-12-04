@@ -53,6 +53,11 @@ pub(super) async fn upload_server_avatar(
     let mime = sniff_image_mime(&body).ok_or_else(|| {
         ApiError::bad_request("invalid_avatar", "avatar must be JPEG, PNG, or WebP")
     })?;
+    state.ensure_disk_space()?;
+    {
+        let db = state.db()?;
+        state.check_identity_storage(&db, caller, body.len() as u64)?;
+    }
     let avatar_id =
         crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
     let avatar_id = hex_encode(&avatar_id);
@@ -60,8 +65,16 @@ pub(super) async fn upload_server_avatar(
     write_avatar_file(&server_avatar_dir(&state), &avatar_id, &body).await?;
     let pruned = {
         let db = state.db()?;
-        store::insert_server_avatar(&db, &avatar_id, caller, &hash, mime, now_ms())
-            .map_err(ApiError::from_store)?
+        store::insert_server_avatar(
+            &db,
+            &avatar_id,
+            caller,
+            &hash,
+            mime,
+            body.len() as u64,
+            now_ms(),
+        )
+        .map_err(ApiError::from_store)?
     };
     remove_avatar_files(&server_avatar_dir(&state), &pruned).await;
     tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored server avatar");

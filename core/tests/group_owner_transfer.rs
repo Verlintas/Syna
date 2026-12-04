@@ -8,7 +8,7 @@
 use syna_core::SynaId;
 use syna_core::group::{
     GroupAction, GroupError, GroupEvent, GroupEventAction, GroupEventInfo, GroupId, GroupMember,
-    GroupMembership, GroupRole, GroupUpdate, SignedGroupState, repair_owned_group_state,
+    GroupMembership, GroupRole, GroupUpdate, SignedGroupState, repair_owned_group_state_verified,
     transfer_group_owner,
 };
 use syna_core::identity::Identity;
@@ -503,22 +503,43 @@ fn transfer_back_and_old_owner_loses_owner_controls() {
         .unwrap();
     let admin_renamed_signed =
         SignedGroupState::sign_admin(&admin_renamed, &owner, &rename_by_admin).unwrap();
-    GroupUpdate {
+    let admin_rename_update = GroupUpdate {
         state: admin_renamed_signed.clone(),
         event: rename_by_admin,
-    }
-    .verify_admin(&update.state, &owner.signing_public())
-    .expect("admin rename verifies with the admin transition");
+    };
+    admin_rename_update
+        .verify_admin(&update.state, &owner.signing_public())
+        .expect("admin rename verifies with the admin transition");
     assert!(matches!(
         successor.apply_event(&remove_new_owner),
         Err(GroupError::CannotRemoveOwner)
     ));
 
-    // The new owner re-signs the admin successor and then transfers ownership
-    // back.
-    let repaired = repair_owned_group_state(
+    // The new owner can only re-sign a successor whose predecessor and
+    // leave/transfer transition verify. An admin-signed rename successor is
+    // not a repair input.
+    assert!(matches!(
+        repair_owned_group_state_verified(
+            &bob,
+            &update.state.to_bytes().unwrap(),
+            &admin_renamed_signed.to_bytes().unwrap(),
+            &admin_rename_update.event.to_bytes().unwrap(),
+            &owner.signing_public(),
+            &owner.signing_public(),
+            CREATED_AT + 3,
+        ),
+        Err(GroupError::InvalidSignature)
+    ));
+
+    // The new owner re-signs the verified transfer successor and then transfers
+    // ownership back.
+    let repaired = repair_owned_group_state_verified(
         &bob,
-        &admin_renamed_signed.to_bytes().unwrap(),
+        &previous.to_bytes().unwrap(),
+        &update.state.to_bytes().unwrap(),
+        &update.event.to_bytes().unwrap(),
+        &owner.signing_public(),
+        &owner.signing_public(),
         CREATED_AT + 3,
     )
     .unwrap();

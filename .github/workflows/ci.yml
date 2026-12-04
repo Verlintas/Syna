@@ -9,55 +9,92 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.91.0"
+  NDK_VERSION: "27.0.12077973"
 
 jobs:
+  release-metadata:
+    name: Release metadata and policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Check version sources and release workflows
+        run: |
+          ./scripts/check-version-consistency.sh
+          ./scripts/check-release-workflows.sh
+
+      - name: Check shell script syntax
+        run: |
+          find scripts android/scripts site -type f -name '*.sh' -print0 |
+            xargs -0 -n1 bash -n
+
+      - name: Check static site headers and privacy copy
+        run: ./scripts/check-site-headers.sh
+
   rust:
     name: Rust
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" \
+            --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
 
       - name: Check formatting
         run: cargo fmt --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   android:
     name: Android
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android, x86_64-linux-android
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" \
+            --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add --toolchain "$RUST_TOOLCHAIN" \
+            aarch64-linux-android x86_64-linux-android
+          rustc --version
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle with cache
-        uses: gradle/actions/setup-gradle@v4
+      - name: Install pinned Android NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK"
+          NDK="$SDK/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          fi
+          test -d "$NDK"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "SYNA_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 
       - name: Build Rust Android libraries
-        run: |
-          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          test -n "$NDK"
-          SYNA_NDK_PATH="$NDK" ./android/scripts/build-rust.sh
+        run: ./android/scripts/build-rust.sh
 
       - name: Verify generated Kotlin bindings are current
         run: |
@@ -66,20 +103,26 @@ jobs:
 
       - name: Build, test, lint, and verify unsigned release
         run: |
+          set -euo pipefail
           cd android
-          ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
-            :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig \
-            --no-daemon
+          ./gradlew --no-daemon --no-build-cache -Dorg.gradle.caching=false \
+            :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
+            :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig
+
+      - name: Inspect unsigned APK version, ABIs, and native libraries
+        run: |
+          ./scripts/check-apk-contents.sh \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
 
   server-gui:
     name: Server GUI
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: "17"
@@ -87,4 +130,4 @@ jobs:
       - name: Build and test server GUI
         run: |
           cd server-gui
-          ./gradlew build --no-daemon
+          ./gradlew build --no-daemon --no-build-cache -Dorg.gradle.caching=false

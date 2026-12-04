@@ -20,7 +20,8 @@ use syna_core::crypto;
 use syna_core::envelope::{Envelope, EnvelopeType};
 use syna_core::identity::{Identity, IdentityDoc};
 use syna_core::prekey::{
-    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
+    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
+    PrekeyUpdateTranscript, SignedPreKeyRecord,
 };
 use syna_core::session;
 use syna_server::api::{AppState, app};
@@ -394,8 +395,26 @@ async fn m1_relay_end_to_end() {
         .expect("second bundle verifies");
 
     // A profile-only re-upload of the same bundle must not re-serve the OPK.
+    let bundle_bytes = bob.bundle.to_bytes().expect("bundle bytes");
+    let (_, info) = call(&state, request("GET", "/v1/server", None, None)).await;
+    let update_nonce: [u8; 32] = decode_hex(info["nonce"].as_str().expect("nonce"));
+    let update_hash = crypto::sha256(&bundle_bytes);
+    let update_signature = PrekeyUpdateTranscript {
+        server_id: &server_id,
+        syna_id: &bob.identity.syna_id(),
+        device_id: DEVICE_ID,
+        nonce: &update_nonce,
+        update_kind: PrekeyUpdateKind::Prekey,
+        bundle_sha256: &update_hash,
+        clear_one_time_prekey: false,
+    }
+    .sign(&bob.identity)
+    .expect("prekey update signature");
     let same_bundle = json!({
-        "bundle": encode_b64(&bob.bundle.to_bytes().expect("bundle bytes")),
+        "bundle": encode_b64(&bundle_bytes),
+        "nonce": encode_hex(&update_nonce),
+        "signature": encode_hex(&update_signature),
+        "update_kind": "prekey",
     });
     let (status, response) = call(
         &state,

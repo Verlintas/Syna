@@ -47,8 +47,9 @@ class BackupRunnerTest {
                 "PATH" to "/usr/bin",
                 "SYNA_TLS" to "stale",
                 "SYNA_BACKUP_DIR" to "stale",
+                "SYNA_ALLOW_INSECURE_BIND" to "1",
             ),
-        )
+        ).values
 
         assertEquals("/usr/bin", environment["PATH"])
         assertEquals(destination.toString(), environment["SYNA_BACKUP_DIR"])
@@ -57,6 +58,7 @@ class BackupRunnerTest {
         assertEquals(directory.resolve("tls").toString(), environment["SYNA_TLS_DIR"])
         assertEquals(directory.resolve("blobs").toString(), environment["SYNA_BLOBS"])
         assertEquals(directory.resolve("avatars").toString(), environment["SYNA_AVATARS"])
+        assertEquals(null, environment["SYNA_ALLOW_INSECURE_BIND"])
     }
 
     @Test
@@ -67,11 +69,16 @@ class BackupRunnerTest {
         val environment = BackupPlanner.environment(
             config = config,
             destination = destination,
-            baseEnvironment = mapOf("SYNA_TLS" to "1"),
-        )
+            baseEnvironment = mapOf(
+                "SYNA_TLS" to "1",
+                "SYNA_TLS_DIR" to "/stale/tls",
+                "SYNA_ADVERTISE_URL" to "http://stale.example",
+            ),
+        ).values
 
         assertEquals("0", environment["SYNA_TLS"])
-        assertEquals(directory.resolve("tls").toString(), environment["SYNA_TLS_DIR"])
+        assertEquals(null, environment["SYNA_TLS_DIR"])
+        assertEquals(null, environment["SYNA_ADVERTISE_URL"])
     }
 
     @Test

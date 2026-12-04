@@ -432,7 +432,12 @@ fun ShareTargetSheet(
                 (sendingTarget == null && status !is ShareStatus.Sent)
         },
     )
-    val targets = remember(readiness, snapshot.state.contacts, snapshot.state.groups) {
+    val targets = remember(
+        readiness,
+        snapshot.state.serverIdHex,
+        snapshot.state.contacts,
+        snapshot.state.groups,
+    ) {
         if (readiness == ShareReadiness.READY) shareTargets(snapshot.state) else emptyList()
     }
     val filtered = remember(query, targets) {
@@ -455,21 +460,40 @@ fun ShareTargetSheet(
         sendingTarget = target
         status = null
         scope.launch {
+            val expectedServerId = target.serverIdHex.ifBlank {
+                snapshot.state.serverIdHex
+            }
             val failure = runCatching {
                 when (shared) {
                     is SharedPayload.Text -> if (target.isGroup) {
-                        repository.sendGroupMessage(target.conversationId, shared.text.text)
+                        repository.sendGroupMessage(
+                            target.conversationId,
+                            shared.text.text,
+                            expectedServerId = expectedServerId,
+                        )
                     } else {
-                        repository.sendMessage(target.conversationId, shared.text.text)
+                        repository.sendMessage(
+                            target.conversationId,
+                            shared.text.text,
+                            expectedServerId = expectedServerId,
+                        )
                     }
                     is SharedPayload.Attachment -> {
                         // The repository reads the provider stream itself; Syna
                         // never copies the shared file into app storage here.
                         val uri = Uri.parse(shared.attachment.uri)
                         if (target.isGroup) {
-                            repository.sendGroupAttachment(target.conversationId, uri)
+                            repository.sendGroupAttachment(
+                                target.conversationId,
+                                uri,
+                                expectedServerId = expectedServerId,
+                            )
                         } else {
-                            repository.sendAttachment(target.conversationId, uri)
+                            repository.sendAttachment(
+                                target.conversationId,
+                                uri,
+                                expectedServerId = expectedServerId,
+                            )
                         }
                     }
                 }

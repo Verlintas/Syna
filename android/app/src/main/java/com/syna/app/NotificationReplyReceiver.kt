@@ -12,11 +12,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import com.syna.app.data.NotificationIdentityEpoch
 import com.syna.app.data.Phase
 import java.security.MessageDigest
 
 /**
  * Receives the text filled into a notification's RemoteInput.
+ *
+ * This is retained only for PendingIntents minted by older app versions. Such
+ * intents carry no process/identity epoch, so they fail closed and never send.
+ * New notifications target [SynaNotificationReceiver] instead.
  *
  * The receiver is not exported and is only reached through an explicit
  * PendingIntent. It validates the untrusted extras, drops replies for a server
@@ -26,6 +31,11 @@ import java.security.MessageDigest
 class NotificationReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != NotificationReplyContract.ACTION_SEND_REPLY) return
+        // Legacy notifications predate the epoch. A missing or stale epoch must
+        // never mutate identity state; the content intent can still open Syna.
+        val epoch = intent.getStringExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH)
+            ?: return
+        if (!NotificationIdentityEpoch.matches(epoch)) return
 
         val remoteInput = RemoteInput.getResultsFromIntent(intent)
         val validation = NotificationReplyPolicy.validate(
@@ -66,6 +76,7 @@ class NotificationReplyReceiver : BroadcastReceiver() {
             putExtra(NotificationReplyContract.EXTRA_SERVER_ID, reply.serverId)
             putExtra(NotificationReplyContract.EXTRA_CONVERSATION_ID, reply.conversationId)
             putExtra(NotificationReplyContract.EXTRA_TEXT, reply.text)
+            putExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH, epoch)
         }
         runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
             .onFailure {

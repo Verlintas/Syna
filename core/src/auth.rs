@@ -30,6 +30,9 @@ pub enum AuthError {
     /// CBOR failed.
     #[error("auth CBOR error: {0}")]
     Cbor(#[from] CborError),
+    /// The signing key does not derive the transcript's Syna ID.
+    #[error("auth signature key does not match the transcript identity")]
+    IdentityMismatch,
     /// Signature verification failed.
     #[error("auth signature verification failed")]
     InvalidSignature,
@@ -61,11 +64,18 @@ impl AuthTranscript<'_> {
     }
 
     /// Verifies a client signature with its Ed25519 public key.
+    ///
+    /// The key must derive the Syna ID named by the transcript. This binds the
+    /// identity in the signed payload to the verifying key, so a valid
+    /// signature by another key cannot be replayed into an account.
     pub fn verify(
         &self,
         identity_public: &[u8; 32],
         signature: &[u8; ED25519_SIGNATURE_LEN],
     ) -> Result<(), AuthError> {
+        if SynaId::from_public_key(identity_public) != *self.syna_id {
+            return Err(AuthError::IdentityMismatch);
+        }
         let bytes = self.signing_bytes()?;
         let key =
             VerifyingKey::from_bytes(identity_public).map_err(|_| AuthError::InvalidSignature)?;
@@ -105,5 +115,30 @@ mod tests {
                 .verify(&identity.signing_public(), &tampered)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn auth_verifier_binds_the_syna_id_to_the_signing_key() {
+        let signer = Identity::generate().unwrap();
+        let claimed = Identity::generate().unwrap();
+        let server = [1_u8; 16];
+        let nonce_s = [2_u8; 32];
+        let nonce_c = [3_u8; 32];
+        let exporter = [0_u8; 32];
+        let transcript = AuthTranscript {
+            server_id: &server,
+            syna_id: &claimed.syna_id(),
+            device_id: 0,
+            server_nonce: &nonce_s,
+            client_nonce: &nonce_c,
+            tls_exporter: &exporter,
+        };
+        // A valid signature by `signer` must not authenticate the transcript
+        // that names `claimed`.
+        let signature = signer.sign_domain("auth", &transcript.payload_bytes().unwrap());
+        assert!(matches!(
+            transcript.verify(&signer.signing_public(), &signature),
+            Err(AuthError::IdentityMismatch)
+        ));
     }
 }

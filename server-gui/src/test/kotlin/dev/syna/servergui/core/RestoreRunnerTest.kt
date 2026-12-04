@@ -32,9 +32,7 @@ class RestoreRunnerTest {
 
         val runner = RestoreRunner(SafetyBackup { _, parent ->
             safetyParentSeen[0] = parent
-            val safety = parent.resolve("syna-backup-20261201-000000")
-            Files.createDirectories(safety)
-            Files.writeString(safety.resolve("marker"), "safety backup")
+            val safety = writeSafetyBackup(parent, "syna-backup-20261201-000000", "safety backup")
             BackupResult(success = true, destination = safety, message = "Safety backup written.")
         })
         val sourceBefore = snapshotTree(backup)
@@ -47,9 +45,9 @@ class RestoreRunnerTest {
         assertEquals(setOf("tls", "blobs", "avatars"), result.restoredTrees.toSet())
         assertEquals(live, safetyParentSeen[0])
 
-        assertEquals("restored database", Files.readString(live.resolve("syna.db")))
-        assertEquals("restored tls key", Files.readString(live.resolve("tls/key.pem")))
-        assertEquals("restored tls cert", Files.readString(live.resolve("tls/cert.pem")))
+        assertEquals("restored database", readTestDatabaseContent(live.resolve("syna.db")))
+        assertEquals(TEST_TLS_KEY, Files.readString(live.resolve("tls/key.pem")))
+        assertEquals(TEST_TLS_CERT, Files.readString(live.resolve("tls/cert.pem")))
         assertEquals("blob one", Files.readString(live.resolve("blobs/nested/blob-1.bin")))
         assertEquals("avatar one", Files.readString(live.resolve("avatars/nested/avatar-1.png")))
         assertFalse(Files.exists(live.resolve("blobs/stale.bin")))
@@ -112,9 +110,7 @@ class RestoreRunnerTest {
         Files.writeString(older.resolve("marker"), "older safety backup")
 
         val runner = RestoreRunner(SafetyBackup { _, parent ->
-            val safety = parent.resolve("syna-backup-20261201-120000")
-            Files.createDirectories(safety)
-            Files.writeString(safety.resolve("marker"), "new safety backup")
+            val safety = writeSafetyBackup(parent, "syna-backup-20261201-120000", "new safety backup")
             BackupResult(success = true, destination = safety, message = "Safety backup written.")
         })
 
@@ -126,28 +122,18 @@ class RestoreRunnerTest {
             "new safety backup",
             Files.readString(assertNotNull(result.safetyBackup?.destination).resolve("marker")),
         )
-        assertEquals("restored database", Files.readString(live.resolve("syna.db")))
+        assertEquals("restored database", readTestDatabaseContent(live.resolve("syna.db")))
     }
 
     @Test
-    fun `uses the backup runner to create the safety backup`() {
-        assumeFalse("POSIX fake binary test", PlatformPaths.isWindows)
-
+    fun `safety snapshot copies every live component without a server binary`() {
         val backup = writeBackupFolder(directory.resolve("backup"))
         val live = directory.resolve("live")
         writeLiveData(live)
-        val binary = directory.resolve("fake-syna-backup")
-        Files.writeString(
-            binary,
-            """
-            #!/bin/sh
-            test -d "${'$'}SYNA_BACKUP_DIR" || exit 9
-            echo "safety backup from fake server" > "${'$'}SYNA_BACKUP_DIR/safety-marker"
-            exit 0
-            """.trimIndent() + "\n",
-        )
-        assertTrue(binary.toFile().setExecutable(true))
-        val config = restoreTestConfig(live).copy(serverBinaryPath = binary.toString())
+        Files.writeString(live.resolve("tls/key.pem"), TEST_TLS_KEY)
+        Files.writeString(live.resolve("tls/cert.pem"), TEST_TLS_CERT)
+        val missingBinary = directory.resolve("does-not-exist")
+        val config = restoreTestConfig(live).copy(serverBinaryPath = missingBinary.toString())
 
         val result = RestoreRunner().restore(config, backup, live)
 
@@ -155,10 +141,15 @@ class RestoreRunnerTest {
         val safety = assertNotNull(result.safetyBackup)
         assertTrue(safety.success, safety.message)
         val destination = assertNotNull(safety.destination)
-        assertEquals(
-            "safety backup from fake server",
-            Files.readString(destination.resolve("safety-marker")).trim(),
+        assertTrue(Files.isRegularFile(destination.resolve("syna.db")))
+        assertTrue(Files.isRegularFile(destination.resolve("blobs/stale.bin")))
+        assertTrue(Files.isRegularFile(destination.resolve("avatars/stale.png")))
+        assertTrue(Files.isRegularFile(destination.resolve("tls/key.pem")))
+        val manifest = BackupManifestParser.parse(
+            Files.readString(destination.resolve("backup.json")),
         )
+        assertEquals(BackupManifest.KIND_SAFETY, manifest.kind)
+        assertTrue(manifest.databasePresent)
     }
 
     @Test
@@ -176,15 +167,14 @@ class RestoreRunnerTest {
         writeLiveData(live)
 
         val runner = RestoreRunner(SafetyBackup { _, parent ->
-            val safety = parent.resolve("syna-backup-20261201-000001")
-            Files.createDirectories(safety)
+            val safety = writeSafetyBackup(parent, "syna-backup-20261201-000001", "safety")
             BackupResult(success = true, destination = safety, message = "Safety backup written.")
         })
 
         val result = runner.restore(restoreTestConfig(live), backup, live)
 
         assertTrue(result.success, result.message)
-        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertEquals(TEST_TLS_KEY, Files.readString(live.resolve("tls/key.pem")))
         assertTrue(
             result.warnings.any { it.contains("does not include TLS") },
             result.warnings.joinToString(),
@@ -210,9 +200,26 @@ class RestoreRunnerTest {
         assertTrue(result.message.contains("safety backup failed"), result.message)
         assertTrue(result.message.contains("disk is full"), result.message)
         assertEquals("old database", Files.readString(live.resolve("syna.db")))
-        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
+        assertEquals(TEST_TLS_KEY, Files.readString(live.resolve("tls/key.pem")))
         assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
         assertEquals(sourceBefore, snapshotTree(backup))
+    }
+
+    @Test
+    fun `TLS disabled with a blank directory leaves the live TLS tree alone`() {
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        val config = restoreTestConfig(live).copy(tlsEnabled = false, tlsDirectory = "")
+
+        val result = RestoreRunner().restore(config, backup, live)
+
+        assertTrue(result.success, result.message)
+        assertEquals(TEST_TLS_KEY, Files.readString(live.resolve("tls/key.pem")))
+        assertTrue(
+            result.warnings.any { it.contains("TLS is disabled") },
+            result.warnings.joinToString(),
+        )
     }
 
     @Test
@@ -229,8 +236,8 @@ class RestoreRunnerTest {
 
         assertTrue(result.success, result.message)
         assertNull(result.safetyBackup)
-        assertTrue(result.warnings.any { it.contains("No live database") }, result.warnings.joinToString())
-        assertEquals("restored database", Files.readString(live.resolve("syna.db")))
+        assertTrue(result.warnings.any { it.contains("No live data") }, result.warnings.joinToString())
+        assertEquals("restored database", readTestDatabaseContent(live.resolve("syna.db")))
         assertTrue(Files.isDirectory(live.resolve("tls")))
         assertTrue(Files.isDirectory(live.resolve("blobs")))
         assertTrue(Files.isDirectory(live.resolve("avatars")))
@@ -370,9 +377,7 @@ class RestoreRunnerTest {
         val runner = RestoreRunner(
             safetyBackup = SafetyBackup { _, parent ->
                 safetyCreated = true
-                val safety = parent.resolve("syna-backup-20261201-010101")
-                Files.createDirectories(safety)
-                Files.writeString(safety.resolve("marker"), "safety backup")
+                val safety = writeSafetyBackup(parent, "syna-backup-20261201-010101", "safety backup")
                 BackupResult(success = true, destination = safety, message = "Safety backup written.")
             },
             beforeCommit = { label ->
@@ -387,8 +392,8 @@ class RestoreRunnerTest {
         assertTrue(result.message.contains("The blob directory could not be replaced"), result.message)
         assertTrue(result.message.contains("rolled back"), result.message)
         assertEquals("old database", Files.readString(live.resolve("syna.db")))
-        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
-        assertEquals("old tls cert", Files.readString(live.resolve("tls/cert.pem")))
+        assertEquals(TEST_TLS_KEY, Files.readString(live.resolve("tls/key.pem")))
+        assertEquals(TEST_TLS_CERT, Files.readString(live.resolve("tls/cert.pem")))
         assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
         assertEquals("stale avatar", Files.readString(live.resolve("avatars/stale.png")))
         assertFalse(Files.exists(live.resolve("blobs/nested/blob-1.bin")))
@@ -405,9 +410,7 @@ class RestoreRunnerTest {
 
         val runner = RestoreRunner(
             safetyBackup = SafetyBackup { _, parent ->
-                val safety = parent.resolve("syna-backup-20261201-020202")
-                Files.createDirectories(safety)
-                Files.writeString(safety.resolve("marker"), "safety backup")
+                val safety = writeSafetyBackup(parent, "syna-backup-20261201-020202", "safety backup")
                 BackupResult(success = true, destination = safety, message = "Safety backup written.")
             },
             afterPreviousMoved = { label ->
@@ -427,15 +430,15 @@ class RestoreRunnerTest {
 
         assertTrue(recovery.recovered, recovery.problems.joinToString())
         assertEquals("old database", Files.readString(live.resolve("syna.db")))
-        assertEquals("old tls key", Files.readString(live.resolve("tls/key.pem")))
-        assertEquals("old tls cert", Files.readString(live.resolve("tls/cert.pem")))
+        assertEquals(TEST_TLS_KEY, Files.readString(live.resolve("tls/key.pem")))
+        assertEquals(TEST_TLS_CERT, Files.readString(live.resolve("tls/cert.pem")))
         assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
         assertEquals("stale avatar", Files.readString(live.resolve("avatars/stale.png")))
         assertNoRestoreArtifacts(live)
     }
 
     @Test
-    fun `startup recovery restores an old swap directory that has no journal`() {
+    fun `startup recovery never adopts an old swap directory without a journal`() {
         val live = directory.resolve("live")
         writeLiveData(live)
         val old = live.resolve(".syna-restore-old-blobs-11111111-1111-1111-1111-111111111111")
@@ -448,12 +451,47 @@ class RestoreRunnerTest {
 
         val recovery = RestoreRecovery.recover(restoreTestConfig(live))
 
-        assertTrue(recovery.recovered, recovery.problems.joinToString())
-        assertEquals("stale blob", Files.readString(live.resolve("blobs/stale.bin")))
-        assertFalse(Files.exists(live.resolve("blobs/new-partial.bin")))
-        assertFalse(Files.exists(old))
-        assertFalse(Files.exists(staging))
-        assertNoRestoreArtifacts(live)
+        assertFalse(recovery.recovered)
+        assertTrue(
+            recovery.problems.any { it.contains("left unchanged") },
+            recovery.problems.joinToString(),
+        )
+        assertEquals("new but incomplete", Files.readString(live.resolve("blobs/new-partial.bin")))
+        assertEquals("stale blob", Files.readString(old.resolve("stale.bin")))
+        assertFalse(Files.exists(staging), "incomplete staging can still be cleaned")
+    }
+
+    @Test
+    fun `rejects a dangling symlinked live leaf and parent`() {
+        assumeFalse("symlink test", PlatformPaths.isWindows)
+
+        val backup = writeBackupFolder(directory.resolve("backup"))
+        val live = directory.resolve("live")
+        writeLiveData(live)
+        live.resolve("blobs").toFile().deleteRecursively()
+        Files.createSymbolicLink(live.resolve("blobs"), live.resolve("missing-blobs"))
+        val leafError = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(restoreTestConfig(live), backup, live)
+        }
+        assertTrue(
+            leafError.message.orEmpty().contains("symbolic link"),
+            leafError.message,
+        )
+
+        Files.deleteIfExists(live.resolve("blobs"))
+        Files.createDirectories(live.resolve("blobs"))
+        val danglingParent = live.resolve("dangling-parent")
+        Files.createSymbolicLink(danglingParent, live.resolve("missing-parent"))
+        val parentConfig = restoreTestConfig(live).copy(
+            blobDirectory = danglingParent.resolve("blobs").toString(),
+        )
+        val parentError = assertFailsWith<RestoreException> {
+            RestorePlanner.plan(parentConfig, backup, live)
+        }
+        assertTrue(
+            parentError.message.orEmpty().contains("symbolic link"),
+            parentError.message,
+        )
     }
 
     @Test
@@ -474,6 +512,21 @@ class RestoreRunnerTest {
 
         assertTrue(error.message.orEmpty().contains("symbolic link"), error.message)
     }
+}
+
+private fun writeSafetyBackup(parent: Path, name: String, marker: String): Path {
+    val destination = parent.resolve(name)
+    writeBackupFolder(
+        destination,
+        databaseBytes = "safety database".toByteArray(),
+        tls = false,
+        manifestTls = false,
+        blobFiles = emptyMap(),
+        avatarFiles = emptyMap(),
+        kind = "safety",
+    )
+    Files.writeString(destination.resolve("marker"), marker)
+    return destination
 }
 
 private class SimulatedCrash : Error("simulated crash")

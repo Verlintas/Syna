@@ -1,0 +1,18 @@
+# Cloudflare Workers static assets configuration for https://syna.software.
+#
+# This is the intended reproducible deploy path for the site/ directory. It is
+# not wired to CI because deployment needs Cloudflare credentials owned by the
+# account holder. Deploy from this directory with:
+#
+#   npx --yes wrangler@4 deploy
+#
+# The current live deployment (2026-12-02) was uploaded manually through the
+# Cloudflare dashboard; see site/README.md for that limitation.
+
+name = "syna-software"
+compatibility_date = "2026-12-04"
+workers_dev = true
+
+[assets]
+directory = "."
+not_found_handling = "404-page"

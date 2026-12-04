@@ -153,6 +153,16 @@ internal object StateMessageRows {
             ?: primitive(meta["serverIdHex"])?.takeIf { it.isNotBlank() }
             ?: ""
 
+    /**
+     * Server that owns the flat `meta.messages` row. During an inactive-server
+     * background sweep [PersistedState.serverIdHex] names the loaded server
+     * while `activeServerId` still names the UI's active server. Splitting and
+     * reassembly must use the same owner or messages migrate between servers.
+     */
+    fun flatMessageServerId(meta: JsonObject): String =
+        primitive(meta["serverIdHex"])?.takeIf { it.isNotBlank() }
+            ?: activeServerId(meta)
+
     fun metadata(serverId: String, message: ChatMessage): MessageRowMetadata =
         MessageRowMetadata(
             serverId = serverId,

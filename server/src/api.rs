@@ -3,8 +3,9 @@
 use crate::store::{self, StoreError};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION, header::RETRY_AFTER};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -14,7 +15,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,7 +35,7 @@ use syna_core::group::{
 use syna_core::identity::AvatarRef;
 use syna_core::identity::IdentityDoc;
 use syna_core::owner_transfer::OwnerTransferTranscript;
-use syna_core::prekey::PreKeyBundle;
+use syna_core::prekey::{PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript};
 use syna_core::server_hello::ServerHello;
 use syna_core::server_identity::ServerIdentity;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -48,6 +49,10 @@ mod server_profile;
 /// Shared server state.
 pub struct AppState {
     db: Mutex<Connection>,
+    database_path: PathBuf,
+    identity_storage_bytes: u64,
+    min_free_disk_bytes: u64,
+    disk_space: Mutex<DiskSpaceCache>,
     blob_dir: PathBuf,
     identity: ServerIdentity,
     tls_fingerprint: Option<[u8; 32]>,
@@ -68,10 +73,16 @@ pub struct AppState {
     nonce_key: [u8; 32],
     /// Consumed nonces retained only until their signed timestamp expires.
     consumed_nonces: Mutex<HashMap<[u8; 32], u64>>,
-    /// Consumed owner-transfer nonces retained only until their timestamp expires.
-    owner_transfer_nonces: Mutex<HashMap<[u8; 32], u64>>,
     /// Per-identity token buckets for envelope sends.
     send_buckets: Mutex<HashMap<SynaId, SendBucket>>,
+    /// Per-identity token buckets for ciphertext reads.
+    read_buckets: Mutex<HashMap<SynaId, RedeemBucket>>,
+    /// Per-source-IP token buckets for unauthenticated setup/redeem/auth and
+    /// server-info requests. Keys are `(scope, IP)`.
+    ip_buckets: Mutex<HashMap<(u8, std::net::IpAddr), RedeemBucket>>,
+    /// Relay-wide auth-attempt bucket. Stops one source from spraying many
+    /// identities when per-identity buckets each have a full burst.
+    auth_global_bucket: Mutex<RedeemBucket>,
     /// Per-identity token buckets for blob reservation and upload requests.
     blob_upload_buckets: Mutex<HashMap<SynaId, BlobUploadBucket>>,
     /// In-flight blob uploads per identity.
@@ -98,7 +109,10 @@ pub struct AppState {
     avatar_dir: PathBuf,
     /// Relay-side group ciphertext lifetime in days; `0` keeps rows forever.
     group_log_retention_days: u64,
-    events: Mutex<HashMap<SynaId, broadcast::Sender<u64>>>,
+    events: Mutex<HashMap<SynaId, broadcast::Sender<ServerEvent>>>,
+    /// Global and per-identity WebSocket connection caps.
+    ws_connections: Arc<Semaphore>,
+    ws_by_identity: Arc<Mutex<HashMap<SynaId, usize>>>,
     /// Outbound UnifiedPush wake client. `None` when TLS support could not be
     /// initialized; message delivery is unaffected.
     push_client: Option<reqwest::Client>,
@@ -106,6 +120,105 @@ pub struct AppState {
     push_gate: Mutex<PushGate>,
     /// Bounds concurrent outbound wake POSTs across all identities.
     push_permits: Arc<Semaphore>,
+}
+
+/// Optional source address supplied by axum's `ConnectInfo`.
+///
+/// In-process router tests do not install connect info, so the extractor must
+/// never reject; those requests simply skip IP-scoped buckets.
+#[derive(Clone, Copy, Debug)]
+struct ClientIp(Option<IpAddr>);
+
+impl<S> FromRequestParts<S> for ClientIp
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip()),
+        ))
+    }
+}
+
+/// Configurable storage limits for one relay instance.
+#[derive(Clone, Copy, Debug)]
+pub struct StorageLimits {
+    /// Aggregate durable-storage budget for one identity.
+    pub identity_bytes: u64,
+    /// Free-space floor; durable writes are refused below this value.
+    pub min_free_disk_bytes: u64,
+}
+
+impl Default for StorageLimits {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl StorageLimits {
+    /// Reads limits from `SYNA_IDENTITY_STORAGE_BYTES` and
+    /// `SYNA_MIN_FREE_DISK_BYTES`, falling back to documented defaults.
+    #[must_use]
+    pub fn from_env() -> Self {
+        fn read(name: &str, default: u64) -> u64 {
+            match std::env::var(name) {
+                Ok(value) => value.trim().parse::<u64>().unwrap_or_else(|_| {
+                    tracing::warn!(variable = name, value = %value, default, "invalid storage limit; using default");
+                    default
+                }),
+                Err(_) => default,
+            }
+        }
+        Self {
+            identity_bytes: read(
+                "SYNA_IDENTITY_STORAGE_BYTES",
+                store::IDENTITY_STORAGE_QUOTA_BYTES,
+            ),
+            min_free_disk_bytes: read("SYNA_MIN_FREE_DISK_BYTES", store::MIN_FREE_DISK_BYTES),
+        }
+    }
+}
+
+/// Event delivered on the WebSocket event channel. Mailbox and group
+/// sequences are deliberately distinct so clients never apply one cursor to
+/// the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ServerEvent {
+    /// New envelope sequence in the caller's mailbox.
+    Envelope(u64),
+    /// New sequence in a group message log.
+    Group { group_id: String, seq: u64 },
+}
+
+/// Releases one global and one per-identity WebSocket slot.
+struct WsConnectionGuard {
+    by_identity: Arc<Mutex<HashMap<SynaId, usize>>>,
+    identity: SynaId,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut identities) = self.by_identity.lock()
+            && let Some(count) = identities.get_mut(&self.identity)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                identities.remove(&self.identity);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DiskSpaceCache {
+    checked_at: u64,
+    available: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +402,26 @@ impl AppState {
         avatar_dir: impl AsRef<std::path::Path>,
         group_log_retention_days: u64,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::new_with_dirs_and_limits(
+            database_path,
+            tls_fingerprint,
+            blob_dir,
+            avatar_dir,
+            group_log_retention_days,
+            StorageLimits::from_env(),
+        )
+    }
+
+    /// Opens a server with explicit storage limits. Intended for tests and
+    /// constrained deployments that configure limits programmatically.
+    pub fn new_with_dirs_and_limits(
+        database_path: &str,
+        tls_fingerprint: Option<[u8; 32]>,
+        blob_dir: impl AsRef<std::path::Path>,
+        avatar_dir: impl AsRef<std::path::Path>,
+        group_log_retention_days: u64,
+        limits: StorageLimits,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let blob_dir = blob_dir.as_ref().to_path_buf();
         let avatar_dir = avatar_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&avatar_dir).map_err(|error| {
@@ -331,6 +464,14 @@ impl AppState {
             avatar_dir.clone(),
             avatar_dir.join("groups"),
             avatar_dir.join("server"),
+            blob_dir.clone(),
+        ] {
+            harden_private_directory(&directory);
+        }
+        for directory in [
+            avatar_dir.clone(),
+            avatar_dir.join("groups"),
+            avatar_dir.join("server"),
         ] {
             if let Ok(entries) = std::fs::read_dir(&directory) {
                 for entry in entries.flatten() {
@@ -342,6 +483,10 @@ impl AppState {
             }
         }
         let mut connection = store::open(database_path)?;
+        crate::backup::record_tls_enabled(&connection, tls_fingerprint.is_some())
+            .map_err(StoreError::Db)?;
+        store::harden_database_permissions(std::path::Path::new(database_path));
+        store::configure_identity_storage_limit(&connection, limits.identity_bytes)?;
         let swept =
             store::sweep_expired_group_messages(&connection, now_ms(), group_log_retention_days)?;
         if swept > 0 {
@@ -362,7 +507,11 @@ impl AppState {
         // A server is claimed once any identity is registered. This is the
         // persisted "claimed" marker; no separate boolean is needed.
         let claimed = store::has_identity(&connection)?;
-        let nonce_key = crypto::hmac_sha256(&seed, NONCE_KEY_LABEL)
+        let boot_epoch = crypto::random_bytes::<16>()
+            .map_err(|_| std::io::Error::other("cannot generate server boot epoch"))?;
+        let mut nonce_label = NONCE_KEY_LABEL.to_vec();
+        nonce_label.extend_from_slice(&boot_epoch);
+        let nonce_key = crypto::hmac_sha256(&seed, &nonce_label)
             .map_err(|_| std::io::Error::other("cannot derive server nonce key"))?;
         let identity = ServerIdentity::from_seed(&seed);
         if store::load_server_profile(&connection)?.is_none() {
@@ -408,6 +557,13 @@ impl AppState {
         };
         Ok(Self {
             db: Mutex::new(connection),
+            database_path: PathBuf::from(database_path),
+            identity_storage_bytes: limits.identity_bytes,
+            min_free_disk_bytes: limits.min_free_disk_bytes,
+            disk_space: Mutex::new(DiskSpaceCache {
+                checked_at: 0,
+                available: None,
+            }),
             blob_dir,
             avatar_dir,
             identity,
@@ -428,8 +584,13 @@ impl AppState {
             group_log_retention_days,
             nonce_key,
             consumed_nonces: Mutex::new(HashMap::new()),
-            owner_transfer_nonces: Mutex::new(HashMap::new()),
             send_buckets: Mutex::new(HashMap::new()),
+            read_buckets: Mutex::new(HashMap::new()),
+            ip_buckets: Mutex::new(HashMap::new()),
+            auth_global_bucket: Mutex::new(RedeemBucket {
+                tokens: AUTH_GLOBAL_RATE_BURST,
+                updated_at: now_ms(),
+            }),
             blob_upload_buckets: Mutex::new(HashMap::new()),
             blob_active_uploads: Arc::new(Mutex::new(HashMap::new())),
             blob_upload_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_BLOB_UPLOADS)),
@@ -445,6 +606,8 @@ impl AppState {
             group_manager_buckets: Mutex::new(HashMap::new()),
             code_hash_slots: Arc::new(Semaphore::new(CODE_HASH_CONCURRENCY)),
             events: Mutex::new(HashMap::new()),
+            ws_connections: Arc::new(Semaphore::new(MAX_WS_CONNECTIONS)),
+            ws_by_identity: Arc::new(Mutex::new(HashMap::new())),
             push_client,
             push_gate: Mutex::new(PushGate::default()),
             push_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_PUSHES)),
@@ -519,9 +682,43 @@ impl AppState {
             Ok(_) => {}
             Err(error) => tracing::warn!(%error, "pending avatar sweep failed"),
         }
+        let now = now_ms();
+        match store::sweep_expired_envelopes(&db, now) {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(rows, "swept expired envelopes"),
+            Err(error) => tracing::warn!(%error, "envelope sweep failed"),
+        }
+        if let Err(error) = store::sweep_expired_key_packages(&db, now) {
+            tracing::warn!(%error, "KeyPackage sweep failed");
+        }
+        if let Err(error) = store::sweep_expired_invites(&db, now) {
+            tracing::warn!(%error, "invite sweep failed");
+        }
+        if let Err(error) = store::sweep_expired_group_invites(&db, now) {
+            tracing::warn!(%error, "group invite sweep failed");
+        }
+        if let Err(error) = store::sweep_group_join_requests(&db, now) {
+            tracing::warn!(%error, "group join request sweep failed");
+        }
+        drop(db);
+        store::harden_database_permissions(&self.database_path);
+        harden_private_directory(&self.blob_dir);
+        harden_private_directory(&self.avatar_dir);
     }
 
-    fn subscribe_events(&self, mailbox: SynaId) -> Result<broadcast::Receiver<u64>, ApiError> {
+    /// Runs one bounded maintenance pass, including blob file cleanup which
+    /// needs async filesystem work.
+    pub async fn maintenance(&self) {
+        self.sweep_group_log();
+        if let Err(error) = blobs::sweep_expired(self, now_ms()).await {
+            tracing::warn!(code = error.code, "blob sweep failed");
+        }
+    }
+
+    fn subscribe_events(
+        &self,
+        mailbox: SynaId,
+    ) -> Result<broadcast::Receiver<ServerEvent>, ApiError> {
         let mut events = self
             .events
             .lock()
@@ -534,13 +731,21 @@ impl AppState {
     }
 
     fn publish_event(&self, mailbox: SynaId, seq: u64) {
+        self.publish_server_event(mailbox, ServerEvent::Envelope(seq));
+    }
+
+    fn publish_group_event(&self, mailbox: SynaId, group_id: String, seq: u64) {
+        self.publish_server_event(mailbox, ServerEvent::Group { group_id, seq });
+    }
+
+    fn publish_server_event(&self, mailbox: SynaId, event: ServerEvent) {
         let sender = self
             .events
             .lock()
             .ok()
             .and_then(|events| events.get(&mailbox).cloned());
         if let Some(sender) = sender {
-            let _ = sender.send(seq);
+            let _ = sender.send(event);
         }
     }
 
@@ -551,21 +756,38 @@ impl AppState {
     /// check is synchronous, so a burst of appends cannot spawn a burst of
     /// requests.
     fn queue_push(self: &Arc<Self>, recipients: impl IntoIterator<Item = SynaId>) {
+        if self.push_client.is_none() {
+            return;
+        }
         let now = now_ms();
         let mut seen = HashSet::new();
-        for identity in recipients {
-            if !seen.insert(identity) {
-                continue;
-            }
+        let candidates: Vec<SynaId> = recipients
+            .into_iter()
+            .filter(|identity| seen.insert(*identity))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let known = {
+            let Ok(db) = self.db() else {
+                return;
+            };
+            candidates
+                .into_iter()
+                .filter(|identity| {
+                    store::push_endpoint(&db, *identity)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                })
+                .collect::<Vec<_>>()
+        };
+        for identity in known {
             let started = match self.push_gate.lock() {
                 Ok(mut gate) => gate.begin(identity, now),
                 Err(_) => false,
             };
             if !started {
-                continue;
-            }
-            if self.push_client.is_none() {
-                self.finish_push(identity);
                 continue;
             }
             let state = Arc::clone(self);
@@ -677,6 +899,56 @@ impl AppState {
             .map_err(|_| ApiError::internal("database lock poisoned"))
     }
 
+    /// Refuses durable writes when the host filesystem is below the configured
+    /// safety watermark. `:memory:` test databases are exempt.
+    fn ensure_disk_space(&self) -> Result<(), ApiError> {
+        if self.min_free_disk_bytes == 0 {
+            return Ok(());
+        }
+        let candidate = if self.database_path == std::path::Path::new(":memory:") {
+            &self.blob_dir
+        } else {
+            self.blob_dir
+                .ancestors()
+                .find(|path| path.exists())
+                .unwrap_or(&self.blob_dir)
+        };
+        let now = now_ms();
+        let mut cache = self
+            .disk_space
+            .lock()
+            .map_err(|_| ApiError::internal("disk watermark lock poisoned"))?;
+        if cache.available.is_none() || now.saturating_sub(cache.checked_at) >= DISK_SPACE_CACHE_MS
+        {
+            cache.available = available_disk_bytes(candidate)
+                .or_else(|| self.database_path.parent().and_then(available_disk_bytes));
+            cache.checked_at = now;
+        }
+        let Some(available) = cache.available else {
+            return Ok(());
+        };
+        if available < self.min_free_disk_bytes {
+            return Err(ApiError::from_store(StoreError::RelayStorageFull));
+        }
+        Ok(())
+    }
+
+    /// Preflights the aggregate identity ledger before writing a new durable
+    /// object. SQLite triggers enforce the same limit atomically.
+    fn check_identity_storage(
+        &self,
+        connection: &Connection,
+        identity: SynaId,
+        additional: u64,
+    ) -> Result<(), ApiError> {
+        let used =
+            store::identity_storage_used(connection, identity).map_err(ApiError::from_store)?;
+        if used.saturating_add(additional) > self.identity_storage_bytes {
+            return Err(ApiError::from_store(StoreError::StorageQuotaExceeded));
+        }
+        Ok(())
+    }
+
     /// Issues a stateless, authenticated nonce.
     ///
     /// Layout: 8-byte big-endian Unix milliseconds, 8 random bytes, and the
@@ -752,23 +1024,15 @@ impl AppState {
         now_ms: u64,
     ) -> Result<bool, ApiError> {
         let expires_at = timestamp.saturating_add(OWNER_TRANSFER_TIMESTAMP_SKEW_MS);
-        let mut consumed = self
-            .owner_transfer_nonces
-            .lock()
-            .map_err(|_| ApiError::internal("owner-transfer nonce lock poisoned"))?;
-        consumed.retain(|_, expires_at| *expires_at > now_ms);
-        if consumed.contains_key(candidate) {
-            return Ok(false);
-        }
-        if consumed.len() >= MAX_OWNER_TRANSFER_NONCES {
-            return Err(ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                "owner-transfer replay cache is full",
-            ));
-        }
-        consumed.insert(*candidate, expires_at);
-        Ok(true)
+        let mut db = self.db()?;
+        store::consume_owner_transfer_nonce(
+            &mut db,
+            candidate,
+            expires_at,
+            now_ms,
+            MAX_OWNER_TRANSFER_NONCES,
+        )
+        .map_err(ApiError::from_store)
     }
 
     /// Charges one authentication attempt to the caller's token bucket.
@@ -776,7 +1040,38 @@ impl AppState {
     /// This runs after the signature and nonce-freshness checks but before the
     /// nonce is consumed, so a rate-limited request never takes a replay-cache
     /// slot that a later legitimate attempt may need.
+    #[cfg(test)]
     fn check_auth_rate(&self, identity: SynaId, now_ms: u64) -> Result<(), ApiError> {
+        self.check_auth_rate_with_ip(identity, None, now_ms)
+    }
+
+    /// Charges a signed authentication attempt against the relay-wide bucket,
+    /// the source-IP bucket, and the per-identity bucket.
+    fn check_auth_rate_with_ip(
+        &self,
+        identity: SynaId,
+        ip: Option<std::net::IpAddr>,
+        now_ms: u64,
+    ) -> Result<(), ApiError> {
+        {
+            let mut global = self
+                .auth_global_bucket
+                .lock()
+                .map_err(|_| ApiError::internal("auth rate lock poisoned"))?;
+            if !take_bucket_token(
+                &mut global,
+                now_ms,
+                AUTH_GLOBAL_RATE_BURST,
+                AUTH_GLOBAL_REFILL_PER_MS,
+            ) {
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    "authentication rate limit exceeded; retry later",
+                ));
+            }
+        }
+        let _ = ip;
         let mut buckets = self
             .auth_buckets
             .lock()
@@ -877,6 +1172,74 @@ impl AppState {
             ));
         }
         bucket.tokens -= 1.0;
+        Ok(())
+    }
+
+    /// Charges one ciphertext read (envelope/group page) to the caller.
+    fn check_read_rate(&self, caller: SynaId, now_ms: u64) -> Result<(), ApiError> {
+        let mut buckets = self
+            .read_buckets
+            .lock()
+            .map_err(|_| ApiError::internal("read rate lock poisoned"))?;
+        buckets.retain(|_, bucket| now_ms.saturating_sub(bucket.updated_at) < READ_BUCKET_IDLE_MS);
+        if !buckets.contains_key(&caller) && buckets.len() >= MAX_READ_BUCKETS {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many active readers",
+            ));
+        }
+        let bucket = buckets.entry(caller).or_insert(RedeemBucket {
+            tokens: READ_RATE_BURST,
+            updated_at: now_ms,
+        });
+        if !take_bucket_token(bucket, now_ms, READ_RATE_BURST, READ_REFILL_PER_MS) {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "read rate limit exceeded; retry later",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Charges one request to a per-source-IP bucket. Requests without a
+    /// `ConnectInfo` address (in-process tests) skip the IP dimension.
+    fn check_ip_rate(
+        &self,
+        scope: u8,
+        ip: Option<std::net::IpAddr>,
+        now_ms: u64,
+        burst: f64,
+        refill_per_ms: f64,
+        message: &'static str,
+    ) -> Result<(), ApiError> {
+        let Some(ip) = ip else {
+            return Ok(());
+        };
+        let mut buckets = self
+            .ip_buckets
+            .lock()
+            .map_err(|_| ApiError::internal("client rate lock poisoned"))?;
+        buckets.retain(|_, bucket| now_ms.saturating_sub(bucket.updated_at) < IP_BUCKET_IDLE_MS);
+        if !buckets.contains_key(&(scope, ip)) && buckets.len() >= MAX_IP_BUCKETS {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                message,
+            ));
+        }
+        let bucket = buckets.entry((scope, ip)).or_insert(RedeemBucket {
+            tokens: burst,
+            updated_at: now_ms,
+        });
+        if !take_bucket_token(bucket, now_ms, burst, refill_per_ms) {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                message,
+            ));
+        }
         Ok(())
     }
 
@@ -998,7 +1361,20 @@ impl AppState {
     /// A global bucket caps total redemption work under a flood. When the
     /// request names an invite, a second bucket limits attempts against that
     /// invite without letting an attacker create unbounded bucket entries.
-    fn check_redeem_rate(&self, invite_id: Option<&str>, now_ms: u64) -> Result<(), ApiError> {
+    fn check_redeem_rate_with_ip(
+        &self,
+        invite_id: Option<&str>,
+        ip: Option<std::net::IpAddr>,
+        now_ms: u64,
+    ) -> Result<(), ApiError> {
+        self.check_ip_rate(
+            2,
+            ip,
+            now_ms,
+            REDEEM_IP_RATE_BURST,
+            REDEEM_IP_REFILL_PER_MS,
+            "invite redemption rate limit exceeded; retry later",
+        )?;
         {
             let mut bucket = self
                 .redeem_bucket
@@ -1144,7 +1520,24 @@ impl AppState {
     ///
     /// This runs before Argon2 so a flood cannot spend 64 MiB of hashing work
     /// per request.
+    #[cfg(test)]
     fn check_setup_rate(&self, now_ms: u64) -> Result<(), ApiError> {
+        self.check_setup_rate_with_ip(None, now_ms)
+    }
+
+    fn check_setup_rate_with_ip(
+        &self,
+        ip: Option<std::net::IpAddr>,
+        now_ms: u64,
+    ) -> Result<(), ApiError> {
+        self.check_ip_rate(
+            1,
+            ip,
+            now_ms,
+            SETUP_IP_RATE_BURST,
+            SETUP_IP_REFILL_PER_MS,
+            "setup attempt rate limit exceeded; retry later",
+        )?;
         let mut bucket = self
             .setup_bucket
             .lock()
@@ -1190,6 +1583,45 @@ fn take_bucket_token(
     }
     bucket.tokens -= 1.0;
     true
+}
+
+/// Returns available filesystem bytes, using `df -k` on Unix.
+///
+/// The relay avoids adding a platform FFI dependency for this single check.
+/// If `df` is unavailable the watermark is skipped; the per-identity ledger
+/// still bounds logical storage.
+#[cfg(unix)]
+fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    let output = std::process::Command::new("df")
+        .arg("-k")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let blocks: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(blocks.saturating_mul(1024))
+}
+
+#[cfg(not(unix))]
+fn available_disk_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// Creates a private directory and re-applies 0700 on existing ones.
+fn harden_private_directory(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 fn default_avatar_dir() -> PathBuf {
@@ -1297,6 +1729,14 @@ pub fn app(state: Arc<AppState>) -> Router {
             get(get_group).put(update_group).delete(delete_solo_group),
         )
         .route("/v1/groups/{group_id}/leave", post(leave_group))
+        .route(
+            "/v1/groups/{group_id}/ownership/accept",
+            post(accept_group_ownership),
+        )
+        .route(
+            "/v1/groups/{group_id}/archive",
+            post(archive_group_recovery),
+        )
         .route(
             "/v1/groups/{group_id}/invites",
             get(list_group_invites).post(create_group_invite),
@@ -1421,6 +1861,26 @@ impl ApiError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "quota_exceeded",
                 "blob storage quota exceeded",
+            ),
+            StoreError::StorageQuotaExceeded => Self::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "storage_quota_exceeded",
+                "identity storage budget exceeded",
+            ),
+            StoreError::RelayStorageFull => Self::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "relay_storage_full",
+                "relay free disk is below the safety watermark",
+            ),
+            StoreError::ReplayCacheFull => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "replay cache is full",
+            ),
+            StoreError::BlobReservationQuota => Self::new(
+                StatusCode::CONFLICT,
+                "blob_reservation_quota",
+                "too many unfinished blob reservations; finish or cancel them first",
             ),
             StoreError::BlobNotCommitted => Self::new(
                 StatusCode::CONFLICT,
@@ -1591,11 +2051,18 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
+        let retry_after = self.status == StatusCode::TOO_MANY_REQUESTS;
+        let mut response = (
             self.status,
             Json(json!({ "code": self.code, "message": self.message })),
         )
-            .into_response()
+            .into_response();
+        if retry_after {
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, axum::http::HeaderValue::from_static("1"));
+        }
+        response
     }
 }
 
@@ -1869,6 +2336,19 @@ struct AuthResponse {
 #[derive(Deserialize)]
 struct BundleUpdate {
     bundle: String,
+    /// Single-use server nonce from `GET /v1/server`, as 64 hex characters.
+    #[serde(default)]
+    nonce: String,
+    /// Ed25519 signature over the canonical prekey/profile update transcript,
+    /// as 128 hex characters.
+    #[serde(default)]
+    signature: String,
+    /// `prekey` (default) or `profile`; included in the signed transcript.
+    #[serde(default)]
+    update_kind: Option<String>,
+    /// Explicitly authorizes `Some(OPK) -> None`; included in the transcript.
+    #[serde(default)]
+    clear_one_time_prekey: bool,
 }
 
 #[derive(Serialize)]
@@ -2083,8 +2563,20 @@ async fn health() -> &'static str {
     "ok"
 }
 
-async fn server_info(State(state): State<Arc<AppState>>) -> Result<Json<ServerResponse>, ApiError> {
-    let nonce = state.issue_nonce(now_ms())?;
+async fn server_info(
+    State(state): State<Arc<AppState>>,
+    ip: ClientIp,
+) -> Result<Json<ServerResponse>, ApiError> {
+    let now = now_ms();
+    state.check_ip_rate(
+        4,
+        ip.0,
+        now,
+        SERVER_INFO_IP_RATE_BURST,
+        SERVER_INFO_IP_REFILL_PER_MS,
+        "server info rate limit exceeded; retry later",
+    )?;
+    let nonce = state.issue_nonce(now)?;
     let db = state.db()?;
     let claimed = store::has_identity(&db).map_err(ApiError::from_store)?;
     let tls_fingerprint = state.tls_fingerprint;
@@ -2207,11 +2699,12 @@ fn reject_banned_setup_bundle(state: &AppState, encoded: &str) -> Result<(), Api
 
 async fn setup(
     State(state): State<Arc<AppState>>,
+    ip: ClientIp,
     Json(body): Json<AdmissionRequest>,
 ) -> Result<Json<AdmissionResponse>, ApiError> {
-    // The global bucket bounds unauthenticated CPU across concurrent attempts.
-    // It runs first so a flood consistently receives `rate_limited`.
-    state.check_setup_rate(now_ms())?;
+    // Global and per-source-IP buckets bound unauthenticated CPU across
+    // concurrent attempts. They run before any database work.
+    state.check_setup_rate_with_ip(ip.0, now_ms())?;
     // A banned identity is refused before the claim state or setup code is
     // examined, so the response does not reveal whether this server is already
     // claimed or whether the submitted code is otherwise valid.
@@ -2230,21 +2723,8 @@ async fn setup(
     let Some(setup) = state.setup else {
         return Err(ApiError::conflict("server already claimed"));
     };
-    // Cheap pre-checks run before Argon2 so a locked or expired server never
-    // burns hashing CPU on a request that cannot succeed.
-    {
-        let attempts = state
-            .setup_attempts
-            .lock()
-            .map_err(|_| ApiError::internal("setup attempt lock poisoned"))?;
-        if *attempts >= SETUP_MAX_ATTEMPTS {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "setup_locked",
-                "too many invalid setup attempts; restart the server",
-            ));
-        }
-    }
+    // Cheap pre-checks run before Argon2 so an expired server never burns
+    // hashing CPU on a request that cannot succeed.
     if now_ms().saturating_sub(setup.created_at) >= SETUP_CODE_TTL_MS {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -2252,9 +2732,13 @@ async fn setup(
             "the setup code expired; restart the server to generate a new one",
         ));
     }
+    // Trivially malformed/oversized input is not a failed secret guess: reject
+    // it without touching the failure counter or the Argon2 slot.
     if body.code.len() > SETUP_CODE_MAX_BYTES {
-        record_setup_failure(&state)?;
-        return Err(ApiError::forbidden("invalid setup code"));
+        return Err(ApiError::bad_request(
+            "invalid_setup_code",
+            "setup code is too long",
+        ));
     }
     let code = body.code;
     let salt = setup.salt;
@@ -2970,6 +3454,7 @@ async fn transfer_owner(
 
 async fn redeem(
     State(state): State<Arc<AppState>>,
+    ip: ClientIp,
     Json(body): Json<AdmissionRequest>,
 ) -> Result<Json<AdmissionResponse>, ApiError> {
     // Reject attacker-controlled sizes before touching the database or Argon2.
@@ -2996,7 +3481,7 @@ async fn redeem(
         .map(|invite_id| hex_array::<16>(invite_id).ok_or_else(invalid_admission))
         .transpose()?;
     let now = now_ms();
-    state.check_redeem_rate(requested_invite_id.as_deref(), now)?;
+    state.check_redeem_rate_with_ip(requested_invite_id.as_deref(), ip.0, now)?;
     let bundle_bytes = decode_b64(&body.bundle)?;
     if bundle_bytes.len() > INVITE_BUNDLE_MAX_BYTES {
         return Err(ApiError::new(
@@ -3064,6 +3549,16 @@ async fn redeem(
     let Some(matched_invite_id) = matched else {
         return Err(ApiError::from_store(StoreError::InviteInvalid));
     };
+    // With an explicit ID the candidate set is that one row; keep the
+    // requested/matched binding explicit so a future candidate change cannot
+    // consume a different invite than the signed transcript names.
+    if let Some(requested) = requested_invite_id.as_deref()
+        && requested != matched_invite_id
+    {
+        return Err(ApiError::internal(
+            "invite verification returned a different invite",
+        ));
+    }
 
     // The code matched. Bind the signature to the exact request invite ID (or
     // `None` for code-only redemption), then consume its nonce immediately
@@ -3143,8 +3638,17 @@ fn invalid_admission() -> ApiError {
 
 async fn authenticate(
     State(state): State<Arc<AppState>>,
+    ip: ClientIp,
     Json(body): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
+    state.check_ip_rate(
+        3,
+        ip.0,
+        now_ms(),
+        AUTH_IP_RATE_BURST,
+        AUTH_IP_REFILL_PER_MS,
+        "authentication rate limit exceeded; retry later",
+    )?;
     if body.device_id != 0 {
         return Err(ApiError::bad_request(
             "invalid_device",
@@ -3178,6 +3682,11 @@ async fn authenticate(
     document
         .verify()
         .map_err(|_| ApiError::unauthorized("invalid identity document"))?;
+    // Defense in depth: bind the document ID to the registered bundle ID even
+    // if a future caller forgets `bundle.syna_id == syna_id`.
+    if document.syna_id() != bundle.syna_id {
+        return Err(ApiError::unauthorized("identity mismatch"));
+    }
     let transcript = AuthTranscript {
         server_id: &state.server_id,
         syna_id: &syna_id,
@@ -3201,7 +3710,7 @@ async fn authenticate(
     if !state.verify_nonce(&nonce_s, now) {
         return Err(ApiError::unauthorized("invalid or expired server nonce"));
     }
-    state.check_auth_rate(syna_id, now)?;
+    state.check_auth_rate_with_ip(syna_id, ip.0, now)?;
     // Consume only after the signature verifies, so an unsigned replay attempt
     // cannot burn a nonce that a legitimate client is about to use.
     if !state.consume_nonce(&nonce_s, now)? {
@@ -3235,7 +3744,8 @@ async fn put_prekeys(
     Json(body): Json<BundleUpdate>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
-    state.check_send_rate(caller, now_ms())?;
+    let now = now_ms();
+    state.check_send_rate(caller, now)?;
     if device_id != "0" {
         return Err(ApiError::bad_request(
             "invalid_device",
@@ -3249,30 +3759,134 @@ async fn put_prekeys(
         return Err(ApiError::forbidden("cannot update another identity"));
     }
     bundle
-        .verify(&state.server_id, now_ms())
+        .verify(&state.server_id, now)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "bundle verification failed"))?;
+    let update_kind = PrekeyUpdateKind::parse(body.update_kind.as_deref().unwrap_or("prekey"))
+        .map_err(|_| {
+            ApiError::bad_request(
+                "invalid_update_kind",
+                "update_kind must be prekey or profile",
+            )
+        })?;
+    let nonce = parse_array::<32>(&body.nonce, "invalid_prekey_signature")?;
+    let signature = parse_array::<64>(&body.signature, "invalid_prekey_signature")?;
+    if !state.verify_nonce(&nonce, now) {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_nonce",
+            "invalid or expired update nonce",
+        ));
+    }
+    let new_doc = IdentityDoc::from_bytes(&bundle.identity_doc)
+        .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid identity document"))?;
+    new_doc.verify().map_err(|_| {
+        ApiError::bad_request("invalid_bundle", "identity document verification failed")
+    })?;
+    if new_doc.syna_id() != caller {
+        return Err(ApiError::forbidden("cannot update another identity"));
+    }
+
     let removed_avatars = {
         let db = state.db()?;
-        // A profile-only update re-uploads the same bundle. Resetting OPK delivery
-        // in that case would hand an already-used one-time prekey to a new sender.
-        let mut opk_changed = true;
-        let new_doc = IdentityDoc::from_bytes(&bundle.identity_doc)
-            .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid identity document"))?;
-        if let Some(existing_bytes) = store::bundle(&db, caller).map_err(ApiError::from_store)? {
-            let existing = PreKeyBundle::from_bytes(&existing_bytes)
-                .map_err(|_| ApiError::internal("stored bundle is invalid"))?;
-            opk_changed = existing.one_time_prekey != bundle.one_time_prekey;
-            let existing_doc = IdentityDoc::from_bytes(&existing.identity_doc)
-                .map_err(|_| ApiError::internal("stored identity document is invalid"))?;
-            if new_doc.profile_version < existing_doc.profile_version {
+        let existing_bytes = store::bundle(&db, caller)
+            .map_err(ApiError::from_store)?
+            .ok_or_else(|| ApiError::unauthorized("unknown identity"))?;
+        let existing = PreKeyBundle::from_bytes(&existing_bytes)
+            .map_err(|_| ApiError::internal("stored bundle is invalid"))?;
+        let existing_doc = IdentityDoc::from_bytes(&existing.identity_doc)
+            .map_err(|_| ApiError::internal("stored identity document is invalid"))?;
+        if existing_doc.signing_public != new_doc.signing_public {
+            return Err(ApiError::forbidden(
+                "an update cannot change the identity signing key",
+            ));
+        }
+
+        // Canonical transcript binds the server, identity, device, nonce,
+        // update kind, new bundle hash, and explicit OPK clear. Monotonic key
+        // generations and profile version checks below reject old bundles.
+        // The client core builds the identical transcript, so client and
+        // server cannot drift.
+        let new_hash = crypto::sha256(&bundle_bytes);
+        PrekeyUpdateTranscript {
+            server_id: &state.server_id,
+            syna_id: &caller,
+            device_id: bundle.device_id,
+            nonce: &nonce,
+            update_kind,
+            bundle_sha256: &new_hash,
+            clear_one_time_prekey: body.clear_one_time_prekey,
+        }
+        .verify(&new_doc.signing_public, &signature)
+        .map_err(|_| invalid_prekey_update_signature())?;
+
+        let identical_bundle = bundle_bytes == existing_bytes;
+        if new_doc.profile_version < existing_doc.profile_version
+            || (new_doc.profile_version == existing_doc.profile_version && new_doc != existing_doc)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "profile_rollback",
+                "profile version did not advance",
+            ));
+        }
+        // A lost 204 may retry the exact stored bundle at the same version.
+        // Treat that byte-identical profile replay as an idempotent success;
+        // changed documents and lower versions still fail.
+        if update_kind == PrekeyUpdateKind::Profile
+            && new_doc.profile_version <= existing_doc.profile_version
+            && !(new_doc.profile_version == existing_doc.profile_version && identical_bundle)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "profile_rollback",
+                "profile update must advance profile_version",
+            ));
+        }
+        // SPK generation must move forward. Reusing an id is only allowed for
+        // byte-identical public key material (a profile-only re-upload).
+        if bundle.signed_prekey.id < existing.signed_prekey.id
+            || (bundle.signed_prekey.id == existing.signed_prekey.id
+                && bundle.signed_prekey.public != existing.signed_prekey.public)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "prekey_rollback",
+                "signed prekey generation did not advance",
+            ));
+        }
+        match (&existing.one_time_prekey, &bundle.one_time_prekey) {
+            (Some(old), Some(new))
+                if new.id < old.id || (new.id == old.id && new.public != old.public) =>
+            {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
-                    "profile_rollback",
-                    "profile version did not advance",
+                    "prekey_rollback",
+                    "one-time prekey generation did not advance",
                 ));
             }
+            (Some(_), None)
+                if !body.clear_one_time_prekey || update_kind != PrekeyUpdateKind::Prekey =>
+            {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "opk_clear_requires_signature",
+                    "clearing the one-time prekey requires an explicit signed prekey update",
+                ));
+            }
+            _ => {}
         }
-        let now = now_ms();
+        // All checks passed. Consume the nonce immediately before the mutation
+        // so a rejected update cannot burn a legitimate client's nonce.
+        if !state.consume_nonce(&nonce, now)? {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "replay",
+                "prekey update nonce was already used or has expired",
+            ));
+        }
+        // A profile-only update re-uploads the same bundle. Resetting OPK delivery
+        // in that case would hand an already-used one-time prekey to a new sender.
+        let opk_changed = existing.one_time_prekey != bundle.one_time_prekey;
         let avatar = new_doc
             .avatar
             .map(|avatar| (hex_encode(&avatar.id), avatar.hash));
@@ -3292,6 +3906,14 @@ async fn put_prekeys(
     };
     avatars::remove_avatar_files(&state.avatar_dir, &removed_avatars).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn invalid_prekey_update_signature() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invalid_prekey_signature",
+        "invalid prekey/profile update signature or nonce",
+    )
 }
 
 /// Deletes the authenticated identity after verifying the signed deletion
@@ -3557,6 +4179,7 @@ async fn send_envelope(
     // checks: an identical retry returns its original sequence without consuming
     // more quota, while the same sender reusing an id with different bytes is a
     // conflict. Another sender may reuse the id because it is a separate message.
+    state.ensure_disk_space()?;
     let mut db = state.db()?;
     if !store::mailbox_exists(&db, mailbox_id).map_err(ApiError::from_store)? {
         return Err(ApiError::new(
@@ -3565,6 +4188,11 @@ async fn send_envelope(
             "unknown mailbox",
         ));
     }
+    state.check_identity_storage(
+        &db,
+        mailbox_id,
+        (envelope_bytes.len() + body.envelope_id.len()) as u64,
+    )?;
     let seq = store::send(
         &mut db,
         mailbox_id,
@@ -3592,11 +4220,13 @@ async fn fetch_envelopes(
     if mailbox_id != caller {
         return Err(ApiError::forbidden("cannot read another mailbox"));
     }
+    state.check_read_rate(caller, now_ms())?;
     let after_seq = query.after_seq.unwrap_or(0);
     let limit = query.limit.unwrap_or(50).clamp(1, 50);
-    let db = state.db()?;
-    let envelopes =
-        store::fetch(&db, mailbox_id, after_seq, limit, now_ms()).map_err(ApiError::from_store)?;
+    let envelopes = {
+        let db = state.db()?;
+        store::fetch(&db, mailbox_id, after_seq, limit, now_ms()).map_err(ApiError::from_store)?
+    };
     Ok(Json(FetchResponse {
         envelopes: envelopes
             .into_iter()
@@ -3634,6 +4264,10 @@ async fn post_group_message(
 ) -> Result<Json<MlsMessageResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
     let group_id = parse_group_id(&group_id)?;
+    let now = now_ms();
+    // Charge before decoding up to 1 MiB so malformed bodies cannot bypass the
+    // per-identity send budget.
+    state.check_send_rate(caller, now)?;
     let request: MlsMessageRequest = serde_json::from_slice(&body).map_err(|_| {
         ApiError::bad_request("invalid_mls_message", "invalid MLS message request body")
     })?;
@@ -3681,10 +4315,10 @@ async fn post_group_message(
         ));
     }
 
-    let now = now_ms();
-    state.check_send_rate(caller, now)?;
+    state.ensure_disk_space()?;
     let mut db = state.db()?;
     authorize_group_member(&db, group_id, caller)?;
+    state.check_identity_storage(&db, caller, ciphertext.len() as u64)?;
     if matches!(request.kind.as_str(), "commit" | "welcome") {
         let role = store::group_member_role(&db, group_id, caller).map_err(ApiError::from_store)?;
         if !role.is_some_and(GroupRole::can_manage) {
@@ -3693,6 +4327,7 @@ async fn post_group_message(
             ));
         }
     }
+
     let appended = store::append_group_message(
         &mut db,
         store::NewGroupMessage {
@@ -3726,8 +4361,9 @@ async fn post_group_message(
             recipients.push(id);
         }
         drop(db);
+        let group_hex = group_id.to_hex();
         for member in &recipients {
-            state.publish_event(*member, appended.seq);
+            state.publish_group_event(*member, group_hex.clone(), appended.seq);
         }
         state.queue_push(recipients.into_iter().filter(|member| *member != caller));
     }
@@ -3745,12 +4381,26 @@ async fn fetch_group_messages(
 ) -> Result<Json<MlsMessagesResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
     let group_id = parse_group_id(&group_id)?;
+    state.check_read_rate(caller, now_ms())?;
     let after_seq = query.after_seq.unwrap_or(0);
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
-    let db = state.db()?;
-    let is_member = authorize_group_messages(&db, group_id, caller)?;
-    let messages = store::group_messages(&db, group_id, caller, is_member, after_seq, limit)
-        .map_err(ApiError::from_store)?;
+    let (messages, is_member) = {
+        let db = state.db()?;
+        let is_member = authorize_group_messages(&db, group_id, caller)?;
+        (
+            store::group_messages_bounded(
+                &db,
+                group_id,
+                caller,
+                is_member,
+                after_seq,
+                limit,
+                store::MAX_FETCH_PAGE_BYTES,
+            )
+            .map_err(ApiError::from_store)?,
+            is_member,
+        )
+    };
     tracing::debug!(
         group_id = %group_id,
         after_seq,
@@ -3862,7 +4512,9 @@ async fn upload_key_packages(
         }
         packages.push(package);
     }
+    state.ensure_disk_space()?;
     let mut db = state.db()?;
+    state.check_identity_storage(&db, caller, total as u64)?;
     let stored = store::store_key_packages(&mut db, caller, &packages, now_ms())
         .map_err(ApiError::from_store)?;
     tracing::debug!(stored, "stored MLS KeyPackages");
@@ -3900,6 +4552,8 @@ async fn create_group(
     Json(body): Json<GroupStateRequest>,
 ) -> Result<Json<GroupResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
+    state.ensure_disk_space()?;
     let document = caller_document(&state, caller)?;
     let signed = decode_signed_group_state(&body.state)?;
     signed.verify_with_doc(&document).map_err(|_| {
@@ -3971,6 +4625,7 @@ async fn get_group(
 ) -> Result<Json<GroupResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
     let group_id = parse_group_id(&group_id)?;
+    state.check_read_rate(caller, now_ms())?;
     let db = state.db()?;
     let stored = store::stored_group(&db, group_id)
         .map_err(ApiError::from_store)?
@@ -4028,6 +4683,7 @@ async fn group_events_with_state(
 ) -> Result<Json<GroupEventsResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
     let group_id = parse_group_id(&group_id)?;
+    state.check_read_rate(caller, now_ms())?;
     let after_event_seq = query.after_event_seq.unwrap_or(0);
     let limit = query.limit.unwrap_or(50);
     let db = state.db()?;
@@ -4065,6 +4721,7 @@ async fn fetch_group_event_history(
 ) -> Result<Json<GroupEventHistoryResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
     let group_id = parse_group_id(&group_id)?;
+    state.check_read_rate(caller, now_ms())?;
     let after_event_seq = query.after_event_seq.unwrap_or(0);
     let limit = query.limit.unwrap_or(50);
     let db = state.db()?;
@@ -4089,6 +4746,7 @@ async fn list_groups(
     headers: HeaderMap,
 ) -> Result<Json<GroupListResponse>, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_read_rate(caller, now_ms())?;
     let db = state.db()?;
     let groups = store::list_groups(&db, caller).map_err(ApiError::from_store)?;
     tracing::debug!(count = groups.len(), "listed group mirrors");
@@ -4113,7 +4771,8 @@ async fn update_group(
     Json(body): Json<GroupStateRequest>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
-    state.check_send_rate(caller, now_ms())?;
+    let now = now_ms();
+    state.check_send_rate(caller, now)?;
     let document = caller_document(&state, caller)?;
     let group_id = parse_group_id(&group_id)?;
 
@@ -4202,6 +4861,16 @@ async fn update_group(
         return Err(ApiError::bad_request(
             "invalid_group_state",
             "an admin update cannot change the group owner",
+        ));
+    }
+    if is_transfer
+        && !store::consume_group_transfer_consent(&db, group_id, new_owner.syna_id, now)
+            .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "transfer_consent_required",
+            "the target member must accept group ownership before the transfer",
         ));
     }
 
@@ -4302,12 +4971,11 @@ async fn update_group(
         .to_bytes()
         .map_err(|_| ApiError::bad_request("invalid_group_state", "group state encoding failed"))?;
     let updated_at = now_ms();
-    let previous_avatar_id = stored.avatar_id.clone();
     let pending_avatar_id = membership
         .avatar
         .filter(|avatar| Some(*avatar) != stored_avatar)
         .map(|avatar| hex_encode(&avatar.id));
-    if let Err(error) = store::update_group(
+    let removed_avatar_ids = match store::update_group(
         &mut db,
         membership,
         &state_bytes,
@@ -4316,25 +4984,20 @@ async fn update_group(
         event_actor_public.as_ref().map(|key| key.as_slice()),
         updated_at,
     ) {
-        if let Some(avatar_id) = pending_avatar_id.as_deref() {
-            // A failed commit must not leave the pending row consuming quota.
-            let _ = store::delete_group_avatar(&db, avatar_id);
-            if let Ok(path) = avatars::avatar_path(&state.avatar_dir.join("groups"), avatar_id) {
-                let _ = std::fs::remove_file(path);
+        Ok(removed) => removed,
+        Err(error) => {
+            if let Some(avatar_id) = pending_avatar_id.as_deref() {
+                // A failed commit must not leave the pending row consuming quota.
+                let _ = store::delete_group_avatar(&db, avatar_id);
+                if let Ok(path) = avatars::avatar_path(&state.avatar_dir.join("groups"), avatar_id)
+                {
+                    let _ = std::fs::remove_file(path);
+                }
             }
+            return Err(ApiError::from_store(error));
         }
-        return Err(ApiError::from_store(error));
-    }
-    let new_avatar_id = membership.avatar.map(|avatar| hex_encode(&avatar.id));
-    let removed_avatar_ids = if let Some(new_avatar_id) = new_avatar_id.as_deref() {
-        store::commit_group_avatar(&db, group_id, new_avatar_id, updated_at)
-            .map_err(ApiError::from_store)?
-    } else if let Some(previous) = previous_avatar_id.as_deref() {
-        store::delete_group_avatar(&db, previous).map_err(ApiError::from_store)?;
-        vec![previous.to_owned()]
-    } else {
-        Vec::new()
     };
+    let new_avatar_id = membership.avatar.map(|avatar| hex_encode(&avatar.id));
     drop(db);
     for previous in removed_avatar_ids {
         if Some(previous.as_str()) != new_avatar_id.as_deref() {
@@ -4369,6 +5032,8 @@ async fn leave_group(
     Json(body): Json<GroupStateRequest>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
+    state.ensure_disk_space()?;
     let document = caller_document(&state, caller)?;
     let group_id = parse_group_id(&group_id)?;
     let encoded_event = body.event.as_deref().ok_or_else(|| {
@@ -4515,12 +5180,50 @@ async fn leave_group(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Records the caller's signed-in consent to receive ownership of a group.
+async fn accept_group_ownership(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let caller = authenticate_bearer(&state, &headers)?;
+    let group_id = parse_group_id(&group_id)?;
+    let mut db = state.db()?;
+    store::accept_group_transfer_consent(&mut db, group_id, caller, now_ms())
+        .map_err(ApiError::from_store)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Relay-owner recovery: archive a group so it no longer blocks a ban and its
+/// ciphertext/invites are removed. Members lose access; the signed state and
+/// membership mirror remain for operator review.
+async fn archive_group_recovery(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(group_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let _caller = authenticate_owner(&state, &headers)?;
+    let group_id = parse_group_id(&group_id)?;
+    let outcome = {
+        let mut db = state.db()?;
+        store::archive_group(&mut db, group_id, now_ms()).map_err(ApiError::from_store)?
+    };
+    for avatar_id in outcome.avatar_ids {
+        if let Ok(path) = avatars::avatar_path(&state.avatar_dir.join("groups"), &avatar_id) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+    tracing::warn!(group_id = %group_id, "relay owner archived group");
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn delete_solo_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(group_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
+    state.check_send_rate(caller, now_ms())?;
     let group_id = parse_group_id(&group_id)?;
     let outcome = {
         let mut db = state.db()?;
@@ -4922,6 +5625,15 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
 }
 
 fn authenticate_bearer(state: &AppState, headers: &HeaderMap) -> Result<SynaId, ApiError> {
+    Ok(authenticate_bearer_token(state, headers)?.0)
+}
+
+/// Authenticates a bearer token and also returns the raw token so a long-lived
+/// WebSocket can revalidate it after token rotation or a ban.
+fn authenticate_bearer_token(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(SynaId, String), ApiError> {
     let value = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -4938,7 +5650,7 @@ fn authenticate_bearer(state: &AppState, headers: &HeaderMap) -> Result<SynaId, 
     if store::is_banned(&db, syna_id).map_err(ApiError::from_store)? {
         return Err(banned_error());
     }
-    Ok(syna_id)
+    Ok((syna_id, token.to_owned()))
 }
 
 /// Stable response for every enforcement point that refuses a banned identity.
@@ -5031,12 +5743,51 @@ async fn events_socket(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
-) -> Result<impl IntoResponse, ApiError> {
-    let caller = authenticate_bearer(&state, &headers)?;
-    Ok(upgrade.on_upgrade(move |socket| handle_events_socket(state, caller, socket)))
+) -> Result<Response, ApiError> {
+    let (caller, token) = authenticate_bearer_token(&state, &headers)?;
+    let permit = state
+        .ws_connections
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "websocket_full",
+                "too many active event connections; retry later",
+            )
+        })?;
+    {
+        let mut identities = state
+            .ws_by_identity
+            .lock()
+            .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
+        let count = identities.entry(caller).or_insert(0);
+        if *count >= MAX_WS_CONNECTIONS_PER_IDENTITY {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "websocket_full",
+                "too many event connections for this identity",
+            ));
+        }
+        *count += 1;
+    }
+    let guard = WsConnectionGuard {
+        by_identity: Arc::clone(&state.ws_by_identity),
+        identity: caller,
+        _permit: permit,
+    };
+    Ok(upgrade
+        .on_upgrade(move |socket| handle_events_socket(state, caller, token, socket, guard))
+        .into_response())
 }
 
-async fn handle_events_socket(state: Arc<AppState>, caller: SynaId, mut socket: WebSocket) {
+async fn handle_events_socket(
+    state: Arc<AppState>,
+    caller: SynaId,
+    token: String,
+    mut socket: WebSocket,
+    _guard: WsConnectionGuard,
+) {
     let mut receiver = match state.subscribe_events(caller) {
         Ok(receiver) => receiver,
         Err(_) => return,
@@ -5048,12 +5799,25 @@ async fn handle_events_socket(state: Arc<AppState>, caller: SynaId, mut socket: 
     {
         return;
     }
+    let mut revalidate = tokio::time::interval(Duration::from_millis(WS_REVALIDATE_MS));
+    revalidate.tick().await;
     loop {
         tokio::select! {
             event = receiver.recv() => {
                 match event {
-                    Ok(seq) => {
+                    Ok(ServerEvent::Envelope(seq)) => {
                         let payload = json!({ "type": "envelope", "seq": seq }).to_string();
+                        if socket.send(Message::Text(payload.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(ServerEvent::Group { group_id, seq }) => {
+                        let payload = json!({
+                            "type": "group",
+                            "group_id": group_id,
+                            "seq": seq
+                        })
+                        .to_string();
                         if socket.send(Message::Text(payload.into())).await.is_err() {
                             break;
                         }
@@ -5065,6 +5829,25 @@ async fn handle_events_socket(state: Arc<AppState>, caller: SynaId, mut socket: 
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = revalidate.tick() => {
+                let still_valid = match state.db() {
+                    Ok(db) => store::lookup_token(&db, &token, now_ms())
+                        .ok()
+                        .flatten()
+                        == Some(caller)
+                        && !store::is_banned(&db, caller).unwrap_or(true),
+                    Err(_) => false,
+                };
+                if !still_valid {
+                    let _ = socket
+                        .send(Message::Text(
+                            json!({ "type": "unauthenticated" }).to_string().into(),
+                        ))
+                        .await;
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
                 }
             }
             message = socket.recv() => {
@@ -5085,8 +5868,6 @@ async fn handle_events_socket(state: Arc<AppState>, caller: SynaId, mut socket: 
 
 /// One-time owner setup code lifetime (15 minutes, per `docs/server.md`).
 const SETUP_CODE_TTL_MS: u64 = 15 * 60 * 1_000;
-/// Invalid setup-code attempts before the process requires a restart.
-const SETUP_MAX_ATTEMPTS: u32 = 10;
 
 /// Default member-invite lifetime (7 days, per `docs/server.md`).
 const INVITE_DEFAULT_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
@@ -5150,6 +5931,8 @@ const NONCE_MAC_BYTES: usize = 16;
 /// Bounded replay cache. Full cache fails closed rather than evicting live entries.
 const MAX_CONSUMED_NONCES: usize = 8_192;
 const NONCE_KEY_LABEL: &[u8] = b"Syna/v1/auth-nonce-key";
+// Domain separator label for the signed prekey/profile update transcript is
+// defined once in `syna_core::prekey`.
 
 /// Burst comfortably covers one 100-member group fan-out.
 const SEND_RATE_BURST: f64 = 200.0;
@@ -5216,6 +5999,44 @@ const AUTH_REFILL_PER_MS: f64 = AUTH_RATE_PER_MINUTE / 60_000.0;
 /// Idle auth buckets are dropped after they would have refilled completely.
 const AUTH_BUCKET_IDLE_MS: u64 = 10 * 60 * 1_000;
 const MAX_AUTH_BUCKETS: usize = 4_096;
+/// Relay-wide authentication attempts.
+const AUTH_GLOBAL_RATE_BURST: f64 = 300.0;
+const AUTH_GLOBAL_RATE_PER_MINUTE: f64 = 600.0;
+const AUTH_GLOBAL_REFILL_PER_MS: f64 = AUTH_GLOBAL_RATE_PER_MINUTE / 60_000.0;
+/// Per-source-IP authentication attempts.
+const AUTH_IP_RATE_BURST: f64 = 60.0;
+const AUTH_IP_RATE_PER_MINUTE: f64 = 120.0;
+const AUTH_IP_REFILL_PER_MS: f64 = AUTH_IP_RATE_PER_MINUTE / 60_000.0;
+
+/// Ciphertext read requests allowed in one burst per identity.
+const READ_RATE_BURST: f64 = 60.0;
+const READ_RATE_PER_MINUTE: f64 = 120.0;
+const READ_REFILL_PER_MS: f64 = READ_RATE_PER_MINUTE / 60_000.0;
+const READ_BUCKET_IDLE_MS: u64 = 10 * 60 * 1_000;
+const MAX_READ_BUCKETS: usize = 4_096;
+
+/// Per-source-IP buckets for unauthenticated endpoints.
+const SETUP_IP_RATE_BURST: f64 = 30.0;
+const SETUP_IP_RATE_PER_MINUTE: f64 = 30.0;
+const SETUP_IP_REFILL_PER_MS: f64 = SETUP_IP_RATE_PER_MINUTE / 60_000.0;
+const REDEEM_IP_RATE_BURST: f64 = 60.0;
+const REDEEM_IP_RATE_PER_MINUTE: f64 = 120.0;
+const REDEEM_IP_REFILL_PER_MS: f64 = REDEEM_IP_RATE_PER_MINUTE / 60_000.0;
+const SERVER_INFO_IP_RATE_BURST: f64 = 240.0;
+const SERVER_INFO_IP_RATE_PER_MINUTE: f64 = 600.0;
+const SERVER_INFO_IP_REFILL_PER_MS: f64 = SERVER_INFO_IP_RATE_PER_MINUTE / 60_000.0;
+const IP_BUCKET_IDLE_MS: u64 = 10 * 60 * 1_000;
+const MAX_IP_BUCKETS: usize = 8_192;
+
+/// How long a filesystem free-space probe is reused before running `df` again.
+const DISK_SPACE_CACHE_MS: u64 = 5_000;
+
+/// Maximum simultaneous `/v1/events` WebSocket connections relay-wide.
+const MAX_WS_CONNECTIONS: usize = 1_024;
+/// Maximum simultaneous event connections for one identity.
+const MAX_WS_CONNECTIONS_PER_IDENTITY: usize = 4;
+/// How often an event socket rechecks that its bearer token is still valid.
+const WS_REVALIDATE_MS: u64 = 30 * 1_000;
 
 /// KeyPackage fetches allowed in one burst per caller.
 const KEY_PACKAGE_RATE_BURST: f64 = 128.0;
@@ -5334,7 +6155,7 @@ mod tests {
         let mailbox = SynaId::from_bytes([9_u8; 16]);
         let mut receiver = state.subscribe_events(mailbox).unwrap();
         state.publish_event(mailbox, 7);
-        assert_eq!(receiver.recv().await.unwrap(), 7);
+        assert_eq!(receiver.recv().await.unwrap(), ServerEvent::Envelope(7));
     }
 
     #[tokio::test]
@@ -5891,36 +6712,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn locked_setup_code_is_rejected() {
+    async fn oversized_setup_codes_cannot_lock_claiming() {
         let (_blobs, _avatars, state) = nonce_test_state();
-        *state.setup_attempts.lock().unwrap() = SETUP_MAX_ATTEMPTS;
-        let code = state.setup_code().to_owned();
         let hash_calls = state.setup_hash_calls.load(Ordering::SeqCst);
         let state = Arc::new(state);
-        let response = app(state.clone())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/setup")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({
-                            "bundle": "",
-                            "code": code,
-                            "nonce": "00".repeat(32),
-                            "signature": "00".repeat(64),
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        for _ in 0..(SETUP_RATE_BURST as u32 + 5) {
+            let response = app(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/setup")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "bundle": "",
+                                "code": "x".repeat(SETUP_CODE_MAX_BYTES + 1),
+                                "nonce": "00".repeat(32),
+                                "signature": "00".repeat(64),
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                !response.status().is_success(),
+                "oversized code must not be accepted"
+            );
+            assert_eq!(
+                state.setup_hash_calls.load(Ordering::SeqCst),
+                hash_calls,
+                "malformed input must not reach Argon2"
+            );
+        }
         assert_eq!(
-            state.setup_hash_calls.load(Ordering::SeqCst),
-            hash_calls,
-            "a locked code must be rejected without running Argon2"
+            *state.setup_attempts.lock().unwrap(),
+            0,
+            "trivially malformed codes must not consume the failure counter"
         );
     }
 
@@ -6283,6 +7112,116 @@ mod tests {
         assert!(
             state.check_blob_upload_rate(owner, now, 1.0).is_err(),
             "a full-size request must not fit after the burst"
+        );
+    }
+
+    #[test]
+    fn nonce_key_is_bound_to_the_process_boot_epoch() {
+        let directory = tempfile::tempdir().unwrap();
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let database = directory.path().join("syna.db");
+        let path = database.to_str().unwrap();
+        let now = now_ms();
+        let nonce = {
+            let state = AppState::new_with_dirs(path, None, blobs.path(), avatars.path()).unwrap();
+            let nonce = state.issue_nonce(now).unwrap();
+            assert!(state.verify_nonce(&nonce, now));
+            nonce
+        };
+        let state = AppState::new_with_dirs(path, None, blobs.path(), avatars.path()).unwrap();
+        assert!(
+            !state.verify_nonce(&nonce, now),
+            "a nonce issued before restart must not verify after the boot epoch changes"
+        );
+    }
+
+    #[test]
+    fn live_directories_and_database_are_owner_only() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let directory = tempfile::tempdir().unwrap();
+            let database = directory.path().join("syna.db");
+            let blobs = directory.path().join("blobs");
+            let avatars = directory.path().join("avatars");
+            let _state =
+                AppState::new_with_dirs(database.to_str().unwrap(), None, &blobs, &avatars)
+                    .unwrap();
+            for path in [
+                &blobs,
+                &avatars,
+                &avatars.join("groups"),
+                &avatars.join("server"),
+            ] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o700,
+                    "{} must be 0700",
+                    path.display()
+                );
+            }
+            assert_eq!(
+                std::fs::metadata(&database).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "database must be 0600"
+            );
+        }
+    }
+
+    #[test]
+    fn per_ip_buckets_are_isolated_and_optional() {
+        let (_blobs, _avatars, state) = nonce_test_state();
+        let now = now_ms();
+        let first: IpAddr = "192.0.2.10".parse().unwrap();
+        let second: IpAddr = "192.0.2.11".parse().unwrap();
+        assert!(
+            state
+                .check_ip_rate(1, Some(first), now, 2.0, 0.0, "limited")
+                .is_ok()
+        );
+        assert!(
+            state
+                .check_ip_rate(1, Some(first), now, 2.0, 0.0, "limited")
+                .is_ok()
+        );
+        assert!(
+            state
+                .check_ip_rate(1, Some(first), now, 2.0, 0.0, "limited")
+                .is_err()
+        );
+        assert!(
+            state
+                .check_ip_rate(1, Some(second), now, 2.0, 0.0, "limited")
+                .is_ok(),
+            "one source IP must not consume another source's bucket"
+        );
+        for _ in 0..10 {
+            state
+                .check_ip_rate(1, None, now, 1.0, 0.0, "limited")
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn rate_limit_responses_include_retry_after() {
+        let response = ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "slow down")
+            .into_response();
+        assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "1");
+    }
+
+    #[tokio::test]
+    async fn group_events_are_distinct_from_envelope_events() {
+        let (_blobs, _avatars, state) = nonce_test_state();
+        let mailbox = SynaId::from_bytes([9_u8; 16]);
+        let mut receiver = state.subscribe_events(mailbox).unwrap();
+        state.publish_group_event(mailbox, "ab".repeat(16), 42);
+        assert_eq!(
+            receiver.recv().await.unwrap(),
+            ServerEvent::Group {
+                group_id: "ab".repeat(16),
+                seq: 42
+            }
         );
     }
 }

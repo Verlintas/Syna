@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/Verlintas/Syna/security/advisories/new
+    about: Open a private GitHub advisory. Do not post vulnerability details in a public issue.
+  - name: Community release checklist
+    url: https://github.com/Verlintas/Syna/blob/main/docs/community-release.md
+    about: Install, verify, and self-host instructions for v1 Community builds.

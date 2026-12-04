@@ -163,12 +163,12 @@ NOT return an OPK twice. Prekey fetch requires authentication and is rate-limite
 OPK-draining denial of service (Proposed: 3 fetches per pair per day). An unauthenticated
 fetch is rejected with `401 unauthenticated`.
 
-If no OPK exists, the server returns `opk: null`. The initiator MUST fail closed with
-`prekey_unavailable` unless local policy explicitly allows SPK-only; the default is
-false. SPK-only omits DH3/DH4 and weakens initial forward secrecy. The responder accepts
-an SPK-only initiation only when policy allows it. A lost prekey response loses that OPK;
-the initiator MUST NOT retry in a tight loop and MUST NOT downgrade to SPK-only to avoid
-the loss.
+If no OPK exists, the server returns `opk: null`. SPK-only initiation omits DH3/DH4
+but MUST include DH5 (the responder identity DH), so signed-prekey compromise alone
+does not reveal the session key. SPK-only still gives weaker post-compromise
+protection than a session with a one-time prekey. Local policy MAY require an OPK and
+fail with `prekey_unavailable`; if it does, the caller MUST NOT downgrade silently. A
+lost prekey response loses that OPK; the initiator MUST NOT retry in a tight loop.
 
 ## 4. 1:1 handshake
 
@@ -192,6 +192,13 @@ A                                      B
 | DH2 | `X25519(IK_A_dh_priv, SPK_B_pub)` | `X25519(SPK_B_priv, IK_A_dh_pub)` |
 | DH3 (if OPK) | `X25519(EK_A_priv, OPK_B_pub)` | `X25519(OPK_B_priv, EK_A_pub)` |
 | DH4 (if OPK) | `X25519(IK_A_dh_priv, OPK_B_pub)` | `X25519(OPK_B_priv, IK_A_dh_pub)` |
+| DH5 (if no OPK) | `X25519(EK_A_priv, IK_B_dh_pub)` | `X25519(IK_B_dh_priv, EK_A_pub)` |
+
+When no one-time prekey is available, A MUST append DH5 so that the responder's
+identity DH still contributes to the session key. This preserves the stated
+property that signed-prekey compromise alone does not reveal an SPK-only
+session. A MUST fail closed with `prekey_unavailable` unless local policy
+explicitly allows SPK-only; the default is false.
 
 **Transcript.**
 
@@ -214,7 +221,8 @@ TH_pre = H(DS("Syna/v0.1/transcript", canonical_cbor(T)))
 
 ```
 F    = 0xFF repeated 32 times
-IKM  = F || DH1 || DH2 [ || DH3 || DH4 ]       ; omit DH3/DH4 without OPK
+IKM  = F || DH1 || DH2 [ || DH3 || DH4 ]       ; with OPK
+IKM  = F || DH1 || DH2 || DH5                  ; without OPK
 salt = H(DS("Syna/v0.1/x3dh/salt", TH_pre))
 PRK  = HKDF-Extract(salt, IKM)
 SK   = HKDF-Expand(PRK, DS("Syna/v0.1/x3dh/sk", TH_pre), 32)
@@ -336,6 +344,16 @@ grow memory without bound. A rejected message does not reset the session.
 acknowledges. Retries send identical bytes, never re-encrypting with the same key; a
 repeated `mid` with identical `ct` is treated as delivered. At-least-once delivery creates
 no duplicate UI messages.
+
+**Persist-before-send (FFI).** `RatchetSession::prepare_encrypt` and
+`prepare_encrypt_kind` return both the canonical envelope and the complete
+session snapshot after encryption. Callers MUST persist `next_state` (or replace
+the stored session record atomically) before the network send. After a crash
+between those steps, the retry MUST resend the returned envelope bytes; it must
+not encrypt the payload again, which would reuse a chain step. The legacy FFI
+`encrypt`/`encrypt_typing`/`encrypt_receipt`/`encrypt_group` methods are
+deprecated for send paths because they discard the advanced state. The Android
+outbox uses the prepared-state path.
 
 **Session reset.** Reset only on explicit user action or an unrecoverable local state
 error. Three consecutive AEAD failures with valid framing MUST NOT trigger an automatic
@@ -711,26 +729,37 @@ previous state, restricts the action to the delegated set, requires the successo
 to stay unchanged, and checks that applying the event yields exactly the successor.
 Normal owner-state verification remains unchanged and rejects admin signatures.
 
-**v0.1 admin bootstrap verification note.** A new member with no trusted
-previous state cannot check the admin transition with `apply_event`. When a
-stored predecessor exists, clients MUST fetch it and use the predecessor-bound
-admin verifier. If bootstrap is unavoidable, the verifier checks the event and
-successor signatures against the same admin key, the delegated action set, the
-actor's admin role, the event's group/epoch/revision binding, and the event's
-effect on the successor: an `add` target is present with the event role and
-join time (and, when the client supplies its own Syna ID, the add target must
-be that identity), a `remove` target is absent, and a rename/avatar change
-equals the successor name/avatar. The caller MUST also supply the owner it
-already trusts whenever one is known (for example from the group create event
-or invite); the successor owner must equal it, otherwise the verifier rejects
-the state. If the caller cannot supply the trusted owner or its own member ID,
-the bootstrap result leaves those values unauthenticated; the client SHOULD
-re-fetch the predecessor or signed event chain instead of accepting it. These
-checks do not authenticate the rest of the roster or fields the action does
-not carry, so a relay and admin that collude can still forge additional
-members or unrelated name/avatar metadata in a first-sync state. Clients that
-need full roster authenticity MUST verify the signed event chain from `create`
-or obtain a trusted predecessor, and MUST fail closed on mismatches.
+**v0.1 group bootstrap and repair policy.** A new member with no trusted
+previous state MUST NOT accept an admin-signed first-sync state on its own.
+The only accepted bootstrap is a complete signed event chain from a
+`create` event to the relay's current state, verified by
+`verify_group_state_chain` (FFI `verify_group_bootstrap_chain`): the first
+event MUST be the owner-signed `create` event for the caller-supplied,
+authenticated expected owner; event sequences MUST be contiguous from 1;
+every event signature MUST bind to the Syna ID derived from its actor key;
+every transition MUST apply cleanly; and the final signed state MUST equal the
+state produced by the chain with a valid successor signature. The expected
+owner must be the owner that signed `create`; if ownership was transferred and
+the caller only knows the current owner, the chain has no trusted anchor and
+fails closed. A relay that omits, prunes, reorders, or replays any event fails
+closed. Bare invite codes carry no authenticated owner and therefore cannot
+bootstrap a new group; use a full invite link or obtain a trusted predecessor.
+When a stored predecessor exists, clients MUST verify the stored-to-current
+transition (owner, admin, leave, or transfer) instead of a standalone
+admin-signed state.
+
+The former admin-signed bootstrap verifier is retained only as a bounded
+`verify_group_admin_state` helper with a REQUIRED authenticated expected owner;
+it still does not authenticate the rest of the roster and MUST NOT be used for
+new-group bootstrap.
+
+Owner state repair MUST require a trusted owner-signed predecessor, the signed
+`leave` or `transfer_owner` event, and the public keys that verify both the
+predecessor and the transition signer. The successor membership must equal
+`previous + event`; only then may the current owner re-sign it with a no-op
+name event. A relay-supplied state alone MUST NOT be re-signed. The old
+three-argument repair entry point is fail-closed and returns
+`UnverifiedRepair`.
 
 **v0.1 transfer implementation note.** In the shipped format `GroupEvent` key 5 is
 action `7` for `transfer_owner` and key 7 is the target. Because normal owner-state
@@ -832,6 +861,26 @@ body-hash comparison described here is absent. The legacy pairwise core path tag
 envelopes with the group routing fields and carries the same raw `MessageBody`, not
 `GroupMessage`. Signed membership `GroupEvent`/`SignedGroupState` objects are implemented
 and covered by `core/tests/group_event_vectors.rs`.
+
+**M1 MLS processing policy.** Clients MUST process inbound MLS membership messages
+with an authorization policy built from the verified signed group state, never with
+the relay's `kind` label alone. The policy names the signed owner, the signed admins,
+and the signed roster. A staged Commit is merged only when the MLS-authenticated
+committer is the owner or an admin; it never removes the owner; an admin is removed
+only by the owner; and its adds/removes match the signed successor roster. A remove
+target must be absent from that roster and an add target present in it, so an
+MLS-only membership change is rejected. Queued proposals are checked under the same
+owner/admin/roster rules before they are stored. The raw no-policy entry points are
+named `*_unverified` and are for tests and low-level tooling only; the public FFI
+processing API requires either an owner-only policy or a full owner + admin + roster
+policy. A plain member's structurally valid Commit MUST be rejected by both the
+authorized and full-policy paths.
+
+**M1 profile update binding.** A `profile` body embeds a self-signed identity
+document. Receivers MUST decode profile updates with the MLS- or envelope-
+authenticated sender and reject a document whose Syna ID differs from that sender
+(FFI `decode_message_body_for_sender`). A forwarded third-party document is not a
+valid profile update for the forwarding sender.
 
 **M1 group invite links.** The shipped group invite is relay control data, not a
 new envelope or encrypted group control message. The relay stores an
@@ -1250,7 +1299,12 @@ fresh random bytes. `tls_exporter` is the 32-byte RFC 9266 exporter for the conn
 the exporter is unavailable, authentication MUST fail closed; there is no certificate-hash
 fallback. The server verifies the identity document, signature, nonce freshness, and TLS
 binding, and consumes `nonce_s` atomically. In v1 `device_id` is 0 and the device key is
-`ik_sign`.
+`ik_sign`. The verifier MUST derive `SynaId::from_public_key(ik_sign)` and reject the
+transcript unless it equals the `syna_id` named in the signed payload. The same binding is
+required by the owner-transfer and deletion transcript verifiers: the verifying key must
+derive the transcript's `from`/`syna_id` field, so a valid signature by another key cannot
+be repurposed for a different identity. A defense-in-depth check that an account's stored
+identity document/key equals the transcript key belongs in the server authentication path.
 
 `POST /v1/auth` returns `{token, expires_at}`. The token is 32 random bytes, base64url,
 stored hashed, valid 24 hours, and bound to one identity, device (`device_id = 0`), and

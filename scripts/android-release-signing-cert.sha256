@@ -1,0 +1,8 @@
+# Public SHA-256 fingerprint of the Syna Community Android signing certificate.
+#
+# This is public verification material, not a secret. Do not put a private key,
+# keystore, or password in this repository. Update this file only through the
+# key-rotation procedure in docs/release.md.
+#
+# v0.1.1 published APK certificate (also the expected v0.1.2 certificate):
+00b5070b1e114217b55fa7b05ffaec2a3de55e6372a398046c7021ce233f71da

@@ -143,6 +143,56 @@ fn tamper_with_new_ratchet(envelope: &mut Envelope) {
 }
 
 #[test]
+fn spk_only_session_binds_the_responder_identity_dh() {
+    let alice = Identity::generate().unwrap();
+    let alice_doc = alice.document("Alice", None, 0, 1).unwrap();
+    let bob = Identity::generate().unwrap();
+    let bob_doc = bob.document("Bob", None, 0, 1).unwrap();
+    let spk = SignedPreKeyRecord::create(&bob, 9, 1, 10_000).unwrap();
+
+    // An attacker keeps Bob's signing key, Syna ID, and signed prekey but
+    // substitutes a different identity DH public key in the bundle document.
+    let mut altered_doc = bob_doc.clone();
+    altered_doc.dh_public = X25519KeyPair::generate().unwrap().public_bytes();
+    altered_doc.signature = bob.sign_domain("identity-doc", &altered_doc.unsigned_bytes().unwrap());
+    let altered_bundle = PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION,
+        syna_id: bob.syna_id(),
+        device_id: 0,
+        identity_doc: altered_doc.to_bytes().unwrap(),
+        signed_prekey: spk.public.clone(),
+        one_time_prekey: None,
+        server_id: SERVER,
+    };
+    let initiation = initiate(&alice, &alice_doc, &altered_bundle, &SERVER, 2).unwrap();
+    // The real responder identity DH was mixed into the SPK-only session, so
+    // the substituted document cannot produce the same session.
+    assert!(matches!(
+        accept(&bob, &bob_doc, &spk, None, &initiation.envelope, &SERVER, 2),
+        Err(SessionError::InvalidHandshake | SessionError::Authentication)
+    ));
+
+    // Control: the genuine identity document produces a matching session.
+    let control_bundle = PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION,
+        syna_id: bob.syna_id(),
+        device_id: 0,
+        identity_doc: bob_doc.to_bytes().unwrap(),
+        signed_prekey: spk.public.clone(),
+        one_time_prekey: None,
+        server_id: SERVER,
+    };
+    let mut control = initiate(&alice, &alice_doc, &control_bundle, &SERVER, 4).unwrap();
+    let mut control_session =
+        accept(&bob, &bob_doc, &spk, None, &control.envelope, &SERVER, 4).unwrap();
+    let message = control.session.encrypt(b"identity bound", 5).unwrap();
+    assert_eq!(
+        control_session.decrypt(&message).unwrap(),
+        b"identity bound"
+    );
+}
+
+#[test]
 fn tampered_ciphertext_leaves_session_usable() {
     let (mut alice, mut bob) = session_pair();
 

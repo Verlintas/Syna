@@ -50,6 +50,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         );
         return Ok(());
     }
+    // One relay process owns a data directory. The advisory lock is held for
+    // the process lifetime so a second relay cannot share WAL/replay state.
+    let _data_lock = acquire_data_directory_lock(&database_path)?;
     let material = if tls_enabled {
         let directory =
             PathBuf::from(std::env::var("SYNA_TLS_DIR").unwrap_or_else(|_| "./tls".to_owned()));
@@ -69,7 +72,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            maintenance.sweep_group_log();
+            maintenance.maintenance().await;
         }
     });
     let server_id = state.server_id();
@@ -146,14 +149,47 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         ));
         tracing::info!(%address, "Syna server listening with TLS 1.3");
         axum_server::bind_rustls(address, config)
-            .serve(app(state).into_make_service())
+            .serve(app(state).into_make_service_with_connect_info::<SocketAddr>())
             .await?;
     } else {
         let listener = tokio::net::TcpListener::bind(address).await?;
         tracing::info!(%address, "Syna server listening (HTTP development mode)");
-        axum::serve(listener, app(state)).await?;
+        axum::serve(
+            listener,
+            app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await?;
     }
     Ok(())
+}
+
+/// Holds an exclusive advisory lock on `<database>.lock` for the process
+/// lifetime. `:memory:` databases are single-process by construction.
+fn acquire_data_directory_lock(
+    database_path: &str,
+) -> Result<Option<std::fs::File>, Box<dyn Error + Send + Sync>> {
+    if database_path == ":memory:" {
+        return Ok(None);
+    }
+    let path = PathBuf::from(format!("{database_path}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    file.try_lock().map_err(|_| {
+        std::io::Error::other(format!(
+            "another Syna relay already owns this data directory: {}",
+            path.display()
+        ))
+    })?;
+    Ok(Some(file))
 }
 
 fn hex(value: &[u8]) -> String {

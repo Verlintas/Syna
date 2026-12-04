@@ -51,6 +51,12 @@ object ReachabilityProbe {
                 "The advertised URL must start with http:// or https://.",
             )
         }
+        if (uri.rawUserInfo != null) {
+            return@withContext ReachabilityProbeResult(
+                false,
+                "The advertised URL must not contain a username or password.",
+            )
+        }
         if (!uri.rawPath.orEmpty().endsWith("/v1/server") ||
             uri.rawQuery != null ||
             uri.rawFragment != null
@@ -62,7 +68,7 @@ object ReachabilityProbe {
         }
 
         val capturedFingerprint = AtomicReference<String?>(null)
-        val client = buildClient(base, timeout, capturedFingerprint)
+        val client = buildClient(scheme == "https", timeout, capturedFingerprint)
         val request = HttpRequest.newBuilder(uri)
             .timeout(timeout)
             .header("Accept", "application/json")
@@ -93,14 +99,14 @@ object ReachabilityProbe {
     }
 
     private fun buildClient(
-        base: String,
+        https: Boolean,
         timeout: Duration,
         capturedFingerprint: AtomicReference<String?>,
     ): HttpClient {
         val builder = HttpClient.newBuilder()
             .connectTimeout(timeout)
             .followRedirects(HttpClient.Redirect.NEVER)
-        if (base.startsWith("https://")) {
+        if (https) {
             val trust = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {

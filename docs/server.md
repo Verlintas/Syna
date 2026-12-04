@@ -63,6 +63,29 @@ store) so they cannot be confused with grant-protected attachments. At-rest prot
 relies on OS full-disk encryption; no app-level DB encryption is claimed, and avatars are
 readable by the server operator.
 
+**Permissions and single-instance lock.** Live data directories are created and reloaded
+with `0700`; the database, WAL/SHM/journal sidecars, blobs, avatars, TLS key/certificate,
+and backup files are `0600` on Unix. Startup and the maintenance pass re-apply these
+modes because SQLite can recreate sidecars. The executable takes an exclusive advisory
+lock on `<database>.lock` for its lifetime; a second relay pointed at the same data
+directory refuses to start. Nonce keys are bound to a fresh per-process boot epoch, so
+handshake nonces issued before a restart cannot be replayed, and owner-transfer nonces
+are persisted in SQLite until their signed timestamp window expires.
+
+**Backup and restore.** A backup writes the SQLite snapshot, blobs, avatars, TLS
+identity when enabled, and `backup.json`. It fails closed when the database says TLS was
+enabled but no TLS directory is supplied, when referenced blob/avatar trees are missing,
+or when a copied tree has fewer files than the database references. A failed run removes
+the partial destination (or restores a caller-provided empty directory to empty). The
+manifest records `schema`, `complete`, the server ID, the database hash, per-file
+SHA-256/size entries, counts, TLS inclusion, and a timestamp. Treat the backup as
+equivalent to the live directory: it contains the server identity seed, TLS private key,
+bearer-token digests, and ciphertext. Restore only into an offline relay data directory;
+after restore, all bearer tokens remain valid until their stored expiry unless the
+operator revokes them, setup codes do not survive (a fresh one is generated if the server
+is unclaimed), and nonces issued by the pre-restore process are invalid because the boot
+epoch changed. Delete or rotate any backup that may have been exposed.
+
 **Ports.** 8443/TCP client API (TLS 1.3 + HTTPS; WebSocket `/v1/events`), default
 `127.0.0.1:8443`. 8444/TCP admin API, TLS, loopback by default. 443/TCP optional for ACME
 TLS-ALPN-01 or a reverse proxy; 80/TCP optional for HTTP-01/redirect only. No plaintext app
@@ -105,6 +128,27 @@ inclusive and omitting it purges the whole log. The purge is audited, never
 rewinds `next_group_seq`, and leaves the group state, membership mirror, and
 clients' local history intact. The retention sweep still removes expired rows
 automatically.
+
+**Aggregate storage ledger and disk watermark.** `storage_ledger` tracks durable bytes
+per identity across queued envelopes (recipient), group-log ciphertext (sender), blobs,
+avatars (uploader), and MLS KeyPackages. SQLite triggers update the ledger in the same
+statement as every insert/delete and abort the write with `507 storage_quota_exceeded`
+when `SYNA_IDENTITY_STORAGE_BYTES` (default 4 GiB) would be exceeded. Per-resource caps
+still apply first. This prevents multiplying the mailbox/group/blob/avatar caps across
+many resources. `SYNA_MIN_FREE_DISK_BYTES` (default 1 GiB) is a live filesystem
+watermark checked before envelope, group-log, blob, avatar, and KeyPackage writes; below
+it the relay returns `507 relay_storage_full`. The executable runs a bounded maintenance
+pass every five minutes (and at startup) that sweeps expired envelopes, group ciphertext,
+blob rows/files, KeyPackages, pending avatars, old invites, and old group join requests.
+Each class is limited per pass, so a large backlog drains gradually. The ledger is
+rebuilt once when an older database is upgraded and then kept current by triggers.
+
+**Blob reservation accounting.** A live reservation is charged at least 4 KiB even when
+the declared ciphertext is smaller, because each reservation consumes a SQLite row,
+chunk metadata, and possibly an inode. One identity may hold at most 1,024 unfinished
+reservations; beyond that it receives `409 blob_reservation_quota`. Expired reservations
+are swept in bounded batches by the maintenance pass and opportunistically before a new
+reservation.
 
 **Avatar pending uploads.** An avatar upload does not become the active avatar
 until a signed identity document, group state, or server profile references its
@@ -218,12 +262,15 @@ claim-server flow (`ONB-04`/`SRV-00`), not as a normal invite.
 **M1 implementation note.** The shipped verifier lives in `server_meta` as
 `setup_code_salt`, `setup_code_hash` (Argon2id, 16-byte salt), and
 `setup_code_created_at`; the raw code is never persisted. The code is 10 Crockford
-characters with 48 random bits and no checksum. TTL is 15 minutes, invalid attempts
-lock after 10, and a global bucket limits setup attempts to burst 10 / 10 per minute.
+characters with 48 random bits and no checksum. TTL is 15 minutes. Setup attempts are
+limited by a global bucket (burst 10 / 10 per minute) and a per-source-IP bucket
+(30/min); trivially malformed or oversized codes are rejected before hashing and do not
+consume a permanent failure lock, so an attacker cannot lock claiming without spending
+the rate budget. There is no persistent setup-attempt lock to carry across restarts.
 An unclaimed restart rotates the code and prints the new one; a claimed restart keeps
-no setup verifier. The signed registration payload and admission nonce described
-above are not yet implemented; owner claim still uses the setup code plus the E2EE
-prekey bundle.
+no setup verifier. The signed admission transcript and single-use nonce described above
+are implemented. The headless server prints the setup code to stdout once; treat
+startup logs as secret and do not ship them to a shared log aggregator.
 
 **Server-owner transfer (M1).** The relay owner role lives in
 `identities.role` (`owner`/`member`) and is separate from MLS group ownership. The current
@@ -305,9 +352,12 @@ server and never use the link to switch servers or replace the pin. See
 
 **Safe defaults.** Invite-only registration; client/admin bind `127.0.0.1:8443`/`:8444`;
 remote admin off; 15-min single-use setup token; 7-day single-use member invites; 24-hour
-bearer tokens; 30-day envelopes; 100-member groups; 1 MiB envelopes; 100 MiB attachments
-(1 GiB cap); 10 MiB voice attachments with a 5-minute declared-duration ceiling; 1 GiB
-queue per identity and 1 GiB blob quota per identity; avatars JPEG/PNG/WebP, square,
+bearer tokens; 30-day envelopes; 256-member groups (clients should target 100); 1 MiB
+envelopes; 100 MiB attachments (1 GiB cap); 10 MiB voice attachments with a 5-minute
+declared-duration ceiling; 1 GiB queue per identity, 1 GiB blob quota per identity, and a
+4 GiB aggregate durable-storage budget per identity across envelopes, group logs, blobs,
+avatars, and KeyPackages; 4 KiB minimum blob-reservation accounting; 1 GiB free-disk
+watermark that refuses new durable writes; avatars JPEG/PNG/WebP, square,
 64-4096 px, max 2 MiB, at most 20 active and 40 MiB total per identity; server profile name
 max 10 scalar values; group profile name max 64 scalar values; metadata-only logs kept 14
 days; four connections per device.
@@ -364,7 +414,17 @@ failures are limited per device/IP with persisted lockouts. WebSocket `hello`/`a
 the event-channel handshake: it verifies the same challenge and may mint the same token, but
 it never carries envelope, group, blob, or admin requests. Prekey upload, signed-profile
 update, and revocation require an identity signature (device 0), not just a bearer token.
-Identity key rotation does not exist in v1; a new key is a new Syna ID.
+The shipped `PUT /v1/devices/0/prekeys` body is `{bundle, nonce, signature,
+update_kind?, clear_one_time_prekey?}`. `nonce` is a fresh 64-hex server nonce from
+`GET /v1/server`; `signature` is 128 hex characters over
+`canonical_cbor({server_id, syna_id, device_id, nonce, update_kind, bundle_sha256,
+clear_opk})` under `DS("Syna/v0.1/prekey-update", …)`, where `update_kind` is `prekey`
+(default) or `profile`, `bundle_sha256` hashes the exact decoded bundle, and `clear_opk`
+is 0/1. The server consumes the nonce once and rejects a stale/equal profile version
+(with a rollback on any changed document), a decreasing signed-prekey or one-time-prekey
+id, and `Some(OPK) -> None` unless the signed `clear_one_time_prekey` flag is set.
+Identity key rotation does not exist in v1; a new key is a new Syna ID. The update path
+is also served by the per-identity send bucket.
 
 **Client API surface.** Canonical durable operations (JSON over HTTPS; binary encodings per
 §5):
@@ -912,7 +972,7 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Data | Default |
 |---|---|
 | Queued/delivered envelope | 30 days (config 7/30/90) |
-| Acked envelope | ciphertext zeroed now; row purged 24 h |
+| Acked envelope | row deleted by ACK; SQLite pages/WAL are not securely zeroed |
 | Group log ciphertext | 180 days by default (`SYNA_GROUP_LOG_RETENTION_DAYS`; `0` disables); bounded 256-row sweeps; clients keep local history |
 | Group event history | latest 1,000 signed events per group; oldest pruned on append; deleted with the group |
 | Pending blob | 24 h |
@@ -920,8 +980,9 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Blob grant | blob TTL; GC 24 h after that mailbox confirms full download |
 | Setup token | 15 min; row purged 24 h after claim/expiry |
 | One-time/signed prekey | 7 days after use / 30 days |
-| Invite | 7-day TTL; row purged 30 days after expiry/revocation |
-| Group invite | 7-day default TTL (1..30); uses 1..100; pending requests expire with their link |
+| Invite | 7-day TTL; bounded background pruning 30 days after expiry/revocation |
+| Group invite | 7-day default TTL (1..30); uses 1..100; pending requests expire with their link; rows pruned 30 days after expiry/revocation |
+| Group join request | pending expires with its link; decided/expired rows pruned after 30 days in bounded batches |
 | Session | 24 h; purge 7 days after revoke |
 | Auth/admin nonce | 15 min; admin replay cache 10 min |
 | Idempotency | 24 h; send dedupe 7 days; admin 7 days |
@@ -941,8 +1002,10 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 identical bytes returns the original acceptance (mailbox `seq`), while the same id from a
 different sender is an independent message and both are delivered. The same sender reusing
 an id with different bytes returns `409 envelope_id_conflict`. The stored id counts toward
-the mailbox byte quota. Acks are idempotent by `up_to_seq`; chunk uploads by
-`X-Syna-Chunk-SHA256`; blob completion by `blob_id` and total hash.
+the mailbox byte quota. Group retry ids are scoped to `(group_id, sender_id,
+client_message_id)`, so one member cannot consume or suppress another member's retry key.
+Acks are idempotent by `up_to_seq`; chunk uploads by `X-Syna-Chunk-SHA256`; blob
+completion by `blob_id` and total hash.
 
 ## 6. Message lifecycle
 
@@ -1003,7 +1066,10 @@ grant, and TTL rules as other attachments and are not special-cased in the envel
 download path. The privacy panel must state that the server sees that a blob is a voice
 message plus its declared MIME and duration, not the audio content.
 
-**Queue/deliver.** Per-device queue. WebSocket events are only
+**Queue/deliver.** Per-device queue. The M1 relay's actual WebSocket payloads are
+`{"type":"envelope","seq":N}`, `{"type":"group","group_id":"<32hex>","seq":N}`,
+`{"type":"resync"}` after a lag, and `{"type":"unauthenticated"}` immediately before a
+token/ban revalidation close; group and mailbox cursors are never mixed. WebSocket events are only
 `envelope.available {mailbox_id, seq_range}`, `group.event {gid, event_seq}`, and
 `server.notice {code, message}`; they never carry ciphertext, avatar bytes, or profile
 documents. Profile changes are fetched over REST on reconnect and when Server Home/Chat Info
@@ -1076,11 +1142,12 @@ endpoint or the old one stops waking. The wake body is opaque and must not be us
 route, render, or fetch a specific mailbox or group; it only signals that the client
 should connect and fetch through its authenticated channels.
 
-**Ack/delete.** `POST /v1/mailboxes/{id}/acks {"up_to_seq":44}` acks a contiguous range,
-zeroes ciphertext, and updates `acked_seq`; rows purge after 24 h. Acks do **not** delete
-blob grants. Acks are monotonic/idempotent; the client must only ack durably stored
-contiguous data. `GET /v1/envelopes/{id}/status` reports queued/delivered/acked/expired/
-deleted for 7 days.
+**Ack/delete.** `POST /v1/mailboxes/{id}/acks {"up_to_seq":44}` deletes queued envelope
+rows up to the inclusive sequence. This is logical deletion: SQLite freelist pages, the
+WAL, filesystem snapshots, and backups are not securely zeroed, so the relay does not
+claim cryptographic erasure. Acks do **not** delete blob grants. Acks are
+monotonic/idempotent; the client must only ack durably stored contiguous data. The
+shipped M1 API has no `/v1/envelopes/{id}/status` endpoint; clients use fetch/ack cursors.
 
 **Offline/order.** TTL-bounded accumulation; reconnect uses the `acked_seq` cursor; retries
 use exponential backoff + jitter, honor `Retry-After`, and reuse idempotency keys. Pull is
@@ -1219,12 +1286,21 @@ history is not recalled.
 | Blob chunk | 256 KiB per chunk, 400 chunks | `413 too_large` |
 | Legacy blob PUT | 16 MiB; larger requires chunked upload | `413 chunked_upload_required` |
 | Blob upload | 512-token burst, 600 tokens/min (chunk PUT 0.25); 2 concurrent per identity, 8 relay-wide | `429 rate_limited` / `429 busy` |
-| Blob quota | 1 GiB per identity (reserve + complete) | `507 quota_exceeded` |
-| Group | 100 members hard cap; server config may be lower | `409 group_full` |
+| Blob quota | 1 GiB per identity (reserve + complete); each reservation charges at least 4 KiB | `507 quota_exceeded` |
+| Live blob reservations | 1,024 unfinished per identity | `409 blob_reservation_quota` |
+| Aggregate identity storage | 4 GiB default across envelopes, group logs, blobs, avatars, KeyPackages | `507 storage_quota_exceeded` |
+| Free disk watermark | 1 GiB default; durable writes refused below it | `507 relay_storage_full` |
+| Group | 256 members in core; clients target 100; server config may be lower | `409 group_full` |
 | Groups owned per identity | 100 live groups; delete/leave/transfer frees a slot | `409 group_quota` |
 | Group log | 10,000 rows / 256 MiB per group; 5,000 rows / 128 MiB per sender; owner `DELETE /v1/groups/{gid}/messages` recovers | `409 group_log_full` / `409 group_sender_quota` |
 | Authenticated writes | prekey PUT, avatar writes, group state updates share the per-identity send bucket (200 burst / 300 per min) | `429 rate_limited` |
 | Send rate | 200 burst / 300 per min per identity (covers a 100-member fan-out) | `429 rate_limited` + `Retry-After` |
+| Authenticated reads | 60 burst / 120 per min per identity for envelope/group/event pages | `429 rate_limited` + `Retry-After` |
+| Setup | 10/min global and 30/min per source IP; malformed/oversized codes never lock claiming | `429 rate_limited` + `Retry-After` |
+| Invite redemption | 30/min global, 120/min per source IP, plus per-invite bucket | `429 rate_limited` + `Retry-After` |
+| Authentication | 300 burst / 600 per min relay-wide, 60 burst / 120 per min per source IP, plus per-identity bucket | `429 rate_limited` + `Retry-After` |
+| Message fetch page | 50 envelopes or 100 group rows, additionally capped at 4 MiB ciphertext | Paginate with `after_seq` |
+| WebSocket | 1,024 relay-wide, 4 per identity; token/ban revalidated every 30 s | `503 websocket_full` / transport close |
 | Connections/device | 4 | Oldest closed (transport close) |
 | Queue per identity (aggregate) | 10,000 envelopes / 1 GiB | `507 queue_full` |
 | Queue per mailbox/device | 5,000 envelopes / 512 MiB | `507 mailbox_full` |
@@ -1254,8 +1330,9 @@ event's group name matches the profile name, rejects a duplicate create for the 
 with `409 conflict`, makes the creator owner, adds the initial members as active (v1 direct
 add), stores the exact signed event and profile bytes plus hashes, and sets
 `membership_epoch = 0`,
-`mh = event_hash`, `event_seq = 1`. `epoch` starts at 0 with the create event. The hard cap
-is 100 members; server configuration may set a lower cap. One identity may own at most
+`mh = event_hash`, `event_seq = 1`. `epoch` starts at 0 with the create event. Core
+enforces a hard cap of 256 members; clients should target 100 and server configuration may
+set a lower cap. One identity may own at most
 100 live groups; creating another is rejected with `409 group_quota` before any group or
 membership row is written. Only current owner rows in `group_members` count, so deleting a
 group or transferring/leaving ownership frees a slot.
@@ -1270,6 +1347,18 @@ server-side invite link and pending join-request queue (see **Group invites and
 the join queue** above); approval only records the owner's decision, and the
 signed `add` event remains the only membership transition. New members do not
 automatically receive past messages.
+
+**Ownership transfer consent and relay-owner recovery.** A group ownership transfer is
+refused with `409 transfer_consent_required` unless the named target first authenticated
+to `POST /v1/groups/{gid}/ownership/accept`; consent is scoped to the group/member, valid
+for 24 hours, and consumed by the accepted transfer. This prevents an owner from forcing
+ownership on an unwilling member. A relay owner cannot ban an identity that owns a group
+with other members, because that would leave the group without an owner. The relay owner
+can instead call `POST /v1/groups/{gid}/archive` (server-owner bearer token). Archiving
+removes group ciphertext, invites, pending join requests, and group avatars, makes the
+group invisible and unwritable to members, and preserves the signed state/member rows as
+recovery evidence. A self-created solo group is not a ban shield: only groups with more
+than one member block a ban.
 
 **Event history.** `GET /v1/groups/{gid}/events` returns the latest signed state/event
 (the same `state`, `event`, `event_actor`, `event_actor_public`, and `updated_at` fields as

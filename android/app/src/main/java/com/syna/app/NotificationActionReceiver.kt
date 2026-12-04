@@ -4,10 +4,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.syna.app.data.NotificationIdentityEpoch
 import com.syna.app.data.Phase
 
 /**
  * Receives "Mark read" and "Archive" taps from a child message notification.
+ *
+ * This is retained only for PendingIntents minted by older app versions. Such
+ * intents carry no process/identity epoch, so they fail closed and never mutate
+ * read or archive state. New notifications target [SynaNotificationReceiver].
  *
  * The receiver is not exported and is reached only through an explicit,
  * immutable PendingIntent. It validates the untrusted extras, drops an action
@@ -17,6 +22,12 @@ import com.syna.app.data.Phase
  */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Legacy notifications predate the epoch. A missing or stale epoch must
+        // never mark read or archive; the content intent can still open Syna.
+        val epoch = intent.getStringExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH)
+            ?: return
+        if (!NotificationIdentityEpoch.matches(epoch)) return
+
         val validation = NotificationActionPolicy.validate(
             action = intent.action,
             serverId = intent.getStringExtra(NotificationActionContract.EXTRA_SERVER_ID),
@@ -56,6 +67,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             setPackage(context.packageName)
             putExtra(NotificationActionContract.EXTRA_SERVER_ID, action.serverId)
             putExtra(NotificationActionContract.EXTRA_CONVERSATION_ID, action.conversationId)
+            putExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH, epoch)
         }
         runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
     }

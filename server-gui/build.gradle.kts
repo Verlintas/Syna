@@ -1,5 +1,7 @@
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.Properties
 import java.util.zip.ZipFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -28,7 +30,27 @@ plugins {
 }
 
 group = "dev.syna"
-version = "0.1.1"
+
+// android/gradle.properties is the single release version source for both the
+// Android client and the Server GUI. A release tag is v<versionName>; CI
+// verifies the tag, versionName, and versionCode together.
+val synaVersionPropertiesFile = file("../android/gradle.properties")
+require(synaVersionPropertiesFile.isFile) {
+    "Missing ${synaVersionPropertiesFile.absolutePath}; it is the single release version source."
+}
+val synaVersionProperties = Properties().apply {
+    synaVersionPropertiesFile.inputStream().use { load(it) }
+}
+val synaVersionName = synaVersionProperties.getProperty("syna.versionName")?.trim().orEmpty()
+require(synaVersionName.matches(Regex("""[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z0-9.-]+)?"""))) {
+    "syna.versionName in android/gradle.properties is not a release version: '$synaVersionName'"
+}
+val synaVersionCode = synaVersionProperties.getProperty("syna.versionCode")?.trim()?.toIntOrNull()
+require(synaVersionCode != null && synaVersionCode > 0) {
+    "syna.versionCode in android/gradle.properties must be a positive integer."
+}
+val synaPackageVersion = synaVersionName.substringBefore('-')
+version = synaVersionName
 
 /**
  * Stages the release relay binary in a generated directory that Compose Desktop
@@ -189,33 +211,66 @@ abstract class VerifyReleaseArtifacts : DefaultTask() {
             )
         }
 
+        val forbiddenExtensions = setOf(
+            "db",
+            "sqlite",
+            "sqlite3",
+            "db-wal",
+            "db-shm",
+            "db-journal",
+            "jks",
+            "keystore",
+            "p12",
+            "pfx",
+            "pem",
+            "key",
+            "token",
+            "env",
+        )
         val forbiddenNames = setOf(
             "syna.db",
+            "syna.db-wal",
+            "syna.db-shm",
             "server-gui.json",
             "admin.token",
             "key.pem",
             "backup.json",
+            "mapping.txt",
+            "configuration.txt",
+            "seeds.txt",
+            "usage.txt",
         )
         val forbiddenFiles = image.walkTopDown()
-            .filter { it.isFile && it.name in forbiddenNames }
+            .filter { it.isFile }
+            .filter { file ->
+                val lowerName = file.name.lowercase(Locale.ROOT)
+                lowerName in forbiddenNames ||
+                    file.extension.lowercase(Locale.ROOT) in forbiddenExtensions
+            }
             .map { it.relativeTo(image).invariantSeparatorsPath }
             .toList()
         if (forbiddenFiles.isNotEmpty()) {
             throw GradleException(
-                "The packaged app contains user data or secret files: ${forbiddenFiles.joinToString(", ")}. " +
-                    "Packages must not embed databases, TLS keys, config, or tokens.",
+                "The packaged app contains user data, secret, or debug files: " +
+                    "${forbiddenFiles.joinToString(", ")}. " +
+                    "Packages must not embed databases, TLS keys, config, tokens, or R8 mapping files.",
             )
         }
+
+        val bundledServerSha256 = MessageDigest.getInstance("SHA-256")
+            .digest(bundledServer.readBytes())
+            .joinToString("") { "%02x".format(it) }
 
         val report = buildString {
             appendLine("Syna Server release artifact verification")
             appendLine("App image: ${image.absolutePath}")
             appendLine("GUI jar: ${guiJar.relativeTo(image).invariantSeparatorsPath}")
             appendLine("Bundled server: ${bundledServer.relativeTo(image).invariantSeparatorsPath}")
+            appendLine("Bundled server SHA-256: $bundledServerSha256")
             appendLine("Bundled server executable: yes")
             appendLine("Runtime modules (${installedModules.size}): ${installedModules.sorted().joinToString(" ")}")
             appendLine("Required modules present: ${requiredRuntimeModules.get().joinToString(", ")}")
-            appendLine("User data or secret files: none")
+            appendLine("User data, secret, or debug files: none")
         }
         reportFile.get().asFile.apply {
             parentFile.mkdirs()
@@ -242,12 +297,17 @@ val hostTargetFormat = when {
     else -> TargetFormat.Deb
 }
 
-// jpackage requires MAJOR > 0 for macOS app and DMG versions. Keep
-// project.version unchanged and use the minimum valid package version while the
-// project is still on a 0.x release.
-val macPackageVersion = project.version.toString().let { version ->
-    val major = version.substringBefore('.').toIntOrNull() ?: 0
-    if (major > 0) version else "1.0.0"
+// jpackage requires MAJOR > 0 for macOS app and DMG versions. The project is on
+// 0.x, so map 0.MINOR.PATCH to (MAJOR+1).MINOR.PATCH: 0.1.2 -> 1.1.2,
+// 1.0.0 -> 2.0.0. This is monotonic across the 0.x -> 1.x transition, unlike
+// mapping every 0.x release to 1.0.0. dmgPackageBuildVersion uses versionCode
+// so rebuilds and prereleases still increase.
+val macPackageVersion = run {
+    val parts = synaPackageVersion.split('.')
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    "${major + 1}.$minor.$patch"
 }
 
 // java.base/java.desktop/java.logging/jdk.crypto.ec come from Compose defaults.
@@ -398,8 +458,8 @@ compose.desktop {
             targetFormats(hostTargetFormat)
             packageName = "Syna Server"
             // jpackage rejects app-version 0.x on macOS; the other hosts keep
-            // the project version exactly.
-            packageVersion = if (isMacHost) macPackageVersion else project.version.toString()
+            // the numeric project version exactly.
+            packageVersion = if (isMacHost) macPackageVersion else synaPackageVersion
             vendor = "Syna"
             description = "Desktop control panel for the Syna self-hosted relay."
             copyright = "Copyright © 2026 Syna contributors"
@@ -411,7 +471,7 @@ compose.desktop {
                 minimumSystemVersion = "12.0"
                 iconFile.set(project.file("icons/syna.icns"))
                 dmgPackageVersion = macPackageVersion
-                dmgPackageBuildVersion = macPackageVersion
+                dmgPackageBuildVersion = synaVersionCode.toString()
             }
             windows {
                 iconFile.set(project.file("icons/syna.ico"))

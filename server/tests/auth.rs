@@ -283,6 +283,55 @@ async fn token_is_hashed_at_rest() {
 }
 
 #[tokio::test]
+async fn auth_rejects_stored_document_identity_mismatch() {
+    let server = test_server().await;
+    let attacker = Identity::generate().expect("attacker identity");
+    let attacker_doc = attacker
+        .document("Attacker", None, 0, now_ms())
+        .expect("attacker document");
+    let mut tampered = server.owner.bundle.clone();
+    tampered.identity_doc = attacker_doc.to_bytes().expect("document bytes");
+    let tampered = tampered.to_bytes().expect("tampered bundle");
+    let connection = rusqlite::Connection::open(&server.database_path).expect("open database");
+    connection
+        .execute(
+            "UPDATE identities SET bundle = ?1 WHERE syna_id = ?2",
+            rusqlite::params![tampered, server.owner.identity.syna_id().to_hex()],
+        )
+        .expect("tamper stored bundle");
+    drop(connection);
+
+    let server_nonce = challenge(&server.state).await;
+    let client_nonce = [0x55_u8; 32];
+    let exporter = [0_u8; 32];
+    let syna_id = server.owner.identity.syna_id();
+    let signature = AuthTranscript {
+        server_id: &server.state.server_id(),
+        syna_id: &syna_id,
+        device_id: DEVICE_ID,
+        server_nonce: &server_nonce,
+        client_nonce: &client_nonce,
+        tls_exporter: &exporter,
+    }
+    .sign(&attacker)
+    .expect("attacker signature");
+    let body = json!({
+        "syna_id": syna_id.to_hex(),
+        "device_id": DEVICE_ID,
+        "nonce_s": encode_hex(&server_nonce),
+        "nonce_c": encode_hex(&client_nonce),
+        "tls_exporter": encode_hex(&exporter),
+        "signature": encode_hex(&signature),
+    });
+    let (status, response) = call(
+        &server.state,
+        request("POST", "/v1/auth", None, Some(&body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{response:?}");
+}
+
+#[tokio::test]
 async fn reauthentication_invalidates_previous_token() {
     let server = test_server().await;
     let previous = server.token.clone();

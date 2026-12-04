@@ -331,6 +331,78 @@ class NotificationSelectorTest {
     }
 
     @Test
+    fun high_water_suppresses_an_evicted_key_on_the_next_selection() {
+        val firstServer = server(
+            "s1",
+            message("old", alice, 1_000),
+        )
+        val first = selectNewIncoming(emptySet(), listOf(firstServer), sinceMs = 0, isAppVisible = false)
+        assertEquals(listOf("s1:old"), first.notifications.map { it.key })
+        assertEquals(1_000L, first.highWaterMsByServer["s1"])
+
+        // The bounded key guard forgets the old message, as it would after a
+        // long multi-server burst. The persisted high-water must still stop a
+        // replay while allowing the genuinely new message through.
+        val evictedKeys = BoundedKeySet(capacity = 1)
+        val other = selectNewIncoming(
+            previousKeys = emptySet(),
+            servers = listOf(server("s2", message("filler", bob, 2_000))),
+            sinceMs = 0,
+            isAppVisible = false,
+        )
+        evictedKeys.addAll(first.observedKeys + other.observedKeys)
+        evictedKeys.add("s3:newer")
+        assertFalse(evictedKeys.contains("s1:old"))
+
+        val second = selectNewIncoming(
+            previousKeys = evictedKeys.toSet(),
+            servers = listOf(
+                server(
+                    "s1",
+                    message("old", alice, 1_000),
+                    message("new", alice, 1_001),
+                ),
+            ),
+            sinceMs = 0,
+            isAppVisible = false,
+            highWaterMsByServer = first.highWaterMsByServer,
+        )
+        assertEquals(listOf("s1:new"), second.notifications.map { it.key })
+        assertEquals(1_001L, second.highWaterMsByServer["s1"])
+    }
+
+    @Test
+    fun read_messages_never_notify_even_without_a_dedupe_key_or_high_water() {
+        val read = message("read", alice, 1_000).copy(read = true)
+        val unread = message("unread", alice, 1_001)
+        val selection = selectNewIncoming(
+            previousKeys = emptySet(),
+            servers = listOf(server("s1", read, unread)),
+            sinceMs = 0,
+            isAppVisible = false,
+        )
+        assertEquals(listOf("s1:unread"), selection.notifications.map { it.key })
+        assertEquals(listOf("s1:unread"), selection.observedKeys)
+        assertEquals(1_001L, selection.highWaterMsByServer["s1"])
+    }
+
+    @Test
+    fun high_water_is_scoped_per_server_and_follows_the_same_timestamp() {
+        val selection = selectNewIncoming(
+            previousKeys = emptySet(),
+            servers = listOf(
+                server("s1", message("m1", alice, 1_000)),
+                server("s2", message("m2", bob, 1_000)),
+            ),
+            sinceMs = 0,
+            isAppVisible = false,
+            highWaterMsByServer = mapOf("s1" to 1_000L),
+        )
+        assertEquals(listOf("s2:m2"), selection.notifications.map { it.key })
+        assertEquals(mapOf("s1" to 1_000L, "s2" to 1_000L), selection.highWaterMsByServer)
+    }
+
+    @Test
     fun read_or_cleared_conversation_removes_its_summary() {
         val readServer = server(
             "s1",

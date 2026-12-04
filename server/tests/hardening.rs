@@ -1,0 +1,632 @@
+//! Regression tests for relay storage, fetch, prekey-update, and avatar
+//! hardening added by the 2026-12-04 audit.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use syna_core::admission::{AdmissionMode, AdmissionTranscript};
+use syna_core::auth::AuthTranscript;
+use syna_core::crypto;
+use syna_core::envelope::{Envelope, EnvelopeType, Header, RatchetHeader};
+use syna_core::identity::{AvatarRef, Identity, IdentityDoc};
+use syna_core::prekey::{
+    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
+    PrekeyUpdateTranscript, SignedPreKeyRecord,
+};
+use syna_core::{MessageId, SynaId};
+use syna_server::api::{AppState, StorageLimits, app};
+use tower::ServiceExt;
+
+const DEVICE_ID: u16 = 0;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_millis() as u64
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    output
+}
+
+fn decode_hex<const N: usize>(value: &str) -> [u8; N] {
+    assert_eq!(value.len(), N * 2, "unexpected hex length");
+    let mut output = [0_u8; N];
+    for (index, chunk) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let pair = std::str::from_utf8(chunk).expect("hex text");
+        output[index] = u8::from_str_radix(pair, 16).expect("hex byte");
+    }
+    output
+}
+
+fn encode_b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn request(method: &str, uri: &str, token: Option<&str>, body: Option<&Value>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(body) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(body.to_string())
+        }
+        None => Body::empty(),
+    };
+    builder.body(body).expect("HTTP request")
+}
+
+async fn call(state: &Arc<AppState>, request: Request<Body>) -> (StatusCode, Value, Vec<u8>) {
+    let response = app(Arc::clone(state))
+        .oneshot(request)
+        .await
+        .expect("router call");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("response body")
+        .to_bytes()
+        .to_vec();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, body, bytes)
+}
+
+struct Party {
+    identity: Identity,
+    bundle: PreKeyBundle,
+    token: String,
+}
+
+struct TestEnv {
+    _blobs: tempfile::TempDir,
+    _avatars: tempfile::TempDir,
+    state: Arc<AppState>,
+    owner: Party,
+}
+
+async fn test_env(limits: StorageLimits) -> TestEnv {
+    let blobs = tempfile::tempdir().expect("blob dir");
+    let avatars = tempfile::tempdir().expect("avatar dir");
+    let state = Arc::new(
+        AppState::new_with_dirs_and_limits(
+            ":memory:",
+            None,
+            blobs.path(),
+            avatars.path(),
+            180,
+            limits,
+        )
+        .expect("in-memory server"),
+    );
+    let identity = Identity::generate().expect("identity");
+    let doc = identity.document("Owner", None, 0, now_ms()).unwrap();
+    let spk = SignedPreKeyRecord::create(&identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let opk = OneTimePreKeyRecord::create(&identity, 2).unwrap();
+    let bundle = PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION,
+        syna_id: identity.syna_id(),
+        device_id: DEVICE_ID,
+        identity_doc: doc.to_bytes().unwrap(),
+        signed_prekey: spk.public,
+        one_time_prekey: Some(opk.public),
+        server_id: state.server_id(),
+    };
+    let bundle_bytes = bundle.to_bytes().unwrap();
+    let (_, info, _) = call(&state, request("GET", "/v1/server", None, None)).await;
+    let nonce: [u8; 32] = decode_hex(info["nonce"].as_str().unwrap());
+    let hash = crypto::sha256(&bundle_bytes);
+    let signature = AdmissionTranscript {
+        server_id: &state.server_id(),
+        nonce: &nonce,
+        mode: AdmissionMode::Setup,
+        invite_id: None,
+        bundle_sha256: &hash,
+    }
+    .sign(&identity)
+    .unwrap();
+    let (status, response, _) = call(
+        &state,
+        request(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(&json!({
+                "bundle": encode_b64(&bundle_bytes),
+                "code": state.setup_code(),
+                "nonce": encode_hex(&nonce),
+                "signature": encode_hex(&signature),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "setup failed: {response}");
+
+    let (_, info, _) = call(&state, request("GET", "/v1/server", None, None)).await;
+    let server_nonce: [u8; 32] = decode_hex(info["nonce"].as_str().unwrap());
+    let client_nonce = [0x33_u8; 32];
+    let exporter = [0_u8; 32];
+    let syna_id = identity.syna_id();
+    let signature = AuthTranscript {
+        server_id: &state.server_id(),
+        syna_id: &syna_id,
+        device_id: DEVICE_ID,
+        server_nonce: &server_nonce,
+        client_nonce: &client_nonce,
+        tls_exporter: &exporter,
+    }
+    .sign(&identity)
+    .unwrap();
+    let (status, response, _) = call(
+        &state,
+        request(
+            "POST",
+            "/v1/auth",
+            None,
+            Some(&json!({
+                "syna_id": syna_id.to_hex(),
+                "device_id": DEVICE_ID,
+                "nonce_s": encode_hex(&server_nonce),
+                "nonce_c": encode_hex(&client_nonce),
+                "tls_exporter": encode_hex(&exporter),
+                "signature": encode_hex(&signature),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "auth failed: {response}");
+    let token = response["token"].as_str().unwrap().to_owned();
+    TestEnv {
+        _blobs: blobs,
+        _avatars: avatars,
+        state,
+        owner: Party {
+            identity,
+            bundle,
+            token,
+        },
+    }
+}
+
+fn envelope(sender: SynaId, recipient: SynaId, ciphertext_len: usize) -> Envelope {
+    Envelope {
+        header: Header {
+            version: 1,
+            kind: EnvelopeType::Ratchet,
+            suite: 1,
+            sender,
+            sender_device: 0,
+            recipient,
+            recipient_device: 0,
+            message_id: MessageId::from_bytes([4_u8; 16]),
+            timestamp: now_ms(),
+            group_id: None,
+            group_epoch: None,
+            membership_hash: None,
+            session_id: Some([5_u8; 16]),
+            ratchet: Some(RatchetHeader {
+                dh_public: [6_u8; 32],
+                previous_chain_length: 0,
+                message_number: 0,
+            }),
+            handshake: None,
+        },
+        ciphertext: vec![7_u8; ciphertext_len],
+        signature: None,
+    }
+}
+
+async fn send_envelope(env: &TestEnv, index: u32, ciphertext_len: usize) -> (StatusCode, Value) {
+    let mailbox = env.owner.identity.syna_id();
+    let bytes = envelope(mailbox, mailbox, ciphertext_len)
+        .to_bytes()
+        .unwrap();
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/envelopes",
+            Some(&env.owner.token),
+            Some(&json!({
+                "envelope_id": format!("{index:032x}"),
+                "mailbox_id": mailbox.to_hex(),
+                "envelope": encode_b64(&bytes),
+            })),
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+fn signed_bundle_update(
+    state: &Arc<AppState>,
+    identity: &Identity,
+    bundle: &PreKeyBundle,
+    kind: &str,
+    clear_opk: bool,
+    nonce: [u8; 32],
+) -> Value {
+    let bundle_bytes = bundle.to_bytes().unwrap();
+    let new_hash = crypto::sha256(&bundle_bytes);
+    let signature = PrekeyUpdateTranscript {
+        server_id: &state.server_id(),
+        syna_id: &identity.syna_id(),
+        device_id: DEVICE_ID,
+        nonce: &nonce,
+        update_kind: PrekeyUpdateKind::parse(kind).unwrap(),
+        bundle_sha256: &new_hash,
+        clear_one_time_prekey: clear_opk,
+    }
+    .sign(identity)
+    .unwrap();
+    json!({
+        "bundle": encode_b64(&bundle_bytes),
+        "nonce": encode_hex(&nonce),
+        "signature": encode_hex(&signature),
+        "update_kind": kind,
+        "clear_one_time_prekey": clear_opk,
+    })
+}
+
+async fn challenge(state: &Arc<AppState>) -> [u8; 32] {
+    let (_, info, _) = call(state, request("GET", "/v1/server", None, None)).await;
+    decode_hex(info["nonce"].as_str().unwrap())
+}
+
+async fn put_bundle(env: &TestEnv, body: &Value) -> (StatusCode, Value) {
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "PUT",
+            "/v1/devices/0/prekeys",
+            Some(&env.owner.token),
+            Some(body),
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn aggregate_storage_ledger_rejects_cross_resource_growth() {
+    let env = test_env(StorageLimits {
+        identity_bytes: 10_000,
+        min_free_disk_bytes: 0,
+    })
+    .await;
+    let (status, body) = send_envelope(&env, 1, 8 * 1024).await;
+    assert_eq!(status, StatusCode::OK, "first envelope: {body}");
+    let (status, body) = send_envelope(&env, 2, 8 * 1024).await;
+    assert_eq!(
+        status,
+        StatusCode::INSUFFICIENT_STORAGE,
+        "second envelope must exceed the aggregate budget: {body}"
+    );
+    assert_eq!(body["code"], "storage_quota_exceeded");
+}
+
+#[tokio::test]
+async fn tiny_blob_reservations_are_charged_a_minimum_unit() {
+    let env = test_env(StorageLimits {
+        identity_bytes: 5_000,
+        min_free_disk_bytes: 0,
+    })
+    .await;
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/blobs/reserve",
+            Some(&env.owner.token),
+            Some(&json!({"ciphertext_size": 1})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "first tiny reservation: {body}");
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/blobs/reserve",
+            Some(&env.owner.token),
+            Some(&json!({"ciphertext_size": 1})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::INSUFFICIENT_STORAGE,
+        "4 KiB accounting must make the second tiny reservation exceed 5 KiB: {body}"
+    );
+    assert_eq!(body["code"], "storage_quota_exceeded");
+}
+
+#[tokio::test]
+async fn disk_watermark_refuses_new_writes() {
+    let env = test_env(StorageLimits {
+        identity_bytes: 4 * 1024 * 1024 * 1024,
+        min_free_disk_bytes: u64::MAX,
+    })
+    .await;
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/blobs/reserve",
+            Some(&env.owner.token),
+            Some(&json!({"ciphertext_size": 1024})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+    assert_eq!(body["code"], "relay_storage_full");
+}
+
+#[tokio::test]
+async fn envelope_fetch_stops_at_the_byte_budget() {
+    let env = test_env(StorageLimits::default()).await;
+    for index in 0..5 {
+        let (status, body) = send_envelope(&env, index, 900 * 1024).await;
+        assert_eq!(status, StatusCode::OK, "send {index}: {body}");
+    }
+    let mailbox = env.owner.identity.syna_id();
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "GET",
+            &format!("/v1/mailboxes/{}/envelopes?limit=50", mailbox.to_hex()),
+            Some(&env.owner.token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let envelopes = body["envelopes"].as_array().unwrap();
+    assert_eq!(
+        envelopes.len(),
+        4,
+        "a 4 MiB page must not return five 900 KiB envelopes"
+    );
+}
+
+#[tokio::test]
+async fn prekey_updates_require_signature_and_reject_rollbacks() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let current = &env.owner.bundle;
+    let doc = IdentityDoc::from_bytes(&current.identity_doc).unwrap();
+
+    // No signature/nonce is rejected before any mutation.
+    let (status, body) = put_bundle(
+        &env,
+        &json!({"bundle": encode_b64(&current.to_bytes().unwrap())}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "invalid_prekey_signature");
+
+    // A signed profile update at a higher version succeeds.
+    let profile = identity
+        .document("Owner Renamed", None, doc.profile_version + 1, now_ms())
+        .unwrap();
+    let mut updated = current.clone();
+    updated.identity_doc = profile.to_bytes().unwrap();
+    let nonce = challenge(&env.state).await;
+    let signed_body = signed_bundle_update(&env.state, identity, &updated, "prekey", false, nonce);
+    let (status, response) = put_bundle(&env, &signed_body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    // A lost 204 retry of the same profile bundle at the same version is an
+    // idempotent success, even with a fresh nonce/signature.
+    let nonce = challenge(&env.state).await;
+    let idempotent_body =
+        signed_bundle_update(&env.state, identity, &updated, "profile", false, nonce);
+    let (status, response) = put_bundle(&env, &idempotent_body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    // A lost prekey-upload response retries the same generation; equal key ids
+    // with identical public material are idempotent.
+    let nonce = challenge(&env.state).await;
+    let prekey_replay =
+        signed_bundle_update(&env.state, identity, &updated, "prekey", false, nonce);
+    let (status, response) = put_bundle(&env, &prekey_replay).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    // A changed document at the same profile version is still a rollback.
+    let changed = identity
+        .document(
+            "Owner Renamed Again",
+            None,
+            doc.profile_version + 1,
+            now_ms(),
+        )
+        .unwrap();
+    let mut changed_bundle = updated.clone();
+    changed_bundle.identity_doc = changed.to_bytes().unwrap();
+    let nonce = challenge(&env.state).await;
+    let changed_body = signed_bundle_update(
+        &env.state,
+        identity,
+        &changed_bundle,
+        "profile",
+        false,
+        nonce,
+    );
+    let (status, body) = put_bundle(&env, &changed_body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "profile_rollback");
+
+    // Replaying the same nonce is rejected.
+    let (status, body) = put_bundle(&env, &signed_body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "replay");
+
+    // A fresh signature over the old profile version is a rollback.
+    let nonce = challenge(&env.state).await;
+    let old_body = signed_bundle_update(&env.state, identity, current, "prekey", false, nonce);
+    let (status, body) = put_bundle(&env, &old_body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "profile_rollback");
+
+    // A decreasing signed-prekey generation is rejected even at a new profile
+    // version.
+    let now = now_ms();
+    let low_spk = SignedPreKeyRecord::create(identity, 0, now, now + 3_600_000).unwrap();
+    let profile = identity
+        .document("Owner v3", None, doc.profile_version + 3, now)
+        .unwrap();
+    let mut rollback_prekey = updated.clone();
+    rollback_prekey.identity_doc = profile.to_bytes().unwrap();
+    rollback_prekey.signed_prekey = low_spk.public;
+    let nonce = challenge(&env.state).await;
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &rollback_prekey,
+        "prekey",
+        false,
+        nonce,
+    );
+    let (status, body) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "prekey_rollback");
+
+    // Stripping the OPK requires the signed clear flag.
+    let profile = identity
+        .document("Owner v4", None, doc.profile_version + 4, now)
+        .unwrap();
+    let mut stripped = updated.clone();
+    stripped.identity_doc = profile.to_bytes().unwrap();
+    stripped.one_time_prekey = None;
+    let nonce = challenge(&env.state).await;
+    let body = signed_bundle_update(&env.state, identity, &stripped, "prekey", false, nonce);
+    let (status, body) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "opk_clear_requires_signature");
+
+    let nonce = challenge(&env.state).await;
+    let body = signed_bundle_update(&env.state, identity, &stripped, "prekey", true, nonce);
+    let (status, body) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+const PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R',
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+];
+
+#[tokio::test]
+async fn clearing_avatar_through_a_signed_document_removes_the_image() {
+    let env = test_env(StorageLimits::default()).await;
+    let (status, body, _) = call(
+        &env.state,
+        request("POST", "/v1/avatars", Some(&env.owner.token), None),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let response = app(Arc::clone(&env.state))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/avatars")
+                .header(header::AUTHORIZATION, format!("Bearer {}", env.owner.token))
+                .body(Body::from(PNG.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let avatar: Value = serde_json::from_slice(&bytes).unwrap();
+    let avatar_id = decode_hex::<16>(avatar["avatar_id"].as_str().unwrap());
+    let avatar_hash = decode_hex::<32>(avatar["avatar_hash"].as_str().unwrap());
+
+    let doc = IdentityDoc::from_bytes(&env.owner.bundle.identity_doc).unwrap();
+    let committed = env
+        .owner
+        .identity
+        .document(
+            "Owner",
+            Some(AvatarRef {
+                id: avatar_id,
+                hash: avatar_hash,
+            }),
+            doc.profile_version + 1,
+            now_ms(),
+        )
+        .unwrap();
+    let mut bundle = env.owner.bundle.clone();
+    bundle.identity_doc = committed.to_bytes().unwrap();
+    let nonce = challenge(&env.state).await;
+    let body = signed_bundle_update(
+        &env.state,
+        &env.owner.identity,
+        &bundle,
+        "profile",
+        false,
+        nonce,
+    );
+    let (status, body) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let avatar_uri = format!(
+        "/v1/avatars/{}/{}",
+        env.owner.identity.syna_id().to_hex(),
+        avatar["avatar_id"].as_str().unwrap()
+    );
+    let (status, _, _) = call(
+        &env.state,
+        request("GET", &avatar_uri, Some(&env.owner.token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "committed avatar must be served");
+
+    let cleared = env
+        .owner
+        .identity
+        .document("Owner", None, doc.profile_version + 2, now_ms())
+        .unwrap();
+    let mut bundle = env.owner.bundle.clone();
+    bundle.identity_doc = cleared.to_bytes().unwrap();
+    let nonce = challenge(&env.state).await;
+    let body = signed_bundle_update(
+        &env.state,
+        &env.owner.identity,
+        &bundle,
+        "profile",
+        false,
+        nonce,
+    );
+    let (status, body) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, _, _) = call(
+        &env.state,
+        request("GET", &avatar_uri, Some(&env.owner.token), None),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "clearing the signed avatar must remove the served image"
+    );
+}

@@ -156,7 +156,9 @@ class ShareTargetTest {
     fun targetsExcludeHiddenContactsAndLeftGroups() {
         val joinedGroup = "cc".repeat(16)
         val leftGroup = "dd".repeat(16)
+        val serverId = "ab".repeat(16)
         val state = PersistedState(
+            serverIdHex = serverId,
             contacts = listOf(
                 Contact(bob, "syna:bbb", "Bob"),
                 Contact("ee".repeat(16), "syna:eee", "Hidden", hidden = true),
@@ -188,6 +190,7 @@ class ShareTargetTest {
         val targets = shareTargets(state)
         assertEquals(listOf("Bob", "Core Team"), targets.map { it.name })
         assertEquals(listOf(false, true), targets.map { it.isGroup })
+        assertTrue(targets.all { it.serverIdHex == serverId })
         assertFalse(targets.any { it.conversationId == leftGroup })
         assertFalse(targets.any { it.name == "Hidden" })
     }

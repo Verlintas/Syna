@@ -67,6 +67,13 @@ fun OverviewScreen(
     val bindAddress = snapshot.startup.listenBind ?: snapshot.bindAddress ?: config.bindAddress
     val binaryPath = snapshot.binaryPath?.toString() ?: resolution.found?.displayPath
     val binarySource = snapshot.binarySource?.label ?: resolution.found?.source?.label
+    // A stopped snapshot has no process state; fall back to the saved config
+    // instead of claiming TLS is disabled.
+    val tlsEnabled = if (snapshot.phase == ServerPhase.STOPPED) {
+        config.tlsEnabled
+    } else {
+        snapshot.tlsEnabled
+    }
 
     Column(
         modifier = modifier
@@ -184,7 +191,7 @@ fun OverviewScreen(
                         blobDirectory = blobDirectory,
                         avatarDirectory = avatarDirectory,
                         bindAddress = bindAddress,
-                        tlsEnabled = snapshot.tlsEnabled,
+                        tlsEnabled = tlsEnabled,
                         tlsFingerprint = snapshot.startup.tlsFingerprint,
                         tlsCertificate = snapshot.startup.tlsCertificate,
                         binaryPath = binaryPath,
@@ -208,7 +215,7 @@ fun OverviewScreen(
                         blobDirectory = blobDirectory,
                         avatarDirectory = avatarDirectory,
                         bindAddress = bindAddress,
-                        tlsEnabled = snapshot.tlsEnabled,
+                        tlsEnabled = tlsEnabled,
                         tlsFingerprint = snapshot.startup.tlsFingerprint,
                         tlsCertificate = snapshot.startup.tlsCertificate,
                         binaryPath = binaryPath,

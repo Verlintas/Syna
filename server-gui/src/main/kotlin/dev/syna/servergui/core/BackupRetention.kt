@@ -22,11 +22,12 @@ data class RetentionResult(
  * - only direct children of the configured parent are considered;
  * - the name must be exactly `syna-backup-yyyyMMdd-HHmmss`;
  * - the entry must be a real directory (a symlink is ignored);
- * - a real `backup.json` manifest must exist inside it.
+ * - a real `backup.json` manifest must exist inside it and must say
+ *   `"kind": "automatic"`.
  *
- * Anything else in the parent, including failed or partial folders without a
- * manifest, is left alone. Deletion failures are collected and do not stop the
- * remaining candidates.
+ * Manual backups, safety snapshots, legacy manifests without a kind, failed or
+ * partial folders, and anything else in the parent are never pruned. Deletion
+ * failures are collected and do not stop the remaining candidates.
  */
 object BackupRetention {
     private val managedName = Regex("^syna-backup-\\d{8}-\\d{6}$")
@@ -50,7 +51,13 @@ object BackupRetention {
                     val name = entry.fileName?.toString() ?: continue
                     if (!isManagedBackupName(name)) continue
                     if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) continue
-                    if (!Files.isRegularFile(entry.resolve(MANIFEST), LinkOption.NOFOLLOW_LINKS)) continue
+                    val manifest = entry.resolve(MANIFEST)
+                    if (!Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) continue
+                    if (Files.size(manifest) > BackupInspector.MAX_MANIFEST_BYTES) continue
+                    val kind = runCatching {
+                        BackupManifestParser.parse(Files.readString(manifest)).kind
+                    }.getOrNull() ?: continue
+                    if (kind != BackupManifest.KIND_AUTOMATIC) continue
                     candidates.add(entry)
                 }
             }

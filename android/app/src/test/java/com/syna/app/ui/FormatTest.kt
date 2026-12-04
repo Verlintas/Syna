@@ -41,4 +41,52 @@ class FormatTest {
         assertTrue(formatMessageStamp(older, now).contains("08:05"))
         assertTrue(formatMessageStamp(older, now).contains("28"))
     }
+
+    @Test
+    fun serverIdsUseSrvPrefixAndGroupsOfFive() {
+        val id = "0123456789abcdef0123456789abcdef"
+        assertEquals("srv:01234-56789-abcde-f0123-45678-9abcd-ef", formatServerIdHuman(id))
+        assertEquals("srv:01234-56789", formatShortServerId(id))
+        assertEquals("", formatShortServerId(""))
+        assertEquals("", formatServerIdHuman("   "))
+        assertEquals("srv:aaaaa-aaaaa", formatShortServerId("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+    }
+
+    @Test
+    fun duplicateServerNamesStayDistinct() {
+        val first = serverContextLabel("Syna", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        val second = serverContextLabel("Syna", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assertEquals("Syna · srv:aaaaa-aaaaa", first)
+        assertEquals("Syna · srv:bbbbb-bbbbb", second)
+        assertTrue(first != second)
+    }
+
+    @Test
+    fun unreadBadgeCapsAt99AndDescribesTheCount() {
+        assertEquals("", unreadBadgeLabel(0))
+        assertEquals("1", unreadBadgeLabel(1))
+        assertEquals("99+", unreadBadgeLabel(100))
+        assertEquals("99+", unreadBadgeLabel(1_000))
+        assertEquals("1 unread", unreadContentDescription(1))
+        assertEquals("37 unread", unreadContentDescription(37))
+    }
+
+    @Test
+    fun jumpToLatestHandlesEmptyChatAndScrollUp() {
+        assertFalse(shouldShowJumpToLatest(totalRows = 0, lastVisibleIndex = -1))
+        assertFalse(shouldShowJumpToLatest(totalRows = 4, lastVisibleIndex = 3))
+        assertTrue(shouldShowJumpToLatest(totalRows = 4, lastVisibleIndex = 1))
+        // One new row arrives after the user scrolled up: the control appears
+        // even though the old row count said they were at the bottom.
+        assertTrue(shouldShowJumpToLatest(totalRows = 5, lastVisibleIndex = 3))
+    }
+
+    @Test
+    fun lockScreenPreviewLabelIsHonestAboutUnknownState() {
+        assertEquals("Blocked by Android", lockScreenPreviewLabel(0, null))
+        assertEquals("Show, but hide content", lockScreenPreviewLabel(1, 0))
+        assertEquals("Show content", lockScreenPreviewLabel(1, 1))
+        assertEquals("Controlled by Android", lockScreenPreviewLabel(null, null))
+        assertEquals("Controlled by Android", lockScreenPreviewLabel(-1, -1))
+    }
 }

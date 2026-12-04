@@ -12,6 +12,12 @@ ad-hoc `jpackage` signature).
 > Play Store or Apple review, and no external security audit in v1. Do not
 > describe a community build as audited, notarized, or production-ready. See
 > [`../SECURITY.md`](../SECURITY.md).
+>
+> **v0.1.1 is withdrawn for security-sensitive use.** Its published binaries
+> were rebuilt from post-tag commits and do not correspond to source tag
+> `v0.1.1`. See [the v0.1.1 advisory](release-notes/v0.1.1.md). The prepared
+> v0.1.2 process below requires the build and attach runs to match the tag
+> commit.
 
 For the technical Android signing and verification details, see
 [`release.md`](release.md). For desktop packaging and Gatekeeper behavior, see
@@ -33,7 +39,10 @@ publication gate for a community build.
 
 1. Set the release version in `android/gradle.properties`:
    `syna.versionCode` (integer, increment for every distributed build) and
-   `syna.versionName` (for example `0.1.0`).
+   `syna.versionName` (for example `0.1.2`). This file is the single version
+   source for the Android client and the Server GUI; the release tag must be
+   `v<versionName>`. The prepared v0.1.2 metadata is `versionName=0.1.2`,
+   `versionCode=4`.
 2. Make sure the Rust native libraries match the current `ffi/` and `core/`
    sources. From the repository root:
 
@@ -42,7 +51,11 @@ publication gate for a community build.
    ```
 
 3. Run the Android release checks once before publishing. The local release
-   script below includes them.
+   script below includes them, including the tag/version guard when
+   `SYNA_RELEASE_TAG` is set.
+
+4. Create the release notes at `docs/release-notes/v<version>.md`; CI requires
+   the file and the tag to agree.
 
 ## 2. Generate your own Android keystore (once, offline)
 
@@ -88,24 +101,35 @@ From the repository root:
 ```
 
 The script requires all four `SYNA_*` signing variables and exits with the exact
-`keytool -genkeypair` command if one is missing. It runs:
+`keytool -genkeypair` command if one is missing. It also requires
+`apksigner`/`aapt`, rebuilds missing or stale Rust native libraries, and runs:
 
 ```sh
-./gradlew --no-daemon :app:clean :app:testDebugUnitTest :app:lintDebug \
+./gradlew --no-daemon --no-build-cache -Dorg.gradle.caching=false \
+  :app:clean :app:testDebugUnitTest :app:lintDebug \
   :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig
 ```
 
-It then verifies the APK with `apksigner` and `aapt` when the Android SDK tools
-are available, stages the artifacts, and writes the checksums:
+It then verifies the APK version, both native ABIs, and the committed signing
+certificate fingerprint, stages the artifacts, and writes the checksums:
 
 ```text
 android/app/build/outputs/community-release/app-release.apk
 android/app/build/outputs/community-release/app-release.aab
 android/app/build/outputs/community-release/SHA256SUMS
+android/app/build/outputs/community-release/build-info.json
+android/app/build/outputs/community-release/native-libs-sha256.txt
 android/app/build/outputs/community-release/signing-cert-sha256.txt
 android/app/build/outputs/community-release/apksigner-verify.txt
 android/app/build/outputs/community-release/aapt-badging.txt
 ```
+
+The APK must contain `lib/arm64-v8a/libsyna_ffi.so` and
+`lib/x86_64/libsyna_ffi.so`; the script fails if either entry is missing. The
+expected certificate is public verification material in
+`scripts/android-release-signing-cert.sha256`, not a secret. A mismatch is a
+release blocker; rotate only through the procedure in
+[release.md §3.4](release.md#34-signing-key-rotation).
 
 The script refuses to overwrite an existing `SHA256SUMS`; remove the
 `community-release` directory to publish a new build. To also sign the checksum
@@ -131,23 +155,31 @@ unzip -Z1 android/app/build/outputs/community-release/app-release.aab \
 Build the relay and package on the Mac that will produce the release:
 
 ```sh
-cargo build --release -p syna-server
+cargo test --locked --workspace
+cargo build --release --locked -p syna-server
 
 cd server-gui
-./gradlew packageDmg verifyReleaseArtifacts
+./gradlew test packageDmg verifyReleaseArtifacts --no-build-cache
 ```
 
-Expected artifact:
+Expected artifact for project version `0.1.2`:
 
 ```text
-server-gui/build/compose/binaries/main/dmg/Syna Server-1.0.0.dmg
+server-gui/build/compose/binaries/main/dmg/Syna Server-1.1.2.dmg
 ```
+
+jpackage rejects macOS package versions with major zero, so the macOS short
+version maps `0.MINOR.PATCH` to `(MAJOR+1).MINOR.PATCH` (`0.1.2` -> `1.1.2`,
+`1.0.0` -> `2.0.0`). `dmgPackageBuildVersion` uses `syna.versionCode`, so
+rebuilds still increase. Windows and Linux keep the numeric project version
+(`0.1.2`). The attach workflow renames the published asset to
+`syna-server-macos-0.1.2.dmg`.
 
 The DMG is unsigned (or carries only `jpackage`'s ad-hoc signature) and is not
 notarized. That is intentional for v1 Community. Record the SHA-256:
 
 ```sh
-shasum -a 256 "server-gui/build/compose/binaries/main/dmg/Syna Server-1.0.0.dmg"
+shasum -a 256 "server-gui/build/compose/binaries/main/dmg/Syna Server-1.1.2.dmg"
 ```
 
 The desktop release workflow writes a per-installer `SHA256SUMS`; add this line
@@ -172,9 +204,10 @@ The same community policy applies on the other desktop platforms:
 - **Windows:** build on Windows with JDK 17 and WiX Toolset 3.x:
 
   ```bat
-  cargo build --release -p syna-server
+  cargo test --locked --workspace
+  cargo build --release --locked -p syna-server
   cd server-gui
-  gradlew.bat packageMsi verifyReleaseArtifacts
+  gradlew.bat test packageMsi verifyReleaseArtifacts --no-build-cache
   ```
 
   The MSI is unsigned. SmartScreen may show "Windows protected your PC"; the
@@ -184,17 +217,22 @@ The same community policy applies on the other desktop platforms:
 - **Linux:** build on Linux with `dpkg-deb` and `fakeroot`:
 
   ```sh
-  cargo build --release -p syna-server
+  cargo test --locked --workspace
+  cargo build --release --locked -p syna-server
   cd server-gui
-  ./gradlew packageDeb verifyReleaseArtifacts
+  ./gradlew test packageDeb verifyReleaseArtifacts --no-build-cache
   ```
 
   The DEB is unsigned and has no APT repository metadata. That is normal for a
   community build; publish the SHA-256 and install with
-  `sudo apt install ./syna-server-gui_0.1.0_amd64.deb` or `sudo dpkg -i ...`.
+  `sudo apt install ./syna-server-linux-0.1.2.deb` (the repository artifact is
+  renamed by the attach workflow) or `sudo dpkg -i ...`.
 
 `verifyReleaseArtifacts` checks the app image for the GUI jar, bundled relay,
-runtime modules, and the absence of databases, keys, tokens, and config.
+runtime modules, and the absence of databases, keys, tokens, config, and R8
+mapping files (by extension and name, not just exact basenames). The release
+workflow additionally opens the final DMG/MSI/DEB and scans the extracted
+payload.
 
 ## 6. Publish checksums and notes
 
@@ -202,62 +240,102 @@ Publish, for each platform:
 
 - the signed Android APK (and optionally the AAB);
 - the unsigned DMG/MSI/DEB;
-- a `SHA256SUMS` for each platform (the Android script writes one for the
-  APK/AAB; the desktop workflow writes one for its installer), or a combined
-  file covering every published artifact;
-- `SHA256SUMS.asc` if you used `SYNA_GPG_KEY`;
+- a combined `SHA256SUMS` covering every published file by basename (the
+  attach workflow writes it; the local script writes one too);
+- `SHA256SUMS.sigstore.json` from CI keyless signing, or `SHA256SUMS.asc` from
+  an offline GPG key;
+- `build-info-*.json` with toolchain versions, action pins, and the Cargo.lock
+  hash;
 - `LICENSE.md`, `COMMERCIAL_LICENSE.md`, `THIRD_PARTY_NOTICES.md`, and `server/LICENSE` with the
   binaries, so the source-available/AGPL terms travel with the release;
 - the release notes, version tag, supported OS/Android range, and install
   instructions;
-- the R8 `mapping.txt` to a private release-engineering location for crash
-  deobfuscation (not necessarily the public download page);
-- the GPG key fingerprint on a stable channel separate from the download page;
+- the R8 `mapping.txt` to a **private** release-engineering location for crash
+  deobfuscation (never the public download page, Actions artifact, or release
+  asset);
+- the Sigstore workflow identity or GPG key fingerprint on a stable channel
+  separate from the download page;
 - the previous release and mapping for rollback.
 
 ### GitHub Releases
 
 GitHub Releases is the primary distribution channel: it hosts the source tag and
-the release assets, so there is no separate package server or store review. The
-checked-in helper validates the staged APK/AAB, checksums, optional signature,
-and desktop artifacts, then creates a draft release:
+the release assets, so there is no separate package server or store review.
+
+**Preferred path (CI):** run the tag-guarded Android and Server GUI release
+workflows from `v<version>`, then dispatch **Attach release assets** from the same
+tag with the two successful run IDs. The attach workflow:
+
+- requires the checked-out commit to equal `git rev-parse v<version>^{commit}`;
+- requires both runs to be successful, to have the expected workflow path, and
+  to have `head_sha` equal to the tag commit;
+- downloads the Android and all three desktop artifacts, re-verifies checksums,
+  APK identity, and `build-info.json` (tag/version/commit/Cargo.lock hash);
+- stages tag-derived names, downloads nothing from a branch run, and signs the
+  combined `SHA256SUMS` with Sigstore keyless signing;
+- creates a **draft only**, refuses to modify a published release, and never
+  clobbers an existing asset.
+
+Review the draft, verify `SHA256SUMS.sigstore.json`, then publish with:
 
 ```sh
-./scripts/publish-github-release.sh v1.0.0 --draft
-# review on GitHub, then:
-gh release edit v1.0.0 --draft=false
+gh release edit v0.1.2 --draft=false
 ```
 
-It never builds or signs and never stores credentials; run it after
-`android/scripts/release-local.sh` and the desktop package builds. The equivalent
-manual command is:
+**Local fallback:** the checked-in helper validates staged APK/AAB, checksums,
+APK certificate, build info, optional GPG signature, and final desktop installer
+payloads on the current host. It then creates a draft release. It fails by
+default when the tag does not point at `HEAD` or is a lightweight tag; use
+`--allow-tag-mismatch` only for tests. A non-draft release requires
+`SYNA_GPG_KEY` so the combined checksum file is signed:
 
 ```sh
-TAG=v1.0.0
+./scripts/publish-github-release.sh v0.1.2 --draft
+# review on GitHub and sign/verify the assets, then:
+gh release edit v0.1.2 --draft=false
+```
+
+It never builds or signs binaries and never stores credentials. The equivalent
+manual command after staging tag-derived names is:
+
+```sh
+TAG=v0.1.2
+VERSION=0.1.2
 gh release create "$TAG" \
-  android/app/build/outputs/community-release/app-release.apk \
-  android/app/build/outputs/community-release/app-release.aab \
-  android/app/build/outputs/community-release/SHA256SUMS \
-  android/app/build/outputs/community-release/SHA256SUMS.asc \
-  "server-gui/build/compose/binaries/main/dmg/Syna Server-1.0.0.dmg" \
-  LICENSE.md COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md server/LICENSE \
+  "build/release-publish/$TAG/assets/syna-community-$VERSION.apk" \
+  "build/release-publish/$TAG/assets/syna-community-$VERSION.aab" \
+  "build/release-publish/$TAG/assets/syna-server-macos-$VERSION.dmg" \
+  "build/release-publish/$TAG/assets/syna-server-windows-$VERSION.msi" \
+  "build/release-publish/$TAG/assets/syna-server-linux-$VERSION.deb" \
+  "build/release-publish/$TAG/assets/SHA256SUMS" \
+  "build/release-publish/$TAG/assets/SHA256SUMS.asc" \
   --title "Syna $TAG Community" \
-  --notes-file release-notes.md
+  --notes-file "docs/release-notes/v$VERSION.md" \
+  --verify-tag --draft
 ```
 
-Omit `SHA256SUMS.asc` if GPG signing was not used. Attach the matching
-DMG/MSI/DEB from their native build runs and a combined checksum file if you
-publish all platforms together. The GitHub source archive is
-automatically attached to the tag; make sure the tag points at the audited
-`versionCode`/tree you built. Do not attach a production keystore, `mapping.txt`
-unless you intentionally publish it, or any server data.
+Omit `SHA256SUMS.asc` only when you intentionally publish an unsigned draft; a
+public local-path release requires a signature. Do not attach a production
+keystore, the R8 `mapping.txt`, or any server data. The GitHub source archive is
+automatically attached to the tag; make sure the tag points at the exact tree
+you built.
 
 Users verify on macOS with `shasum -a 256 -c SHA256SUMS` and on Linux with
-`sha256sum -c SHA256SUMS`. GPG verification:
+`sha256sum -c SHA256SUMS`. Verify the Sigstore bundle from CI:
 
 ```sh
-gpg --verify SHA256SUMS.asc SHA256SUMS
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity \
+    "https://github.com/Verlintas/Syna/.github/workflows/attach-release-assets.yml@refs/tags/v0.1.2" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
 ```
+
+A checksum proves integrity; the Sigstore identity or a GPG signature proves
+origin. Verify one before trusting a download. See
+[release.md §7](release.md#7-checksums-signatures-and-publication) for the
+integrity-vs-origin explanation and immutable-release setting.
 
 ## 7. Install instructions to publish
 
@@ -294,7 +372,7 @@ needed; the app installs per-user.
 ### Linux
 
 The DEB is unsigned. Verify the SHA-256, then install with
-`sudo apt install ./syna-server-gui_0.1.0_amd64.deb` or `sudo dpkg -i ...`.
+`sudo apt install ./syna-server-linux-0.1.2.deb` or `sudo dpkg -i ...`.
 
 ## 8. Rollback
 

@@ -596,19 +596,23 @@ fn admin_state_signature_is_bound_to_event_and_previous_state() {
         Err(GroupError::PreviousHash)
     ));
 
-    // A brand-new member has no previous state; the bootstrap verifier checks
-    // the admin signature, delegated action, and role without a transition.
+    // An admin-signed state can be checked with an independently authenticated
+    // owner and (optionally) the local member binding.
     added
-        .verify_admin_state(&admin.signing_public())
-        .expect("admin bootstrap state verifies");
+        .verify_admin_state_with_context(&admin.signing_public(), owner.syna_id(), None)
+        .expect("admin-signed state verifies with an owner binding");
     assert!(matches!(
-        added.verify_admin_state(&owner.signing_public()),
+        added.verify_admin_state_with_context(&owner.signing_public(), owner.syna_id(), None),
         Err(GroupError::InvalidSignature)
     ));
     let mut bootstrap_tampered = added.clone();
     bootstrap_tampered.state.membership.name = "Mallory".to_owned();
     assert!(matches!(
-        bootstrap_tampered.verify_admin_state(&admin.signing_public()),
+        bootstrap_tampered.verify_admin_state_with_context(
+            &admin.signing_public(),
+            owner.syna_id(),
+            None
+        ),
         Err(GroupError::InvalidSignature)
     ));
 }
@@ -634,15 +638,14 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
     );
     let added = admin_update(&previous, &admin, add);
 
-    // A genuine bootstrap state is accepted, including explicit owner and
-    // local-member bindings.
+    // A genuine admin-signed state is accepted with an explicit owner binding.
     added
-        .verify_admin_state(&admin.signing_public())
-        .expect("unbound bootstrap still verifies the action fields");
+        .verify_admin_state_with_context(&admin.signing_public(), owner.syna_id(), None)
+        .expect("admin-signed state verifies with an owner binding");
     added
         .verify_admin_state_with_context(
             &admin.signing_public(),
-            Some(owner.syna_id()),
+            owner.syna_id(),
             Some(bob.syna_id()),
         )
         .expect("bound bootstrap verifies");
@@ -666,7 +669,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
     assert!(matches!(
         forged_owner.verify_admin_state_with_context(
             &admin.signing_public(),
-            Some(owner.syna_id()),
+            owner.syna_id(),
             Some(bob.syna_id()),
         ),
         Err(GroupError::InvalidOwner)
@@ -674,7 +677,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
     assert!(matches!(
         added.verify_admin_state_with_context(
             &admin.signing_public(),
-            Some(accomplice.syna_id()),
+            accomplice.syna_id(),
             Some(bob.syna_id()),
         ),
         Err(GroupError::InvalidOwner)
@@ -685,7 +688,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
     assert!(matches!(
         added.verify_admin_state_with_context(
             &admin.signing_public(),
-            Some(owner.syna_id()),
+            owner.syna_id(),
             Some(accomplice.syna_id()),
         ),
         Err(GroupError::NotAuthorized)
@@ -701,7 +704,11 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         event: missing_target,
     };
     assert!(matches!(
-        missing_target_update.verify_admin_state(&admin.signing_public()),
+        missing_target_update.verify_admin_state_with_context(
+            &admin.signing_public(),
+            owner.syna_id(),
+            None
+        ),
         Err(GroupError::UnknownMember)
     ));
     let mut wrong_join_time = added.state.membership.clone();
@@ -717,7 +724,11 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         event: added.event.clone(),
     };
     assert!(matches!(
-        wrong_join_update.verify_admin_state(&admin.signing_public()),
+        wrong_join_update.verify_admin_state_with_context(
+            &admin.signing_public(),
+            owner.syna_id(),
+            None
+        ),
         Err(GroupError::InvalidMembership)
     ));
 
@@ -734,7 +745,11 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         event: remove,
     };
     assert!(matches!(
-        still_present_update.verify_admin_state(&admin.signing_public()),
+        still_present_update.verify_admin_state_with_context(
+            &admin.signing_public(),
+            owner.syna_id(),
+            None
+        ),
         Err(GroupError::InvalidMembership)
     ));
     let valid_remove = remove_event(&added.state.membership, &admin, bob.syna_id());
@@ -742,7 +757,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
     removed
         .verify_admin_state_with_context(
             &admin.signing_public(),
-            Some(owner.syna_id()),
+            owner.syna_id(),
             Some(accomplice.syna_id()),
         )
         .expect("matching remove bootstrap verifies");
@@ -771,7 +786,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         event: rename.clone(),
     };
     assert!(matches!(
-        bad_rename.verify_admin_state(&admin.signing_public()),
+        bad_rename.verify_admin_state_with_context(&admin.signing_public(), owner.syna_id(), None),
         Err(GroupError::InvalidMembership)
     ));
     renamed.name = "Honest Name".to_owned();
@@ -780,7 +795,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         state: good_rename_state,
         event: rename,
     }
-    .verify_admin_state(&admin.signing_public())
+    .verify_admin_state_with_context(&admin.signing_public(), owner.syna_id(), None)
     .expect("matching rename bootstrap verifies");
 
     // An avatar event must match the successor avatar, and a valid avatar
@@ -816,7 +831,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         event: avatar_event.clone(),
     };
     assert!(matches!(
-        bad_avatar.verify_admin_state(&admin.signing_public()),
+        bad_avatar.verify_admin_state_with_context(&admin.signing_public(), owner.syna_id(), None),
         Err(GroupError::InvalidMembership)
     ));
     avatar_membership.avatar = Some(avatar_a);
@@ -826,7 +841,7 @@ fn admin_bootstrap_verifier_checks_event_against_successor() {
         state: good_avatar_state,
         event: avatar_event,
     }
-    .verify_admin_state(&admin.signing_public())
+    .verify_admin_state_with_context(&admin.signing_public(), owner.syna_id(), None)
     .expect("matching avatar bootstrap verifies");
 }
 

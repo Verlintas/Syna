@@ -50,6 +50,13 @@
         </service>
 
         <receiver
+            android:name=".SynaNotificationReceiver"
+            android:exported="false" />
+
+        <!-- Kept for PendingIntents posted by older builds. They carry no
+             identity epoch, so the legacy receivers drop them before any
+             reply/read/archive mutation. -->
+        <receiver
             android:name=".NotificationReplyReceiver"
             android:exported="false" />
 

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Enforces the checked-in release workflow policy.
+#
+# - every third-party action is pinned to a full 40-character commit SHA;
+# - release uploads never clobber and never publish a non-draft release;
+# - R8 mapping files are not uploaded as public workflow artifacts;
+# - release jobs use the protected release environment and tag/version guards;
+# - toolchain and Gradle wrapper inputs are pinned;
+# - the security policy is not a placeholder.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+fail() {
+    printf 'release-workflow policy error: %s\n' "$*" >&2
+    exit 1
+}
+
+shopt -s nullglob
+WORKFLOWS=("$ROOT"/.github/workflows/*.yml)
+[ "${#WORKFLOWS[@]}" -gt 0 ] || fail "no workflows found"
+
+for workflow in "${WORKFLOWS[@]}"; do
+    if grep -q -- '--clobber' "$workflow"; then
+        fail "$(basename "$workflow") uses --clobber; published/draft assets must never be overwritten"
+    fi
+    if grep -qi 'mapping\.txt' "$workflow"; then
+        fail "$(basename "$workflow") references mapping.txt; R8 mapping is private release material"
+    fi
+    while IFS= read -r line; do
+        uses="$(printf '%s\n' "$line" | sed -E 's/^[[:space:]]*uses:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]*$//')"
+        case "$uses" in
+            ./*) continue ;;
+        esac
+        if ! printf '%s' "$uses" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$'; then
+            fail "$(basename "$workflow") has an action that is not pinned to a commit SHA: $uses"
+        fi
+    done < <(grep -E '^[[:space:]]*uses:' "$workflow" || true)
+done
+
+ANDROID="$ROOT/.github/workflows/android-release.yml"
+ATTACH="$ROOT/.github/workflows/attach-release-assets.yml"
+DESKTOP="$ROOT/.github/workflows/server-gui-release.yml"
+
+grep -Eq 'environment: release|name: release' "$ANDROID" \
+    || fail "android-release.yml must put signing jobs behind the release environment"
+grep -q 'verify-release-tag.sh' "$ANDROID" \
+    || fail "android-release.yml must verify the tag and version before signing"
+grep -q 'verify-apk-release.sh' "$ANDROID" \
+    || fail "android-release.yml must verify the APK certificate and version"
+grep -q -- '--no-build-cache' "$ANDROID" \
+    || fail "android-release.yml must disable the Gradle build cache"
+
+grep -q 'isDraft' "$ATTACH" \
+    || fail "attach-release-assets.yml must refuse to modify a published release"
+grep -q 'head_sha' "$ATTACH" \
+    || fail "attach-release-assets.yml must verify run head commits"
+grep -q -- '--draft' "$ATTACH" \
+    || fail "attach-release-assets.yml must create drafts only"
+grep -q 'cosign' "$ATTACH" \
+    || fail "attach-release-assets.yml must publish a Sigstore signature over SHA256SUMS"
+grep -Eq 'environment: release|name: release' "$ATTACH" \
+    || fail "attach-release-assets.yml must run behind the protected release environment"
+grep -q 'id-token: write' "$ATTACH" \
+    || fail "attach-release-assets.yml must request an OIDC token for Sigstore"
+
+grep -q 'cargo test --locked' "$DESKTOP" \
+    || fail "server-gui-release.yml must run cargo tests with --locked"
+grep -q 'cargo build --release --locked' "$DESKTOP" \
+    || fail "server-gui-release.yml must build the relay with --locked"
+grep -q 'gradlew test' "$DESKTOP" \
+    || fail "server-gui-release.yml must run Gradle tests before packaging"
+
+for wrapper in \
+    "$ROOT/android/gradle/wrapper/gradle-wrapper.properties" \
+    "$ROOT/server-gui/gradle/wrapper/gradle-wrapper.properties"; do
+    grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' "$wrapper" \
+        || fail "$(basename "$(dirname "$(dirname "$wrapper")")") Gradle wrapper has no distributionSha256Sum"
+done
+
+grep -Eq '^channel = "[0-9]+\.[0-9]+\.[0-9]+"$' "$ROOT/rust-toolchain.toml" \
+    || fail "rust-toolchain.toml must pin an exact Rust version"
+
+[ -s "$ROOT/scripts/android-release-signing-cert.sha256" ] \
+    || fail "the expected APK signing certificate fingerprint is missing"
+
+if grep -qi 'placeholder policy' "$ROOT/SECURITY.md"; then
+    fail "SECURITY.md still contains the placeholder policy"
+fi
+
+[ -f "$ROOT/site/wrangler.toml" ] || fail "site/wrangler.toml is missing"
+[ -f "$ROOT/site/.assetsignore" ] || fail "site/.assetsignore is missing"
+
+printf 'release-workflow policy OK (%d workflows)\n' "${#WORKFLOWS[@]}"

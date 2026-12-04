@@ -16,14 +16,16 @@ Released: <YYYY-MM-DD> · Tag: `<vX.Y.Z>` · Previous release: `<vX.Y.W>`
 
 | Platform | File | SHA-256 | Notes |
 | --- | --- | --- | --- |
-| Android APK | `app-release.apk` | `<sha256>` | Self-signed; installable outside the Play Store |
-| Android AAB | `app-release.aab` | `<sha256>` | Optional; not directly installable |
-| macOS | `Syna Server-<version>.dmg` | `<sha256>` | Unsigned; not notarized |
-| Windows | `syna-server-gui_<version>.msi` | `<sha256>` | Unsigned; SmartScreen warning |
-| Linux | `syna-server-gui_<version>_amd64.deb` | `<sha256>` | Unsigned; no APT repository |
+| Android APK | `syna-community-<version>.apk` | `<sha256>` | Self-signed; installable outside the Play Store |
+| Android AAB | `syna-community-<version>.aab` | `<sha256>` | Optional; not directly installable |
+| macOS | `syna-server-macos-<version>.dmg` | `<sha256>` | Unsigned; not notarized |
+| Windows | `syna-server-windows-<version>.msi` | `<sha256>` | Unsigned; SmartScreen warning |
+| Linux | `syna-server-linux-<version>.deb` | `<sha256>` | Unsigned; no APT repository |
+| Build metadata | `build-info-<platform>.json` | `<sha256>` | Toolchain versions, Cargo.lock hash, and workflow/action pins |
 
-Checksums: `SHA256SUMS` · Signature: `SHA256SUMS.asc` (Android checksums only,
-when published) · GPG fingerprint: `<fingerprint>`
+Checksums: `SHA256SUMS` · Sigstore bundle: `SHA256SUMS.sigstore.json`
+(CI releases) · GPG fingerprint: `<fingerprint>` (only when a local GPG signature
+is published)
 
 Verify before installing:
 
@@ -34,13 +36,21 @@ shasum -a 256 -c SHA256SUMS
 # Linux
 sha256sum -c SHA256SUMS
 
-# Optional, only when SHA256SUMS.asc is published
+# CI releases: verify the Sigstore signature over SHA256SUMS
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity \
+    "https://github.com/Verlintas/Syna/.github/workflows/attach-release-assets.yml@refs/tags/<vX.Y.Z>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+
+# Optional, only when a GPG signature is published
 gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
 
-The desktop packages may have separate or combined checksum files; confirm the
-file names on the release page. GPG authenticates only the file it signs, not
-artifacts from another platform.
+A checksum proves integrity, not origin: a party that can replace a download can
+usually replace its checksum too. Verify the Sigstore workflow identity (or the
+GPG fingerprint on a separate stable channel) before trusting a build.
 
 ## Install notes
 
@@ -57,8 +67,8 @@ artifacts from another platform.
 - **Windows:** verify the checksum, run the MSI, and if SmartScreen blocks it
   choose **More info → Run anyway**. The installer is per-user.
 - **Linux:** verify the checksum, then install with
-  `sudo apt install ./syna-server-gui_<version>_amd64.deb` or
-  `sudo dpkg -i ./syna-server-gui_<version>_amd64.deb`. The DEB is unsigned and
+  `sudo apt install ./syna-server-linux-<version>.deb` or
+  `sudo dpkg -i ./syna-server-linux-<version>.deb`. The DEB is unsigned and
   there is no hosted APT repository.
 
 The cleanest macOS and Linux option remains building the relay and GUI from the
@@ -69,8 +79,13 @@ release tag as described in [community-release.md](community-release.md).
 - **Unaudited.** Syna v1 Community has no independent external security audit.
   Internal reviews and automated checks are not a substitute for an audit. See
   [SECURITY.md](../SECURITY.md) and the [audit packet](audit-packet.md).
+- **Provenance:** the release tag must be `v<versionName>`, the workflow must run
+  from that tag, and the attached artifacts must come from a successful run whose
+  `head_sha` equals `git rev-parse <tag>^{commit}`. If the release notes say the
+  assets were rebuilt after the tag, treat the release as withdrawn.
 - The Android APK is self-signed with the operator's key; it is not Play Store
-  reviewed or endorsed by Google.
+  reviewed or endorsed by Google. The expected certificate SHA-256 is committed
+  in `scripts/android-release-signing-cert.sha256`.
 - macOS is not Developer ID signed, notarized, or stapled; Windows is not
   Authenticode signed; the Linux package has no repository signature.
 - No account recovery, key escrow, multi-device linking, or hosted backup.

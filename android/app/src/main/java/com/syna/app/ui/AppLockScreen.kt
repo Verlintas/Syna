@@ -66,14 +66,18 @@ fun AppLockScreen(
             error = "This device has no screen lock. Set one in system settings, or disable App lock."
         } else {
             val activity = context.findActivity()
-            val intent = keyguard?.createConfirmDeviceCredentialIntent(
-                "Unlock Syna",
-                "Confirm your device screen lock",
-            )
+            val intent = runCatching {
+                keyguard?.createConfirmDeviceCredentialIntent(
+                    "Unlock Syna",
+                    "Confirm your device screen lock",
+                )
+            }.getOrNull()
             if (activity == null || intent == null) {
                 promptUnavailable = true
-                error = "The device screen lock could not be opened."
+                error = "The device screen lock could not be opened. Open device security " +
+                    "settings, or disable App lock to regain access."
             } else {
+                promptUnavailable = false
                 error = null
                 launcher.launch(intent)
             }
@@ -139,4 +143,37 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/** Host activity used for lifecycle and ViewModel access from Compose. */
+internal fun Context.findHostActivity(): Activity? = findActivity()
+
+/**
+ * Pure app-lock lifecycle policy.
+ *
+ * Kept separate from Compose so rotation/fold/theme recreation and background
+ * timeout behaviour can be unit tested. A configuration change is never a
+ * background timeout; the credential prompt's own ON_STOP is ignored by the
+ * short unlock grace period.
+ */
+internal object AppLockPolicy {
+    const val UNLOCK_GRACE_MS = 1_500L
+
+    fun shouldRecordBackground(enabled: Boolean, changingConfigurations: Boolean): Boolean =
+        enabled && !changingConfigurations
+
+    fun shouldLockAfterBackground(
+        nowElapsed: Long,
+        leftAtElapsed: Long,
+        unlockedAtElapsed: Long,
+        timeoutMs: Long,
+        enabled: Boolean,
+    ): Boolean {
+        if (!enabled || leftAtElapsed <= 0L) return false
+        if (nowElapsed < leftAtElapsed) return false
+        if (unlockedAtElapsed > 0L && nowElapsed - unlockedAtElapsed <= UNLOCK_GRACE_MS) {
+            return false
+        }
+        return timeoutMs <= 0L || nowElapsed - leftAtElapsed >= timeoutMs
+    }
 }

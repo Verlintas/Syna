@@ -36,6 +36,12 @@ data class NotificationSelection(
      * or conversation muted) so they are never replayed later.
      */
     val observedKeys: List<String>,
+    /**
+     * New per-server high-water timestamps. Persist these; they make evicted
+     * dedupe keys and already-read messages unreplayable after the bounded key
+     * set forgets them.
+     */
+    val highWaterMsByServer: Map<String, Long> = emptyMap(),
 )
 
 /** Messages older than this when the service starts are baseline, not news. */
@@ -118,15 +124,26 @@ fun selectNewIncoming(
     sinceMs: Long,
     isAppVisible: Boolean,
     nowMs: Long = System.currentTimeMillis(),
+    highWaterMsByServer: Map<String, Long> = emptyMap(),
 ): NotificationSelection {
     val candidates = LinkedHashMap<String, IncomingNotification>()
+    // Only servers present in this snapshot keep a high-water entry; a removed
+    // server's metadata is dropped instead of being persisted forever.
+    val highWater = LinkedHashMap<String, Long>()
     for (server in servers) {
+        val previousHighWater = highWaterMsByServer[server.serverId] ?: 0L
+        var nextHighWater = previousHighWater
         for (message in server.state.messages) {
             if (message.outgoing) continue
             val timestamp = message.timestamp
             // Old messages are deliberately not remembered: they can never
             // become news, and re-adding them would churn the bounded set.
             if (timestamp < sinceMs) continue
+            if (timestamp > nextHighWater) nextHighWater = timestamp
+            // Read messages are never news, even when their dedupe key was
+            // evicted. Still advance the high-water mark so they stay silent.
+            if (message.read) continue
+            if (previousHighWater > 0 && timestamp <= previousHighWater) continue
             val key = notificationMessageKey(server.serverId, message.id)
             if (key in previousKeys || candidates.containsKey(key)) continue
             candidates[key] = IncomingNotification(
@@ -137,6 +154,7 @@ fun selectNewIncoming(
                 state = server.state,
             )
         }
+        if (nextHighWater > 0) highWater[server.serverId] = nextHighWater
     }
 
     val ordered = candidates.values.sortedWith(
@@ -144,12 +162,20 @@ fun selectNewIncoming(
     )
     val observedKeys = ordered.map { it.key }
     if (isAppVisible) {
-        return NotificationSelection(notifications = emptyList(), observedKeys = observedKeys)
+        return NotificationSelection(
+            notifications = emptyList(),
+            observedKeys = observedKeys,
+            highWaterMsByServer = highWater,
+        )
     }
     val notifications = ordered.filter { candidate ->
         !candidate.state.isMutedNow(candidate.conversationId, nowMs)
     }
-    return NotificationSelection(notifications = notifications, observedKeys = observedKeys)
+    return NotificationSelection(
+        notifications = notifications,
+        observedKeys = observedKeys,
+        highWaterMsByServer = highWater,
+    )
 }
 
 /** Conversations in [state] that still deserve a notification child. */

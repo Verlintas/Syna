@@ -21,8 +21,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.syna.app.data.ActiveNotificationConversation
 import com.syna.app.data.BoundedKeySet
+import com.syna.app.data.DeliveryNotifications
 import com.syna.app.data.MESSAGE_NOTIFICATION_ID_BASE
 import com.syna.app.data.NOTIFICATION_STARTUP_GRACE_MS
+import com.syna.app.data.NavigationIntentTrust
+import com.syna.app.data.NotificationIdentityEpoch
 import com.syna.app.data.NotificationSelection
 import com.syna.app.data.NotificationServerState
 import com.syna.app.data.NotificationSummaryContent
@@ -69,7 +72,13 @@ class SynaDeliveryService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var notificationJob: Job? = null
     private var serviceStartedAtMs = 0L
-    private val seenMessageKeys = BoundedKeySet()
+    private var seenMessageKeys = BoundedKeySet()
+
+    /** Per-server newest timestamp already considered, persisted across restarts. */
+    private val seenHighWaterMsByServer = HashMap<String, Long>()
+
+    /** Epoch of the dedupe cache currently loaded in this service process. */
+    private var dedupeEpoch = NotificationIdentityEpoch.current()
 
     /** Children currently in the shade, keyed by their stable notification id. */
     private val activeMessageNotifications = LinkedHashMap<Int, ActiveMessageNotification>()
@@ -108,7 +117,7 @@ class SynaDeliveryService : Service() {
     override fun onCreate() {
         super.onCreate()
         serviceStartedAtMs = System.currentTimeMillis()
-        loadSeenMessageKeys()
+        loadDedupeState()
         repository = (application as SynaApplication).repository
         repository.start()
         repository.setServiceActive(true)
@@ -138,6 +147,9 @@ class SynaDeliveryService : Service() {
                     }
                     return@collectLatest
                 }
+                if (dedupeEpoch != NotificationIdentityEpoch.current()) {
+                    resetDedupeAfterEpochChange()
+                }
                 val visuals = snapshot
                 val hideDetails = visuals.state.settings.hideNotificationDetails
                 val text = when {
@@ -157,15 +169,20 @@ class SynaDeliveryService : Service() {
                     sinceMs = serviceStartedAtMs - NOTIFICATION_STARTUP_GRACE_MS,
                     isAppVisible = repository.isAppVisible(),
                     nowMs = System.currentTimeMillis(),
+                    highWaterMsByServer = seenHighWaterMsByServer.toMap(),
                 )
                 synchronized(notificationLock) {
                     lastNotificationServers = servers
                     postMessageNotifications(selection, activeServerId, repositoryReady)
                     reconcileMessageNotifications(servers, activeServerId, repositoryReady)
                 }
-                if (selection.observedKeys.isNotEmpty()) {
+                if (selection.observedKeys.isNotEmpty() ||
+                    selection.highWaterMsByServer != seenHighWaterMsByServer
+                ) {
                     seenMessageKeys.addAll(selection.observedKeys)
-                    saveSeenMessageKeys()
+                    seenHighWaterMsByServer.clear()
+                    seenHighWaterMsByServer.putAll(selection.highWaterMsByServer)
+                    saveDedupeState()
                 }
             }
         }
@@ -195,6 +212,12 @@ class SynaDeliveryService : Service() {
     }
 
     private fun handleReplyIntent(intent: Intent) {
+        if (!NotificationIdentityEpoch.matches(
+                intent.getStringExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH),
+            )
+        ) {
+            return
+        }
         if (repository.snapshot.value.state.settings.appLockEnabled &&
             !AppLockSession.unlocked
         ) {
@@ -276,9 +299,17 @@ class SynaDeliveryService : Service() {
         val result = runCatching {
             when (destination.target) {
                 ReplyTarget.GROUP ->
-                    repository.sendGroupMessage(destination.conversationId, reply.text)
+                    repository.sendGroupMessage(
+                        destination.conversationId,
+                        reply.text,
+                        expectedServerId = reply.serverId,
+                    )
                 ReplyTarget.PEER ->
-                    repository.sendMessage(destination.conversationId, reply.text)
+                    repository.sendMessage(
+                        destination.conversationId,
+                        reply.text,
+                        expectedServerId = reply.serverId,
+                    )
             }
         }
         if (result.isSuccess) {
@@ -302,6 +333,12 @@ class SynaDeliveryService : Service() {
     }
 
     private fun handleActionIntent(intent: Intent) {
+        if (!NotificationIdentityEpoch.matches(
+                intent.getStringExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH),
+            )
+        ) {
+            return
+        }
         if (repository.snapshot.value.state.settings.appLockEnabled &&
             !AppLockSession.unlocked
         ) {
@@ -350,12 +387,19 @@ class SynaDeliveryService : Service() {
                 // Reuses the repository's existing markRead path unchanged:
                 // burn messages still start no receipt, and no burn timer is
                 // touched from the shade.
-                repository.markRead(action.conversationId)
+                repository.markRead(
+                    action.conversationId,
+                    expectedServerId = action.serverId,
+                )
                 dismissActionedNotification(action.serverId, action.conversationId)
             }
             NotificationAction.ARCHIVE -> {
                 val archived = runCatching {
-                    repository.setArchived(action.conversationId, true)
+                    repository.setArchived(
+                        action.conversationId,
+                        true,
+                        expectedServerId = action.serverId,
+                    )
                 }.isSuccess
                 if (!archived) return
                 dismissActionedNotification(action.serverId, action.conversationId)
@@ -482,10 +526,13 @@ class SynaDeliveryService : Service() {
                 replyEligible = replyEligible,
                 actionsEligible = actionsEligible,
             )
-            android.util.Log.d(
-                "SynaDelivery",
-                "Notifying ${latest.conversationId} on ${latest.serverId} ($newMessageCount total)",
-            )
+            if (BuildConfig.DEBUG) {
+                android.util.Log.d(
+                    "SynaDelivery",
+                    "Notifying ${latest.conversationId} on ${latest.serverId} " +
+                        "($newMessageCount total)",
+                )
+            }
             notifyMessage(
                 state = latest.state,
                 peerIdHex = latest.conversationId,
@@ -764,11 +811,15 @@ class SynaDeliveryService : Service() {
         val remoteInput = RemoteInput.Builder(NotificationReplyContract.REMOTE_INPUT_KEY)
             .setLabel(NotificationReplyContract.REMOTE_INPUT_LABEL)
             .build()
-        val intent = Intent(this, NotificationReplyReceiver::class.java).apply {
+        val intent = Intent(this, SynaNotificationReceiver::class.java).apply {
             action = NotificationReplyContract.ACTION_SEND_REPLY
             setPackage(packageName)
             putExtra(NotificationReplyContract.EXTRA_SERVER_ID, serverIdHex)
             putExtra(NotificationReplyContract.EXTRA_CONVERSATION_ID, conversationId)
+            putExtra(
+                NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH,
+                NotificationIdentityEpoch.current(),
+            )
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
             this,
@@ -825,11 +876,15 @@ class SynaDeliveryService : Service() {
         notificationId: Int,
         semanticAction: Int,
     ): NotificationCompat.Action {
-        val intent = Intent(this, NotificationActionReceiver::class.java).apply {
+        val intent = Intent(this, SynaNotificationReceiver::class.java).apply {
             this.action = action.intentAction
             setPackage(packageName)
             putExtra(NotificationActionContract.EXTRA_SERVER_ID, serverIdHex)
             putExtra(NotificationActionContract.EXTRA_CONVERSATION_ID, conversationId)
+            putExtra(
+                NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH,
+                NotificationIdentityEpoch.current(),
+            )
         }
         val pendingIntent = PendingIntent.getBroadcast(
             this,
@@ -893,20 +948,67 @@ class SynaDeliveryService : Service() {
         )
     }
 
-    private fun loadSeenMessageKeys() {
-        val raw = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-            .getString(PREF_SEEN_MESSAGE_KEYS, null)
-            ?: return
-        raw.split('\n')
-            .filter { it.isNotBlank() }
-            .forEach(seenMessageKeys::add)
+    /**
+     * Reloads the bounded secondary key guard and the per-server high-water
+     * marks. A wiped account leaves both empty; old notification actions were
+     * invalidated by rotating the process epoch.
+     */
+    private fun loadDedupeState() {
+        val prefs = getSharedPreferences(DeliveryNotifications.PREFERENCES, MODE_PRIVATE)
+        seenMessageKeys = BoundedKeySet()
+        seenHighWaterMsByServer.clear()
+        prefs.getString(DeliveryNotifications.PREF_SEEN_MESSAGE_KEYS, null)
+            ?.split('\n')
+            ?.filter { it.isNotBlank() }
+            ?.forEach(seenMessageKeys::add)
+        prefs.all.forEach { (key, value) ->
+            if (key.startsWith(DeliveryNotifications.PREF_HIGH_WATER_PREFIX) &&
+                value is Long &&
+                value > 0
+            ) {
+                val serverId = key.removePrefix(DeliveryNotifications.PREF_HIGH_WATER_PREFIX)
+                if (serverId.isNotBlank()) seenHighWaterMsByServer[serverId] = value
+            }
+        }
+        dedupeEpoch = NotificationIdentityEpoch.current()
     }
 
-    private fun saveSeenMessageKeys() {
-        getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-            .edit()
-            .putString(PREF_SEEN_MESSAGE_KEYS, seenMessageKeys.toList().joinToString("\n"))
-            .apply()
+    private fun saveDedupeState() {
+        val prefs = getSharedPreferences(DeliveryNotifications.PREFERENCES, MODE_PRIVATE)
+        val editor = prefs.edit()
+        prefs.all.keys
+            .filter { it.startsWith(DeliveryNotifications.PREF_HIGH_WATER_PREFIX) }
+            .forEach(editor::remove)
+        if (seenMessageKeys.size == 0) {
+            editor.remove(DeliveryNotifications.PREF_SEEN_MESSAGE_KEYS)
+        } else {
+            editor.putString(
+                DeliveryNotifications.PREF_SEEN_MESSAGE_KEYS,
+                seenMessageKeys.toList().joinToString("\n"),
+            )
+        }
+        seenHighWaterMsByServer.forEach { (serverId, timestamp) ->
+            editor.putLong(DeliveryNotifications.highWaterPreferenceKey(serverId), timestamp)
+        }
+        editor.apply()
+    }
+
+    /**
+     * A wipe/reset rotates the identity epoch and clears the delivery
+     * preferences from the repository. Drop every in-memory child/summary and
+     * reload; stale PendingIntents no longer validate against the new epoch.
+     */
+    private fun resetDedupeAfterEpochChange() {
+        clearStaleMessageNotifications()
+        seenMessageKeys = BoundedKeySet()
+        seenHighWaterMsByServer.clear()
+        loadDedupeState()
+        synchronized(notificationLock) {
+            activeMessageNotifications.clear()
+            summaryServerIds.clear()
+            postedSummaryContents.clear()
+            lastNotificationServers = emptyList()
+        }
     }
 
     private fun loadNotificationAvatar(path: String): Bitmap? = runCatching {
@@ -958,6 +1060,11 @@ class SynaDeliveryService : Service() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (peerIdHex != null) putExtra(SynaNavigation.EXTRA_PEER_ID, peerIdHex)
             if (serverIdHex != null) putExtra(SynaNavigation.EXTRA_SERVER_ID, serverIdHex)
+            putExtra(
+                NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH,
+                NotificationIdentityEpoch.current(),
+            )
+            NavigationIntentTrust.append(this@SynaDeliveryService, this)
         }
         return PendingIntent.getActivity(
             this,
@@ -985,8 +1092,111 @@ class SynaDeliveryService : Service() {
         const val ACTION_DISMISS = "com.syna.app.action.DISMISS_NOTIFICATION"
         const val EXTRA_SERVER_ID = "dismiss-server-id"
         const val EXTRA_CONVERSATION_ID = "dismiss-conversation-id"
-        const val PREFERENCES = "syna-delivery"
-        const val PREF_SEEN_MESSAGE_KEYS = "seen-message-keys"
         const val REPLY_READY_TIMEOUT_MS = 20_000L
+    }
+}
+
+/**
+ * Receives notification replies/actions only when their PendingIntent carries
+ * the current process/identity epoch.
+ *
+ * It replaces the older receiver targets for notifications created by this
+ * build. The epoch is revalidated by [SynaDeliveryService] after restore, so a
+ * wipe, reset, or process restart cannot execute a PendingIntent minted for a
+ * previous identity.
+ */
+class SynaNotificationReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val epoch = intent.getStringExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH)
+            ?: return
+        if (!NotificationIdentityEpoch.matches(epoch)) return
+        when (intent.action) {
+            NotificationReplyContract.ACTION_SEND_REPLY -> handleReply(context, intent, epoch)
+            NotificationActionContract.ACTION_MARK_READ,
+            NotificationActionContract.ACTION_ARCHIVE,
+            -> handleAction(context, intent, epoch)
+            else -> Unit
+        }
+    }
+
+    private fun handleReply(context: Context, intent: Intent, epoch: String) {
+        val remoteInput = RemoteInput.getResultsFromIntent(intent)
+        val validation = NotificationReplyPolicy.validate(
+            serverId = intent.getStringExtra(NotificationReplyContract.EXTRA_SERVER_ID),
+            conversationId = intent.getStringExtra(NotificationReplyContract.EXTRA_CONVERSATION_ID),
+            text = remoteInput
+                ?.getCharSequence(NotificationReplyContract.REMOTE_INPUT_KEY)
+                ?.toString(),
+        )
+        val reply = (validation as? ReplyValidation.Valid)?.reply ?: return
+        val snapshot = (context.applicationContext as? SynaApplication)
+            ?.repository
+            ?.snapshot
+            ?.value
+        if (snapshot != null &&
+            snapshot.phase == Phase.READY &&
+            snapshot.state.onboardingComplete &&
+            !NotificationReplyPolicy.isEligible(
+                serverId = reply.serverId,
+                activeServerId = NotificationReplyPolicy.activeServerIdFor(snapshot.state),
+                repositoryReady = true,
+                conversationExists = true,
+            )
+        ) {
+            return
+        }
+        val serviceIntent = Intent(context, SynaDeliveryService::class.java).apply {
+            action = NotificationReplyContract.ACTION_SEND_REPLY
+            setPackage(context.packageName)
+            putExtra(NotificationReplyContract.EXTRA_SERVER_ID, reply.serverId)
+            putExtra(NotificationReplyContract.EXTRA_CONVERSATION_ID, reply.conversationId)
+            putExtra(NotificationReplyContract.EXTRA_TEXT, reply.text)
+            putExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH, epoch)
+        }
+        runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+            .onFailure {
+                postReplyFailureNotification(
+                    context = context,
+                    serverId = reply.serverId,
+                    conversationId = reply.conversationId,
+                    hideDetails = snapshot?.state?.settings?.hideNotificationDetails ?: true,
+                )
+            }
+    }
+
+    private fun handleAction(context: Context, intent: Intent, epoch: String) {
+        val validation = NotificationActionPolicy.validate(
+            action = intent.action,
+            serverId = intent.getStringExtra(NotificationActionContract.EXTRA_SERVER_ID),
+            conversationId = intent.getStringExtra(NotificationActionContract.EXTRA_CONVERSATION_ID),
+        )
+        val action = (validation as? NotificationActionValidation.Valid) ?: return
+        val snapshot = (context.applicationContext as? SynaApplication)
+            ?.repository
+            ?.snapshot
+            ?.value
+        if (snapshot != null &&
+            snapshot.phase == Phase.READY &&
+            snapshot.state.onboardingComplete &&
+            !NotificationActionPolicy.isEligible(
+                serverId = action.serverId,
+                activeServerId = NotificationReplyPolicy.activeServerIdFor(snapshot.state),
+                repositoryReady = true,
+                conversationKind = NotificationActionPolicy.conversationKindFor(
+                    snapshot.state,
+                    action.conversationId,
+                ),
+            )
+        ) {
+            return
+        }
+        val serviceIntent = Intent(context, SynaDeliveryService::class.java).apply {
+            this.action = action.action.intentAction
+            setPackage(context.packageName)
+            putExtra(NotificationActionContract.EXTRA_SERVER_ID, action.serverId)
+            putExtra(NotificationActionContract.EXTRA_CONVERSATION_ID, action.conversationId)
+            putExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH, epoch)
+        }
+        runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
     }
 }

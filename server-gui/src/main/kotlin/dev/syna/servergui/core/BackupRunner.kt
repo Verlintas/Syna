@@ -22,7 +22,15 @@ data class BackupResult(
     val message: String,
     val output: String = "",
     val exitCode: Int? = null,
+    val warnings: List<String> = emptyList(),
+    val kind: BackupKind = BackupKind.MANUAL,
 )
+
+enum class BackupKind(val manifestValue: String, val source: String) {
+    MANUAL(BackupManifest.KIND_MANUAL, "manual backup"),
+    AUTOMATIC(BackupManifest.KIND_AUTOMATIC, "automatic backup"),
+    SAFETY(BackupManifest.KIND_SAFETY, "pre-restore safety snapshot"),
+}
 
 /** A user-facing problem found while preparing a backup. */
 class BackupException(message: String) : Exception(message)
@@ -30,6 +38,7 @@ class BackupException(message: String) : Exception(message)
 data class BackupPlan(
     val destination: Path,
     val environment: Map<String, String>,
+    val ignoredEnvironment: List<String> = emptyList(),
 )
 
 /**
@@ -75,32 +84,40 @@ object BackupPlanner {
             )
         }
 
+        val environment = environment(
+            normalized,
+            destination,
+            baseEnvironment,
+        )
         return BackupPlan(
             destination = destination,
-            environment = environment(normalized, destination, baseEnvironment),
+            environment = environment.values,
+            ignoredEnvironment = environment.ignoredOverrides,
         )
     }
 
     /**
-     * Environment for the backup process: the inherited environment plus the
-     * same path variables the supervised server receives, and the backup
-     * destination. `SYNA_TLS_DIR` is always passed; the Rust server only copies
-     * TLS material when `SYNA_TLS` is enabled.
+     * Environment for the backup process: inherited variables minus every
+     * `SYNA_*` mode override, plus the same path variables the supervised
+     * server receives and the backup destination. `SYNA_TLS_DIR` is only
+     * passed while TLS is enabled.
      */
     fun environment(
         config: AppConfig,
         destination: Path,
         baseEnvironment: Map<String, String> = System.getenv(),
-    ): Map<String, String> {
+    ): SanitizedEnvironment {
         val normalized = config.normalized()
-        val environment = LinkedHashMap(baseEnvironment)
-        environment["SYNA_BACKUP_DIR"] = destination.toAbsolutePath().normalize().toString()
-        environment["SYNA_DB"] = resolvePath(normalized.databasePath, "database").toString()
-        environment["SYNA_TLS"] = if (normalized.tlsEnabled) "1" else "0"
-        environment["SYNA_TLS_DIR"] = resolvePath(normalized.tlsDirectory, "TLS").toString()
-        environment["SYNA_BLOBS"] = resolvePath(normalized.blobDirectory, "blob").toString()
-        environment["SYNA_AVATARS"] = resolvePath(normalized.avatarDirectory, "avatar").toString()
-        return environment
+        val overrides = LinkedHashMap<String, String>()
+        overrides["SYNA_BACKUP_DIR"] = destination.toAbsolutePath().normalize().toString()
+        overrides["SYNA_DB"] = resolvePath(normalized.databasePath, "database").toString()
+        overrides["SYNA_TLS"] = if (normalized.tlsEnabled) "1" else "0"
+        if (normalized.tlsEnabled) {
+            overrides["SYNA_TLS_DIR"] = resolvePath(normalized.tlsDirectory, "TLS").toString()
+        }
+        overrides["SYNA_BLOBS"] = resolvePath(normalized.blobDirectory, "blob").toString()
+        overrides["SYNA_AVATARS"] = resolvePath(normalized.avatarDirectory, "avatar").toString()
+        return ChildEnvironment.sanitize(baseEnvironment, overrides)
     }
 
     private fun resolvePath(raw: String, label: String): Path =
@@ -133,7 +150,11 @@ class BackupRunner(
         activeProcess?.let { process -> runCatching { process.destroy() } }
     }
 
-    fun backup(config: AppConfig, destinationParent: Path): BackupResult {
+    fun backup(
+        config: AppConfig,
+        destinationParent: Path,
+        kind: BackupKind = BackupKind.MANUAL,
+    ): BackupResult {
         val plan = try {
             BackupPlanner.plan(config, destinationParent, clock.instant(), zone)
         } catch (error: BackupException) {
@@ -205,7 +226,13 @@ class BackupRunner(
             activeProcess = null
         }
         if (!result.success) removeEmptyDestination(plan.destination)
-        return result
+        val ignoredWarnings = plan.ignoredEnvironment.map {
+            "Ignored inherited $it for the backup process."
+        }
+        return result.copy(
+            warnings = result.warnings + ignoredWarnings,
+            kind = kind,
+        )
     }
 
     private fun runProcess(binary: Path, plan: BackupPlan): BackupResult {

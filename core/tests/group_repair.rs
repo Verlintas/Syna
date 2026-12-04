@@ -3,7 +3,8 @@
 use syna_core::cbor;
 use syna_core::group::{
     GROUP_STATE_VERSION, GroupAction, GroupError, GroupEvent, GroupId, GroupMembership, GroupRole,
-    SignedGroupState, leave_group, repair_owned_group_state,
+    GroupUpdate, SignedGroupState, leave_group, repair_owned_group_state,
+    repair_owned_group_state_verified,
 };
 use syna_core::identity::Identity;
 
@@ -43,12 +44,12 @@ fn created_group(owner: &Identity, member: &Identity) -> SignedGroupState {
         .unwrap()
 }
 
-fn member_left(member: &Identity, previous: &SignedGroupState) -> SignedGroupState {
+fn member_left(member: &Identity, previous: &SignedGroupState) -> GroupUpdate {
     let update = leave_group(member, &previous.to_bytes().unwrap(), CREATED_AT + 10).unwrap();
     update
         .verify_leave(previous, &member.signing_public())
         .unwrap();
-    update.state
+    update
 }
 
 #[test]
@@ -58,13 +59,23 @@ fn owner_repairs_member_signed_leave_state() {
     let before = created_group(&owner, &bob);
     before.verify(&owner.signing_public()).unwrap();
 
-    let left = member_left(&bob, &before);
+    let leave = member_left(&bob, &before);
+    let left = leave.state.clone();
     assert!(matches!(
         left.verify(&owner.signing_public()),
         Err(GroupError::InvalidSignature)
     ));
 
-    let repaired = repair_owned_group_state(&owner, &left.to_bytes().unwrap(), REPAIR_AT).unwrap();
+    let repaired = repair_owned_group_state_verified(
+        &owner,
+        &before.to_bytes().unwrap(),
+        &left.to_bytes().unwrap(),
+        &leave.event.to_bytes().unwrap(),
+        &owner.signing_public(),
+        &bob.signing_public(),
+        REPAIR_AT,
+    )
+    .unwrap();
 
     repaired.state.verify(&owner.signing_public()).unwrap();
     repaired.event.verify(&owner.signing_public()).unwrap();
@@ -131,29 +142,111 @@ fn non_owner_cannot_repair() {
     let bob = Identity::generate().unwrap();
     let carol = Identity::generate().unwrap();
     let before = created_group(&owner, &bob);
-    let left = member_left(&bob, &before);
+    let leave = member_left(&bob, &before);
+    let before_bytes = before.to_bytes().unwrap();
+    let left_bytes = leave.state.to_bytes().unwrap();
+    let event_bytes = leave.event.to_bytes().unwrap();
 
     // A current non-owner member cannot repair owner-signed state.
     assert!(matches!(
-        repair_owned_group_state(&bob, &before.to_bytes().unwrap(), REPAIR_AT),
+        repair_owned_group_state_verified(
+            &bob,
+            &before_bytes,
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        ),
         Err(GroupError::NotOwner)
     ));
 
-    // The leaving member cannot repair the member-signed successor state.
+    // An outsider cannot repair either.
     assert!(matches!(
-        repair_owned_group_state(&bob, &left.to_bytes().unwrap(), REPAIR_AT),
+        repair_owned_group_state_verified(
+            &carol,
+            &before_bytes,
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        ),
         Err(GroupError::NotOwner)
     ));
 
-    // An outsider cannot repair either state.
+    // The former relay-trusting entry point is fail-closed.
     assert!(matches!(
-        repair_owned_group_state(&carol, &before.to_bytes().unwrap(), REPAIR_AT),
-        Err(GroupError::NotOwner)
+        repair_owned_group_state(&owner, &left_bytes, REPAIR_AT),
+        Err(GroupError::UnverifiedRepair)
     ));
+}
+
+#[test]
+fn repair_rejects_a_relay_supplied_successor_without_a_verified_transition() {
+    let owner = Identity::generate().unwrap();
+    let bob = Identity::generate().unwrap();
+    let mallory = Identity::generate().unwrap();
+    let before = created_group(&owner, &bob);
+    let leave = member_left(&bob, &before);
+
+    // A malicious relay returns a state that looks like an owner-signed
+    // successor with an extra attacker member. It has no leave/transfer event
+    // that produces it, so the verified repair rejects it.
+    let mut forged_membership = leave.state.membership.clone();
+    forged_membership
+        .members
+        .push(syna_core::group::GroupMember::new(
+            mallory.syna_id(),
+            GroupRole::Admin,
+            CREATED_AT + 20,
+        ));
+    forged_membership
+        .members
+        .sort_by_key(|member| member.syna_id);
+    let forged = forged_membership.sign(&owner).unwrap();
     assert!(matches!(
-        repair_owned_group_state(&carol, &left.to_bytes().unwrap(), REPAIR_AT),
-        Err(GroupError::NotOwner)
+        repair_owned_group_state_verified(
+            &owner,
+            &before.to_bytes().unwrap(),
+            &forged.to_bytes().unwrap(),
+            &leave.event.to_bytes().unwrap(),
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        ),
+        Err(GroupError::InvalidSignature)
     ));
+
+    // An attacker cannot substitute its own admin key as the transition
+    // signer for the genuine member-signed leave.
+    assert!(matches!(
+        repair_owned_group_state_verified(
+            &owner,
+            &before.to_bytes().unwrap(),
+            &leave.state.to_bytes().unwrap(),
+            &leave.event.to_bytes().unwrap(),
+            &owner.signing_public(),
+            &mallory.signing_public(),
+            REPAIR_AT,
+        ),
+        Err(GroupError::InvalidSignature)
+    ));
+
+    // A relay cannot claim a different predecessor to launder the successor.
+    let wrong_previous = created_group(&owner, &mallory);
+    assert!(
+        repair_owned_group_state_verified(
+            &owner,
+            &wrong_previous.to_bytes().unwrap(),
+            &leave.state.to_bytes().unwrap(),
+            &leave.event.to_bytes().unwrap(),
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -161,13 +254,50 @@ fn tampered_or_structurally_invalid_state_is_rejected() {
     let owner = Identity::generate().unwrap();
     let bob = Identity::generate().unwrap();
     let before = created_group(&owner, &bob);
+    let leave = member_left(&bob, &before);
+    let before_bytes = before.to_bytes().unwrap();
+    let left_bytes = leave.state.to_bytes().unwrap();
+    let event_bytes = leave.event.to_bytes().unwrap();
 
-    assert!(repair_owned_group_state(&owner, &[], REPAIR_AT).is_err());
-    assert!(repair_owned_group_state(&owner, b"not cbor", REPAIR_AT).is_err());
+    assert!(
+        repair_owned_group_state_verified(
+            &owner,
+            &[],
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        )
+        .is_err()
+    );
+    assert!(
+        repair_owned_group_state_verified(
+            &owner,
+            b"not cbor",
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        )
+        .is_err()
+    );
 
-    let mut truncated = before.to_bytes().unwrap();
+    let mut truncated = before_bytes.clone();
     truncated.pop();
-    assert!(repair_owned_group_state(&owner, &truncated, REPAIR_AT).is_err());
+    assert!(
+        repair_owned_group_state_verified(
+            &owner,
+            &truncated,
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        )
+        .is_err()
+    );
 
     let mut duplicate = before.membership.clone();
     duplicate.members.push(duplicate.members[0]);
@@ -178,7 +308,15 @@ fn tampered_or_structurally_invalid_state_is_rejected() {
     };
     let duplicate = cbor::encode(&duplicate.to_value().unwrap()).unwrap();
     assert!(matches!(
-        repair_owned_group_state(&owner, &duplicate, REPAIR_AT),
+        repair_owned_group_state_verified(
+            &owner,
+            &duplicate,
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        ),
         Err(GroupError::DuplicateMember)
     ));
 
@@ -194,7 +332,15 @@ fn tampered_or_structurally_invalid_state_is_rejected() {
     };
     let no_owner = cbor::encode(&no_owner.to_value().unwrap()).unwrap();
     assert!(matches!(
-        repair_owned_group_state(&owner, &no_owner, REPAIR_AT),
+        repair_owned_group_state_verified(
+            &owner,
+            &no_owner,
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        ),
         Err(GroupError::InvalidOwner)
     ));
 
@@ -206,7 +352,15 @@ fn tampered_or_structurally_invalid_state_is_rejected() {
     };
     let future_version = cbor::encode(&future_version.to_value().unwrap()).unwrap();
     assert!(matches!(
-        repair_owned_group_state(&owner, &future_version, REPAIR_AT),
+        repair_owned_group_state_verified(
+            &owner,
+            &future_version,
+            &left_bytes,
+            &event_bytes,
+            &owner.signing_public(),
+            &bob.signing_public(),
+            REPAIR_AT,
+        ),
         Err(GroupError::UnsupportedVersion)
     ));
 }

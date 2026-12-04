@@ -44,6 +44,11 @@ pub(super) async fn upload_avatar(
     let mime = sniff_image_mime(&body).ok_or_else(|| {
         ApiError::bad_request("invalid_avatar", "avatar must be JPEG, PNG, or WebP")
     })?;
+    state.ensure_disk_space()?;
+    {
+        let db = state.db()?;
+        state.check_identity_storage(&db, caller, body.len() as u64)?;
+    }
     let avatar_id =
         crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
     let avatar_id = super::hex_encode(&avatar_id);
@@ -51,8 +56,16 @@ pub(super) async fn upload_avatar(
     write_avatar_file(&state.avatar_dir, &avatar_id, &body).await?;
     let pruned = {
         let db = state.db()?;
-        store::insert_avatar_upload(&db, caller, &avatar_id, &hash, mime, now_ms())
-            .map_err(ApiError::from_store)?
+        store::insert_avatar_upload(
+            &db,
+            caller,
+            &avatar_id,
+            &hash,
+            mime,
+            body.len() as u64,
+            now_ms(),
+        )
+        .map_err(ApiError::from_store)?
     };
     remove_avatar_files(&state.avatar_dir, &pruned).await;
     tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored avatar upload");
@@ -142,6 +155,11 @@ pub(super) async fn upload_group_avatar(
     let mime = sniff_image_mime(&body).ok_or_else(|| {
         ApiError::bad_request("invalid_avatar", "avatar must be JPEG, PNG, or WebP")
     })?;
+    state.ensure_disk_space()?;
+    {
+        let db = state.db()?;
+        state.check_identity_storage(&db, caller, body.len() as u64)?;
+    }
     let avatar_id =
         crypto::random_bytes::<16>().map_err(|_| ApiError::internal("random source failed"))?;
     let avatar_id = super::hex_encode(&avatar_id);
@@ -149,8 +167,17 @@ pub(super) async fn upload_group_avatar(
     write_avatar_file(&group_avatar_dir(&state), &avatar_id, &body).await?;
     let pruned = {
         let db = state.db()?;
-        store::insert_group_avatar(&db, &avatar_id, group_id, caller, &hash, mime, now_ms())
-            .map_err(ApiError::from_store)?
+        store::insert_group_avatar(
+            &db,
+            &avatar_id,
+            group_id,
+            caller,
+            &hash,
+            mime,
+            body.len() as u64,
+            now_ms(),
+        )
+        .map_err(ApiError::from_store)?
     };
     remove_avatar_files(&group_avatar_dir(&state), &pruned).await;
     tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), %group_id, "stored group avatar");
@@ -211,11 +238,13 @@ pub(super) async fn write_avatar_file(
     tokio::fs::create_dir_all(directory)
         .await
         .map_err(|_| ApiError::internal("avatar directory is unavailable"))?;
+    restrict_directory(directory);
     let path = avatar_path(directory, avatar_id)?;
     let temporary = directory.join(format!("{avatar_id}.tmp"));
     let mut file = tokio::fs::File::create(&temporary)
         .await
         .map_err(|_| ApiError::internal("avatar storage is unavailable"))?;
+    restrict_file(&temporary);
     file.write_all(bytes)
         .await
         .map_err(|_| ApiError::internal("avatar write failed"))?;
@@ -229,7 +258,32 @@ pub(super) async fn write_avatar_file(
     tokio::fs::rename(&temporary, &path)
         .await
         .map_err(|_| ApiError::internal("avatar commit failed"))?;
+    restrict_file(&path);
     Ok(())
+}
+
+fn restrict_directory(directory: &FilePath) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+    }
+}
+
+fn restrict_file(path: &FilePath) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 pub(super) fn avatar_path(directory: &FilePath, avatar_id: &str) -> Result<PathBuf, ApiError> {

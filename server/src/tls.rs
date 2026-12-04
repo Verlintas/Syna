@@ -45,12 +45,16 @@ pub fn server_config(
 
 /// Loads or creates `cert.pem` and `key.pem` under `directory`.
 pub fn ensure(directory: &Path) -> Result<TlsMaterial, Box<dyn Error + Send + Sync>> {
-    fs::create_dir_all(directory)?;
+    create_private_directory(directory)?;
     let certificate = directory.join("cert.pem");
     let private_key = directory.join("key.pem");
     if !certificate.exists() || !private_key.exists() {
         generate(directory, &certificate, &private_key)?;
     }
+    // Re-apply permissions on loaded material: an older build or an operator
+    // copy may have left the TLS key group/world readable.
+    restrict_file_permissions(&certificate)?;
+    restrict_file_permissions(&private_key)?;
     let fingerprint = fingerprint_from_pem(&certificate)?;
     Ok(TlsMaterial {
         certificate,
@@ -64,7 +68,7 @@ fn generate(
     certificate: &Path,
     private_key: &Path,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    fs::create_dir_all(directory)?;
+    create_private_directory(directory)?;
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
     let mut name = DistinguishedName::new();
@@ -73,12 +77,29 @@ fn generate(
     let generated = params.self_signed(&key)?;
     fs::write(certificate, generated.pem())?;
     fs::write(private_key, key.serialize_pem())?;
-    restrict_key_permissions(private_key)?;
+    restrict_file_permissions(certificate)?;
+    restrict_file_permissions(private_key)?;
     Ok(())
 }
 
 #[cfg(unix)]
-fn restrict_key_permissions(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn create_private_directory(directory: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(directory)?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn create_private_directory(directory: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+    fs::create_dir_all(directory)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
     use std::os::unix::fs::PermissionsExt;
     let mut permissions = fs::metadata(path)?.permissions();
     permissions.set_mode(0o600);
@@ -87,7 +108,7 @@ fn restrict_key_permissions(path: &Path) -> Result<(), Box<dyn Error + Send + Sy
 }
 
 #[cfg(not(unix))]
-fn restrict_key_permissions(_path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn restrict_file_permissions(_path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
     Ok(())
 }
 

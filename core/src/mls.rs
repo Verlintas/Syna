@@ -33,9 +33,9 @@ use ciborium::value::Value;
 use openmls::prelude::tls_codec::{Deserialize as TlsDeserialize, Serialize as TlsSerialize};
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, GroupId, KeyPackage, KeyPackageIn,
-    LeafNode, Member, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn,
-    MlsMessageIn, OpenMlsProvider, ProcessedMessageContent, Proposal, ProtocolVersion, Sender,
-    StagedCommit, StagedWelcome,
+    LeafNode, LeafNodeIndex, Member, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
+    MlsMessageBodyIn, MlsMessageIn, OpenMlsProvider, ProcessedMessageContent, Proposal,
+    ProtocolVersion, Sender, StagedCommit, StagedWelcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::{MemoryStorageError, OpenMlsRustCrypto};
@@ -110,12 +110,70 @@ pub enum MlsError {
     /// an authorized group admin.
     #[error("MLS commit was not authored by the group owner or an admin")]
     UnauthorizedCommit,
+    /// A commit or proposal changes membership in a way the verified signed
+    /// group state does not authorize.
+    #[error("MLS message is inconsistent with the signed group membership")]
+    SignedRosterMismatch,
     /// A removal commit cannot remove the member that authors it.
     ///
     /// Use [`MlsClient::propose_self_remove`] and have another member commit
     /// the resulting proposal instead.
     #[error("cannot remove the local MLS member in a commit")]
     CannotRemoveSelf,
+    /// A commit or proposal would remove the verified signed group owner.
+    #[error("cannot remove the signed group owner")]
+    CannotRemoveOwner,
+}
+
+/// Verified signed authorization for inbound MLS membership messages.
+///
+/// Build this from a [`crate::group::SignedGroupState`] whose owner signature
+/// (or verified leave/transfer transition) the caller has already checked. The
+/// relay's message `kind` label is not trusted.
+///
+/// For a Commit, `members` is the complete roster of the verified signed state
+/// that the commit must produce. An add target must appear in that roster and a
+/// remove target must be absent from it. For a Proposal, `members` is the
+/// current verified signed roster: a remove target must be present and a
+/// queued add target must not already be a member.
+///
+/// `admins` is the verified admin set from the same signed state. It is used to
+/// enforce that only the owner may remove an admin. Use
+/// [`MlsCommitPolicy::owner_only`] only when the caller has no signed roster
+/// and accepts that roster-consistency checks are unavailable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MlsCommitPolicy {
+    /// Verified owner credential identity.
+    pub owner: [u8; 16],
+    /// Verified admin credential identities.
+    pub admins: Vec<[u8; 16]>,
+    /// Complete verified signed roster, or `None` for an owner-only policy.
+    pub members: Option<Vec<[u8; 16]>>,
+}
+
+impl MlsCommitPolicy {
+    /// Creates an owner-only policy without a signed roster.
+    ///
+    /// This still rejects non-owner committers and owner removal, but it cannot
+    /// check adds/removes against a signed membership state.
+    #[must_use]
+    pub fn owner_only(owner: [u8; 16]) -> Self {
+        Self {
+            owner,
+            admins: Vec::new(),
+            members: None,
+        }
+    }
+
+    /// Creates a policy from a verified signed owner, admin list, and roster.
+    #[must_use]
+    pub fn signed(owner: [u8; 16], admins: Vec<[u8; 16]>, members: Vec<[u8; 16]>) -> Self {
+        Self {
+            owner,
+            admins,
+            members: Some(members),
+        }
+    }
 }
 
 impl MlsError {
@@ -590,33 +648,48 @@ impl MlsClient {
         Ok(message.tls_serialize_detached()?)
     }
 
-    /// Selects a group and processes an inbound MLS message for it.
+    /// Selects a group and processes an inbound MLS message without an
+    /// authorization policy.
     ///
-    /// Application messages return plaintext without advancing the epoch.
-    /// Proposals are queued in provider storage. Commits are merged and report
-    /// `epoch_advanced = true`.
-    pub fn process_message_for_group(
+    /// This is the explicit raw path: it merges any structurally valid commit
+    /// from any current member. Production clients MUST use
+    /// [`Self::process_message_for_group_with_policy`] (or the owner-only
+    /// [`Self::process_message_for_group_authorized`]).
+    pub fn process_message_for_group_unverified(
         &mut self,
         group_id: [u8; 16],
         message: &[u8],
     ) -> Result<MlsProcessed, MlsError> {
         self.select_group(group_id)?;
-        self.process_message(message)
+        self.process_message_unverified(message)
     }
 
-    /// Processes an inbound MLS message for a group and enforces the
-    /// owner-or-admin commit policy for a single authorized member.
+    /// Selects a group and processes an inbound MLS message under a verified
+    /// signed-group authorization policy.
     ///
-    /// Application messages, proposals, and welcomes keep their normal
-    /// behavior. A Commit is merged only when the MLS-authenticated committer
-    /// credential equals `commit_owner` (normally the owner Syna ID from the
-    /// signed group state). Otherwise the call returns
-    /// [`MlsError::UnauthorizedCommit`] without merging the commit. This is the
-    /// client-side defense against a member mislabeling a Commit as an
-    /// application message to the relay, which cannot inspect encrypted MLS
-    /// content types. Use
-    /// [`Self::process_message_for_group_authorized_members`] when delegated
-    /// admins may also commit.
+    /// Before merging a staged Commit, the policy checks that the
+    /// MLS-authenticated committer is the signed owner or an admin, that the
+    /// owner is never removed, that only the owner removes an admin, and that
+    /// additions/removals match the supplied signed roster. Proposals are
+    /// checked against the same policy before they are queued. The relay's
+    /// message `kind` label is not trusted.
+    pub fn process_message_for_group_with_policy(
+        &mut self,
+        group_id: [u8; 16],
+        message: &[u8],
+        policy: &MlsCommitPolicy,
+    ) -> Result<MlsProcessed, MlsError> {
+        self.select_group(group_id)?;
+        self.process_message_with_policy(message, Some(policy))
+    }
+
+    /// Processes an inbound MLS message for a group and enforces an owner-only
+    /// commit policy.
+    ///
+    /// This is equivalent to [`Self::process_message_for_group_with_policy`]
+    /// with [`MlsCommitPolicy::owner_only`], so it cannot validate adds and
+    /// removes against a signed roster. Prefer the full policy when the signed
+    /// membership is available.
     pub fn process_message_for_group_authorized(
         &mut self,
         group_id: [u8; 16],
@@ -624,40 +697,28 @@ impl MlsClient {
         commit_owner: &[u8],
     ) -> Result<MlsProcessed, MlsError> {
         self.select_group(group_id)?;
-        let authorized = [commit_owner.to_vec()];
-        self.process_message_with_committers(message, Some(&authorized))
+        let owner = fixed_id(commit_owner)?;
+        let policy = MlsCommitPolicy::owner_only(owner);
+        self.process_message_with_policy(message, Some(&policy))
     }
 
-    /// Processes an inbound MLS message for a group and authorizes commits
-    /// from any of the supplied member identities.
-    ///
-    /// This extends the owner-only policy to delegated group admins. The
-    /// caller builds the list from the verified signed membership (owner plus
-    /// admins); the relay's `kind` label is not trusted. Application messages,
-    /// proposals, and welcomes keep their normal behavior.
-    pub fn process_message_for_group_authorized_members(
-        &mut self,
-        group_id: [u8; 16],
-        message: &[u8],
-        commit_members: &[Vec<u8>],
-    ) -> Result<MlsProcessed, MlsError> {
-        self.select_group(group_id)?;
-        self.process_message_with_committers(message, Some(commit_members))
-    }
-
-    /// Processes an inbound MLS message for the active group.
+    /// Processes an inbound MLS message for the active group without an
+    /// authorization policy.
     ///
     /// Application messages return plaintext without advancing the epoch and
     /// carry the MLS-authenticated sender identity. Proposals are queued in
-    /// provider storage. Commits are merged and report `epoch_advanced = true`.
-    pub fn process_message(&mut self, message: &[u8]) -> Result<MlsProcessed, MlsError> {
-        self.process_message_with_committers(message, None)
+    /// provider storage. Any member Commit is merged and reports
+    /// `epoch_advanced = true`. This raw path is for tests and explicit
+    /// low-level tooling only; production callers must use
+    /// [`Self::process_message_for_group_with_policy`].
+    pub fn process_message_unverified(&mut self, message: &[u8]) -> Result<MlsProcessed, MlsError> {
+        self.process_message_with_policy(message, None)
     }
 
-    fn process_message_with_committers(
+    fn process_message_with_policy(
         &mut self,
         message: &[u8],
-        commit_members: Option<&[Vec<u8>]>,
+        policy: Option<&MlsCommitPolicy>,
     ) -> Result<MlsProcessed, MlsError> {
         let message = MlsMessageIn::tls_deserialize_exact(message)?;
         let protocol_message = message
@@ -687,10 +748,13 @@ impl MlsClient {
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 validate_proposal(proposal.proposal())?;
-                if proposal_requires_manager(proposal.proposal())
-                    && !sender_is_authorized(sender.as_deref(), commit_members)
-                {
-                    return Err(MlsError::UnauthorizedCommit);
+                if let Some(policy) = policy {
+                    validate_proposal_policy(
+                        &group,
+                        proposal.proposal(),
+                        sender.as_deref(),
+                        policy,
+                    )?;
                 }
                 group
                     .store_pending_proposal(self.provider.storage(), *proposal)
@@ -702,12 +766,12 @@ impl MlsClient {
                 })
             }
             ProcessedMessageContent::ExternalJoinProposalMessage(proposal) => {
-                validate_proposal(proposal.proposal())?;
-                if proposal_requires_manager(proposal.proposal())
-                    && !sender_is_authorized(sender.as_deref(), commit_members)
-                {
+                if policy.is_some() {
+                    // Syna v1 does not accept external joins. An external join
+                    // proposal is never authorized by a signed member roster.
                     return Err(MlsError::UnauthorizedCommit);
                 }
+                validate_proposal(proposal.proposal())?;
                 group
                     .store_pending_proposal(self.provider.storage(), *proposal)
                     .map_err(MlsError::Storage)?;
@@ -718,12 +782,9 @@ impl MlsClient {
                 })
             }
             ProcessedMessageContent::StagedCommitMessage(commit) => {
-                if let Some(authorized) = commit_members
-                    && !authorized
-                        .iter()
-                        .any(|member| sender.as_deref() == Some(member.as_slice()))
-                {
-                    return Err(MlsError::UnauthorizedCommit);
+                if let Some(policy) = policy {
+                    let committer = sender.as_deref().ok_or(MlsError::UnauthorizedCommit)?;
+                    validate_commit_policy(&group, &commit, committer, policy)?;
                 }
                 validate_staged_commit(&commit)?;
                 group
@@ -905,17 +966,156 @@ fn validate_members(members: impl Iterator<Item = Member>) -> Result<(), MlsErro
     Ok(())
 }
 
-fn proposal_requires_manager(proposal: &Proposal) -> bool {
-    matches!(proposal, Proposal::Add(_) | Proposal::Update(_))
+fn member_id_by_index(group: &MlsGroup, index: LeafNodeIndex) -> Result<[u8; 16], MlsError> {
+    let member = group
+        .members()
+        .find(|member| member.index == index)
+        .ok_or(MlsError::MemberNotFound)?;
+    validate_member(&member)
 }
 
-fn sender_is_authorized(sender: Option<&[u8]>, authorized: Option<&[Vec<u8>]>) -> bool {
-    match authorized {
-        None => true,
-        Some(authorized) => {
-            sender.is_some_and(|sender| authorized.iter().any(|member| member.as_slice() == sender))
+fn sender_member_id(group: &MlsGroup, sender: &Sender) -> Result<[u8; 16], MlsError> {
+    match sender {
+        Sender::Member(index) => member_id_by_index(group, *index),
+        Sender::External(_) | Sender::NewMemberCommit | Sender::NewMemberProposal => {
+            Err(MlsError::UnauthorizedCommit)
         }
     }
+}
+
+fn proposal_target_id(group: &MlsGroup, proposal: &Proposal) -> Result<Option<[u8; 16]>, MlsError> {
+    match proposal {
+        Proposal::Add(add) => Ok(Some(validate_leaf_node(add.key_package().leaf_node())?)),
+        Proposal::Remove(remove) => Ok(Some(member_id_by_index(group, remove.removed())?)),
+        Proposal::Update(update) => Ok(Some(validate_leaf_node(update.leaf_node())?)),
+        _ => Ok(None),
+    }
+}
+
+/// Applies the signed owner/admin/roster policy to a queued proposal.
+fn validate_proposal_policy(
+    group: &MlsGroup,
+    proposal: &Proposal,
+    sender: Option<&[u8]>,
+    policy: &MlsCommitPolicy,
+) -> Result<(), MlsError> {
+    let sender = sender.ok_or(MlsError::UnauthorizedCommit)?;
+    let author = fixed_id(sender)?;
+    let target = proposal_target_id(group, proposal)?;
+    match proposal {
+        Proposal::Add(_) => {
+            if author != policy.owner && !policy.admins.contains(&author) {
+                return Err(MlsError::UnauthorizedCommit);
+            }
+            let target = target.ok_or(MlsError::UnauthorizedCommit)?;
+            if target == policy.owner {
+                return Err(MlsError::UnauthorizedCommit);
+            }
+            if author != policy.owner && policy.admins.contains(&target) {
+                // An admin may add ordinary members only.
+                return Err(MlsError::UnauthorizedCommit);
+            }
+        }
+        Proposal::Remove(_) => {
+            let target = target.ok_or(MlsError::UnauthorizedCommit)?;
+            if target == policy.owner {
+                return Err(MlsError::CannotRemoveOwner);
+            }
+            if let Some(roster) = &policy.members
+                && !roster.contains(&target)
+            {
+                return Err(MlsError::SignedRosterMismatch);
+            }
+            if target == author {
+                // Self-removal is allowed for any member.
+                return Ok(());
+            }
+            if author != policy.owner
+                && (!policy.admins.contains(&author) || policy.admins.contains(&target))
+            {
+                // Only the owner may remove an admin; an admin may remove only
+                // ordinary members.
+                return Err(MlsError::UnauthorizedCommit);
+            }
+        }
+        Proposal::Update(_) => {
+            if author != policy.owner && !policy.admins.contains(&author) {
+                return Err(MlsError::UnauthorizedCommit);
+            }
+        }
+        _ => return Err(MlsError::UnauthorizedCommit),
+    }
+    Ok(())
+}
+
+/// Validates every membership effect in a staged commit against the signed
+/// owner/admin/roster policy.
+fn validate_commit_policy(
+    group: &MlsGroup,
+    commit: &StagedCommit,
+    committer: &[u8],
+    policy: &MlsCommitPolicy,
+) -> Result<(), MlsError> {
+    let committer = fixed_id(committer)?;
+    if committer != policy.owner && !policy.admins.contains(&committer) {
+        return Err(MlsError::UnauthorizedCommit);
+    }
+
+    let roster = policy
+        .members
+        .as_ref()
+        .map(|roster| roster.iter().copied().collect::<BTreeSet<_>>());
+
+    for queued in commit.remove_proposals() {
+        let target = member_id_by_index(group, queued.remove_proposal().removed())?;
+        let author = sender_member_id(group, queued.sender())?;
+        if target == policy.owner {
+            return Err(MlsError::CannotRemoveOwner);
+        }
+        // The signed successor roster must no longer contain the removed
+        // member; an MLS-only removal would otherwise diverge from the signed
+        // group state.
+        if let Some(roster) = &roster
+            && roster.contains(&target)
+        {
+            return Err(MlsError::SignedRosterMismatch);
+        }
+        // Self-removal proposals may be authored by an ordinary member, but the
+        // committer still has to be an authorized manager.
+        if target != author {
+            if author != policy.owner && !policy.admins.contains(&author) {
+                return Err(MlsError::UnauthorizedCommit);
+            }
+            if policy.admins.contains(&target) && committer != policy.owner {
+                // Only the owner may remove an admin.
+                return Err(MlsError::UnauthorizedCommit);
+            }
+        }
+    }
+
+    for queued in commit.add_proposals() {
+        let target = validate_leaf_node(queued.add_proposal().key_package().leaf_node())?;
+        let author = sender_member_id(group, queued.sender())?;
+        if author != policy.owner && !policy.admins.contains(&author) {
+            return Err(MlsError::UnauthorizedCommit);
+        }
+        if target == policy.owner {
+            return Err(MlsError::UnauthorizedCommit);
+        }
+        if let Some(roster) = &roster
+            && !roster.contains(&target)
+        {
+            return Err(MlsError::SignedRosterMismatch);
+        }
+        if author != policy.owner && policy.admins.contains(&target) {
+            // An admin may add ordinary members only.
+            return Err(MlsError::UnauthorizedCommit);
+        }
+        if committer != policy.owner && policy.admins.contains(&target) {
+            return Err(MlsError::UnauthorizedCommit);
+        }
+    }
+    Ok(())
 }
 
 fn validate_proposal(proposal: &Proposal) -> Result<(), MlsError> {
@@ -1189,10 +1389,14 @@ mod tests {
         let proposal = proposal.tls_serialize_detached().unwrap();
 
         let error = owner_client
-            .process_message_for_group_authorized_members(
+            .process_message_for_group_with_policy(
                 group_id,
                 &proposal,
-                &[owner.syna_id().as_bytes().to_vec()],
+                &MlsCommitPolicy::signed(
+                    *owner.syna_id().as_bytes(),
+                    Vec::new(),
+                    vec![*owner.syna_id().as_bytes(), *member.syna_id().as_bytes()],
+                ),
             )
             .unwrap_err();
         assert!(matches!(error, MlsError::UnauthorizedCommit));

@@ -1,5 +1,6 @@
 package dev.syna.servergui.core
 
+import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -11,7 +12,12 @@ fun buildSetupQrPayload(
     tlsFingerprint: String?,
 ): String? {
     val base = baseUrl.trim().trimEnd('/')
-    if (!base.startsWith("http://") && !base.startsWith("https://")) return null
+    val uri = runCatching { URI(base) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return null
+    if (uri.rawUserInfo != null || uri.host.isNullOrBlank()) return null
+    if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") return null
+    if (uri.rawQuery != null || uri.rawFragment != null) return null
     if (code.isBlank()) return null
     val encodedUrl = encode(base)
     val mode = if (setupMode) "setup" else "invite"
@@ -19,7 +25,7 @@ fun buildSetupQrPayload(
         ?.trim()
         ?.lowercase()
         ?.takeIf {
-            base.startsWith("https://") &&
+            scheme == "https" &&
                 it.length == 64 &&
                 it.all { char -> char.isDigit() || char in 'a'..'f' }
         }

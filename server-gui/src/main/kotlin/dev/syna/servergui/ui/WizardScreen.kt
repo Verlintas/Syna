@@ -56,6 +56,9 @@ fun FirstRunWizard(
     onPersist: (AppConfig) -> Boolean,
     onStart: (AppConfig) -> Unit,
     onStop: () -> Unit,
+    recoveryBlocking: Boolean,
+    recoveryFailed: Boolean,
+    onAbandonRecovery: () -> Unit,
     onFinish: (AppConfig) -> Boolean,
     onDismissNotice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -71,7 +74,7 @@ fun FirstRunWizard(
         resolver.resolve(draft.serverBinaryPath)
     }
     val validation = draft.validate()
-    val locked = snapshot.phase.isActive
+    val locked = snapshot.phase.isActive || recoveryBlocking
 
     Column(
         modifier = modifier
@@ -117,6 +120,13 @@ fun FirstRunWizard(
                             color = SynaColors.Gold,
                             title = strings[StringKey.WIZARD_SERVER_RUNNING_TITLE],
                         )
+                        if (recoveryFailed) {
+                            Spacer(Modifier.height(8.dp))
+                            GhostButton(
+                                text = strings[StringKey.BUTTON_ABANDON_RECOVERY],
+                                onClick = onAbandonRecovery,
+                            )
+                        }
                         Spacer(Modifier.height(18.dp))
                     }
 

@@ -7,7 +7,12 @@ import java.nio.file.StandardCopyOption
 import java.net.InetAddress
 import java.net.URI
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -41,14 +46,14 @@ data class AppConfig(
     val autoBackupLastResult: String = "",
 ) {
     fun normalized(): AppConfig = copy(
-        databasePath = databasePath.trim(),
+        databasePath = normalizePathField(databasePath),
         bindAddress = bindAddress.trim(),
-        tlsDirectory = tlsDirectory.trim(),
-        blobDirectory = blobDirectory.trim(),
-        avatarDirectory = avatarDirectory.trim(),
+        tlsDirectory = normalizePathField(tlsDirectory),
+        blobDirectory = normalizePathField(blobDirectory),
+        avatarDirectory = normalizePathField(avatarDirectory),
         advertisedUrl = advertisedUrl.trim().trimEnd('/'),
-        serverBinaryPath = serverBinaryPath.trim(),
-        autoBackupDestination = autoBackupDestination.trim(),
+        serverBinaryPath = normalizePathField(serverBinaryPath),
+        autoBackupDestination = normalizePathField(autoBackupDestination),
         autoBackupIntervalHours = BackupSchedule.clampIntervalHours(autoBackupIntervalHours),
         autoBackupRetention = BackupSchedule.clampRetention(autoBackupRetention),
         autoBackupLastRunEpochMs = autoBackupLastRunEpochMs.coerceAtLeast(0L),
@@ -123,15 +128,17 @@ data class AppConfig(
             return "The avatar path is not a directory."
         }
 
+        // A disabled TLS switch makes the field irrelevant. Do not resolve,
+        // create, or require a stale/blank directory in start, backup, restore.
         var tls: Path? = null
-        if (tlsEnabled && tlsDirectory.isBlank()) {
-            return "Choose a TLS certificate directory."
-        }
-        if (tlsDirectory.isNotBlank()) {
+        if (tlsEnabled) {
+            if (tlsDirectory.isBlank()) {
+                return "Choose a TLS certificate directory."
+            }
             tls = runCatching { PlatformPaths.resolveUserPath(tlsDirectory) }.getOrElse {
                 return "The TLS directory is not valid: ${it.message ?: "invalid path"}"
             }
-            if (tlsEnabled && Files.exists(tls) && !Files.isDirectory(tls)) {
+            if (Files.exists(tls) && !Files.isDirectory(tls)) {
                 return "The TLS path is not a directory."
             }
         }
@@ -143,6 +150,9 @@ data class AppConfig(
             add("avatar directory" to avatars)
         }
         livePathOverlap(livePaths)?.let { return it }
+        livePaths.forEach { (label, path) ->
+            pathSymlinkProblem(path, label)?.let { return it }
+        }
 
         if (advertisedUrl.isNotBlank()) {
             if (advertisedUrl.any { it.isWhitespace() }) {
@@ -153,6 +163,9 @@ data class AppConfig(
             val scheme = uri.scheme?.lowercase()
             if (scheme != "http" && scheme != "https") {
                 return "The advertised URL must start with http:// or https://."
+            }
+            if (uri.rawUserInfo != null) {
+                return "The advertised URL must not contain a username or password."
             }
             if (uri.host.isNullOrBlank()) return "The advertised URL needs a host."
             val path = uri.rawPath.orEmpty()
@@ -193,11 +206,89 @@ data class AppConfig(
         return null
     }
 
+    /**
+     * Applies only operator-editable fields from [draft] onto this (freshly
+     * loaded) config. Runtime backup status and any future internal fields stay
+     * with the current file so a stale Settings draft cannot erase a newer
+     * scheduler result.
+     */
+    fun withEditableFrom(draft: AppConfig): AppConfig = copy(
+        databasePath = draft.databasePath,
+        bindAddress = draft.bindAddress,
+        tlsEnabled = draft.tlsEnabled,
+        tlsDirectory = draft.tlsDirectory,
+        blobDirectory = draft.blobDirectory,
+        avatarDirectory = draft.avatarDirectory,
+        advertisedUrl = draft.advertisedUrl,
+        serverBinaryPath = draft.serverBinaryPath,
+        wizardCompleted = draft.wizardCompleted,
+        language = draft.language,
+        autoBackupEnabled = draft.autoBackupEnabled,
+        autoBackupDestination = draft.autoBackupDestination,
+        autoBackupIntervalHours = draft.autoBackupIntervalHours,
+        autoBackupRetention = draft.autoBackupRetention,
+    )
+
+    /** True when only runtime status differs; useful for UI dirty checks. */
+    fun editableEquals(other: AppConfig): Boolean =
+        databasePath == other.databasePath &&
+            bindAddress == other.bindAddress &&
+            tlsEnabled == other.tlsEnabled &&
+            tlsDirectory == other.tlsDirectory &&
+            blobDirectory == other.blobDirectory &&
+            avatarDirectory == other.avatarDirectory &&
+            advertisedUrl == other.advertisedUrl &&
+            serverBinaryPath == other.serverBinaryPath &&
+            wizardCompleted == other.wizardCompleted &&
+            language == other.language &&
+            autoBackupEnabled == other.autoBackupEnabled &&
+            autoBackupDestination == other.autoBackupDestination &&
+            autoBackupIntervalHours == other.autoBackupIntervalHours &&
+            autoBackupRetention == other.autoBackupRetention
+
     companion object {
         const val SCHEMA_VERSION: Int = 4
         const val DEFAULT_BIND: String = "127.0.0.1:8443"
         const val MAX_BACKUP_RESULT_CHARS: Int = 512
     }
+}
+
+/** Absolute live paths the GUI is allowed to read or replace. */
+data class LiveDataPaths(
+    val database: Path,
+    val tlsDirectory: Path?,
+    val blobDirectory: Path,
+    val avatarDirectory: Path,
+) {
+    fun components(includeTls: Boolean = true): List<Pair<String, Path>> = buildList {
+        add("database path" to database)
+        if (includeTls) tlsDirectory?.let { add("TLS directory" to it) }
+        add("blob directory" to blobDirectory)
+        add("avatar directory" to avatarDirectory)
+    }
+}
+
+/**
+ * Resolves configured live paths. TLS is only resolved when enabled unless
+ * [includeDisabledTls] is set for a read-only safety snapshot of an existing
+ * TLS directory.
+ */
+fun AppConfig.resolveLivePaths(includeDisabledTls: Boolean = false): LiveDataPaths =
+    LiveDataPaths(
+        database = PlatformPaths.resolveUserPath(databasePath),
+        tlsDirectory = if (tlsEnabled || includeDisabledTls) {
+            tlsDirectory.takeIf { it.isNotBlank() }?.let(PlatformPaths::resolveUserPath)
+        } else {
+            null
+        },
+        blobDirectory = PlatformPaths.resolveUserPath(blobDirectory),
+        avatarDirectory = PlatformPaths.resolveUserPath(avatarDirectory),
+    )
+
+private fun normalizePathField(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    return runCatching { PlatformPaths.resolveUserPath(trimmed).toString() }.getOrDefault(trimmed)
 }
 
 private fun isIpLiteral(host: String): Boolean {
@@ -235,8 +326,18 @@ class AppConfigStore(
         coerceInputValues = true
     }
 
+    @Synchronized
     fun load(): ConfigLoad {
-        if (!Files.exists(file)) return ConfigLoad(AppConfig())
+        if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return ConfigLoad(AppConfig())
+        }
+
+        loadSecurityProblem()?.let { problem ->
+            return ConfigLoad(
+                AppConfig(),
+                "$problem Using defaults instead of ${file.toDisplayString()}.",
+            )
+        }
 
         return try {
             val config = json.decodeFromString<AppConfig>(Files.readString(file)).normalized()
@@ -257,9 +358,26 @@ class AppConfigStore(
     }
 
     @Synchronized
-    fun save(config: AppConfig): Result<Unit> = runCatching {
+    fun save(config: AppConfig): Result<Unit> = saveLocked(config).map { }
+
+    /**
+     * Serializes the whole read-merge-write cycle. Callers pass a transform,
+     * not a stale snapshot, so runtime status written by the scheduler and
+     * editable fields written by the UI merge instead of overwriting each
+     * other.
+     */
+    @Synchronized
+    fun update(transform: (AppConfig) -> AppConfig): Result<AppConfig> = runCatching {
+        val current = load().config
+        val updated = transform(current).normalized()
+        saveLocked(updated).getOrThrow()
+        updated
+    }
+
+    private fun saveLocked(config: AppConfig): Result<Unit> = runCatching {
+        val directoryExisted = Files.exists(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)
         Files.createDirectories(directory)
-        restrictToOwner(directory, directory = true)
+        if (!directoryExisted) restrictToOwner(directory, directory = true)
 
         val temporary = Files.createTempFile(directory, ".server-gui-", ".json.tmp")
         try {
@@ -269,6 +387,7 @@ class AppConfigStore(
                 StandardOpenOption.TRUNCATE_EXISTING,
             )
             restrictToOwner(temporary, directory = false)
+            Durability.fsyncFile(temporary, "config")
             try {
                 Files.move(
                     temporary,
@@ -279,14 +398,45 @@ class AppConfigStore(
             } catch (_: AtomicMoveNotSupportedException) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING)
             }
+            Durability.fsyncParent(file)
             restrictToOwner(file, directory = false)
         } finally {
             Files.deleteIfExists(temporary)
         }
     }
 
+    private fun loadSecurityProblem(): String? {
+        if (Files.isSymbolicLink(file)) {
+            return "The config file is a symbolic link."
+        }
+        if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return "The config path is not a regular file."
+        }
+        if (!isOwnedByCurrentUser(file)) {
+            return "The config file is not owned by the current user."
+        }
+        if (!PlatformPaths.isWindows) {
+            val permissions = runCatching {
+                Files.getFileAttributeView(file, PosixFileAttributeView::class.java)
+                    ?.readAttributes()
+                    ?.permissions()
+            }.getOrNull()
+            if (permissions != null &&
+                permissions.any {
+                    it == PosixFilePermission.GROUP_WRITE || it == PosixFilePermission.OTHERS_WRITE
+                }
+            ) {
+                return "The config file is writable by other local accounts."
+            }
+        }
+        return null
+    }
+
     private fun restrictToOwner(path: Path, directory: Boolean) {
-        if (PlatformPaths.isWindows) return
+        if (PlatformPaths.isWindows) {
+            restrictWindowsAcl(path, directory)
+            return
+        }
         runCatching {
             val view = Files.getFileAttributeView(path, PosixFileAttributeView::class.java)
                 ?: return@runCatching
@@ -296,6 +446,43 @@ class AppConfigStore(
                 PosixFilePermissions.fromString("rw-------")
             }
             view.setPermissions(permissions)
+        }
+    }
+
+    /**
+     * Best-effort Windows ACL: grant the current owner full control and drop
+     * inheritance/other entries. Falls back silently when ACLs are unavailable
+     * (for example on a FAT volume), matching the previous no-op behavior.
+     */
+    private fun restrictWindowsAcl(path: Path, directory: Boolean) {
+        runCatching {
+            val view = Files.getFileAttributeView(path, AclFileAttributeView::class.java)
+                ?: return@runCatching
+            val owner = view.owner ?: return@runCatching
+            val permissions = buildSet {
+                add(AclEntryPermission.READ_DATA)
+                add(AclEntryPermission.WRITE_DATA)
+                add(AclEntryPermission.APPEND_DATA)
+                add(AclEntryPermission.READ_ATTRIBUTES)
+                add(AclEntryPermission.WRITE_ATTRIBUTES)
+                add(AclEntryPermission.READ_NAMED_ATTRS)
+                add(AclEntryPermission.WRITE_NAMED_ATTRS)
+                add(AclEntryPermission.EXECUTE)
+                add(AclEntryPermission.DELETE_CHILD)
+                add(AclEntryPermission.DELETE)
+                add(AclEntryPermission.READ_ACL)
+                add(AclEntryPermission.WRITE_ACL)
+                add(AclEntryPermission.SYNCHRONIZE)
+                if (directory) add(AclEntryPermission.LIST_DIRECTORY)
+                if (directory) add(AclEntryPermission.ADD_FILE)
+                if (directory) add(AclEntryPermission.ADD_SUBDIRECTORY)
+            }
+            val entry = AclEntry.newBuilder()
+                .setType(AclEntryType.ALLOW)
+                .setPrincipal(owner)
+                .setPermissions(permissions)
+                .build()
+            view.acl = listOf(entry)
         }
     }
 }

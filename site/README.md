@@ -20,7 +20,8 @@ directory as-is. The site has no analytics, cookies, or third-party embeds.
 - `assets/syna-mark.png` — green transparent mark used as a CSS mask for the animated rainbow hero icon (copy from `../SynaLogo.png` after changing the source artwork)
 - All looping animations are closed loops: gradient tiles translate by exactly one tile width, and sheen/packet layers are invisible at both ends. Avoid `background-position` loops with mismatched edge colors.
 - `CNAME` — GitHub Pages custom domain (`syna.software`)
-- `_headers` — Cloudflare Pages security headers/CSP
+- `_headers` — Cloudflare security headers: HSTS, Permissions-Policy, CSP, framing/resource policy
+- `wrangler.toml`, `.assetsignore`, `deploy.sh` — committed Cloudflare Workers static-assets deploy config (manual, credentialed run)
 - `404.html`, `robots.txt`, `sitemap.xml` — basic static-site behavior
 
 The GitHub links currently point at `https://github.com/Verlintas/Syna`. Update
@@ -28,19 +29,47 @@ them if the repository name changes.
 
 ## Hosting
 
-### Current deployment (2026-12-02)
+### Current deployment (2026-12-02): manual and not reproducible
 
 Cloudflare Workers static assets is serving the site from the `syna-software`
-worker, with the custom domain `syna.software`. The deployment was created by
-uploading `syna-site.zip` through the Cloudflare dashboard. The worker URL is
-`syna-software.ulv777777.workers.dev`; the public URL is
+worker, with the custom domain `syna.software`. The live deployment was created
+by uploading `syna-site.zip` through the Cloudflare dashboard, not by a committed
+CI job. That is a **manual deployment limitation**: there is no repository
+artifact proving that the live bytes match this `site/` directory. The committed
+`wrangler.toml`, `.assetsignore`, and `deploy.sh` are the intended reproducible
+path; the account owner must authenticate Wrangler and run them to replace the
+manual upload. CI intentionally has no Cloudflare credentials.
+
+The worker URL is `syna-software.ulv777777.workers.dev`; the public URL is
 `https://syna.software`.
+
+`_headers` now supplies HSTS, Permissions-Policy, CSP, and the other security
+headers. HSTS `preload` only takes effect after the domain is submitted at
+<https://hstspreload.org/>; that is an owner action. Keep every subdomain on
+HTTPS because the header includes subdomains.
 
 Cloudflare Email Routing is enabled: `licensing@syna.software` forwards to the
 account owner's Gmail. `syna.software` has Cloudflare MX/SPF records. No paid
-mailbox or API token is required for this inbound path.
+mailbox or API token is required for this inbound path. No security mailbox is
+published; vulnerability reports go through GitHub private vulnerability
+reporting (see `../SECURITY.md`).
 
-### Fastest path: Cloudflare Pages/Workers direct upload (no GitHub repo needed)
+### Reproducible path: Wrangler static assets
+
+From this directory:
+
+```sh
+npx --yes wrangler@4 login   # once per machine
+./deploy.sh
+```
+
+The config sets `name = "syna-software"`, `directory = "."`, and
+`not_found_handling = "404-page"`. `.assetsignore` keeps repository/deployment
+metadata out of the uploaded asset set. Review the live deployment in the
+Cloudflare dashboard after every deploy; the command does not change DNS or
+custom-domain settings.
+
+### Cloudflare Pages/Workers direct upload (dashboard fallback)
 
 1. Cloudflare dashboard → **Workers & Pages** → **Create** → **Pages** →
    **Upload assets**.
@@ -52,8 +81,8 @@ mailbox or API token is required for this inbound path.
 6. The `_headers` file supplies the CSP/security headers; `404.html` is the
    not-found page.
 
-This path does not require a GitHub repository or a build command. When the
-repository is public, switch the Pages project to Git integration if desired.
+This path does not require a GitHub repository or a build command, but it is
+manual. Prefer `./deploy.sh` once Wrangler credentials are configured.
 
 ### GitHub Pages / git integration
 
@@ -82,8 +111,10 @@ Cloudflare Email Routing:
 3. Add your existing mailbox as a destination and verify the verification email.
 4. Create a custom address: `licensing@syna.software` → your verified mailbox.
 5. Send a test from an unrelated mailbox; check spam and reply-to behavior.
-6. Add `security@syna.software` as a second alias if you want vulnerability
-   reports by email; update `SECURITY.md` before publishing the alias.
+6. Do not publish a `security@` alias until a real monitored mailbox exists and
+   `SECURITY.md` names it. The primary vulnerability channel is GitHub private
+   vulnerability reporting; a forwarding-only alias is not a monitored security
+   channel.
 
 This is **inbound forwarding only** and costs nothing. Replies come from your
 Gmail/personal mailbox unless you add a real mailbox or outbound identity. For a

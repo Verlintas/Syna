@@ -4,79 +4,274 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag
+        description: "Existing annotated release tag (vX.Y.Z); dispatch from that tag ref"
         required: true
-        default: v0.1.1
+        type: string
       android_run_id:
-        description: Android release workflow run ID
+        description: "Successful Android release workflow run ID for this tag"
         required: true
+        type: string
       desktop_run_id:
-        description: Server GUI release workflow run ID
+        description: "Successful Server GUI release workflow run ID for this tag"
         required: true
+        type: string
 
 permissions:
   contents: write
   actions: read
+  id-token: write
 
 jobs:
   attach:
+    name: Verify, sign, and attach to a draft
     runs-on: ubuntu-latest
+    environment:
+      name: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG_INPUT: ${{ inputs.tag }}
+      ANDROID_RUN_ID_INPUT: ${{ inputs.android_run_id }}
+      DESKTOP_RUN_ID_INPUT: ${{ inputs.desktop_run_id }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
 
-      - name: Download built artifacts
+      - name: Validate tag, run IDs, and checked-out commit
+        id: release
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          TAG="$TAG_INPUT"
+          ANDROID_RUN_ID="$ANDROID_RUN_ID_INPUT"
+          DESKTOP_RUN_ID="$DESKTOP_RUN_ID_INPUT"
+
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z0-9.-]+)?$' \
+            || fail "invalid tag '$TAG'; expected v<major>.<minor>.<patch>[-prerelease]"
+          printf '%s' "$ANDROID_RUN_ID" | grep -Eq '^[0-9]+$' \
+            || fail "invalid Android run ID '$ANDROID_RUN_ID'"
+          printf '%s' "$DESKTOP_RUN_ID" | grep -Eq '^[0-9]+$' \
+            || fail "invalid desktop run ID '$DESKTOP_RUN_ID'"
+          [ "${GITHUB_REF}" = "refs/tags/$TAG" ] \
+            || fail "dispatch this workflow from refs/tags/$TAG (selected ${GITHUB_REF})"
+
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          ./scripts/verify-release-tag.sh "$TAG" \
+            --require-head --require-version --require-clean --require-notes
+          TAG_COMMIT="$(git rev-parse "$TAG^{commit}")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Require successful expected workflow runs at the tag commit
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          TAG_COMMIT: ${{ steps.release.outputs.commit }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          gh run download "${{ inputs.android_run_id }}" \
-            -R "${{ github.repository }}" \
-            -n syna-signed-release \
-            -D release-assets/android
-          gh run download "${{ inputs.desktop_run_id }}" \
-            -R "${{ github.repository }}" \
-            -n syna-server-windows \
-            -D release-assets/windows
-          gh run download "${{ inputs.desktop_run_id }}" \
-            -R "${{ github.repository }}" \
-            -n syna-server-linux \
-            -D release-assets/linux
+          fail() { echo "::error::$*"; exit 1; }
 
-      - name: Stage assets and checksums
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets/out
-          cp release-assets/android/apk/release/app-release.apk \
-            "release-assets/out/syna-community-0.1.1.apk"
-          find release-assets/windows -type f -name '*.msi' -exec \
-            cp {} "release-assets/out/syna-server-windows-0.1.1.msi" \;
-          find release-assets/linux -type f -name '*.deb' -exec \
-            cp {} "release-assets/out/syna-server-linux-0.1.1.deb" \;
-          cd release-assets/out
-          sha256sum \
-            syna-community-0.1.1.apk \
-            syna-server-windows-0.1.1.msi \
-            syna-server-linux-0.1.1.deb \
-            > SHA256SUMS
-          ls -lh
+          verify_run() {
+            local run_id="$1" expected_path="$2" label="$3" payload
+            payload="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
+            printf '%s\n' "$payload" | jq -e \
+              --arg sha "$TAG_COMMIT" \
+              --arg path "$expected_path" \
+              --arg branch "$RELEASE_TAG" \
+              --arg repo "$GITHUB_REPOSITORY" '
+                .head_sha == $sha
+                and .status == "completed"
+                and .conclusion == "success"
+                and .path == $path
+                and .head_branch == $branch
+                and (.event == "push" or .event == "workflow_dispatch")
+                and .head_repository.full_name == $repo
+              ' >/dev/null || fail "$label run $run_id is not a successful $expected_path run at $TAG_COMMIT"
+            echo "$label run $run_id verified at $TAG_COMMIT"
+          }
 
-      - name: Create or update the draft release
+          verify_run "$ANDROID_RUN_ID" ".github/workflows/android-release.yml" "Android release"
+          verify_run "$DESKTOP_RUN_ID" ".github/workflows/server-gui-release.yml" "Server GUI release"
+
+      - name: Download artifacts from those runs
         env:
-          GH_TOKEN: ${{ github.token }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          mkdir -p release-assets/android release-assets/macos \
+            release-assets/windows release-assets/linux
+          gh run download "$ANDROID_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n syna-signed-release -D release-assets/android
+          gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n syna-server-macos -D release-assets/macos
+          gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n syna-server-windows -D release-assets/windows
+          gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n syna-server-linux -D release-assets/linux
+
+      - name: Verify downloaded checksums, build info, and APK
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          TAG_COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          for directory in android macos windows linux; do
+            [ -f "release-assets/$directory/SHA256SUMS" ] \
+              || fail "release-assets/$directory is missing SHA256SUMS"
+            ( cd "release-assets/$directory" && sha256sum -c SHA256SUMS )
+            [ -f "release-assets/$directory/build-info.json" ] \
+              || fail "release-assets/$directory is missing build-info.json"
+          done
+
+          ./scripts/scan-forbidden-files.sh \
+            release-assets/android release-assets/macos \
+            release-assets/windows release-assets/linux
+
+          LOCK_SHA="$(sha256sum Cargo.lock | awk '{print $1}')"
+          for directory in android macos windows linux; do
+            python3 - "$RELEASE_TAG" "$RELEASE_VERSION" "$TAG_COMMIT" "$LOCK_SHA" \
+              "release-assets/$directory/build-info.json" <<'PY'
+          import json
+          import sys
+
+          tag, version, commit, lock_sha, path = sys.argv[1:6]
+          with open(path, encoding="utf-8") as handle:
+              info = json.load(handle)
+          problems = []
+          if info.get("tag") != tag:
+              problems.append(f"tag {info.get('tag')!r} != {tag!r}")
+          if info.get("version") != version:
+              problems.append(f"version {info.get('version')!r} != {version!r}")
+          if info.get("commit") != commit:
+              problems.append(f"commit {info.get('commit')!r} != {commit!r}")
+          if info.get("tagPresent") is not True:
+              problems.append("build-info was produced before the release tag existed")
+          if info.get("cargoLockSha256") != lock_sha:
+              problems.append("Cargo.lock SHA-256 does not match the tag")
+          if problems:
+              raise SystemExit(f"{path}: " + "; ".join(problems))
+          print(f"build-info OK: {path}")
+          PY
+          done
+
+          ./scripts/verify-apk-release.sh \
+            release-assets/android/app-release.apk "$RELEASE_VERSION" \
+            "" "$RUNNER_TEMP/apk-verify"
+
+      - name: Stage release assets with tag-derived names
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          STAGE="release-assets/out"
+          mkdir -p "$STAGE"
+          cp release-assets/android/app-release.apk \
+            "$STAGE/syna-community-$RELEASE_VERSION.apk"
+          cp release-assets/android/app-release.aab \
+            "$STAGE/syna-community-$RELEASE_VERSION.aab"
+          cp release-assets/android/native-libs-sha256.txt \
+            "$STAGE/native-libs-$RELEASE_VERSION.txt"
+          cp release-assets/android/signing-cert-sha256.txt "$STAGE/"
+          cp release-assets/android/apksigner-verify.txt "$STAGE/"
+          cp release-assets/android/aapt-badging.txt "$STAGE/"
+          cp release-assets/android/build-info.json "$STAGE/build-info-android.json"
+          cp release-assets/macos/build-info.json "$STAGE/build-info-macos.json"
+          cp release-assets/windows/build-info.json "$STAGE/build-info-windows.json"
+          cp release-assets/linux/build-info.json "$STAGE/build-info-linux.json"
+
+          DMG="$(find release-assets/macos -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+          MSI="$(find release-assets/windows -maxdepth 1 -type f -name '*.msi' -print -quit)"
+          DEB="$(find release-assets/linux -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          [ -n "$DMG" ] || fail "the desktop run has no macOS DMG artifact"
+          [ -n "$MSI" ] || fail "the desktop run has no Windows MSI artifact"
+          [ -n "$DEB" ] || fail "the desktop run has no Linux DEB artifact"
+          cp "$DMG" "$STAGE/syna-server-macos-$RELEASE_VERSION.dmg"
+          cp "$MSI" "$STAGE/syna-server-windows-$RELEASE_VERSION.msi"
+          cp "$DEB" "$STAGE/syna-server-linux-$RELEASE_VERSION.deb"
+
+          cp LICENSE.md COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md server/LICENSE "$STAGE/"
+
+          python3 - "$STAGE" <<'PY'
+          import hashlib
+          import sys
+          from pathlib import Path
+
+          stage = Path(sys.argv[1])
+          lines = []
+          for path in sorted(stage.iterdir()):
+              if not path.is_file() or path.name == "SHA256SUMS":
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}\n")
+          (stage / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+          print((stage / "SHA256SUMS").read_text(encoding="utf-8"), end="")
+          for line in lines:
+              digest, name = line.split("  ", 1)
+              actual = hashlib.sha256((stage / name.strip()).read_bytes()).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"checksum mismatch for {name.strip()}")
+          PY
+
+          ./scripts/scan-forbidden-files.sh "$STAGE"
+
+      - name: Sign SHA256SUMS with Sigstore
+        env:
+          COSIGN_VERSION: "v2.4.3"
+        run: |
+          set -euo pipefail
+          go install "github.com/sigstore/cosign/v2/cmd/cosign@$COSIGN_VERSION"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          cosign version
+          cosign sign-blob --yes \
+            --bundle release-assets/out/SHA256SUMS.sigstore.json \
+            release-assets/out/SHA256SUMS
+          cosign verify-blob \
+            --bundle release-assets/out/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/attach-release-assets.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            release-assets/out/SHA256SUMS
+
+      - name: Create or update a draft only, never a published release
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          STAGE="release-assets/out"
+          NOTES="docs/release-notes/v$RELEASE_VERSION.md"
+          [ -s "$NOTES" ] || fail "missing release notes: $NOTES"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+            [ "$IS_DRAFT" = "true" ] \
+              || fail "release $RELEASE_TAG is already published; refusing to modify published assets"
+            EXISTING="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+            for asset in "$STAGE"/*; do
+              name="$(basename "$asset")"
+              if printf '%s\n' "$EXISTING" | grep -qxF "$name"; then
+                fail "draft already has '$name'; refusing to clobber it. Delete that asset manually and retry."
+              fi
+            done
+          else
+            gh release create "$RELEASE_TAG" \
               --draft \
-              --title "Syna v1 Community 0.1.1" \
-              --notes-file docs/release-notes/v0.1.1.md
+              --verify-tag \
+              --title "Syna $RELEASE_TAG Community" \
+              --notes-file "$NOTES"
           fi
-          gh release upload "$TAG" \
-            release-assets/out/syna-community-0.1.1.apk \
-            release-assets/out/syna-server-windows-0.1.1.msi \
-            release-assets/out/syna-server-linux-0.1.1.deb \
-            release-assets/out/SHA256SUMS \
-            --clobber
+
+          gh release upload "$RELEASE_TAG" "$STAGE"/*
+          gh release view "$RELEASE_TAG" --json url,isDraft,assets \
+            --jq '{url: .url, draft: .isDraft, assets: (.assets | map(.name))}'

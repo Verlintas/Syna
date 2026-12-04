@@ -27,11 +27,12 @@ import com.syna.core.renameGroup
 import com.syna.core.setGroupMemberRole
 import com.syna.core.transferGroupOwner
 import com.syna.core.updateGroupAvatar
-import com.syna.core.verifyGroupAdminState
 import com.syna.core.verifyGroupAdminUpdate
 import com.syna.core.verifyGroupTransferUpdate
+import com.syna.core.verifyGroupBootstrapChain
+import com.syna.core.repairOwnedGroupState
 import com.syna.core.createLocalIdentity
-import com.syna.core.decodeMessageBody
+import com.syna.core.decodeMessageBodyForSender
 import com.syna.core.decodeGroupEventInfo
 import com.syna.core.encodeAttachmentMessage
 import com.syna.core.encodeEditMessage
@@ -39,6 +40,7 @@ import com.syna.core.encodeProfileUpdate
 import com.syna.core.encodeReactionMessage
 import com.syna.core.encodeTextMessage
 import com.syna.core.messageBodyKind
+import com.syna.core.GroupChainEventFfi
 import com.syna.core.GroupInfo
 import com.syna.core.inspectEnvelope
 import com.syna.core.initiateSession
@@ -51,7 +53,6 @@ import com.syna.core.signAdmission
 import com.syna.core.signOwnerTransfer
 import com.syna.core.verifyGroupState
 import com.syna.core.verifyGroupLeaveUpdate
-import com.syna.core.repairOwnedGroupState
 import com.syna.core.verifyIdentityDoc
 import com.syna.core.verifyServerHello
 import com.syna.core.verifyServerProfile
@@ -751,13 +752,23 @@ class SynaRepository(context: Context) {
 
     private suspend fun syncProfileLocked(client: SynaApi, id: LocalIdentity) {
         ensureAuthLocked(client, id)
+        // A profile update must not jump ahead of a staged prekey refresh.
+        // Finish the exact pending bundle first so the profile re-upload starts
+        // from the material the relay has (or is about to have).
+        completePendingPrekeyRefreshLocked(client, id)
         val prekeys = current.prekeys ?: return
         val rebuilt = id.rebuildPrekeyBundle(
             prekeys.bundle.base64UrlBytes(),
             current.serverIdHex,
         )
         try {
-            client.uploadPrekeys(rebuilt, current.token)
+            uploadPrekeysLocked(
+                client = client,
+                id = id,
+                bundle = rebuilt,
+                updateKind = "profile",
+                clearOneTimePrekey = false,
+            )
             current = current.copy(
                 prekeys = prekeys.copy(bundle = rebuilt.toBase64Url()),
                 profileSyncPending = false,
@@ -1064,6 +1075,7 @@ class SynaRepository(context: Context) {
                     token = auth.token,
                     tokenExpiresAt = auth.expiresAt,
                     prekeys = materialToStored(material, now),
+                    pendingPrekeys = null,
                     nextPrekeyId = signedPrekeyId + 2,
                     onboardingComplete = true,
                     contacts = emptyList(),
@@ -1117,6 +1129,7 @@ class SynaRepository(context: Context) {
         val target = current.serverStates[serverIdHex]
             ?: throw IllegalArgumentException("That server is not saved on this device.")
         val previousId = current.serverIdHex
+        val previousState = current.toServerState()
         val snapshots = if (previousId.isNotBlank()) {
             current.serverStates + (previousId to current.toServerState())
         } else {
@@ -1148,10 +1161,42 @@ class SynaRepository(context: Context) {
         connected = false
         error = null
         syncError = null
+        // Relay push registration is per saved server: pushRegistrationKey()
+        // includes this server's URL and id. The app-wide UnifiedPush endpoint
+        // intentionally stays registered because an inactive background-sync
+        // server may still need to wake the app. The memo is dropped so the
+        // newly active relay gets its own registration on the next auth sync.
         pushRegistrationMemo.invalidate()
         persistLocked()
         publishLocked()
         startPollingLocked()
+        // A relay that is not opted into background sync has no reason to keep
+        // this app's wake endpoint. Remove it so switching servers does not
+        // leave a live capability on a relay the app no longer polls. A relay
+        // with background sync must keep it; switching back re-registers the
+        // endpoint through the normal auth sync either way.
+        if (!previousState.backgroundSync &&
+            previousState.serverUrl.isNotBlank() &&
+            previousState.token.isNotBlank()
+        ) {
+            val removedUrl = previousState.serverUrl
+            val removedToken = previousState.token
+            val removedPins = previousState.tlsFingerprintHex
+            scope.launch(Dispatchers.IO) {
+                if (runCatching {
+                        SynaApi(
+                            removedUrl,
+                            pinnedTlsFingerprint = removedPins.takeIf { it.isNotBlank() },
+                            allowUnknownCertificate = removedPins.isBlank(),
+                        ).unregisterPush(removedToken)
+                    }.isSuccess
+                ) {
+                    pushRegistrationMemo.invalidateServer(
+                        pushRegistrationServerSessionKey(removedUrl, previousState.serverIdHex),
+                    )
+                }
+            }
+        }
     }
 
     suspend fun setBackgroundSync(enabled: Boolean) = setServerBackgroundSync(
@@ -1613,30 +1658,51 @@ class SynaRepository(context: Context) {
         }
         val removed = current.serverStates[serverIdHex]
             ?: throw IllegalStateException("Unknown server.")
-        val removedBlobIds = removed.messages.mapNotNull { it.attachment?.blobId }.distinct()
+        val removedServerId = removed.serverIdHex.ifBlank { serverIdHex }
+        val removedConversationIds = conversationIdsFor(removed)
+        val removedUploads = removed.pendingAttachmentUploads.toList()
         current = current.copy(serverStates = current.serverStates - serverIdHex)
         withContext(Dispatchers.IO) {
-            removedBlobIds.forEach { deleteLocalBlobIfUnreferencedLocked(it) }
+            // This server's whole namespace is leaving with it; other servers'
+            // same-looking blob ids live in different directories.
+            removedUploads.forEach { upload ->
+                localAttachments.deleteUploadStaging(upload.uploadId, removedServerId)
+            }
+            localAttachments.wipeServer(removedServerId)
         }
-        // The endpoint is per relay. Remove it from the server being forgotten
-        // when that snapshot still has a usable token; DELETE is idempotent.
+        DeliveryNotifications.clearServer(appContext, removedServerId, removedConversationIds)
+        // The endpoint and any resumable reservations are per relay. Remove
+        // them from the server being forgotten when the snapshot still has a
+        // usable token; every call is idempotent/best effort.
         val removedUrl = removed.serverUrl
         val removedToken = removed.token
-        val removedServerId = removed.serverIdHex
         if (removedUrl.isNotBlank() && removedToken.isNotBlank()) {
             val pins = removed.tlsFingerprintHex
             scope.launch(Dispatchers.IO) {
-                if (runCatching {
-                        SynaApi(
-                            removedUrl,
-                            pinnedTlsFingerprint = pins.takeIf { it.isNotBlank() },
-                            allowUnknownCertificate = pins.isBlank(),
-                        ).unregisterPush(removedToken)
-                    }.isSuccess
-                ) {
-                    pushRegistrationMemo.invalidateServer(
-                        pushRegistrationServerSessionKey(removedUrl, removedServerId),
+                val client = runCatching {
+                    SynaApi(
+                        removedUrl,
+                        pinnedTlsFingerprint = pins.takeIf { it.isNotBlank() },
+                        allowUnknownCertificate = pins.isBlank(),
                     )
+                }.getOrNull()
+                if (client != null) {
+                    removedUploads.forEach { upload ->
+                        val plan = planPendingUploadCancellation(
+                            upload,
+                            PendingUploadCancelReason.Discarded,
+                        )
+                        if (plan == PendingUploadCancelPlan.Cancel) {
+                            cancelBlobReservationBestEffort {
+                                client.cancelBlob(upload.blobId, upload.uploadToken)
+                            }
+                        }
+                    }
+                    if (runCatching { client.unregisterPush(removedToken) }.isSuccess) {
+                        pushRegistrationMemo.invalidateServer(
+                            pushRegistrationServerSessionKey(removedUrl, removedServerId),
+                        )
+                    }
                 }
             }
         }
@@ -1821,11 +1887,10 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
         expectedServerId: String? = null,
     ) = mutex.withLock {
-        if (expectedServerId != null &&
-            !expectedServerId.equals(current.serverIdHex, ignoreCase = true)
-        ) {
-            throw IllegalStateException("This conversation belongs to another server.")
-        }
+        requireServerScopeLocked(
+            expectedServerId,
+            "This conversation belongs to another server.",
+        )
         clearDraftLocked(peerIdHex)
         sendMessageLocked(peerIdHex, text, reply = reply)
     }
@@ -1995,7 +2060,12 @@ class SynaRepository(context: Context) {
         peerIdHex: String,
         uri: Uri,
         reply: ReplyTo? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "This conversation belongs to another server.",
+        )
         current.contactFor(peerIdHex)
             ?: throw IllegalStateException("Add this contact before sending a message.")
         ensureNotBlocked(peerIdHex)
@@ -2023,7 +2093,14 @@ class SynaRepository(context: Context) {
      * state, encrypted copy, and `.upload-*` staging file are removed. This is
      * idempotent: an unknown or already-finished upload ID does nothing.
      */
-    suspend fun discardPendingAttachmentUpload(uploadId: String) = mutex.withLock {
+    suspend fun discardPendingAttachmentUpload(
+        uploadId: String,
+        expectedServerId: String? = null,
+    ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "That upload belongs to another server.",
+        )
         val upload = current.pendingAttachmentUploads.firstOrNull { it.uploadId == uploadId }
             ?: return@withLock
         abandonPendingUploadLocked(api, upload, PendingUploadCancelReason.Discarded)
@@ -2034,7 +2111,12 @@ class SynaRepository(context: Context) {
         path: String,
         durationMs: Long,
         reply: ReplyTo? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "This conversation belongs to another server.",
+        )
         current.contactFor(peerIdHex)
             ?: throw IllegalStateException("Add this contact before sending a message.")
         ensureNotBlocked(peerIdHex)
@@ -2063,7 +2145,15 @@ class SynaRepository(context: Context) {
      * re-uploaded because only the blob owner may add grants. Replies and the
      * original burn/TTL settings are never copied.
      */
-    suspend fun forwardMessage(messageId: String, targetIdHex: String) = mutex.withLock {
+    suspend fun forwardMessage(
+        messageId: String,
+        targetIdHex: String,
+        expectedServerId: String? = null,
+    ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "This conversation belongs to another server.",
+        )
         val message = current.messages.firstOrNull { it.id == messageId }
             ?: throw IllegalStateException("That message is no longer on this device.")
         if (!message.isForwardable()) {
@@ -2116,7 +2206,7 @@ class SynaRepository(context: Context) {
                     }
                 } else if (message.outgoing) {
                     val local = withContext(Dispatchers.IO) {
-                        localAttachments.has(attachment.blobId)
+                        localAttachments.has(attachment.blobId, current.serverIdHex)
                     }
                     if (!local) {
                         throw IllegalStateException(
@@ -2183,7 +2273,7 @@ class SynaRepository(context: Context) {
                     // Only the uploader can grant a blob. For a received
                     // attachment, decrypt locally and upload a fresh copy.
                     val file = withContext(Dispatchers.IO) {
-                        localAttachments.materialize(attachment.blobId)
+                        localAttachments.materialize(attachment.blobId, current.serverIdHex)
                     } ?: throw IllegalStateException(
                         "The original attachment isn't stored on this device. Open the " +
                             "original message to download it, then try again.",
@@ -2224,6 +2314,7 @@ class SynaRepository(context: Context) {
     suspend fun forwardMessageToTargets(
         messageId: String,
         targetIds: List<String>,
+        expectedServerId: String? = null,
     ): List<ForwardOutcome> {
         val requested = targetIds
             .asSequence()
@@ -2233,6 +2324,10 @@ class SynaRepository(context: Context) {
             .take(MAX_FORWARD_TARGETS)
             .toList()
         val message = mutex.withLock {
+            requireServerScopeLocked(
+                expectedServerId,
+                "This conversation belongs to another server.",
+            )
             current.messages.firstOrNull { it.id == messageId }
         }
         if (message == null) {
@@ -2253,7 +2348,7 @@ class SynaRepository(context: Context) {
         for (targetId in allowed) {
             val targetName = mutex.withLock { current.displayNameFor(targetId) }
             val success = try {
-                forwardMessage(messageId, targetId)
+                forwardMessage(messageId, targetId, expectedServerId = expectedServerId)
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2295,21 +2390,42 @@ class SynaRepository(context: Context) {
      * Starts [forwardMessageToTargets] on the repository scope so leaving the
      * source chat does not cancel the remaining targets.
      */
-    fun startForwardMessageToTargets(messageId: String, targetIds: List<String>) {
+    fun startForwardMessageToTargets(
+        messageId: String,
+        targetIds: List<String>,
+        expectedServerId: String? = null,
+    ) {
         val ids = targetIds.toList()
-        scope.launch { forwardMessageToTargets(messageId, ids) }
+        scope.launch { forwardMessageToTargets(messageId, ids, expectedServerId) }
     }
 
     suspend fun downloadAttachment(messageId: String) = mutex.withLock {
         val message = current.messages.firstOrNull { it.id == messageId }
             ?: return@withLock
         val attachment = message.attachment ?: return@withLock
+        val serverId = current.serverIdHex
         val existingUsable = withContext(Dispatchers.IO) {
-            if (!localAttachments.has(attachment.blobId)) {
+            if (!localAttachments.has(attachment.blobId, serverId)) {
                 null
             } else {
-                val usable = localAttachments.materialize(attachment.blobId) != null
-                if (!usable) localAttachments.delete(attachment.blobId)
+                val usable = localAttachments.materialize(attachment.blobId, serverId) != null
+                if (!usable) {
+                    // The current message may replace its own corrupt copy, but
+                    // a blob still referenced by another attachment is left
+                    // untouched and the download below is refused.
+                    if (localBlobIsReferenced(
+                            current,
+                            attachment.blobId,
+                            serverId,
+                            exceptMessageId = messageId,
+                        )
+                    ) {
+                        throw IllegalStateException(
+                            "This attachment conflicts with another saved file.",
+                        )
+                    }
+                    localAttachments.delete(attachment.blobId, serverId)
+                }
                 usable
             }
         }
@@ -2321,7 +2437,7 @@ class SynaRepository(context: Context) {
                 ensureAuthLocked(client, id)
                 updateAttachmentStateLocked(messageId, "downloading", progress = 0)
                 val partial = withContext(Dispatchers.IO) {
-                    localAttachments.downloadPartialFile(attachment.blobId)
+                    localAttachments.downloadPartialFile(attachment.blobId, serverId)
                 }
                 val localPath = try {
                     setBusyLabelLocked("Downloading ${attachment.fileName ?: "attachment"}…")
@@ -2342,7 +2458,7 @@ class SynaRepository(context: Context) {
                     }
                     setBusyLabelLocked("Saving attachment…")
                     withContext(Dispatchers.IO) {
-                        decryptAttachmentIntoStore(attachment, partial)
+                        decryptAttachmentIntoStore(attachment, partial, serverId, messageId)
                     }
                 } catch (failure: Exception) {
                     if (failure is ApiException ||
@@ -2351,13 +2467,13 @@ class SynaRepository(context: Context) {
                         failure is IllegalArgumentException
                     ) {
                         withContext(Dispatchers.IO) {
-                            localAttachments.discardDownloadPartial(attachment.blobId)
+                            localAttachments.discardDownloadPartial(attachment.blobId, serverId)
                         }
                     }
                     throw failure
                 }
                 withContext(Dispatchers.IO) {
-                    localAttachments.discardDownloadPartial(attachment.blobId)
+                    localAttachments.discardDownloadPartial(attachment.blobId, serverId)
                 }
                 current = current.copy(
                     messages = current.messages.map {
@@ -2394,6 +2510,8 @@ class SynaRepository(context: Context) {
     private fun decryptAttachmentIntoStore(
         attachment: MessageAttachment,
         ciphertextFile: File,
+        serverId: String,
+        messageId: String,
     ): String {
         val keyBytes = attachment.key.base64UrlBytes()
         val session = try {
@@ -2406,7 +2524,18 @@ class SynaRepository(context: Context) {
             keyBytes.fill(0)
         }
         val writer = try {
-            localAttachments.beginPut(attachment.blobId, attachment.plaintextSize)
+            val referencedByAnotherAttachment = localBlobIsReferenced(
+                current,
+                attachment.blobId,
+                serverId,
+                exceptMessageId = messageId,
+            )
+            localAttachments.beginPut(
+                blobId = attachment.blobId,
+                plaintextSize = attachment.plaintextSize,
+                serverId = serverId,
+                replaceExisting = !referencedByAnotherAttachment,
+            )
         } catch (failure: Exception) {
             runCatching { session.close() }
             throw failure
@@ -2840,6 +2969,37 @@ class SynaRepository(context: Context) {
     }
 
     /**
+     * Records this member's consent to receive ownership of [groupIdHex].
+     *
+     * The relay requires the target's consent before accepting an owner's
+     * transfer. Consent is per member and does not change the current owner,
+     * roles, membership, or MLS keys.
+     */
+    suspend fun acceptGroupOwnership(groupIdHex: String) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val group = current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
+        if (group.left) throw IllegalStateException("You left this group.")
+        if (group.ownerIdHex.equals(id.synaIdHex(), ignoreCase = true)) {
+            throw IllegalStateException("You already own this group.")
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                client.acceptGroupOwnership(groupIdHex, current.token)
+                error = null
+                notice = "You can now receive ownership of ${group.name} if the owner transfers it."
+                persistLocked()
+                publishLocked()
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
      * Promotes or demotes a group member. Owner only.
      *
      * Role changes update the signed membership mirror and the server routing
@@ -2964,7 +3124,11 @@ class SynaRepository(context: Context) {
                     }
                     if (group.mlsEnabled || mlsGroupPresent) {
                         if (BuildConfig.DEBUG) {
-                            Log.d(TAG, "Leaving MLS group $groupIdHex enabled=${group.mlsEnabled} present=$mlsGroupPresent")
+                            Log.d(
+                                TAG,
+                                "Leaving MLS group $groupIdHex enabled=${group.mlsEnabled} " +
+                                    "present=$mlsGroupPresent",
+                            )
                         }
                         val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
                         handle.selectGroup(groupIdHex.hexToBytes())
@@ -3154,11 +3318,10 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
         expectedServerId: String? = null,
     ) = mutex.withLock {
-        if (expectedServerId != null &&
-            !expectedServerId.equals(current.serverIdHex, ignoreCase = true)
-        ) {
-            throw IllegalStateException("This group belongs to another server.")
-        }
+        requireServerScopeLocked(
+            expectedServerId,
+            "This group belongs to another server.",
+        )
         val body = text.trim()
         require(body.isNotEmpty()) { "Write a message first." }
         require(body.length <= MAX_MESSAGE_CHARS) { "Message is too long." }
@@ -3189,7 +3352,12 @@ class SynaRepository(context: Context) {
         groupIdHex: String,
         uri: Uri,
         reply: ReplyTo? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "This group belongs to another server.",
+        )
         current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
         clearDraftLocked(groupIdHex)
         val source = withContext(Dispatchers.IO) { prepareAttachmentSource(uri) }
@@ -3213,7 +3381,12 @@ class SynaRepository(context: Context) {
         path: String,
         durationMs: Long,
         reply: ReplyTo? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "This group belongs to another server.",
+        )
         current.groupFor(groupIdHex) ?: throw IllegalStateException("Unknown group.")
         clearDraftLocked(groupIdHex)
         val file = File(path)
@@ -3405,8 +3578,18 @@ class SynaRepository(context: Context) {
                 it.plaintextSize == source.size
         }
         if (reusable != null) {
+            // Only a retry needs the extra full read; a fresh send computes the
+            // same digest while it streams the source into staging.
+            val sourceContentSha256 = withContext(Dispatchers.IO) { source.contentSha256() }
+            val sameSource = pendingUploadSourceMatches(
+                upload = reusable,
+                sourceKey = source.sourceKey,
+                chatKey = chatKey,
+                plaintextSize = source.size,
+                sourceContentSha256 = sourceContentSha256,
+            )
             val staged = File(reusable.ciphertextPath)
-            val intact = withContext(Dispatchers.IO) {
+            val intact = sameSource && withContext(Dispatchers.IO) {
                 stagedFileMatches(
                     file = staged,
                     expectedLength = reusable.ciphertextSize,
@@ -3414,9 +3597,18 @@ class SynaRepository(context: Context) {
                 )
             }
             if (intact) {
-                if (!withContext(Dispatchers.IO) { localAttachments.has(reusable.blobId) }) {
+                val serverId = current.serverIdHex
+                if (!withContext(Dispatchers.IO) {
+                        localAttachments.has(reusable.blobId, serverId)
+                    }
+                ) {
                     withContext(Dispatchers.IO) {
-                        writeLocalCopyFromSource(reusable.blobId, source)
+                        writeLocalCopyFromSource(
+                            blobId = reusable.blobId,
+                            source = source,
+                            expectedSha256 = reusable.sourceContentSha256,
+                            serverId = serverId,
+                        )
                     }
                 }
                 return PreparedAttachmentUpload(
@@ -3429,9 +3621,10 @@ class SynaRepository(context: Context) {
                     stagingFile = staged,
                 )
             }
-            // A file with the expected length can still be corrupt or from a
-            // different plaintext. Never upload those bytes under the old
-            // reservation; drop the local copy and reserve a fresh blob.
+            // The staged ciphertext must match its recorded hash and the source
+            // URI must still resolve to the same bytes. A URI can be reused with
+            // different content of the same size, so the content digest is the
+            // only safe identity. Drop the local copy and reserve a fresh blob.
             abandonPendingUploadLocked(
                 client,
                 reusable,
@@ -3443,8 +3636,9 @@ class SynaRepository(context: Context) {
         val ciphertextSize = BlobTransfer.ciphertextSize(plaintextSize)
         val chunkCount = BlobTransfer.chunkCount(plaintextSize)
         val uploadId = UUID.randomUUID().toString().replace("-", "")
+        val serverId = current.serverIdHex
         val staging = withContext(Dispatchers.IO) {
-            localAttachments.uploadStagingFile(uploadId)
+            localAttachments.uploadStagingFile(uploadId, serverId)
         }
         val reservation = try {
             client.reserveBlob(
@@ -3471,7 +3665,7 @@ class SynaRepository(context: Context) {
         }
         val localWriter = try {
             withContext(Dispatchers.IO) {
-                localAttachments.beginPut(reservation.blobId, plaintextSize)
+                localAttachments.beginPut(reservation.blobId, plaintextSize, serverId)
             }
         } catch (failure: Exception) {
             runCatching { session.close() }
@@ -3482,7 +3676,7 @@ class SynaRepository(context: Context) {
             } finally {
                 withContext(Dispatchers.IO) {
                     runCatching { staging.delete() }
-                    localAttachments.delete(reservation.blobId)
+                    deleteLocalBlobIfUnreferencedLocked(reservation.blobId, serverId)
                 }
             }
             throw failure
@@ -3557,6 +3751,7 @@ class SynaRepository(context: Context) {
             val upload = PendingAttachmentUpload(
                 uploadId = uploadId,
                 sourceKey = source.sourceKey,
+                sourceContentSha256 = material.plaintextSha256,
                 chatKey = chatKey,
                 peerIdHex = peerIdHex,
                 groupIdHex = groupIdHex,
@@ -3597,7 +3792,7 @@ class SynaRepository(context: Context) {
                     runCatching { localWriter.abort() }
                     runCatching { localWriter.close() }
                     runCatching { staging.delete() }
-                    localAttachments.delete(reservation.blobId)
+                    deleteLocalBlobIfUnreferencedLocked(reservation.blobId, serverId)
                 }
                 // If the encrypted copy committed but persisting the pending row
                 // failed, drop the in-memory row too so it cannot linger.
@@ -3618,9 +3813,26 @@ class SynaRepository(context: Context) {
         digest.update(ciphertext)
     }
 
-    private fun writeLocalCopyFromSource(blobId: String, source: AttachmentSource) {
-        val writer = localAttachments.beginPut(blobId, source.size)
+    private fun writeLocalCopyFromSource(
+        blobId: String,
+        source: AttachmentSource,
+        expectedSha256: String,
+        serverId: String,
+    ) {
+        val referencedByAnotherAttachment = localBlobIsReferenced(
+            current,
+            blobId,
+            serverId,
+        )
+        val writer = localAttachments.beginPut(
+            blobId = blobId,
+            plaintextSize = source.size,
+            serverId = serverId,
+            replaceExisting = !referencedByAnotherAttachment,
+        )
+        var committed = false
         try {
+            val digest = MessageDigest.getInstance("SHA-256")
             source.open().use { input ->
                 val buffer = ByteArray(64 * 1024)
                 var total = 0L
@@ -3631,6 +3843,7 @@ class SynaRepository(context: Context) {
                     require(total <= source.size) {
                         "The attachment changed while it was being saved."
                     }
+                    digest.update(buffer, 0, read)
                     writer.write(buffer, 0, read)
                 }
                 require(total == source.size) {
@@ -3638,9 +3851,16 @@ class SynaRepository(context: Context) {
                 }
                 buffer.fill(0)
             }
+            require(digest.digest().toHex().equals(expectedSha256, ignoreCase = true)) {
+                "The attachment changed while it was being saved."
+            }
             writer.commit()
+            committed = true
         } finally {
             writer.close()
+            if (!committed) {
+                deleteLocalBlobIfUnreferencedLocked(blobId, serverId)
+            }
         }
     }
 
@@ -3885,7 +4105,7 @@ class SynaRepository(context: Context) {
         )
         persistLocked()
         publishLocked()
-        localAttachments.deleteUploadStaging(existing.uploadId)
+        localAttachments.deleteUploadStaging(existing.uploadId, current.serverIdHex)
     }
 
     private fun finishPendingUploadLocked(uploadId: String) {
@@ -3944,8 +4164,13 @@ class SynaRepository(context: Context) {
             persistLocked()
             publishLocked()
         }
-        localAttachments.deleteUploadStaging(upload.uploadId)
-        localAttachments.delete(upload.blobId)
+        val serverId = current.serverIdHex
+        localAttachments.deleteUploadStaging(upload.uploadId, serverId)
+        // The blob may already have been committed and referenced by a sent
+        // message. A discarded reservation must never delete that copy.
+        if (!localBlobIsReferenced(current, upload.blobId, serverId)) {
+            localAttachments.delete(upload.blobId, serverId)
+        }
     }
 
     private suspend fun pruneStaleUploadsLocked(client: SynaApi?, now: Long = nowMs()) {
@@ -3974,19 +4199,37 @@ class SynaRepository(context: Context) {
     private fun sweepOrphanUploadStagingLocked() {
         val keep = pendingUploadStagingIds(current)
         val directory = File(appContext.filesDir, "attachments")
-        val files = directory.listFiles() ?: return
-        val names = files.filter { it.isFile }.map { it.name }
-        val orphans = orphanUploadStagingIds(names, keep).toSet()
-        files.forEach { file ->
-            if (file.name !in orphans) return@forEach
-            val uploadId = file.name.removePrefix(".upload-").removeSuffix(".ct")
-            localAttachments.deleteUploadStaging(uploadId)
-            if (file.exists()) runCatching { file.delete() }
+        val directories = buildList {
+            add(directory)
+            directory.listFiles()?.filter { it.isDirectory }?.let(::addAll)
+        }
+        for (serverDirectory in directories) {
+            val files = serverDirectory.listFiles() ?: continue
+            val names = files.filter { it.isFile }.map { it.name }
+            val orphans = orphanUploadStagingIds(names, keep).toSet()
+            files.forEach { file ->
+                if (file.name !in orphans) return@forEach
+                runCatching { file.delete() }
+            }
         }
     }
 
     private fun conversationKey(peerIdHex: String, groupIdHex: String?): String =
         groupIdHex?.let { "group:$it" } ?: peerIdHex
+
+    /** Every conversation id that may own a notification for one server snapshot. */
+    private fun conversationIdsFor(state: PersistedState): Set<String> = buildSet {
+        state.messages.forEach { add(notificationConversationId(it)) }
+        state.contacts.forEach { add(it.synaIdHex) }
+        state.groups.forEach { add(it.groupIdHex) }
+    }
+
+    /** Same as above for an inactive server snapshot. */
+    private fun conversationIdsFor(state: PersistedServerState): Set<String> = buildSet {
+        state.messages.forEach { add(notificationConversationId(it)) }
+        state.contacts.forEach { add(it.synaIdHex) }
+        state.groups.forEach { add(it.groupIdHex) }
+    }
 
     private data class PreparedAttachmentUpload(
         val upload: PendingAttachmentUpload,
@@ -4007,6 +4250,21 @@ class SynaRepository(context: Context) {
         val fileName: String?
         fun open(): InputStream
         fun cleanup()
+
+        /** SHA-256 of the current source bytes, used to validate resumed uploads. */
+        fun contentSha256(): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            open().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+                buffer.fill(0)
+            }
+            return digest.digest().toHex()
+        }
     }
 
     private class UriAttachmentSource(
@@ -4110,6 +4368,7 @@ class SynaRepository(context: Context) {
         val knownMessages = current.messages.map { it.id }.toSet()
         val completed = mutableSetOf<String>()
         val failedMessages = mutableSetOf<String>()
+        val queuedMessages = mutableSetOf<String>()
         var lastFailure: String? = null
         for (entry in pending) {
             if (entry.messageId !in knownMessages) {
@@ -4139,12 +4398,13 @@ class SynaRepository(context: Context) {
                 completed += entry.envelopeId
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (failure: ApiException) {
-                if (failure.status == 401) throw failure
-                failedMessages += entry.messageId
-                lastFailure = displayError(failure)
             } catch (failure: Exception) {
-                failedMessages += entry.messageId
+                if (failure is ApiException && failure.status == 401) throw failure
+                if (isQueueableSendFailure(failure)) {
+                    queuedMessages += entry.messageId
+                } else {
+                    failedMessages += entry.messageId
+                }
                 lastFailure = displayError(failure)
             }
         }
@@ -4158,7 +4418,8 @@ class SynaRepository(context: Context) {
                 } else {
                     when {
                         message.id in failedMessages -> message.copy(status = MessageStatus.FAILED)
-                        message.id in remainingMessageIds -> message.copy(status = MessageStatus.FAILED)
+                        message.id in queuedMessages || message.id in remainingMessageIds ->
+                            message.copy(status = MessageStatus.QUEUED)
                         else -> message.copy(status = MessageStatus.SENT)
                     }
                 }
@@ -4634,7 +4895,7 @@ class SynaRepository(context: Context) {
             )
             persistLocked()
         } catch (failure: Exception) {
-            Log.w(TAG, "Read receipt failed", failure)
+            Log.w(TAG, "Read receipt failed: ${failure.javaClass.simpleName}")
             syncError = "A read receipt could not be sent."
             publishLocked()
         }
@@ -4909,7 +5170,15 @@ class SynaRepository(context: Context) {
         publishLocked()
     }
 
-    suspend fun setArchived(peerIdHex: String, archived: Boolean) = mutex.withLock {
+    suspend fun setArchived(
+        peerIdHex: String,
+        archived: Boolean,
+        expectedServerId: String? = null,
+    ) = mutex.withLock {
+        requireServerScopeLocked(
+            expectedServerId,
+            "This conversation belongs to another server.",
+        )
         val contact = current.contactFor(peerIdHex)
         val group = current.groupFor(peerIdHex)
         val name = contact?.displayName ?: group?.name ?: "This chat"
@@ -5245,12 +5514,25 @@ class SynaRepository(context: Context) {
         localOnly: Boolean = false,
     ) {
         val removed = current
-        val removedBlobIds = removed.messages.mapNotNull { it.attachment?.blobId }.distinct()
         val removedId = current.serverIdHex
         val removedName = current.serverName.ifBlank { current.serverUrl }
         val removedUrl = current.serverUrl
         val removedToken = current.token
         val removedPins = current.tlsFingerprintHex
+        val removedConversationIds = conversationIdsFor(removed)
+        // Cancel/drop every resumable upload before the server snapshot is
+        // discarded. abandonPendingUploadLocked persists each removal and only
+        // deletes a local blob that no remaining message references.
+        for (upload in removed.pendingAttachmentUploads.toList()) {
+            try {
+                abandonPendingUploadLocked(api, upload, PendingUploadCancelReason.Discarded)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Cleanup continues below; a relay failure must not keep the
+                // server's local pending rows/files alive.
+            }
+        }
         stopPolling()
         sessions.values.forEach { runCatching { it.close() } }
         sessions.clear()
@@ -5281,7 +5563,20 @@ class SynaRepository(context: Context) {
             PersistedState(identity = remainingIdentity, settings = settings)
         }
         withContext(Dispatchers.IO) {
-            removedBlobIds.forEach { deleteLocalBlobIfUnreferencedLocked(it) }
+            // Everything under this server's namespace belongs to the snapshot
+            // that is being removed. Other servers use their own directories,
+            // so a same blob id elsewhere is never touched.
+            localAttachments.wipeServer(removedId)
+        }
+        if (remaining.isEmpty()) {
+            // Removing the last server leaves no reason to keep sender/server
+            // names in the shade, seen/high-water metadata, or an app-wide
+            // UnifiedPush registration with nothing left to sync.
+            DeliveryNotifications.clearAll(appContext)
+            runCatching { com.syna.app.UnifiedPushRegistration.unregister(appContext) }
+            pushRegistrationMemo.invalidate()
+        } else if (removedId.isNotBlank()) {
+            DeliveryNotifications.clearServer(appContext, removedId, removedConversationIds)
         }
         pinRotation = null
         pinRotationDismissed = false
@@ -5356,13 +5651,73 @@ class SynaRepository(context: Context) {
             publishLocked()
             throw failure
         }
+        val otherRelays = current.serverStates.values.mapNotNull { server ->
+            val url = server.serverUrl.takeIf { it.isNotBlank() }
+            val token = server.token.takeIf { it.isNotBlank() }
+            if (url != null && token != null) {
+                SavedRelay(
+                    url = url,
+                    token = token,
+                    pins = server.tlsFingerprintHex,
+                    serverId = server.serverIdHex,
+                )
+            } else {
+                null
+            }
+        }
         try {
+            if (otherRelays.isNotEmpty()) {
+                unregisterSavedRelaysBestEffort(otherRelays)
+            }
+            // The app-wide connector instance would otherwise keep delivering
+            // wake hints after the local identity and every relay token are gone.
+            runCatching { com.syna.app.UnifiedPushRegistration.unregister(appContext) }
             wipeLocalAccountLocked()
+            if (otherRelays.isNotEmpty()) {
+                notice = "Local data was erased. Push was unregistered from " +
+                    "${otherRelays.size} other saved server" +
+                    (if (otherRelays.size == 1) "." else "s.") +
+                    " Their identities were not deleted."
+                publishLocked()
+            }
         } catch (failure: Exception) {
             error = "Your server identity was deleted, but local data could not be wiped. Retry."
             publishLocked()
             throw failure
         }
+    }
+
+    private data class SavedRelay(
+        val url: String,
+        val token: String,
+        val pins: String,
+        val serverId: String,
+    )
+
+    private suspend fun unregisterSavedRelaysBestEffort(relays: List<SavedRelay>) {
+        withContext(Dispatchers.IO) {
+            relays.forEach { relay ->
+                runCatching {
+                    SynaApi(
+                        relay.url,
+                        pinnedTlsFingerprint = relay.pins.takeIf { it.isNotBlank() },
+                        allowUnknownCertificate = relay.pins.isBlank(),
+                    ).unregisterPush(relay.token)
+                }.onSuccess {
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Push unregistered from a saved relay (${relay.serverId.take(8)})")
+                    }
+                }.onFailure { failure ->
+                    if (BuildConfig.DEBUG) {
+                        Log.w(
+                            TAG,
+                            "Saved relay push unregister failed: ${failure.javaClass.simpleName}",
+                        )
+                    }
+                }
+            }
+        }
+        pushRegistrationMemo.invalidate()
     }
 
     /**
@@ -5476,12 +5831,16 @@ class SynaRepository(context: Context) {
         pushWakeJob = null
         pushWakeActive = false
         pushRegistrationMemo.invalidate()
-        PushRegistrationStatus.markUnavailable("account reset")
         runCatching {
             localAttachments.wipe()
             avatarsDirectory.listFiles()?.forEach { it.delete() }
             File(appContext.filesDir, "chat-wallpaper").delete()
         }
+        // The delivery service may not be running, so wipe its dedupe cache,
+        // seen keys, and any message/summary/reply-failure notifications here.
+        runCatching { DeliveryNotifications.clearAll(appContext) }
+        runCatching { com.syna.app.UnifiedPushRegistration.unregister(appContext) }
+        PushRegistrationStatus.markUnavailable("account reset")
         current = PersistedState()
         storeHealthy = true
         connected = false
@@ -5532,9 +5891,7 @@ class SynaRepository(context: Context) {
                 // Any staging file without a persisted pending upload was left
                 // by a crash before the record was saved, or by an old install.
                 sweepOrphanUploadStagingLocked()
-                current.messages.mapNotNull { it.attachment?.blobId }
-                    .distinct()
-                    .forEach { localAttachments.migrateLegacy(it) }
+                migrateLegacyAttachmentsLocked()
                 localAttachments.pruneOpenCache()
             }
             purgeExpiredMessagesLocked()
@@ -5543,6 +5900,32 @@ class SynaRepository(context: Context) {
         } catch (failure: Exception) {
             fatal = displayError(failure)
             publishLocked()
+        }
+    }
+
+    /**
+     * Migrates pre-namespace encrypted and plaintext attachment copies for
+     * every saved server and every resumable upload. The old code migrated only
+     * the active server's messages, which left other servers' plaintext files
+     * on disk forever when the user never switched back to them.
+     */
+    private fun migrateLegacyAttachmentsLocked() {
+        val activeServerId = current.serverIdHex.ifBlank { current.activeServerId }
+        fun migrateServer(serverId: String, server: PersistedServerState) {
+            if (serverId.isBlank()) return
+            val blobIds = buildSet {
+                server.messages.forEach { message ->
+                    message.attachment?.blobId?.takeIf { it.isNotBlank() }?.let(::add)
+                }
+                server.pendingAttachmentUploads.forEach { upload ->
+                    upload.blobId.takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+            blobIds.forEach { localAttachments.migrateLegacy(it, serverId) }
+        }
+        migrateServer(activeServerId, current.toServerState())
+        current.serverStates.forEach { (serverId, server) ->
+            migrateServer(serverId, server)
         }
     }
 
@@ -5737,6 +6120,7 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
     ) {
         val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+        var pendingMessageId: String? = null
         withBusyLocked {
             try {
                 ensureAuthLocked(client, identity)
@@ -5773,6 +6157,7 @@ class SynaRepository(context: Context) {
                     replyToSenderIdHex = reply?.senderIdHex,
                     replyToPreview = reply?.preview,
                 )
+                pendingMessageId = pending.id
                 val epoch = handle.epoch().toLong()
                 // Persist the advanced MLS ratchet and the local message before
                 // the ciphertext leaves the device.
@@ -5817,11 +6202,10 @@ class SynaRepository(context: Context) {
                 persistLocked()
                 publishLocked()
             } catch (failure: Exception) {
+                val failedId = pendingMessageId
                 current = current.copy(
                     messages = current.messages.map {
-                        if (it.outgoing && it.status == MessageStatus.SENDING &&
-                            it.groupIdHex == group.groupIdHex
-                        ) {
+                        if (it.id == failedId) {
                             it.copy(status = MessageStatus.FAILED)
                         } else {
                             it
@@ -5876,11 +6260,13 @@ class SynaRepository(context: Context) {
         publishLocked()
         try {
             val session = sessions[peerIdHex] ?: establishSessionLocked(client, id, contact.synaIdHex)
-            val envelope = try {
-                session.encrypt(bodyBytes, nowMs().toULong())
+            val prepared = try {
+                session.prepareEncrypt(bodyBytes, nowMs().toULong())
             } finally {
                 bodyBytes.wipe()
             }
+            val envelope = prepared.envelope
+            val advancedState = prepared.nextState
             val envelopeId = secureRandomBytes(16).toHex()
             val protocolId = inspectEnvelope(envelope).messageIdHex
             val pendingSend = PendingSend(
@@ -5895,13 +6281,14 @@ class SynaRepository(context: Context) {
                 messages = current.messages.map {
                     if (it.id == messageId) it.copy(protocolId = protocolId) else it
                 },
-                sessions = upsertSessionLocked(peerIdHex, session),
+                sessions = upsertSessionStateLocked(peerIdHex, session, advancedState),
                 pendingSends = current.pendingSends + pendingSend,
             )
             // Persist the advanced ratchet state and ciphertext before the
             // network call. A retry after a crash must resend this envelope,
             // never encrypt the body again with the same chain step.
             persistLocked()
+            advancedState.wipe()
             publishLocked()
             client.sendEnvelope(envelopeId, peerIdHex, envelope, current.token)
             current = current.copy(
@@ -5921,9 +6308,7 @@ class SynaRepository(context: Context) {
             current = current.copy(
                 messages = current.messages.map { message ->
                     if (message.id == messageId) {
-                        message.copy(
-                            status = if (queued) MessageStatus.SENDING else MessageStatus.FAILED,
-                        )
+                        message.copy(status = messageStatusAfterSendFailure(queued))
                     } else {
                         message
                     }
@@ -5957,11 +6342,13 @@ class SynaRepository(context: Context) {
         val session = sessions[chatIdHex]
             ?: establishSessionLocked(client, selfId, chatIdHex)
         val body = encodeReactionMessage(targetRef, emoji)
-        val envelope = try {
-            session.encrypt(body, nowMs().toULong())
+        val prepared = try {
+            session.prepareEncrypt(body, nowMs().toULong())
         } finally {
             body.wipe()
         }
+        val envelope = prepared.envelope
+        val advancedState = prepared.nextState
         val pending = PendingReaction(
             id = UUID.randomUUID().toString(),
             chatIdHex = chatIdHex,
@@ -5973,11 +6360,12 @@ class SynaRepository(context: Context) {
             createdAt = nowMs(),
         )
         current = current.copy(
-            sessions = upsertSessionLocked(chatIdHex, session),
+            sessions = upsertSessionStateLocked(chatIdHex, session, advancedState),
             pendingReactions = current.pendingReactions + pending,
         )
         // Persist the advanced ratchet and ciphertext before the network call.
         persistLocked()
+        advancedState.wipe()
         publishLocked()
         try {
             client.sendEnvelope(pending.envelopeId, chatIdHex, envelope, current.token)
@@ -6132,11 +6520,13 @@ class SynaRepository(context: Context) {
         val session = sessions[chatIdHex]
             ?: establishSessionLocked(client, selfId, chatIdHex)
         val body = encodeEditMessage(targetRef, text)
-        val envelope = try {
-            session.encrypt(body, nowMs().toULong())
+        val prepared = try {
+            session.prepareEncrypt(body, nowMs().toULong())
         } finally {
             body.wipe()
         }
+        val envelope = prepared.envelope
+        val advancedState = prepared.nextState
         val pending = PendingEdit(
             id = UUID.randomUUID().toString(),
             chatIdHex = chatIdHex,
@@ -6148,11 +6538,12 @@ class SynaRepository(context: Context) {
             createdAt = nowMs(),
         )
         current = current.copy(
-            sessions = upsertSessionLocked(chatIdHex, session),
+            sessions = upsertSessionStateLocked(chatIdHex, session, advancedState),
             pendingEdits = current.pendingEdits + pending,
         )
         // Persist the advanced ratchet and ciphertext before the network call.
         persistLocked()
+        advancedState.wipe()
         publishLocked()
         try {
             client.sendEnvelope(pending.envelopeId, chatIdHex, envelope, current.token)
@@ -6412,6 +6803,17 @@ class SynaRepository(context: Context) {
         }
     }
 
+    /**
+     * Rejects a mutation whose caller rendered it for another server. This is
+     * always called while holding [mutex], so a server switch cannot happen
+     * between the check and the write.
+     */
+    private fun requireServerScopeLocked(expectedServerId: String?, message: String) {
+        serverScopeRejection(expectedServerId, current.serverIdHex, message)?.let {
+            throw IllegalStateException(it)
+        }
+    }
+
     private suspend fun sendMessageLocked(
         peerIdHex: String,
         text: String,
@@ -6594,7 +6996,7 @@ class SynaRepository(context: Context) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (BuildConfig.DEBUG) {
-                    Log.w(TAG, "Avatar repair failed for ${contact.synaIdHex}", failure)
+                    Log.w(TAG, "Avatar repair failed", failure)
                 }
                 continue
             }
@@ -6619,7 +7021,7 @@ class SynaRepository(context: Context) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (BuildConfig.DEBUG) {
-                    Log.w(TAG, "Group avatar repair failed for ${group.groupIdHex}", failure)
+                    Log.w(TAG, "Group avatar repair failed", failure)
                 }
                 continue
             }
@@ -7008,7 +7410,7 @@ class SynaRepository(context: Context) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (probeFailure: Exception) {
-            Log.w(TAG, "TLS certificate rotation probe failed", probeFailure)
+            Log.w(TAG, "TLS certificate rotation probe failed: ${probeFailure.javaClass.simpleName}")
             connected = false
             syncError = "The changed server certificate could not be verified: " +
                 displayError(probeFailure)
@@ -7131,6 +7533,12 @@ class SynaRepository(context: Context) {
     }
 
     private suspend fun ensurePrekeysLocked(client: SynaApi, id: LocalIdentity) {
+        // A pending refresh is retried with the exact same material. Generating
+        // a new SPK here would risk reusing an id the relay may already have.
+        if (current.pendingPrekeys != null) {
+            completePendingPrekeyRefreshLocked(client, id)
+            return
+        }
         val prekeys = current.prekeys ?: return
         val now = nowMs()
         val needsRefresh = prekeys.oneTimePrekeySecret == null ||
@@ -7144,12 +7552,93 @@ class SynaRepository(context: Context) {
             now.toULong(),
             PREKEY_TTL_MS.toULong(),
         )
-        client.uploadPrekeys(material.bundle, current.token)
-        current = current.copy(
-            prekeys = materialToStored(material, now),
-            nextPrekeyId = signedPrekeyId + 2,
-        )
+        val stored = materialToStored(material, now)
+        material.bundle.wipe()
+        // Persist the staged material and the advanced id before the network
+        // call. A crash after the relay accepts but before the local commit
+        // retries this exact bundle on startup.
+        current = current.stagePendingPrekeyRefresh(stored)
         persistLocked()
+        completePendingPrekeyRefreshLocked(client, id)
+    }
+
+    /**
+     * Uploads the staged prekey material and promotes it on success.
+     *
+     * On failure [PersistedState.pendingPrekeys] stays populated, so the next
+     * poll retries the same SPK/OPK generation.
+     */
+    private suspend fun completePendingPrekeyRefreshLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+    ) {
+        val pending = current.pendingPrekeys ?: return
+        val bundle = pending.bundle.base64UrlBytes()
+        try {
+            // A refresh always includes a fresh OPK, so this is a prekey update
+            // and the explicit OPK-clear flag stays false.
+            uploadPrekeysLocked(
+                client = client,
+                id = id,
+                bundle = bundle,
+                updateKind = "prekey",
+                clearOneTimePrekey = false,
+            )
+        } finally {
+            bundle.wipe()
+        }
+        current = current.commitPendingPrekeyRefresh()
+        persistLocked()
+    }
+
+    /**
+     * Uploads a bundle with a fresh server nonce and an identity signature.
+     *
+     * A replayed or expired nonce is retried once with a new `GET /v1/server`
+     * challenge. Other failures bubble up so the caller's poll backoff applies.
+     */
+    private suspend fun uploadPrekeysLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        bundle: ByteArray,
+        updateKind: String,
+        clearOneTimePrekey: Boolean,
+    ) {
+        var retriedNonce = false
+        while (true) {
+            val info = client.serverInfo()
+            verifyServerInfoLocked(client, current.serverUrl, info)
+            val nonce = info.nonce.hexToBytes()
+            val digest = bundle.sha256Bytes()
+            val signature = try {
+                id.signPrekeyUpdate(
+                    info.serverId,
+                    nonce,
+                    updateKind,
+                    digest,
+                    clearOneTimePrekey,
+                )
+            } finally {
+                nonce.wipe()
+                digest.wipe()
+            }
+            try {
+                client.uploadPrekeys(
+                    bundle = bundle,
+                    token = current.token,
+                    nonceHex = info.nonce,
+                    signatureHex = signature.toHex(),
+                    updateKind = updateKind,
+                    clearOneTimePrekey = clearOneTimePrekey,
+                )
+                return
+            } catch (failure: ApiException) {
+                if (failure.code != "invalid_nonce" || retriedNonce) throw failure
+                retriedNonce = true
+            } finally {
+                signature.wipe()
+            }
+        }
     }
 
     private fun startPollingLocked() {
@@ -7164,12 +7653,14 @@ class SynaRepository(context: Context) {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (isActive) {
+                var retryAfterMs = 0L
                 try {
                     mutex.withLock { pollOnceLocked() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    Log.w(TAG, "Polling failed", failure)
+                    Log.w(TAG, "Polling failed: ${failure.javaClass.simpleName}")
+                    retryAfterMs = (failure as? ApiException)?.retryAfterMs ?: 0L
                     mutex.withLock {
                         connected = false
                         if (failure is TlsPinMismatchException) {
@@ -7183,13 +7674,14 @@ class SynaRepository(context: Context) {
                         publishLocked()
                     }
                 }
-                delay(
-                    when {
-                        !connected -> RETRY_INTERVAL_MS
-                        foreground -> POLL_INTERVAL_MS
-                        else -> BACKGROUND_POLL_INTERVAL_MS
-                    },
-                )
+                val baseDelay = when {
+                    !connected -> RETRY_INTERVAL_MS
+                    foreground -> POLL_INTERVAL_MS
+                    else -> BACKGROUND_POLL_INTERVAL_MS
+                }
+                // Honor a relay 429 Retry-After without ever polling faster
+                // than the normal cadence.
+                delay(maxOf(baseDelay, retryAfterMs))
             }
         }
     }
@@ -7215,7 +7707,7 @@ class SynaRepository(context: Context) {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    Log.w(TAG, "Background server sync failed", failure)
+                    Log.w(TAG, "Background server sync failed: ${failure.javaClass.simpleName}")
                 }
                 delay(BACKGROUND_SERVER_SYNC_INTERVAL_MS)
             }
@@ -7275,7 +7767,12 @@ class SynaRepository(context: Context) {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    Log.w(TAG, "Background sync failed for ${target.serverIdHex}", failure)
+                    if (BuildConfig.DEBUG) {
+                        Log.w(
+                            TAG,
+                            "Background sync failed: ${failure.javaClass.simpleName}",
+                        )
+                    }
                 }
                 val updated = current.toServerState()
                 current = current.copy(
@@ -7315,7 +7812,11 @@ class SynaRepository(context: Context) {
                 connected = savedConnected
                 syncError = savedSyncError
             } catch (failure: Exception) {
-                Log.w(TAG, "Could not restore the active server after background sync", failure)
+                Log.w(
+                    TAG,
+                    "Could not restore the active server after background sync: " +
+                        failure.javaClass.simpleName,
+                )
                 connected = false
                 syncError = displayError(failure)
             } finally {
@@ -7350,10 +7851,7 @@ class SynaRepository(context: Context) {
                 val closed = CompletableDeferred<Unit>()
                 val listener = object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
-                        if (text.contains("\"type\":\"envelope\"") ||
-                            text.contains("\"type\":\"resync\"") ||
-                            text.contains("\"type\":\"ready\"")
-                        ) {
+                        if (isEventStreamWake(text)) {
                             scope.launch {
                                 mutex.withLock {
                                     runCatching { pollOnceLocked() }
@@ -7434,7 +7932,7 @@ class SynaRepository(context: Context) {
                 runCatching { syncMlsMessagesLocked(client, id, group.groupIdHex) }
                     .onFailure {
                         if (BuildConfig.DEBUG) {
-                            Log.w(TAG, "MLS poll failed for ${group.groupIdHex}", it)
+                            Log.w(TAG, "MLS poll failed", it)
                         }
                     }
             }
@@ -7452,7 +7950,9 @@ class SynaRepository(context: Context) {
             .onFailure { syncError = displayError(it) }
         var maxSeq = current.lastProcessedSeq
         var protocolError: String? = null
+        var envelopePages = 0
         poll@ while (true) {
+            val batchStartSeq = maxSeq
             val batch = client.fetchEnvelopes(id.synaIdHex(), maxSeq, current.token, FETCH_BATCH)
             if (batch.isEmpty()) break
             if (BuildConfig.DEBUG) Log.d(TAG, "Fetched ${batch.size} envelopes after $maxSeq")
@@ -7479,7 +7979,11 @@ class SynaRepository(context: Context) {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    Log.w(TAG, "Could not process envelope seq=${fetched.seq}", failure)
+                    Log.w(
+                        TAG,
+                        "Could not process envelope seq=${fetched.seq}: " +
+                            failure.javaClass.simpleName,
+                    )
                     val attempts = (failedEnvelopeAttempts[fetched.seq] ?: 0) + 1
                     failedEnvelopeAttempts[fetched.seq] = attempts
                     if (attempts < MAX_ENVELOPE_ATTEMPTS) {
@@ -7499,7 +8003,14 @@ class SynaRepository(context: Context) {
                     persistLocked()
                 }
             }
-            if (batch.size < FETCH_BATCH) break
+            envelopePages += 1
+            // A short page is not end-of-stream: the relay's 4 MiB byte
+            // budget can return fewer rows than requested while more remain.
+            if (!envelopeFetchHasMore(batch.size, maxSeq > batchStartSeq) ||
+                envelopePages >= MAX_ENVELOPE_PAGES_PER_POLL
+            ) {
+                break
+            }
         }
         if (maxSeq > current.lastAckedSeq) {
             if (BuildConfig.DEBUG) Log.d(TAG, "Acknowledging mailbox through $maxSeq")
@@ -7692,7 +8203,9 @@ class SynaRepository(context: Context) {
             ?: throw IllegalStateException("No active session for this sender.")
         if (BuildConfig.DEBUG) Log.d(TAG, "Decrypting ratchet from ${info.senderIdHex} id=${info.messageIdHex}")
         val plaintext = session.decrypt(envelope)
-        val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
+        val decoded = runCatching {
+            decodeMessageBodyForSender(plaintext, info.senderIdHex)
+        }.getOrNull()
         if (decoded == null) {
             // A canonical body that this build cannot validate (for example a
             // newer control kind or an unknown reaction emoji) is dropped as a
@@ -7753,11 +8266,13 @@ class SynaRepository(context: Context) {
             val existingContact = current.contactFor(peer.synaIdHex)
             val version = peer.profileVersion.toLong()
             if (existingContact != null && version < existingContact.profileVersion) {
-                Log.w(
-                    TAG,
-                    "Ignoring rolled-back profile v$version from ${peer.synaIdHex} " +
-                        "(have v${existingContact.profileVersion})",
-                )
+                if (BuildConfig.DEBUG) {
+                    Log.w(
+                        TAG,
+                        "Ignoring rolled-back profile v$version " +
+                            "(have v${existingContact.profileVersion})",
+                    )
+                }
                 current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
                 persistLocked()
                 publishLocked()
@@ -7903,7 +8418,6 @@ class SynaRepository(context: Context) {
                 )
             }
             val stateBytes = response.state.base64UrlBytes()
-            var usedOwnerRepairTransition = false
             try {
                 val info = try {
                     verifyGroupStateForSyncLocked(client, stateBytes)
@@ -7937,31 +8451,19 @@ class SynaRepository(context: Context) {
                             val actorKey = actorPublic.takeIf { it.size == 32 }
                                 ?: throw ownerFailure
                             if (existing == null) {
-                                // A member added by an admin has no previous
-                                // local state; verify the signed state itself.
-                                // Bind the local Syna ID so the add event must
-                                // target this device and the successor must
-                                // contain it. The relay does not return an
-                                // independently authenticated owner for this
-                                // bootstrap path, so the owner stays
-                                // unconstrained until a predecessor/event-chain
-                                // check can prove the full roster.
-                                val trustedOwnerId = current.trustedGroupOwnerIds.entries
-                                    .firstOrNull {
-                                        it.key.equals(summary.groupId, ignoreCase = true)
-                                    }
-                                    ?.value
-                                verifyGroupAdminState(
-                                    state = stateBytes,
-                                    event = eventBytes,
-                                    adminPublic = actorKey,
-                                    localSynaIdHex = id.synaIdHex(),
-                                    expectedOwnerIdHex = trustedOwnerId,
+                                // New-group bootstrap requires the complete
+                                // create-to-current signed event chain and an
+                                // authenticated owner from the full invite
+                                // link. Admin-signed first-sync state is not
+                                // accepted.
+                                verifyGroupBootstrapChainLocked(
+                                    client = client,
+                                    groupIdHex = summary.groupId,
+                                    stateBytes = stateBytes,
                                 )
                             } else {
                                 val previous = existing.state.base64UrlBytes()
                                 try {
-                                    usedOwnerRepairTransition = true
                                     var leaveInfo: GroupInfo? = null
                                     try {
                                         leaveInfo = verifyGroupLeaveUpdate(
@@ -8003,27 +8505,8 @@ class SynaRepository(context: Context) {
                         eventBytes.wipe()
                     }
                 }
-                var effectiveInfo = info
-                var effectiveState = stateBytes
-                if (usedOwnerRepairTransition && info.ownerIdHex == id.synaIdHex()) {
-                    val repaired = runCatching {
-                        val update = repairOwnedGroupState(
-                            id,
-                            stateBytes,
-                            nowMs().toULong(),
-                        )
-                        client.updateGroup(info.groupIdHex, update.state, update.event, current.token)
-                        update
-                    }.onFailure {
-                        if (BuildConfig.DEBUG) {
-                            Log.w(TAG, "Owner group state repair failed", it)
-                        }
-                    }.getOrNull()
-                    if (repaired != null) {
-                        effectiveInfo = repaired.info
-                        effectiveState = repaired.state
-                    }
-                }
+                val effectiveInfo = info
+                val effectiveState = stateBytes
                 val avatarPath = resolveGroupAvatarLocked(
                     client,
                     effectiveInfo,
@@ -8038,6 +8521,25 @@ class SynaRepository(context: Context) {
                             }
                         }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // A relay-supplied state that does not verify is never written.
+                // Keep the last locally verified state and tell the user; an
+                // owner can run the explicit verified-repair action when the
+                // transition was a legitimate leave/ownership transfer.
+                if (failure is IllegalStateException || failure is FfiException) {
+                    error = "A group's membership could not be verified. " +
+                        "Syna kept its last verified state; nothing was changed."
+                    syncError = error
+                    publishLocked()
+                }
+                if (BuildConfig.DEBUG) {
+                    Log.w(
+                        TAG,
+                        "Group state verification failed: ${failure.javaClass.simpleName}",
+                    )
+                }
             } finally {
                 stateBytes.wipe()
             }
@@ -8049,7 +8551,7 @@ class SynaRepository(context: Context) {
                     // History is metadata; a relay or parse failure must never
                     // break group chat or invent placeholder events.
                     if (BuildConfig.DEBUG) {
-                        Log.w(TAG, "Group event history sync failed for ${summary.groupId}", it)
+                        Log.w(TAG, "Group event history sync failed", it)
                     }
                 }
         }
@@ -8058,12 +8560,153 @@ class SynaRepository(context: Context) {
             runCatching { syncMlsMessagesLocked(client, id, group.groupIdHex) }
                 .onFailure {
                     if (BuildConfig.DEBUG) {
-                        Log.w(TAG, "MLS sync failed for ${group.groupIdHex}", it)
+                        Log.w(TAG, "MLS sync failed", it)
                     }
                 }
         }
         lastGroupSync = now
     }
+
+    /**
+     * User-triggered, fully verified repair after a legitimate ownership
+     * transfer or a member leave.
+     *
+     * The relay is never trusted on its own: the locally stored preceding state
+     * must verify under its owner key, the returned event must prove
+     * `successor == previous + leave/transfer`, and the local identity must be
+     * the successor's owner. Only then are the already-verified membership
+     * bytes re-signed with an owner no-op event. If any check fails the method
+     * throws and local state is unchanged.
+     */
+    suspend fun repairOwnedGroupFromVerifiedTransition(groupIdHex: String): String =
+        mutex.withLock {
+            val id = identity ?: throw IllegalStateException("Create your identity first.")
+            val client = api ?: throw IllegalStateException("Connect to a server first.")
+            val existing = current.groupFor(groupIdHex)
+                ?: throw IllegalStateException("Unknown group.")
+            if (!existing.ownerIdHex.equals(id.synaIdHex(), ignoreCase = true)) {
+                throw IllegalStateException(
+                    "Only the current group owner can repair this membership state.",
+                )
+            }
+            val response = client.getGroup(groupIdHex, current.token)
+            val previous = existing.state.base64UrlBytes()
+            val stateBytes = response.state.base64UrlBytes()
+            val eventHex = response.event
+                ?: runCatching { previous.wipe() }.let {
+                    stateBytes.wipe()
+                    throw IllegalStateException(
+                        "The relay did not provide a signed ownership change to verify.",
+                    )
+                }
+            val eventBytes = eventHex.base64UrlBytes()
+            val actorHex = response.eventActor
+                ?: runCatching {
+                    previous.wipe()
+                    stateBytes.wipe()
+                    eventBytes.wipe()
+                }.let {
+                    throw IllegalStateException(
+                        "The relay did not authenticate the ownership change.",
+                    )
+                }
+            val actorPublic = try {
+                response.eventActorPublic
+                    ?.takeIf { it.length == 64 }
+                    ?.let { runCatching { it.hexToBytes() }.getOrNull() }
+                    ?: current.contactFor(actorHex)?.signingPublic
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { runCatching { it.base64UrlBytes() }.getOrNull() }
+                    ?: runCatching {
+                        val bundle = client.fetchBundle(actorHex, current.token)
+                        try {
+                            verifyPrekeyBundle(
+                                bundle,
+                                current.serverIdHex,
+                                nowMs().toULong(),
+                            ).signingPublic
+                        } finally {
+                            bundle.wipe()
+                        }
+                    }.getOrNull()
+                    ?: throw IllegalStateException("The ownership change signer is unknown.")
+            } catch (failure: Exception) {
+                previous.wipe()
+                stateBytes.wipe()
+                eventBytes.wipe()
+                throw failure
+            }
+            val localPublic = id.signingPublic()
+            try {
+                val verified = try {
+                    verifyGroupLeaveUpdate(
+                        previousState = previous,
+                        state = stateBytes,
+                        event = eventBytes,
+                        actorPublic = actorPublic,
+                    )
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    verifyGroupTransferUpdate(
+                        previousState = previous,
+                        state = stateBytes,
+                        event = eventBytes,
+                        previousOwnerPublic = actorPublic,
+                    )
+                }
+                if (!verified.ownerIdHex.equals(id.synaIdHex(), ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "The verified transition does not leave this identity as owner.",
+                    )
+                }
+                val candidates = listOf(localPublic, actorPublic)
+                    .distinctBy { it.toHex() }
+                var repaired: com.syna.core.GroupUpdate? = null
+                var lastFailure: Exception? = null
+                for (previousOwnerPublic in candidates) {
+                    val attempt = runCatching {
+                        repairOwnedGroupState(
+                            id,
+                            previous,
+                            stateBytes,
+                            eventBytes,
+                            previousOwnerPublic,
+                            actorPublic,
+                            nowMs().toULong(),
+                        )
+                    }
+                    val update = attempt.getOrNull()
+                    if (update != null) {
+                        repaired = update
+                        break
+                    }
+                    lastFailure = attempt.exceptionOrNull() as? Exception
+                }
+                val update = repaired ?: throw IllegalStateException(
+                    "The ownership transition could not be verified. Nothing was changed.",
+                    lastFailure,
+                )
+                try {
+                    client.updateGroup(groupIdHex, update.state, update.event, current.token)
+                    upsertGroupLocked(update.info, update.state)
+                    error = null
+                    syncError = null
+                    notice = "Group membership was re-verified and re-signed by you."
+                    persistLocked()
+                    publishLocked()
+                } finally {
+                    update.state.wipe()
+                    update.event.wipe()
+                }
+                return@withLock "Group state repaired from a verified transition."
+            } finally {
+                previous.wipe()
+                stateBytes.wipe()
+                eventBytes.wipe()
+                actorPublic.wipe()
+                localPublic.wipe()
+            }
+        }
 
     /**
      * Fetches the signed membership-event history after the highest retained
@@ -8143,11 +8786,17 @@ class SynaRepository(context: Context) {
                     publicBytes.wipe()
                 }
             }
-            if (pageMax <= after) break
+            val advanced = pageMax > after
             after = pageMax
             pages += 1
-            if (page.events.size < GROUP_EVENT_PAGE_LIMIT ||
-                page.latestEventSeq <= after
+            // A short page can still be followed by more events because the
+            // relay enforces a 4 MiB byte budget per page.
+            if (!groupEventPageHasMore(
+                    fetched = page.events.size,
+                    cursorAdvanced = advanced,
+                    latestEventSeq = page.latestEventSeq,
+                    afterSeq = after,
+                )
             ) {
                 break
             }
@@ -8178,7 +8827,10 @@ class SynaRepository(context: Context) {
         val attempts = (groupEventFailures[key] ?: 0) + 1
         groupEventFailures[key] = attempts
         if (BuildConfig.DEBUG) {
-            Log.w(TAG, "Group event $eventSeq rejected ($attempts)", failure)
+            Log.w(
+                TAG,
+                "Group event $eventSeq rejected ($attempts): ${failure.javaClass.simpleName}",
+            )
         }
         if (attempts == GROUP_EVENT_FAILURE_ALERT_THRESHOLD) {
             error = "Some group activity could not be verified and was skipped."
@@ -8271,14 +8923,14 @@ class SynaRepository(context: Context) {
                 welcomeBytes.wipe()
             }
         }
-        // Commits and welcomes are accepted from the signed owner and admins.
-        // The relay only labels them; the MLS credential is checked in Rust.
-        val commitMembers = (
-            listOf(group.ownerIdHex) +
-                group.members
-                    .filter { GroupPermissions.normalizeRole(it.role) == GroupPermissions.ADMIN }
-                    .map { it.synaIdHex }
-            )
+        // Commit effects are checked against the verified signed owner,
+        // admins, and roster. The relay only labels messages; MLS credentials
+        // and the signed membership policy are enforced in Rust.
+        val policyOwner = group.ownerIdHex.hexToBytes()
+        val policyAdmins = group.members
+            .filter { GroupPermissions.normalizeRole(it.role) == GroupPermissions.ADMIN }
+            .map { it.synaIdHex.hexToBytes() }
+        val policyMembers = (listOf(group.ownerIdHex) + group.members.map { it.synaIdHex })
             .distinctBy { it.lowercase() }
             .map { it.hexToBytes() }
         for (message in messages.sortedBy { it.seq }.filter { it.seq > lastSeq }) {
@@ -8291,10 +8943,12 @@ class SynaRepository(context: Context) {
                             lastSeq = message.seq
                             continue
                         }
-                        val processed = handle.processMessageForGroupAuthorizedMembers(
+                        val processed = handle.processMessageForGroupWithPolicy(
                             groupIdHex.hexToBytes(),
                             bytes,
-                            commitMembers,
+                            policyOwner,
+                            policyAdmins,
+                            policyMembers,
                         )
                         val plaintext = processed.application
                         if (plaintext != null) {
@@ -8313,7 +8967,9 @@ class SynaRepository(context: Context) {
                                 )
                             }
                             try {
-                                val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
+                                val decoded = runCatching {
+                                    decodeMessageBodyForSender(plaintext, mlsSender)
+                                }.getOrNull()
                                 if (decoded == null &&
                                     runCatching { messageBodyKind(plaintext) }.getOrNull() == null
                                 ) {
@@ -8399,10 +9055,12 @@ class SynaRepository(context: Context) {
                     }
                     else -> {
                         if (mlsEnabled) {
-                            val processed = handle.processMessageForGroupAuthorizedMembers(
+                            val processed = handle.processMessageForGroupWithPolicy(
                                 groupIdHex.hexToBytes(),
                                 bytes,
-                                commitMembers,
+                                policyOwner,
+                                policyAdmins,
+                                policyMembers,
                             )
                             if (processed.epochAdvanced) {
                                 epoch = handle.epoch().toLong()
@@ -8418,7 +9076,11 @@ class SynaRepository(context: Context) {
                 val attempts = (mlsMessageFailures[key] ?: 0) + 1
                 mlsMessageFailures[key] = attempts
                 if (BuildConfig.DEBUG) {
-                    Log.w(TAG, "MLS message ${message.seq} rejected ($attempts)", failure)
+                    Log.w(
+                        TAG,
+                        "MLS message ${message.seq} rejected ($attempts): " +
+                            failure.javaClass.simpleName,
+                    )
                 }
                 if (attempts >= 3) {
                     // Do not let one poison message wedge the whole group's
@@ -8434,7 +9096,9 @@ class SynaRepository(context: Context) {
                 bytes.wipe()
             }
         }
-        commitMembers.forEach { it.wipe() }
+        policyAdmins.forEach { it.wipe() }
+        policyMembers.forEach { it.wipe() }
+        policyOwner.wipe()
         current = current.copy(
             groups = current.groups.map {
                 if (it.groupIdHex == groupIdHex) {
@@ -8452,6 +9116,105 @@ class SynaRepository(context: Context) {
         )
         persistLocked()
         if (changed) publishLocked()
+    }
+
+    /**
+     * Accepts a new group only after verifying the complete signed event chain
+     * from the owner-signed `create` event to the relay's current state.
+     *
+     * The expected owner comes from a full invite link and its signing key is
+     * authenticated through a verified prekey bundle. A bare invite code has no
+     * authenticated owner, so bootstrap fails closed until the user opens a
+     * full link. Relay-pruned or incomplete history also fails closed.
+     */
+    private suspend fun verifyGroupBootstrapChainLocked(
+        client: SynaApi,
+        groupIdHex: String,
+        stateBytes: ByteArray,
+    ): GroupInfo {
+        val expectedOwnerId = current.trustedGroupOwnerIds.entries
+            .firstOrNull { it.key.equals(groupIdHex, ignoreCase = true) }
+            ?.value
+            ?: throw IllegalStateException(
+                "Group owner is not authenticated. Open the full invite link before " +
+                    "accepting this group.",
+            )
+        val ownerBundle = client.fetchBundle(expectedOwnerId, current.token)
+        val ownerPeer = try {
+            verifyPrekeyBundle(ownerBundle, current.serverIdHex, nowMs().toULong())
+        } finally {
+            ownerBundle.wipe()
+        }
+        if (!ownerPeer.synaIdHex.equals(expectedOwnerId, ignoreCase = true)) {
+            ownerPeer.signingPublic.wipe()
+            throw IllegalStateException("Group owner identity does not match the invite.")
+        }
+        val ownerPublic = ownerPeer.signingPublic
+        if (ownerPublic.size != 32) {
+            ownerPublic.wipe()
+            throw IllegalStateException("Group owner signing key is invalid.")
+        }
+        val events = mutableListOf<GroupChainEventFfi>()
+        var after = 0L
+        var latest = 0L
+        var pages = 0
+        try {
+            while (pages < MAX_GROUP_EVENT_PAGES_PER_SYNC) {
+                val page = client.fetchGroupEventHistory(
+                    groupIdHex = groupIdHex,
+                    afterSeq = after,
+                    limit = GROUP_EVENT_PAGE_LIMIT,
+                    token = current.token,
+                )
+                latest = page.latestEventSeq
+                if (page.events.isEmpty()) break
+                for (dto in page.events.sortedBy { it.eventSeq }) {
+                    if (dto.eventSeq <= after) continue
+                    if (dto.eventSeq != after + 1) {
+                        throw IllegalStateException("Group event history is not contiguous.")
+                    }
+                    val eventBytes = dto.event.base64UrlBytes()
+                    val actorBytes = try {
+                        dto.eventActorPublic.base64UrlBytes()
+                    } catch (failure: Exception) {
+                        eventBytes.wipe()
+                        throw failure
+                    }
+                    events += GroupChainEventFfi(
+                        eventSeq = dto.eventSeq.toULong(),
+                        event = eventBytes,
+                        actorPublic = actorBytes,
+                    )
+                    after = dto.eventSeq
+                }
+                pages += 1
+                if (after >= latest) break
+            }
+            if (events.isEmpty() || latest <= 0 || after < latest) {
+                throw IllegalStateException("Group event history is incomplete.")
+            }
+            val info = verifyGroupBootstrapChain(
+                groupIdHex = groupIdHex,
+                expectedOwnerIdHex = expectedOwnerId,
+                expectedOwnerPublic = ownerPublic,
+                events = events,
+                state = stateBytes,
+            )
+            upsertContactLocked(
+                ownerPeer.synaIdHex,
+                ownerPeer.displayName,
+                ownerPeer.synaIdHuman,
+                ownerPeer.signingPublic.toBase64Url(),
+            )
+            persistLocked()
+            return info
+        } finally {
+            events.forEach {
+                it.event.wipe()
+                it.actorPublic.wipe()
+            }
+            ownerPublic.wipe()
+        }
     }
 
     private suspend fun verifyGroupStateForSyncLocked(
@@ -8597,7 +9360,9 @@ class SynaRepository(context: Context) {
         val session = sessions[info.senderIdHex]
             ?: throw IllegalStateException("No active session for this group sender.")
         val plaintext = session.decrypt(envelope)
-        val decoded = runCatching { decodeMessageBody(plaintext) }.getOrNull()
+        val decoded = runCatching {
+            decodeMessageBodyForSender(plaintext, info.senderIdHex)
+        }.getOrNull()
         if (decoded == null) {
             if (runCatching { messageBodyKind(plaintext) }.getOrNull() != null) {
                 // A canonical body this build cannot interpret is a control
@@ -8745,6 +9510,24 @@ class SynaRepository(context: Context) {
         session: RatchetSession,
     ): List<SessionRecord> =
         records.filterNot { it.peerIdHex == peerIdHex } + sessionRecord(peerIdHex, session)
+
+    /**
+     * Stores an exact session snapshot returned by `prepareEncrypt` without
+     * re-serializing the live session object.
+     */
+    private fun upsertSessionStateLocked(
+        peerIdHex: String,
+        session: RatchetSession,
+        stateBytes: ByteArray,
+    ): List<SessionRecord> {
+        val record = SessionRecord(
+            peerIdHex = peerIdHex,
+            sessionIdHex = session.sessionIdHex(),
+            state = stateBytes.toBase64Url(),
+            updatedAt = nowMs(),
+        )
+        return current.sessions.filterNot { it.peerIdHex == peerIdHex } + record
+    }
 
     private fun upsertSessionLocked(
         peerIdHex: String,
@@ -8935,9 +9718,13 @@ class SynaRepository(context: Context) {
      * the sender's blob id, so deleting the original must not remove the copy
      * still used by the forwarded message.
      */
-    private fun deleteLocalBlobIfUnreferencedLocked(blobId: String) {
-        if (localBlobIsReferenced(current, blobId)) return
-        localAttachments.delete(blobId)
+    private fun deleteLocalBlobIfUnreferencedLocked(
+        blobId: String,
+        serverId: String = current.serverIdHex,
+        exceptMessageId: String? = null,
+    ) {
+        if (localBlobIsReferenced(current, blobId, serverId, exceptMessageId)) return
+        localAttachments.delete(blobId, serverId)
     }
 
     private fun persistLocked() {
@@ -8973,6 +9760,9 @@ class SynaRepository(context: Context) {
             current.identity == null || !current.onboardingComplete -> Phase.ONBOARDING
             else -> Phase.READY
         }
+        localAttachments.setActiveServer(
+            current.activeServerId.ifBlank { current.serverIdHex },
+        )
         val identityObject = identity
         _snapshot.value = UiSnapshot(
             phase = phase,
@@ -9033,6 +9823,7 @@ class SynaRepository(context: Context) {
         /** Bounded in-process sync window opened by a UnifiedPush wake. */
         const val PUSH_WAKE_WINDOW_MS = 30_000L
         const val FETCH_BATCH = 50
+        const val MAX_ENVELOPE_PAGES_PER_POLL = 64
         const val MAX_ENVELOPE_ATTEMPTS = 3
         const val MAX_MESSAGES = 5_000
         const val MLS_KEY_PACKAGE_TARGET = 10
@@ -9053,6 +9844,29 @@ class SynaRepository(context: Context) {
         const val MAX_MESSAGE_BYTES = 16_000
     }
 }
+
+/**
+ * True when another envelope page should be fetched after a non-empty batch.
+ *
+ * The relay may return fewer rows than `limit` when its per-page byte budget is
+ * reached, so a short page means "keep going until the cursor stops advancing"
+ * rather than "end of stream".
+ */
+internal fun envelopeFetchHasMore(fetched: Int, cursorAdvanced: Boolean): Boolean =
+    fetched > 0 && cursorAdvanced
+
+/**
+ * True when another group-event page should be fetched after a non-empty page.
+ *
+ * `latestEventSeq` is the relay's high-water mark; a short page with a higher
+ * mark means more events remain beyond the byte-budget cutoff.
+ */
+internal fun groupEventPageHasMore(
+    fetched: Int,
+    cursorAdvanced: Boolean,
+    latestEventSeq: Long,
+    afterSeq: Long,
+): Boolean = fetched > 0 && cursorAdvanced && latestEventSeq > afterSeq
 
 /** The server portion of a push registration memo key. */
 internal fun pushRegistrationServerSessionKey(
@@ -9361,12 +10175,35 @@ internal fun planPendingUploadCancellation(
     return PendingUploadCancelPlan.Cancel
 }
 
+/**
+ * Returns a user-facing rejection when a caller rendered an operation for one
+ * server but the repository is now pointed at another. The same peer/conversation
+ * id can exist on both servers, so the server id is the only safe scope.
+ */
+internal fun serverScopeRejection(
+    expectedServerId: String?,
+    activeServerId: String,
+    message: String,
+): String? {
+    if (expectedServerId == null) return null
+    if (!expectedServerId.equals(activeServerId, ignoreCase = true)) return message
+    return null
+}
+
 /** Transport and relay-availability failures that leave a durable outbox retry. */
 internal fun isQueueableSendFailure(failure: Throwable): Boolean {
     if (failure is CancellationException) return false
     if (failure is ApiException) return failure.status >= 500
     return failure is IOException
 }
+
+/**
+ * Distinguishes a durable outbox entry from a permanent rejection. A queued
+ * message has not reached the relay and will be retried; FAILED means the
+ * current send will not be retried automatically.
+ */
+internal fun messageStatusAfterSendFailure(queued: Boolean): MessageStatus =
+    if (queued) MessageStatus.QUEUED else MessageStatus.FAILED
 
 /**
  * True for cleanup responses that mean the reservation is already gone or can
@@ -9444,9 +10281,72 @@ internal fun localBlobIsReferenced(state: PersistedState, blobId: String): Boole
     if (state.messages.any { it.attachment?.blobId == blobId }) return true
     if (state.pendingAttachmentUploads.any { it.blobId == blobId }) return true
     return state.serverStates.values.any { server ->
-        server.messages.any { it.attachment?.blobId == blobId } ||
-            server.pendingAttachmentUploads.any { it.blobId == blobId }
+        localBlobIsReferencedInServer(server, blobId)
     }
+}
+
+/** True when [serverState]'s messages or pending uploads reference [blobId]. */
+internal fun localBlobIsReferencedInServer(
+    serverState: PersistedServerState,
+    blobId: String,
+    exceptMessageId: String? = null,
+): Boolean {
+    if (serverState.messages.any {
+            it.id != exceptMessageId && it.attachment?.blobId == blobId
+        }
+    ) {
+        return true
+    }
+    return serverState.pendingAttachmentUploads.any { it.blobId == blobId }
+}
+
+/**
+ * True when [serverId]'s local state still needs [blobId]. The flat fields
+ * belong to the currently loaded server; inactive servers live in
+ * [PersistedState.serverStates].
+ */
+internal fun localBlobIsReferenced(
+    state: PersistedState,
+    blobId: String,
+    serverId: String,
+    exceptMessageId: String? = null,
+): Boolean {
+    if (serverId.isBlank()) return localBlobIsReferenced(state, blobId)
+    val loadedServerId = state.serverIdHex.ifBlank { state.activeServerId }
+    if (serverId.equals(loadedServerId, ignoreCase = true)) {
+        if (state.messages.any {
+                it.id != exceptMessageId && it.attachment?.blobId == blobId
+            }
+        ) {
+            return true
+        }
+        if (state.pendingAttachmentUploads.any { it.blobId == blobId }) return true
+    }
+    val snapshot = state.serverStates.entries.firstOrNull {
+        it.key.equals(serverId, ignoreCase = true)
+    }?.value ?: return false
+    return localBlobIsReferencedInServer(snapshot, blobId, exceptMessageId)
+}
+
+/**
+ * Source identity for resumable uploads. A URI is not a content identity:
+ * the same URI and size can produce different bytes. Old rows with no stored
+ * content hash are never resumed.
+ */
+internal fun pendingUploadSourceMatches(
+    upload: PendingAttachmentUpload,
+    sourceKey: String,
+    chatKey: String,
+    plaintextSize: Long,
+    sourceContentSha256: String,
+): Boolean {
+    if (upload.sourceKey != sourceKey || upload.chatKey != chatKey) return false
+    if (upload.plaintextSize != plaintextSize) return false
+    val expected = upload.sourceContentSha256.trim()
+    if (expected.length != 64 || expected.any { it !in "0123456789abcdefABCDEF" }) return false
+    val actual = sourceContentSha256.trim()
+    if (actual.length != 64 || actual.any { it !in "0123456789abcdefABCDEF" }) return false
+    return expected.equals(actual, ignoreCase = true)
 }
 
 /**

@@ -18,7 +18,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.syna.app.data.ServerJoinPreview
-import com.syna.core.synaIdHuman
 
 /**
  * Reviews a verified server before admission. This is intentionally a decision
@@ -32,11 +31,12 @@ fun ServerJoinPreviewDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val identity = runCatching { synaIdHuman(preview.serverIdHex) }
-        .getOrDefault(preview.serverIdHex)
+    val identity = formatServerIdHuman(preview.serverIdHex)
+        .ifBlank { preview.serverIdHex }
     // A claimed server needs an invite; an unclaimed server needs owner setup.
     val modeMismatch = preview.claimed == setupMode
     val mode = if (setupMode) "Claim server" else "Join server"
+    val https = preview.serverUrl.trim().lowercase().startsWith("https://")
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${preview.name.ifBlank { "Syna server" }} · $mode") },
@@ -55,8 +55,12 @@ fun ServerJoinPreviewDialog(
                     monospace = true,
                 )
                 PreviewRow(
-                    "TLS fingerprint",
-                    preview.tlsFingerprintHex.ifBlank { "Not used (plain HTTP)" },
+                    "Transport fingerprint",
+                    when {
+                        preview.tlsFingerprintHex.isNotBlank() -> preview.tlsFingerprintHex
+                        https -> "Not recorded — first HTTPS use would trust the presented certificate"
+                        else -> "Not used (plain HTTP)"
+                    },
                     monospace = preview.tlsFingerprintHex.isNotBlank(),
                 )
                 if (modeMismatch) {
@@ -76,7 +80,7 @@ fun ServerJoinPreviewDialog(
                             "role it grants. Confirm the server ID with the person who invited you."
                     } else {
                         "This server is not claimed yet. Setting it up makes this identity " +
-                            "its owner. Check the server ID and TLS fingerprint with the operator " +
+                            "its owner. Check the server ID and transport fingerprint with the operator " +
                             "before continuing."
                     },
                     style = MaterialTheme.typography.bodySmall,

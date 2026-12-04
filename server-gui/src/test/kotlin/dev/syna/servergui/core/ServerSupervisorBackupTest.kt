@@ -3,6 +3,7 @@ package dev.syna.servergui.core
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
@@ -11,6 +12,47 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeFalse
 
 class ServerSupervisorBackupTest {
+    @Test
+    fun `an exit-zero backup that fails verification is not reported as success`() = runBlocking {
+        assumeFalse("POSIX fake binary test", PlatformPaths.isWindows)
+
+        val directory = Files.createTempDirectory("syna-gui-supervisor-invalid-backup")
+        val binary = directory.resolve("fake-syna-server")
+        val database = directory.resolve("syna.db")
+        Files.writeString(database, "fake database for backup planning")
+        Files.writeString(
+            binary,
+            """
+            #!/bin/sh
+            echo "{}" > "${'$'}SYNA_BACKUP_DIR/backup.json"
+            exit 0
+            """.trimIndent() + "\n",
+        )
+        assertTrue(binary.toFile().setExecutable(true))
+
+        val config = AppConfig(
+            databasePath = database.toString(),
+            bindAddress = "127.0.0.1:8443",
+            tlsEnabled = false,
+            tlsDirectory = "",
+            blobDirectory = directory.resolve("blobs").toString(),
+            avatarDirectory = directory.resolve("avatars").toString(),
+            serverBinaryPath = binary.toString(),
+        )
+        val supervisor = ServerSupervisor(
+            resolver = ServerBinaryResolver(repoRoot = null, getenv = { null }),
+        )
+        try {
+            val parent = directory.resolve("backups").also(Files::createDirectories)
+            val result = supervisor.backup(config, parent)
+            assertFalse(result.success, result.message)
+            assertTrue(result.message.contains("verif"), result.message)
+        } finally {
+            supervisor.shutdownNow()
+            directory.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun `backup runs while the supervised server is running`() = runBlocking {
         assumeFalse("POSIX fake binary test", PlatformPaths.isWindows)

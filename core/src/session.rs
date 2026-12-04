@@ -400,7 +400,12 @@ impl Session {
         .map(PendingEncryption::into_envelope)
     }
 
-    fn prepare_encrypt_kind(
+    /// Encrypts a payload of the given envelope kind and returns the session
+    /// state after encryption.
+    ///
+    /// This is the explicit-state variant used by the FFI persist-before-send
+    /// path. See [`PendingEncryption`] for the required ordering.
+    pub fn prepare_encrypt_kind(
         &mut self,
         kind: EnvelopeType,
         payload: &[u8],
@@ -957,6 +962,11 @@ pub fn initiate(
     if let Some(opk) = &bundle.one_time_prekey {
         ikm.extend_from_slice(&ephemeral.diffie_hellman(&opk.public)?);
         ikm.extend_from_slice(&identity.identity_dh(&opk.public)?);
+    } else {
+        // SPK-only sessions have no one-time prekey contribution. Mix the
+        // responder's identity DH so possession of the signed prekey alone
+        // cannot reconstruct the session key.
+        ikm.extend_from_slice(&ephemeral.diffie_hellman(&peer_doc.dh_public)?);
     }
 
     let init_nonce = random_bytes::<32>()?;
@@ -1104,6 +1114,8 @@ pub fn accept(
     if let Some(opk) = one_time_prekey {
         ikm.extend_from_slice(&opk.diffie_hellman(&handshake.ephemeral_public)?);
         ikm.extend_from_slice(&opk.diffie_hellman(&peer_doc.dh_public)?);
+    } else {
+        ikm.extend_from_slice(&identity.identity_dh(&handshake.ephemeral_public)?);
     }
     let doc_b_bytes = identity_doc.to_bytes()?;
     let transcript = transcript_with_ephemeral(

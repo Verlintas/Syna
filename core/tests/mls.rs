@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use syna_core::identity::Identity;
-use syna_core::mls::{MlsAddResult, MlsClient, MlsError};
+use syna_core::mls::{MlsAddResult, MlsClient, MlsCommitPolicy, MlsError};
 
 fn new_key_package(identity: &Identity) -> (MlsClient, Vec<u8>) {
     let client = MlsClient::new();
@@ -52,7 +52,7 @@ fn two_member_group_round_trip() {
     assert_eq!(member_ids(&alice_client), expected_ids(&[&alice, &bob]));
 
     let message = alice_client.create_message(&alice, b"hello bob").unwrap();
-    let processed = bob_client.process_message(&message).unwrap();
+    let processed = bob_client.process_message_unverified(&message).unwrap();
 
     assert_eq!(
         processed.application.as_deref(),
@@ -61,7 +61,7 @@ fn two_member_group_round_trip() {
     assert!(!processed.epoch_advanced);
 
     let reply = bob_client.create_message(&bob, b"hello alice").unwrap();
-    let processed = alice_client.process_message(&reply).unwrap();
+    let processed = alice_client.process_message_unverified(&reply).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"hello alice".as_slice())
@@ -83,7 +83,7 @@ fn third_member_join_and_existing_member_process_commit() {
         .unwrap();
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
-    let processed = bob_client.process_message(&add.commit).unwrap();
+    let processed = bob_client.process_message_unverified(&add.commit).unwrap();
     assert!(processed.epoch_advanced);
     assert!(processed.application.is_none());
     assert_eq!(bob_client.epoch().unwrap(), 2);
@@ -96,8 +96,8 @@ fn third_member_join_and_existing_member_process_commit() {
     let message = alice_client
         .create_message(&alice, b"after charlie joined")
         .unwrap();
-    let bob_processed = bob_client.process_message(&message).unwrap();
-    let charlie_processed = charlie_client.process_message(&message).unwrap();
+    let bob_processed = bob_client.process_message_unverified(&message).unwrap();
+    let charlie_processed = charlie_client.process_message_unverified(&message).unwrap();
 
     assert_eq!(
         bob_processed.application.as_deref(),
@@ -137,14 +137,14 @@ fn export_import_preserves_group_and_epoch() {
     let message = alice_client
         .create_message(&alice, b"after snapshot")
         .unwrap();
-    let processed = bob_client.process_message(&message).unwrap();
+    let processed = bob_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"after snapshot".as_slice())
     );
 
     let reply = bob_client.create_message(&bob, b"snapshot reply").unwrap();
-    let processed = alice_client.process_message(&reply).unwrap();
+    let processed = alice_client.process_message_unverified(&reply).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"snapshot reply".as_slice())
@@ -178,7 +178,7 @@ fn commit_advances_epoch_and_member_list() {
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
     assert_eq!(alice_client.epoch().unwrap(), 2);
-    let processed = bob_client.process_message(&add.commit).unwrap();
+    let processed = bob_client.process_message_unverified(&add.commit).unwrap();
     assert!(processed.epoch_advanced);
     assert_eq!(bob_client.epoch().unwrap(), 2);
     assert_eq!(
@@ -236,7 +236,10 @@ fn fifty_member_group_smoke() {
 
     let message = alice_client.create_message(&alice, b"hello fifty").unwrap();
     for index in [0_usize, 24, 48] {
-        let processed = members[index].1.process_message(&message).unwrap();
+        let processed = members[index]
+            .1
+            .process_message_unverified(&message)
+            .unwrap();
         assert_eq!(
             processed.application.as_deref(),
             Some(b"hello fifty".as_slice())
@@ -295,12 +298,14 @@ fn one_client_can_hold_two_groups_and_message_independently() {
     assert_eq!(alice_client.groups(), vec![GROUP_A, GROUP_B]);
     assert_eq!(alice_client.active_group(), Some(GROUP_A));
 
-    let processed = bob_client.process_message(&message_a).unwrap();
+    let processed = bob_client.process_message_unverified(&message_a).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"only group A".as_slice())
     );
-    let processed = charlie_client.process_message(&message_b).unwrap();
+    let processed = charlie_client
+        .process_message_unverified(&message_b)
+        .unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"only group B".as_slice())
@@ -311,7 +316,7 @@ fn one_client_can_hold_two_groups_and_message_independently() {
         .create_message(&charlie, b"reply in B")
         .unwrap();
     let processed = alice_client
-        .process_message_for_group(GROUP_A, &reply_a)
+        .process_message_for_group_unverified(GROUP_A, &reply_a)
         .unwrap();
     assert_eq!(
         processed.application.as_deref(),
@@ -319,7 +324,7 @@ fn one_client_can_hold_two_groups_and_message_independently() {
     );
     assert_eq!(alice_client.active_group(), Some(GROUP_A));
     let processed = alice_client
-        .process_message_for_group(GROUP_B, &reply_b)
+        .process_message_for_group_unverified(GROUP_B, &reply_b)
         .unwrap();
     assert_eq!(
         processed.application.as_deref(),
@@ -327,7 +332,11 @@ fn one_client_can_hold_two_groups_and_message_independently() {
     );
     assert_eq!(alice_client.active_group(), Some(GROUP_B));
 
-    assert!(charlie_client.process_message(&message_a).is_err());
+    assert!(
+        charlie_client
+            .process_message_unverified(&message_a)
+            .is_err()
+    );
 }
 
 #[test]
@@ -378,14 +387,14 @@ fn join_two_welcomes_from_one_client() {
         .unwrap();
     let message_b = bob_client.create_message(&bob, b"hello from B").unwrap();
     let processed = dave_client
-        .process_message_for_group(GROUP_A, &message_a)
+        .process_message_for_group_unverified(GROUP_A, &message_a)
         .unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"hello from A".as_slice())
     );
     let processed = dave_client
-        .process_message_for_group(GROUP_B, &message_b)
+        .process_message_for_group_unverified(GROUP_B, &message_b)
         .unwrap();
     assert_eq!(
         processed.application.as_deref(),
@@ -396,12 +405,12 @@ fn join_two_welcomes_from_one_client() {
     let reply_a = dave_client.create_message(&dave, b"reply from A").unwrap();
     dave_client.select_group(GROUP_B).unwrap();
     let reply_b = dave_client.create_message(&dave, b"reply from B").unwrap();
-    let processed = alice_client.process_message(&reply_a).unwrap();
+    let processed = alice_client.process_message_unverified(&reply_a).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"reply from A".as_slice())
     );
-    let processed = bob_client.process_message(&reply_b).unwrap();
+    let processed = bob_client.process_message_unverified(&reply_b).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"reply from B".as_slice())
@@ -423,7 +432,7 @@ fn owner_removes_member_and_existing_members_process_commit() {
         .unwrap();
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
-    bob_client.process_message(&add.commit).unwrap();
+    bob_client.process_message_unverified(&add.commit).unwrap();
     charlie_client
         .join_from_welcome(&charlie, &add.welcome, add.group_id)
         .unwrap();
@@ -436,7 +445,9 @@ fn owner_removes_member_and_existing_members_process_commit() {
     assert_eq!(alice_client.epoch().unwrap(), 3);
     assert_eq!(member_ids(&alice_client), expected_ids(&[&alice, &charlie]));
 
-    let processed = charlie_client.process_message(&removal.commit).unwrap();
+    let processed = charlie_client
+        .process_message_unverified(&removal.commit)
+        .unwrap();
     assert!(processed.epoch_advanced);
     assert!(processed.sender.is_none());
     assert_eq!(charlie_client.epoch().unwrap(), 3);
@@ -445,7 +456,9 @@ fn owner_removes_member_and_existing_members_process_commit() {
         expected_ids(&[&alice, &charlie])
     );
 
-    let processed = bob_client.process_message(&removal.commit).unwrap();
+    let processed = bob_client
+        .process_message_unverified(&removal.commit)
+        .unwrap();
     assert!(processed.epoch_advanced);
     assert_eq!(bob_client.epoch().unwrap(), 3);
     assert_eq!(member_ids(&bob_client), expected_ids(&[&alice, &charlie]));
@@ -454,12 +467,12 @@ fn owner_removes_member_and_existing_members_process_commit() {
     let message = alice_client
         .create_message(&alice, b"after bob was removed")
         .unwrap();
-    let processed = charlie_client.process_message(&message).unwrap();
+    let processed = charlie_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"after bob was removed".as_slice())
     );
-    assert!(bob_client.process_message(&message).is_err());
+    assert!(bob_client.process_message_unverified(&message).is_err());
 }
 
 #[test]
@@ -477,7 +490,7 @@ fn member_can_propose_self_remove_and_another_member_commits() {
         .unwrap();
 
     let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
-    bob_client.process_message(&add.commit).unwrap();
+    bob_client.process_message_unverified(&add.commit).unwrap();
     charlie_client
         .join_from_welcome(&charlie, &add.welcome, add.group_id)
         .unwrap();
@@ -495,7 +508,7 @@ fn member_can_propose_self_remove_and_another_member_commits() {
     // Remaining members must see the proposal before the commit that
     // references it.
     for client in [&mut alice_client, &mut charlie_client] {
-        let processed = client.process_message(&proposal).unwrap();
+        let processed = client.process_message_unverified(&proposal).unwrap();
         assert!(!processed.epoch_advanced);
         assert!(processed.application.is_none());
         assert_eq!(client.epoch().unwrap(), epoch_before);
@@ -507,7 +520,9 @@ fn member_can_propose_self_remove_and_another_member_commits() {
     assert_eq!(alice_client.epoch().unwrap(), epoch_before + 1);
     assert_eq!(member_ids(&alice_client), expected_ids(&[&alice, &charlie]));
 
-    let processed = charlie_client.process_message(&removal.commit).unwrap();
+    let processed = charlie_client
+        .process_message_unverified(&removal.commit)
+        .unwrap();
     assert!(processed.epoch_advanced);
     assert!(processed.sender.is_none());
     assert_eq!(charlie_client.epoch().unwrap(), epoch_before + 1);
@@ -516,7 +531,9 @@ fn member_can_propose_self_remove_and_another_member_commits() {
         expected_ids(&[&alice, &charlie])
     );
 
-    let processed = bob_client.process_message(&removal.commit).unwrap();
+    let processed = bob_client
+        .process_message_unverified(&removal.commit)
+        .unwrap();
     assert!(processed.epoch_advanced);
     assert_eq!(bob_client.epoch().unwrap(), epoch_before + 1);
     assert!(bob_client.create_message(&bob, b"i left").is_err());
@@ -524,7 +541,7 @@ fn member_can_propose_self_remove_and_another_member_commits() {
     let message = alice_client
         .create_message(&alice, b"bob left the group")
         .unwrap();
-    let processed = charlie_client.process_message(&message).unwrap();
+    let processed = charlie_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"bob left the group".as_slice())
@@ -533,7 +550,7 @@ fn member_can_propose_self_remove_and_another_member_commits() {
         processed.sender.as_deref(),
         Some(alice.syna_id().as_bytes().as_slice())
     );
-    assert!(bob_client.process_message(&message).is_err());
+    assert!(bob_client.process_message_unverified(&message).is_err());
 }
 
 #[test]
@@ -565,7 +582,7 @@ fn remove_members_rejects_self() {
     let message = alice_client
         .create_message(&alice, b"self removal rejected")
         .unwrap();
-    let processed = bob_client.process_message(&message).unwrap();
+    let processed = bob_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"self removal rejected".as_slice())
@@ -596,7 +613,7 @@ fn removing_unknown_member_fails_without_state_change() {
     let message = alice_client
         .create_message(&alice, b"removal never happened")
         .unwrap();
-    let processed = bob_client.process_message(&message).unwrap();
+    let processed = bob_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"removal never happened".as_slice())
@@ -629,7 +646,7 @@ fn removing_duplicate_ids_rejected() {
     let message = alice_client
         .create_message(&alice, b"still all here")
         .unwrap();
-    let processed = bob_client.process_message(&message).unwrap();
+    let processed = bob_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"still all here".as_slice())
@@ -655,7 +672,7 @@ fn application_message_reports_authenticated_sender_credential() {
     spoofed_payload.extend_from_slice(b";device=server;hello alice");
 
     let message = bob_client.create_message(&bob, &spoofed_payload).unwrap();
-    let processed = alice_client.process_message(&message).unwrap();
+    let processed = alice_client.process_message_unverified(&message).unwrap();
 
     assert_eq!(
         processed.application.as_deref(),
@@ -671,7 +688,7 @@ fn application_message_reports_authenticated_sender_credential() {
     );
 
     let reply = alice_client.create_message(&alice, b"hello bob").unwrap();
-    let processed = bob_client.process_message(&reply).unwrap();
+    let processed = bob_client.process_message_unverified(&reply).unwrap();
     assert_eq!(
         processed.sender.as_deref(),
         Some(alice.syna_id().as_bytes().as_slice())
@@ -708,9 +725,13 @@ fn tampered_welcome_or_message_rejected() {
     let mut tampered_message = message.clone();
     let last = tampered_message.len() - 1;
     tampered_message[last] ^= 1;
-    assert!(bob_client.process_message(&tampered_message).is_err());
+    assert!(
+        bob_client
+            .process_message_unverified(&tampered_message)
+            .is_err()
+    );
 
-    let processed = bob_client.process_message(&message).unwrap();
+    let processed = bob_client.process_message_unverified(&message).unwrap();
     assert_eq!(
         processed.application.as_deref(),
         Some(b"tamper me".as_slice())
@@ -767,13 +788,19 @@ fn authorized_members_accept_admin_commit_and_reject_plain_member_commit() {
         .join_from_welcome(&charlie, &charlie_add.welcome, charlie_add.group_id)
         .unwrap();
     bob_client
-        .process_message(&charlie_add.commit)
+        .process_message_unverified(&charlie_add.commit)
         .expect("bob merges charlie's add commit");
 
-    let owner_and_admin = [
-        alice.syna_id().as_bytes().to_vec(),
-        bob.syna_id().as_bytes().to_vec(),
+    let signed_roster = [
+        *alice.syna_id().as_bytes(),
+        *bob.syna_id().as_bytes(),
+        *charlie.syna_id().as_bytes(),
     ];
+    let admin_policy = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        vec![*bob.syna_id().as_bytes()],
+        signed_roster.to_vec(),
+    );
     let epoch_before = alice_client.epoch().unwrap();
 
     // Charlie is an ordinary member. His valid MLS removal commit is rejected
@@ -783,27 +810,25 @@ fn authorized_members_accept_admin_commit_and_reject_plain_member_commit() {
         .unwrap();
     assert!(matches!(
         alice_client
-            .process_message_for_group_authorized_members(
-                group_id,
-                &member_commit.commit,
-                &owner_and_admin,
-            )
+            .process_message_for_group_with_policy(group_id, &member_commit.commit, &admin_policy,)
             .unwrap_err(),
         MlsError::UnauthorizedCommit
     ));
     assert_eq!(alice_client.epoch().unwrap(), epoch_before);
 
-    // Bob is the signed admin in this scenario. His removal commit is accepted
-    // for owner plus admin.
+    // Bob is the signed admin in this scenario. His removal of an ordinary
+    // member is accepted; the signed successor roster no longer contains
+    // Charlie.
     let admin_commit = bob_client
         .remove_members(&bob, &[charlie.syna_id().as_bytes().to_vec()])
         .unwrap();
+    let successor_policy = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        vec![*bob.syna_id().as_bytes()],
+        vec![*alice.syna_id().as_bytes(), *bob.syna_id().as_bytes()],
+    );
     let processed = alice_client
-        .process_message_for_group_authorized_members(
-            group_id,
-            &admin_commit.commit,
-            &owner_and_admin,
-        )
+        .process_message_for_group_with_policy(group_id, &admin_commit.commit, &successor_policy)
         .unwrap();
     assert!(processed.epoch_advanced);
     assert_eq!(alice_client.epoch().unwrap(), epoch_before + 1);
@@ -829,4 +854,219 @@ fn authorized_processing_accepts_owner_commit() {
         .unwrap();
     assert!(processed.epoch_advanced);
     assert_eq!(bob_client.epoch().unwrap(), 2);
+}
+
+#[test]
+fn signed_admin_cannot_remove_the_owner() {
+    let alice = Identity::generate().unwrap();
+    let bob = Identity::generate().unwrap();
+    let charlie = Identity::generate().unwrap();
+    let group_id = [40_u8; 16];
+
+    let mut alice_client = MlsClient::new();
+    alice_client.create_group(&alice, group_id).unwrap();
+    let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, group_id)
+        .unwrap();
+    let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
+    bob_client.process_message_unverified(&add.commit).unwrap();
+    charlie_client
+        .join_from_welcome(&charlie, &add.welcome, group_id)
+        .unwrap();
+
+    // Bob is a signed admin and can build a valid MLS removal of the owner.
+    let malicious = bob_client
+        .remove_members(&bob, &[alice.syna_id().as_bytes().to_vec()])
+        .unwrap();
+    let policy = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        vec![*bob.syna_id().as_bytes()],
+        vec![
+            *alice.syna_id().as_bytes(),
+            *bob.syna_id().as_bytes(),
+            *charlie.syna_id().as_bytes(),
+        ],
+    );
+    let epoch_before = charlie_client.epoch().unwrap();
+    let members_before = member_ids(&charlie_client);
+    assert!(matches!(
+        charlie_client
+            .process_message_for_group_with_policy(group_id, &malicious.commit, &policy)
+            .unwrap_err(),
+        MlsError::CannotRemoveOwner
+    ));
+    assert_eq!(charlie_client.epoch().unwrap(), epoch_before);
+    assert_eq!(member_ids(&charlie_client), members_before);
+}
+
+#[test]
+fn signed_admin_cannot_remove_another_admin() {
+    let alice = Identity::generate().unwrap();
+    let bob = Identity::generate().unwrap();
+    let dave = Identity::generate().unwrap();
+    let charlie = Identity::generate().unwrap();
+    let group_id = [41_u8; 16];
+
+    let mut alice_client = MlsClient::new();
+    alice_client.create_group(&alice, group_id).unwrap();
+    let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, group_id)
+        .unwrap();
+    let (mut dave_client, add) = add_member(&mut alice_client, &alice, &dave);
+    bob_client.process_message_unverified(&add.commit).unwrap();
+    dave_client
+        .join_from_welcome(&dave, &add.welcome, group_id)
+        .unwrap();
+    let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
+    bob_client.process_message_unverified(&add.commit).unwrap();
+    dave_client.process_message_unverified(&add.commit).unwrap();
+    charlie_client
+        .join_from_welcome(&charlie, &add.welcome, group_id)
+        .unwrap();
+    let epoch_before = charlie_client.epoch().unwrap();
+
+    // Bob and Dave are both signed admins.
+    let malicious = bob_client
+        .remove_members(&bob, &[dave.syna_id().as_bytes().to_vec()])
+        .unwrap();
+    let signed_roster = vec![
+        *alice.syna_id().as_bytes(),
+        *bob.syna_id().as_bytes(),
+        *dave.syna_id().as_bytes(),
+        *charlie.syna_id().as_bytes(),
+    ];
+    let policy = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        vec![*bob.syna_id().as_bytes(), *dave.syna_id().as_bytes()],
+        signed_roster.clone(),
+    );
+    let retry_state = charlie_client.export_state().unwrap();
+    assert!(matches!(
+        charlie_client
+            .process_message_for_group_with_policy(group_id, &malicious.commit, &policy)
+            .unwrap_err(),
+        MlsError::SignedRosterMismatch | MlsError::UnauthorizedCommit
+    ));
+    assert_eq!(charlie_client.epoch().unwrap(), epoch_before);
+
+    // Even if the supplied roster no longer lists the removed admin, the
+    // verified admin set still proves that only the owner could remove them.
+    let mut retry_client = MlsClient::import_state(&retry_state).unwrap();
+    let roster_without_dave = vec![
+        *alice.syna_id().as_bytes(),
+        *bob.syna_id().as_bytes(),
+        *charlie.syna_id().as_bytes(),
+    ];
+    let policy_without_dave = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        vec![*bob.syna_id().as_bytes(), *dave.syna_id().as_bytes()],
+        roster_without_dave,
+    );
+    assert!(matches!(
+        retry_client
+            .process_message_for_group_with_policy(
+                group_id,
+                &malicious.commit,
+                &policy_without_dave,
+            )
+            .unwrap_err(),
+        MlsError::UnauthorizedCommit
+    ));
+    assert_eq!(retry_client.epoch().unwrap(), epoch_before);
+}
+
+#[test]
+fn signed_admin_cannot_add_an_off_roster_member() {
+    let alice = Identity::generate().unwrap();
+    let bob = Identity::generate().unwrap();
+    let mallory = Identity::generate().unwrap();
+    let group_id = [42_u8; 16];
+
+    let mut alice_client = MlsClient::new();
+    alice_client.create_group(&alice, group_id).unwrap();
+    let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, group_id)
+        .unwrap();
+
+    let (_mallory_client, key_package) = new_key_package(&mallory);
+    let injected = bob_client
+        .add_members(
+            &bob,
+            &[key_package],
+            &[mallory.syna_id().as_bytes().to_vec()],
+        )
+        .unwrap();
+    let policy = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        vec![*bob.syna_id().as_bytes()],
+        vec![*alice.syna_id().as_bytes(), *bob.syna_id().as_bytes()],
+    );
+    let epoch_before = alice_client.epoch().unwrap();
+    let members_before = member_ids(&alice_client);
+    assert!(matches!(
+        alice_client
+            .process_message_for_group_with_policy(group_id, &injected.commit, &policy)
+            .unwrap_err(),
+        MlsError::SignedRosterMismatch
+    ));
+    assert_eq!(alice_client.epoch().unwrap(), epoch_before);
+    assert_eq!(member_ids(&alice_client), members_before);
+}
+
+#[test]
+fn ordinary_member_commit_is_rejected_by_the_authorized_path() {
+    let alice = Identity::generate().unwrap();
+    let bob = Identity::generate().unwrap();
+    let charlie = Identity::generate().unwrap();
+    let group_id = [43_u8; 16];
+
+    let mut alice_client = MlsClient::new();
+    alice_client.create_group(&alice, group_id).unwrap();
+    let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, group_id)
+        .unwrap();
+    let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
+    bob_client.process_message_unverified(&add.commit).unwrap();
+    charlie_client
+        .join_from_welcome(&charlie, &add.welcome, group_id)
+        .unwrap();
+
+    let malicious = charlie_client
+        .remove_members(&charlie, &[bob.syna_id().as_bytes().to_vec()])
+        .unwrap();
+    let policy = MlsCommitPolicy::signed(
+        *alice.syna_id().as_bytes(),
+        Vec::new(),
+        vec![
+            *alice.syna_id().as_bytes(),
+            *bob.syna_id().as_bytes(),
+            *charlie.syna_id().as_bytes(),
+        ],
+    );
+    let epoch_before = alice_client.epoch().unwrap();
+    let owner_only_state = alice_client.export_state().unwrap();
+    // The full signed-roster policy and the owner-only convenience path both
+    // reject an ordinary member's commit.
+    assert!(matches!(
+        alice_client
+            .process_message_for_group_with_policy(group_id, &malicious.commit, &policy)
+            .unwrap_err(),
+        MlsError::UnauthorizedCommit
+    ));
+    let mut owner_only_client = MlsClient::import_state(&owner_only_state).unwrap();
+    assert!(matches!(
+        owner_only_client
+            .process_message_for_group_authorized(
+                group_id,
+                &malicious.commit,
+                alice.syna_id().as_bytes(),
+            )
+            .unwrap_err(),
+        MlsError::UnauthorizedCommit
+    ));
+    assert_eq!(alice_client.epoch().unwrap(), epoch_before);
 }

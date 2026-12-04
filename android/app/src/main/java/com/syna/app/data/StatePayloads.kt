@@ -215,9 +215,12 @@ internal object StatePayloads {
         codec: Json = stateStorageCodec,
     ): String {
         val meta = codec.parseToJsonElement(metaJson).jsonObject
+        // The flat JSON mirrors whichever server is currently loaded, which can
+        // differ from activeServerId during a background sweep. Attribute the
+        // flat messages to serverIdHex exactly as split() did.
         val metaWithMessages = StateMessageRows.attachMessages(
             meta,
-            messagesByServerId[StateMessageRows.activeServerId(meta)].orEmpty(),
+            messagesByServerId[StateMessageRows.flatMessageServerId(meta)].orEmpty(),
             codec,
         )
         val serverStates = JsonObject(

@@ -46,6 +46,7 @@ import dev.syna.servergui.core.AppConfigStore
 import dev.syna.servergui.core.AutoBackupScheduler
 import dev.syna.servergui.core.AutoBackupStatus
 import dev.syna.servergui.core.BackupInspector
+import dev.syna.servergui.core.BackupKind
 import dev.syna.servergui.core.BackupResult
 import dev.syna.servergui.core.BackupSchedule
 import dev.syna.servergui.core.BinaryResolution
@@ -115,25 +116,31 @@ fun SynaApp(
             configProvider = { config },
             relayRunning = { supervisor.snapshot.value.phase == ServerPhase.RUNNING },
             backupRunning = { supervisor.operationRunning.value },
-            runBackup = { candidate, parent -> supervisor.backup(candidate, parent) },
+            runBackup = { candidate, parent, kind -> supervisor.backup(candidate, parent, kind) },
             onConfigChanged = { updated ->
                 // The scheduler only owns the backup status fields. Merge them
-                // into the current config instead of replacing a newer path or
-                // schedule edit made by the operator while the backup ran.
-                val merged = config.copy(
-                    autoBackupLastRunEpochMs = updated.autoBackupLastRunEpochMs,
-                    autoBackupNextRunEpochMs = updated.autoBackupNextRunEpochMs,
-                    autoBackupLastSucceeded = updated.autoBackupLastSucceeded,
-                    autoBackupLastResult = updated.autoBackupLastResult,
-                ).normalized()
-                config = merged
-                configStore.save(merged).onFailure { error ->
-                    configNotice = currentStrings.format(
-                        StringKey.CONFIG_SAVE_FAILED_AUTO,
-                        configStore.file.toString(),
-                        error.message ?: error::class.simpleName.orEmpty(),
+                // into a fresh read of the file so a newer path or schedule
+                // edit made while the backup ran is preserved.
+                configStore.update { current ->
+                    current.copy(
+                        autoBackupLastRunEpochMs = updated.autoBackupLastRunEpochMs,
+                        autoBackupNextRunEpochMs = updated.autoBackupNextRunEpochMs,
+                        autoBackupLastSucceeded = updated.autoBackupLastSucceeded,
+                        autoBackupLastResult = updated.autoBackupLastResult,
                     )
-                }
+                }.fold(
+                    onSuccess = { saved ->
+                        config = saved
+                        onLanguagePreferenceChanged(saved.language)
+                    },
+                    onFailure = { error ->
+                        configNotice = currentStrings.format(
+                            StringKey.CONFIG_SAVE_FAILED_AUTO,
+                            configStore.file.toString(),
+                            error.message ?: error::class.simpleName.orEmpty(),
+                        )
+                    },
+                )
             },
         )
     }
@@ -142,8 +149,11 @@ fun SynaApp(
     val snapshot by supervisor.snapshot.collectAsState()
     val logs by supervisor.logs.collectAsState()
     val operationRunning by supervisor.operationRunning.collectAsState()
+    val recovery by supervisor.recoveryState.collectAsState()
+    val recoveryBlocking = recovery.blocksPathEdits
 
     DisposableEffect(Unit) {
+        supervisor.beginRecovery(config)
         scheduler.start()
         onDispose {
             scheduler.shutdown()
@@ -153,27 +163,30 @@ fun SynaApp(
 
     val persistConfig: (AppConfig) -> Boolean = { candidate ->
         val normalized = candidate.normalized()
-        val scheduleChanged = normalized.autoBackupEnabled && (
-            !config.autoBackupEnabled ||
-                normalized.autoBackupIntervalHours != config.autoBackupIntervalHours ||
-                normalized.autoBackupDestination != config.autoBackupDestination ||
-                normalized.autoBackupNextRunEpochMs <= 0L
-            )
-        val scheduled = when {
-            !normalized.autoBackupEnabled -> normalized.copy(autoBackupNextRunEpochMs = 0L)
-            scheduleChanged -> normalized.copy(
-                autoBackupNextRunEpochMs = BackupSchedule.nextRunAt(
-                    Instant.now(),
-                    normalized.autoBackupIntervalHours,
-                ).toEpochMilli(),
-            )
-            else -> normalized
-        }
-        configStore.save(scheduled).fold(
-            onSuccess = {
-                config = scheduled
+        configStore.update { current ->
+            var merged = current.withEditableFrom(normalized)
+            val scheduleChanged = merged.autoBackupEnabled && (
+                !current.autoBackupEnabled ||
+                    merged.autoBackupIntervalHours != current.autoBackupIntervalHours ||
+                    merged.autoBackupDestination != current.autoBackupDestination ||
+                    merged.autoBackupNextRunEpochMs <= 0L
+                )
+            merged = when {
+                !merged.autoBackupEnabled -> merged.copy(autoBackupNextRunEpochMs = 0L)
+                scheduleChanged -> merged.copy(
+                    autoBackupNextRunEpochMs = BackupSchedule.nextRunAt(
+                        Instant.now(),
+                        merged.autoBackupIntervalHours,
+                    ).toEpochMilli(),
+                )
+                else -> merged
+            }
+            merged
+        }.fold(
+            onSuccess = { saved ->
+                config = saved
                 configNotice = null
-                onLanguagePreferenceChanged(scheduled.language)
+                onLanguagePreferenceChanged(saved.language)
                 scheduler.refreshFromConfig()
                 true
             },
@@ -192,7 +205,7 @@ fun SynaApp(
         val restoreBusy = restoreState is RestoreUiState.Verifying ||
             restoreState is RestoreUiState.Running
         if (backupState !is BackupUiState.Running && !autoStatus.running &&
-            !restoreBusy && !operationRunning
+            !restoreBusy && !operationRunning && !recoveryBlocking
         ) {
             val parent = BackupDirectoryChooser.chooseParent(
                 initialDirectory = lastBackupParent ?: initialBackupDirectory(config),
@@ -223,7 +236,8 @@ fun SynaApp(
 
     val startRestore: () -> Unit = {
         if (restoreState !is RestoreUiState.Verifying && restoreState !is RestoreUiState.Running &&
-            backupState !is BackupUiState.Running && !autoStatus.running && !operationRunning
+            backupState !is BackupUiState.Running && !autoStatus.running && !operationRunning &&
+            !recoveryBlocking
         ) {
             val source = RestoreDirectoryChooser.chooseBackup(
                 initialDirectory = lastRestoreLocation ?: initialBackupDirectory(config),
@@ -256,7 +270,9 @@ fun SynaApp(
     val confirmRestore: () -> Unit = confirm@{
         val ready = restoreState as? RestoreUiState.Ready
         if (ready != null) {
-            if (autoStatus.running || backupState is BackupUiState.Running || operationRunning) {
+            if (autoStatus.running || backupState is BackupUiState.Running ||
+                operationRunning || recoveryBlocking
+            ) {
                 restoreState = RestoreUiState.Finished(
                     RestoreResult(
                         success = false,
@@ -275,6 +291,10 @@ fun SynaApp(
             val wasRunning = snapshot.phase == ServerPhase.RUNNING ||
                 snapshot.phase == ServerPhase.STARTING
             restoreScope.launch {
+                // Cover the window between stopping the relay and handing the
+                // restore to the supervisor: closing the window there must not
+                // leave half-swapped live data.
+                supervisor.beginRestore()
                 restoreState = RestoreUiState.Running
                 restoreProgress.value = RestoreProgress(
                     stage = if (serverActive) {
@@ -296,6 +316,7 @@ fun SynaApp(
                         false
                     }
                     if (!stopped) {
+                        supervisor.abandonRestore()
                         restoreState = RestoreUiState.Finished(
                             RestoreResult(
                                 success = false,
@@ -310,6 +331,7 @@ fun SynaApp(
 
                 val safetyParent = initialSafetyBackupParent(config)
                 if (safetyParent == null) {
+                    supervisor.abandonRestore()
                     restoreState = RestoreUiState.Finished(
                         RestoreResult(
                             success = false,
@@ -330,6 +352,7 @@ fun SynaApp(
                         onProgress = { progress -> restoreProgress.value = progress },
                     )
                 } catch (error: Exception) {
+                    supervisor.abandonRestore()
                     RestoreResult(
                         success = false,
                         message = strings.format(
@@ -362,6 +385,9 @@ fun SynaApp(
                 onPersist = persistConfig,
                 onStart = supervisor::start,
                 onStop = supervisor::stop,
+                recoveryBlocking = recoveryBlocking,
+                recoveryFailed = recovery.failed,
+                onAbandonRecovery = supervisor::abandonRecovery,
                 onFinish = { finished ->
                     if (persistConfig(finished)) {
                         showWizard = false
@@ -388,6 +414,9 @@ fun SynaApp(
                 restoreState = restoreState,
                 restoreProgress = restoreProgressValue,
                 operationRunning = operationRunning,
+                recoveryBlocking = recoveryBlocking,
+                recoveryFailed = recovery.failed,
+                onAbandonRecovery = supervisor::abandonRecovery,
                 onDismissNotice = { configNotice = null },
                 onNavigate = { screen = it },
                 onStart = { supervisor.start(config) },
@@ -419,6 +448,9 @@ private fun AppShell(
     restoreState: RestoreUiState,
     restoreProgress: RestoreProgress?,
     operationRunning: Boolean,
+    recoveryBlocking: Boolean,
+    recoveryFailed: Boolean,
+    onAbandonRecovery: () -> Unit,
     onDismissNotice: () -> Unit,
     onNavigate: (AppScreen) -> Unit,
     onStart: () -> Unit,
@@ -526,7 +558,9 @@ private fun AppShell(
                     AppScreen.SETTINGS -> SettingsScreen(
                         config = config,
                         configFile = configFile,
-                        locked = snapshot.phase.isActive || operationRunning,
+                        locked = snapshot.phase.isActive || operationRunning || recoveryBlocking,
+                        recoveryFailed = recoveryFailed,
+                        onAbandonRecovery = onAbandonRecovery,
                         resolver = resolver,
                         onSave = onSaveConfig,
                         modifier = Modifier.fillMaxSize(),

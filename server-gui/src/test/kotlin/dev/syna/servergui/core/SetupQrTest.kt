@@ -38,5 +38,28 @@ class SetupQrTest {
         assertNull(buildSetupQrPayload("", "abcde12345", true, null))
         assertNull(buildSetupQrPayload("ftp://relay", "abcde12345", true, null))
         assertNull(buildSetupQrPayload("https://relay", "", true, null))
+        assertNull(
+            buildSetupQrPayload(
+                "https://user:secret@relay.example",
+                "abcde12345",
+                true,
+                null,
+            ),
+        )
+    }
+
+    @Test
+    fun acceptsAnUpperCaseSchemeWithoutTreatingItAsCleartext() {
+        val payload = buildSetupQrPayload(
+            "HTTPS://relay.example:8443",
+            "abcde12345",
+            true,
+            fingerprint,
+        )
+        assertEquals(
+            "syna://setup?url=HTTPS%3A%2F%2Frelay.example%3A8443" +
+                "&code=abcde12345&mode=setup&fp=$fingerprint",
+            payload,
+        )
     }
 }

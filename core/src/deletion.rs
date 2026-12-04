@@ -33,6 +33,9 @@ pub enum DeletionError {
     /// CBOR failed.
     #[error("deletion CBOR error: {0}")]
     Cbor(#[from] CborError),
+    /// The signing key does not derive the transcript's Syna ID.
+    #[error("deletion signing key does not match the transcript identity")]
+    IdentityMismatch,
     /// Signature verification failed.
     #[error("deletion signature verification failed")]
     InvalidSignature,
@@ -63,11 +66,17 @@ impl DeletionTranscript<'_> {
     }
 
     /// Verifies a deletion signature with the identity's Ed25519 public key.
+    ///
+    /// The key must derive the transcript's Syna ID so a stolen token plus a
+    /// signature from an unrelated key cannot delete another identity.
     pub fn verify(
         &self,
         identity_public: &[u8; 32],
         signature: &[u8; ED25519_SIGNATURE_LEN],
     ) -> Result<(), DeletionError> {
+        if SynaId::from_public_key(identity_public) != *self.syna_id {
+            return Err(DeletionError::IdentityMismatch);
+        }
         let bytes = self.signing_bytes()?;
         let key = VerifyingKey::from_bytes(identity_public)
             .map_err(|_| DeletionError::InvalidSignature)?;
@@ -140,5 +149,25 @@ mod tests {
                 .verify(&identity.signing_public(), &signature)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn deletion_verifier_binds_the_syna_id_to_the_signing_key() {
+        let signer = Identity::generate().unwrap();
+        let claimed = Identity::generate().unwrap();
+        let server = [1_u8; 16];
+        let nonce = [2_u8; 32];
+        let transcript = DeletionTranscript {
+            server_id: &server,
+            syna_id: &claimed.syna_id(),
+            nonce: &nonce,
+            timestamp: 42,
+            action: "delete",
+        };
+        let signature = signer.sign_domain("delete-identity", &transcript.payload_bytes().unwrap());
+        assert!(matches!(
+            transcript.verify(&signer.signing_public(), &signature),
+            Err(DeletionError::IdentityMismatch)
+        ));
     }
 }

@@ -17,7 +17,8 @@ use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
 use syna_core::identity::{AvatarRef, Identity};
 use syna_core::prekey::{
-    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
+    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
+    PrekeyUpdateTranscript, SignedPreKeyRecord,
 };
 use syna_server::api::{AppState, app};
 use tempfile::TempDir;
@@ -510,9 +511,37 @@ async fn repeated_avatar_uploads_are_rate_limited() {
 async fn put_bundle(
     state: &Arc<AppState>,
     token: &str,
+    identity: &Identity,
     bundle: &PreKeyBundle,
 ) -> (StatusCode, Value) {
-    let body = json!({ "bundle": encode_b64(&bundle.to_bytes().expect("bundle bytes")) });
+    let bundle_bytes = bundle.to_bytes().expect("bundle bytes");
+    let info_request = Request::builder()
+        .method("GET")
+        .uri("/v1/server")
+        .body(Body::empty())
+        .unwrap();
+    let (_, _, info_bytes) = call(state, info_request).await;
+    let info: Value = serde_json::from_slice(&info_bytes).expect("server info");
+    let nonce: [u8; 32] = decode_hex(info["nonce"].as_str().expect("nonce"));
+    let update_kind = PrekeyUpdateKind::Prekey;
+    let new_hash = crypto::sha256(&bundle_bytes);
+    let signature = PrekeyUpdateTranscript {
+        server_id: &state.server_id(),
+        syna_id: &identity.syna_id(),
+        device_id: DEVICE_ID,
+        nonce: &nonce,
+        update_kind,
+        bundle_sha256: &new_hash,
+        clear_one_time_prekey: false,
+    }
+    .sign(identity)
+    .expect("prekey update signature");
+    let body = json!({
+        "bundle": encode_b64(&bundle_bytes),
+        "nonce": encode_hex(&nonce),
+        "signature": encode_hex(&signature),
+        "update_kind": update_kind.as_str(),
+    });
     let request = Request::builder()
         .method("PUT")
         .uri("/v1/devices/0/prekeys")
@@ -555,7 +584,13 @@ async fn commit_avatar(
         one_time_prekey: server.alice.bundle.one_time_prekey.clone(),
         server_id: server.state.server_id(),
     };
-    put_bundle(&server.state, &server.alice_token, &bundle).await
+    put_bundle(
+        &server.state,
+        &server.alice_token,
+        &server.alice.identity,
+        &bundle,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -582,13 +617,31 @@ async fn profile_bundle_version_cannot_roll_back() {
         server_id: server.state.server_id(),
     };
 
-    let (status, body) = put_bundle(&server.state, &server.alice_token, &bundle).await;
+    let (status, body) = put_bundle(
+        &server.state,
+        &server.alice_token,
+        &server.alice.identity,
+        &bundle,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
-    let (status, body) = put_bundle(&server.state, &server.alice_token, &bundle).await;
+    let (status, body) = put_bundle(
+        &server.state,
+        &server.alice_token,
+        &server.alice.identity,
+        &bundle,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "equal version: {body}");
 
-    let (status, body) = put_bundle(&server.state, &server.alice_token, &server.alice.bundle).await;
+    let (status, body) = put_bundle(
+        &server.state,
+        &server.alice_token,
+        &server.alice.identity,
+        &server.alice.bundle,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "profile_rollback");
 }

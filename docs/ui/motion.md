@@ -25,20 +25,27 @@ win if they conflict. The interactive reference is
 
 | Token | Duration | Use |
 |---|---|---|
-| `micro` | 80ms | Press, toggle, color, ripple |
+| `micro` | 120ms | Press, toggle, color, ripple |
 | `fast` | 120ms | Send, status line, badge, small fade |
+| `switcher` | 160ms | Anchored server switcher dropdown |
 | `standard` | 180ms | Avatar crossfade, row state, tab content |
+| `server-switch` | 200ms | Server chip/name crossfade |
 | `sheet` | 240ms | Bottom sheet, dialog, drawer |
 | `screen` | 240ms | Full-screen task, onboarding step |
 | `slow` | 320ms | Rare onboarding illustration only |
+
+The Compose implementation names these `SynaMotion.MICRO_MS/QUICK_MS`, `SWITCHER_MS`,
+`STANDARD_MS`, `SERVER_SWITCH_MS`, `SHEET_MS`, `SCREEN_MS`, and `SLOW_MS`; keep this table
+and `Motion.kt` in sync.
 
 Easing: standard `cubic-bezier(0.2, 0, 0, 1)`; enter decelerate; exit accelerate. Sheets use
 a critically damped spring (`dampingRatio = 0.9`, `stiffness = 500`), no bounce. Security
 states are `0ms` and appear immediately.
 
-Reduced motion: replace movement with a 80ms crossfade or instant state. Keep progress
+Reduced motion: replace movement with a 120ms crossfade or instant state. Keep progress
 indicators and timer text. No looping animation except purposeful indeterminate progress,
-typing dots, and voice waveform while recording.
+typing dots, and voice waveform while recording; typing dots become static under reduced
+motion.
 
 Haptics: light impact on send; selection tick on long-press; warning notification on
 failure; no haptics for passive animations. Respect system haptics settings.
@@ -98,7 +105,7 @@ failure; no haptics for passive animations. Respect system haptics settings.
 ### 4.4 Typing and voice
 
 - **Typing:** three dots translate up 3dp and fade; 1.1s loop while typing. Reduced motion:
-  static “typing…” text.
+  static dots plus “typing” text.
 - **Voice record:** mic button scales 1.08 and pulses a 7dp accent ring; 1s loop only while
   recording. Waveform bars animate 55ms stagger only while recording; timer text updates
   each second.
@@ -185,6 +192,8 @@ failure; no haptics for passive animations. Respect system haptics settings.
 - Use `Modifier.graphicsLayer` for scale/translation; avoid animating padding/size in hot
   paths.
 - Use `LocalMotionDurationScale` / `MotionDurationScale` to honor system animation scale.
+  This build reads `Settings.Global.ANIMATOR_DURATION_SCALE` because the Compose version in
+  use does not expose a composition-local; Compose still scales standard animation specs.
 - Use `rememberInfiniteTransition` only for typing dots, voice recording, and
   indeterminate progress. Cancel when the screen is not visible.
 - Use stable keys in `LazyColumn`; animate item placement only when necessary.
@@ -193,7 +202,8 @@ failure; no haptics for passive animations. Respect system haptics settings.
 - Test on a mid-range Android device at 60Hz and a flagship at 120Hz; profile with
   Macrobenchmark/Perfetto.
 - Respect `prefers-reduced-motion` equivalent (`Settings.Global.ANIMATOR_DURATION_SCALE`
-  / Compose motion scale) and provide an in-app reduced-motion switch.
+  / Compose motion scale). This pre-release honors the system setting; a separate in-app
+  reduced-motion switch is not implemented yet.
 
 ## 7. Interaction prototype
 

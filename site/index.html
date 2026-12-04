@@ -103,7 +103,7 @@
         </span>
         <span class="fact">
           <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
-          Pinned TLS · ciphertext-only relay
+          Pinned TLS · E2EE relay
         </span>
         <span class="fact">
           <svg class="i i-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5h16v11H7l-3 3V5Z"/><path d="M8 9h8M8 12h5"/></svg>
@@ -224,7 +224,10 @@
           <h2>Four parts.<br><em>No middleman.</em></h2>
           <p class="section-intro">
             The client talks to your relay over pinned TLS. The relay stores
-            ciphertext, blobs, and group routing state. Nothing else.
+            ciphertext, encrypted blobs, and routing metadata such as sender
+            and recipient IDs, group membership, timing, sizes, and IP
+            addresses. It does not hold message plaintext, attachment keys, or
+            your identity keys. <a href="https://github.com/Verlintas/Syna/blob/main/docs/threat-model.md">Read the threat model</a>.
           </p>
         </div>
       </header>
@@ -358,7 +361,11 @@
       <aside class="notice" data-reveal>
         <strong>v1 Community is unaudited.</strong>
         Do not use it for sensitive communications. There is no account recovery
-        and no multi-device support. Read the
+        and no multi-device support. The published v0.1.1 binaries do not
+        correspond to source tag <code>v0.1.1</code> and are withdrawn for
+        security-sensitive use; see the
+        <a href="https://github.com/Verlintas/Syna/blob/main/docs/release-notes/v0.1.1.md">v0.1.1 advisory</a>.
+        Read the
         <a href="https://github.com/Verlintas/Syna/blob/main/SECURITY.md">security policy</a>
         before deploying.
       </aside>
@@ -368,10 +375,13 @@
       <header class="section-head" data-reveal>
         <p class="kicker">04 — Security model</p>
         <div class="section-head-grid">
-          <h2>The relay sees ciphertext.<br><em>That is the whole idea.</em></h2>
+          <h2>The relay sees ciphertext<br><em>plus routing metadata.</em></h2>
           <p class="section-intro">
             Syna is built around one boundary: the device holds the keys, the
-            relay holds the envelope. Everything else follows from that.
+            relay holds the encrypted envelope and the routing metadata needed to
+            deliver it. It does not read message content or attachment keys.
+            <a href="https://github.com/Verlintas/Syna/blob/main/docs/threat-model.md">The threat model</a>
+            states exactly what the relay can see.
           </p>
         </div>
       </header>

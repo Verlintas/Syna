@@ -58,7 +58,7 @@ class AutoBackupScheduler(
     private val configProvider: () -> AppConfig,
     private val relayRunning: () -> Boolean,
     private val backupRunning: () -> Boolean = { false },
-    private val runBackup: suspend (AppConfig, Path) -> BackupResult,
+    private val runBackup: suspend (AppConfig, Path, BackupKind) -> BackupResult,
     private val onConfigChanged: (AppConfig) -> Unit = {},
     private val prune: (Path, Int) -> RetentionResult = { parent, keep ->
         BackupRetention.prune(parent, keep)
@@ -243,7 +243,7 @@ class AutoBackupScheduler(
     private suspend fun runBackupSafely(config: AppConfig, parent: Path): BackupResult {
         return try {
             ensureDestination(parent)
-            runBackup(config, parent)
+            runBackup(config, parent, BackupKind.AUTOMATIC)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

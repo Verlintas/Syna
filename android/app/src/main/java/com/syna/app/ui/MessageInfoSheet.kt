@@ -38,7 +38,8 @@ fun MessageInfoSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val direction = if (message.outgoing) "Sent" else "Received"
     val status = when (message.status) {
-        MessageStatus.SENDING -> "Queued or sending"
+        MessageStatus.SENDING -> "Sending"
+        MessageStatus.QUEUED -> "Queued — sends when connected"
         MessageStatus.SENT -> "Sent to the relay"
         MessageStatus.FAILED -> "Not sent"
         MessageStatus.RECEIVED -> "Received"

@@ -6,16 +6,76 @@
 
 use crate::SynaId;
 use crate::cbor::{self, CborError};
-use crate::crypto::{self, CryptoError, KEY_LEN, X25519KeyPair};
+use crate::crypto::{
+    self, CryptoError, ED25519_SIGNATURE_LEN, KEY_LEN, X25519KeyPair, domain_separator,
+};
 use crate::encoding::EncodingError;
 use crate::identity::{Identity, IdentityDoc, IdentityError};
 use ciborium::value::Value;
+use ed25519_dalek::{Signature, VerifyingKey};
 use thiserror::Error;
 
 /// Current prekey-bundle version.
 pub const PREKEY_BUNDLE_VERSION: u64 = 1;
 /// v1 device identifier.
 pub const V1_DEVICE_ID: u16 = 0;
+/// Domain label for signed prekey/profile bundle updates.
+///
+/// The full separator is `Syna/v0.1/prekey-update`.
+pub const PREKEY_UPDATE_DOMAIN: &str = "prekey-update";
+
+/// Reason a signed prekey bundle is being uploaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrekeyUpdateKind {
+    /// A replenished signed prekey and/or one-time prekey.
+    Prekey,
+    /// A re-upload of the same keys with a newer identity profile.
+    Profile,
+}
+
+impl PrekeyUpdateKind {
+    /// Returns the wire string included in the signed transcript.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prekey => "prekey",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// Parses the wire string, rejecting unknown update kinds.
+    pub fn parse(value: &str) -> Result<Self, PrekeyUpdateError> {
+        match value {
+            "prekey" => Ok(Self::Prekey),
+            "profile" => Ok(Self::Profile),
+            _ => Err(PrekeyUpdateError::InvalidUpdateKind),
+        }
+    }
+}
+
+/// Canonical transcript signed for a prekey or profile bundle update.
+///
+/// The server requires this signature in addition to the bearer token so a
+/// stolen token cannot replay, strip, or roll back prekey/profile material.
+/// Keys are: 1 server_id, 2 syna_id, 3 device_id, 4 nonce,
+/// 5 update_kind, 6 bundle SHA-256, 7 clear-one-time-prekey flag.
+#[derive(Clone, Copy, Debug)]
+pub struct PrekeyUpdateTranscript<'a> {
+    /// Pinned server identifier.
+    pub server_id: &'a [u8; 16],
+    /// Identity uploading the bundle.
+    pub syna_id: &'a SynaId,
+    /// Device ID; 0 in v1.
+    pub device_id: u16,
+    /// Single-use server nonce from `GET /v1/server`.
+    pub nonce: &'a [u8; 32],
+    /// Whether this is a prekey replenishment or a profile re-upload.
+    pub update_kind: PrekeyUpdateKind,
+    /// SHA-256 of the exact canonical bundle bytes sent to the server.
+    pub bundle_sha256: &'a [u8; 32],
+    /// Explicitly authorizes `Some(OPK) -> None` during a prekey update.
+    pub clear_one_time_prekey: bool,
+}
 
 // Exact v0.1 prekey key sets.
 const BUNDLE_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7];
@@ -114,6 +174,76 @@ pub enum PreKeyError {
     /// A stored private prekey does not derive the stored public key.
     #[error("prekey key pair mismatch")]
     KeyMismatch,
+}
+
+/// Errors returned by prekey-update transcript operations.
+#[derive(Debug, Error)]
+pub enum PrekeyUpdateError {
+    /// CBOR failed.
+    #[error("prekey update CBOR error: {0}")]
+    Cbor(#[from] CborError),
+    /// The signing key does not derive the transcript's Syna ID.
+    #[error("prekey update signing key does not match the transcript identity")]
+    IdentityMismatch,
+    /// Signature verification failed.
+    #[error("prekey update signature verification failed")]
+    InvalidSignature,
+    /// The update kind is not `prekey` or `profile`.
+    #[error("invalid prekey update kind")]
+    InvalidUpdateKind,
+}
+
+impl PrekeyUpdateTranscript<'_> {
+    /// Returns the canonical CBOR payload that is domain-separated for signing.
+    pub fn payload_bytes(&self) -> Result<Vec<u8>, PrekeyUpdateError> {
+        let value = cbor::map(vec![
+            (1, cbor::bytes(self.server_id)),
+            (2, cbor::bytes(self.syna_id.as_bytes())),
+            (3, cbor::uint(u64::from(self.device_id))),
+            (4, cbor::bytes(self.nonce)),
+            (5, cbor::text(self.update_kind.as_str())),
+            (6, cbor::bytes(self.bundle_sha256)),
+            (7, cbor::uint(u64::from(self.clear_one_time_prekey))),
+        ])
+        .map_err(PrekeyUpdateError::Cbor)?;
+        Ok(cbor::encode(&value)?)
+    }
+
+    /// Returns the final bytes covered by the Ed25519 signature.
+    pub fn signing_bytes(&self) -> Result<Vec<u8>, PrekeyUpdateError> {
+        Ok(domain_separator(
+            PREKEY_UPDATE_DOMAIN,
+            &self.payload_bytes()?,
+        ))
+    }
+
+    /// Signs the transcript with the uploading identity key.
+    pub fn sign(
+        &self,
+        identity: &Identity,
+    ) -> Result<[u8; ED25519_SIGNATURE_LEN], PrekeyUpdateError> {
+        Ok(identity.sign_domain(PREKEY_UPDATE_DOMAIN, &self.payload_bytes()?))
+    }
+
+    /// Verifies a bundle-update signature.
+    ///
+    /// The key must derive the Syna ID named by the transcript, binding the
+    /// uploaded identity to the verifying key.
+    pub fn verify(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        signature: &[u8; ED25519_SIGNATURE_LEN],
+    ) -> Result<(), PrekeyUpdateError> {
+        if SynaId::from_public_key(identity_public) != *self.syna_id {
+            return Err(PrekeyUpdateError::IdentityMismatch);
+        }
+        let bytes = self.signing_bytes()?;
+        let key = VerifyingKey::from_bytes(identity_public)
+            .map_err(|_| PrekeyUpdateError::InvalidSignature)?;
+        let signature = Signature::from_bytes(signature);
+        key.verify_strict(&bytes, &signature)
+            .map_err(|_| PrekeyUpdateError::InvalidSignature)
+    }
 }
 
 impl SignedPreKeyRecord {
@@ -597,5 +727,101 @@ mod tests {
         };
         bundle.signed_prekey.id = 99;
         assert!(bundle.verify(&SERVER, 20).is_err());
+    }
+
+    fn update_transcript<'a>(
+        server_id: &'a [u8; 16],
+        syna_id: &'a SynaId,
+        nonce: &'a [u8; 32],
+        bundle_hash: &'a [u8; 32],
+    ) -> PrekeyUpdateTranscript<'a> {
+        PrekeyUpdateTranscript {
+            server_id,
+            syna_id,
+            device_id: V1_DEVICE_ID,
+            nonce,
+            update_kind: PrekeyUpdateKind::Prekey,
+            bundle_sha256: bundle_hash,
+            clear_one_time_prekey: false,
+        }
+    }
+
+    #[test]
+    fn prekey_update_transcript_verifies_and_binds_the_identity() {
+        let identity = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        let nonce = [2_u8; 32];
+        let bundle_hash = [3_u8; 32];
+        let syna_id = identity.syna_id();
+        let transcript = update_transcript(&SERVER, &syna_id, &nonce, &bundle_hash);
+        let signature = transcript.sign(&identity).unwrap();
+        transcript
+            .verify(&identity.signing_public(), &signature)
+            .unwrap();
+
+        let mut tampered = transcript;
+        tampered.update_kind = PrekeyUpdateKind::Profile;
+        assert!(matches!(
+            tampered.verify(&identity.signing_public(), &signature),
+            Err(PrekeyUpdateError::InvalidSignature)
+        ));
+
+        let other_signature = transcript.sign(&other).unwrap();
+        assert!(matches!(
+            transcript.verify(&identity.signing_public(), &other_signature),
+            Err(PrekeyUpdateError::InvalidSignature)
+        ));
+        assert!(matches!(
+            transcript.verify(&other.signing_public(), &other_signature),
+            Err(PrekeyUpdateError::IdentityMismatch)
+        ));
+
+        tampered.clear_one_time_prekey = true;
+        assert!(matches!(
+            tampered.verify(&identity.signing_public(), &signature),
+            Err(PrekeyUpdateError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn prekey_update_signing_bytes_match_canonical_vector() {
+        let server = [0x11_u8; 16];
+        let syna_id = SynaId::from_bytes([0x22_u8; 16]);
+        let nonce = [0x33_u8; 32];
+        let bundle_hash = [0x44_u8; 32];
+        let transcript = PrekeyUpdateTranscript {
+            server_id: &server,
+            syna_id: &syna_id,
+            device_id: V1_DEVICE_ID,
+            nonce: &nonce,
+            update_kind: PrekeyUpdateKind::Profile,
+            bundle_sha256: &bundle_hash,
+            clear_one_time_prekey: true,
+        };
+        let bytes = transcript.signing_bytes().unwrap();
+        assert_eq!(
+            hex::encode(&bytes),
+            "53796e612f76302e312f7072656b65792d75706461746500a701501111111111111111111111111111111102502222222222222222222222222222222203000458203333333333333333333333333333333333333333333333333333333333333333056770726f66696c6506582044444444444444444444444444444444444444444444444444444444444444440701"
+        );
+    }
+
+    #[test]
+    fn prekey_update_kind_parser_is_exact() {
+        assert_eq!(
+            PrekeyUpdateKind::parse("prekey").unwrap().as_str(),
+            "prekey"
+        );
+        assert_eq!(
+            PrekeyUpdateKind::parse("profile").unwrap().as_str(),
+            "profile"
+        );
+        assert!(matches!(
+            PrekeyUpdateKind::parse("Prekey"),
+            Err(PrekeyUpdateError::InvalidUpdateKind)
+        ));
+        assert!(matches!(
+            PrekeyUpdateKind::parse(""),
+            Err(PrekeyUpdateError::InvalidUpdateKind)
+        ));
     }
 }

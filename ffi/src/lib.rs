@@ -23,7 +23,8 @@ use syna_core::message_body::{AttachmentDescriptor, MessageBody, MessageKind, Re
 use syna_core::mls::{MlsClient, MlsError};
 use syna_core::owner_transfer::OwnerTransferTranscript;
 use syna_core::prekey::{
-    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord, V1_DEVICE_ID,
+    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
+    PrekeyUpdateTranscript, SignedPreKeyRecord, V1_DEVICE_ID,
 };
 use syna_core::receipt::Receipt;
 use syna_core::safety;
@@ -140,6 +141,30 @@ pub struct EnvelopeInfo {
     pub sender_profile_version: Option<u64>,
     /// Whether an `init` envelope consumed a one-time prekey.
     pub uses_one_time_prekey: bool,
+}
+
+/// An encrypted envelope plus the exact session state that produced it.
+///
+/// Callers MUST persist `next_state` (or replace their stored session snapshot
+/// with it) before sending `envelope`. Retrying after a crash must resend the
+/// same envelope bytes, never encrypt the payload again.
+#[derive(Debug, Clone, Record)]
+pub struct PreparedEnvelopeFfi {
+    /// Canonical envelope bytes to send.
+    pub envelope: Vec<u8>,
+    /// Complete session snapshot after this encryption.
+    pub next_state: Vec<u8>,
+}
+
+/// One signed event in a complete create-to-current group chain.
+#[derive(Debug, Clone, Record)]
+pub struct GroupChainEventFfi {
+    /// Relay-assigned sequence, starting at 1 and contiguous.
+    pub event_seq: u64,
+    /// Canonical signed group event bytes.
+    pub event: Vec<u8>,
+    /// Ed25519 signing key claimed for this event.
+    pub actor_public: Vec<u8>,
 }
 
 /// Generated prekeys and the exact secrets needed to accept initiations.
@@ -729,11 +754,37 @@ pub fn encode_attachment_message(
         .map_err(|error| FfiError::protocol(error.to_string()))
 }
 
-/// Decodes a message body. Returns a protocol error for legacy raw text.
+/// Decodes a message body without a sender binding. Returns a protocol error
+/// for legacy raw text.
+///
+/// Profile updates (`kind = "profile"`) carry a self-signed identity document
+/// and MUST be decoded with [`decode_message_body_for_sender`] so the document
+/// is bound to the authenticated envelope sender.
 #[uniffi::export]
 pub fn decode_message_body(bytes: Vec<u8>) -> Result<MessageBodyInfo, FfiError> {
     let body =
         MessageBody::from_bytes(&bytes).map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(message_body_info(body))
+}
+
+/// Decodes a message body and binds a profile update to its authenticated
+/// sender.
+///
+/// `expected_sender_id_hex` must be the MLS-authenticated or envelope-
+/// authenticated sender, never relay metadata. An embedded profile document
+/// for any other identity is rejected with a protocol error.
+#[uniffi::export]
+pub fn decode_message_body_for_sender(
+    bytes: Vec<u8>,
+    expected_sender_id_hex: String,
+) -> Result<MessageBodyInfo, FfiError> {
+    let sender = parse_syna_id(&expected_sender_id_hex)?;
+    let body = MessageBody::from_bytes_for_sender(&bytes, sender)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(message_body_info(body))
+}
+
+fn message_body_info(body: MessageBody) -> MessageBodyInfo {
     let attachment = body.attachment.as_ref().map(|attachment| AttachmentInfo {
         blob_id: attachment.blob_id.to_vec(),
         key: attachment.key.to_vec(),
@@ -745,7 +796,7 @@ pub fn decode_message_body(bytes: Vec<u8>) -> Result<MessageBodyInfo, FfiError> 
         file_name: attachment.file_name.clone(),
         duration_ms: attachment.duration_ms,
     });
-    Ok(MessageBodyInfo {
+    MessageBodyInfo {
         kind: body.kind.as_str().to_owned(),
         text: body.text,
         attachment,
@@ -758,7 +809,7 @@ pub fn decode_message_body(bytes: Vec<u8>) -> Result<MessageBodyInfo, FfiError> 
         reaction_emoji: body.reaction_emoji,
         edit_target: body.edit_target,
         edit_text: body.edit_text,
-    })
+    }
 }
 
 /// Creates a new group owned by this identity.
@@ -917,21 +968,38 @@ pub fn leave_group(
     group_update(&update.state, &update.event)
 }
 
-/// Re-signs trusted group state with the owner key after a member-signed leave.
+/// Re-signs a verified successor group state with the new owner's key.
 ///
-/// The owner must be the current owner in the decoded state. The current state
-/// signature is not verified, so `state_bytes` must come from a trusted source
-/// such as the server's stored group state. The returned update contains a
-/// no-op name event and successor state, both signed by the owner.
+/// This never re-signs relay-supplied state on its own. The caller must supply
+/// the locally trusted predecessor state, the successor returned by the relay,
+/// the signed leave/transfer event, and the public keys that authenticate the
+/// predecessor owner and the transition signer. The transition must prove
+/// `successor == previous + event`; the local identity must be the successor's
+/// owner. Only then is the membership re-signed with a no-op name event.
 #[uniffi::export]
 pub fn repair_owned_group_state(
     identity: Arc<LocalIdentity>,
-    state_bytes: Vec<u8>,
+    previous_state: Vec<u8>,
+    state: Vec<u8>,
+    event: Vec<u8>,
+    previous_owner_public: Vec<u8>,
+    transition_signer_public: Vec<u8>,
     now_ms: u64,
 ) -> Result<GroupUpdate, FfiError> {
-    let update =
-        syna_core::group::repair_owned_group_state(&identity.identity, &state_bytes, now_ms)
-            .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let previous_owner_public =
+        fixed_array::<32>(&previous_owner_public, "previous owner signing key")?;
+    let transition_signer_public =
+        fixed_array::<32>(&transition_signer_public, "transition signer public key")?;
+    let update = syna_core::group::repair_owned_group_state_verified(
+        &identity.identity,
+        &previous_state,
+        &state,
+        &event,
+        &previous_owner_public,
+        &transition_signer_public,
+        now_ms,
+    )
+    .map_err(|error| FfiError::protocol(error.to_string()))?;
     group_update(&update.state, &update.event)
 }
 
@@ -1158,29 +1226,30 @@ pub fn verify_group_admin_update(
     group_info(&update.state.membership)
 }
 
-/// Verifies an admin-signed state without a preceding local state.
+/// Verifies an admin-signed state with caller-known owner and member bindings.
 ///
-/// This is the bootstrap path for a member added by an admin. It checks the
-/// event and state signatures, the delegated action set, the signer's admin
-/// role, the event's group/epoch/revision binding, and that the event matches
-/// the successor state: an added target is present with the event role and
-/// join time, a removed target is absent, and a rename/avatar change matches.
+/// This is not a new-group bootstrap API. It checks the event and state
+/// signatures against the same admin key, the delegated action set, the
+/// signer's admin role, the event's group/epoch/revision binding, and that the
+/// event matches the successor state: an added target is present with the
+/// event role and join time, a removed target is absent, and a rename/avatar
+/// change matches.
 ///
-/// `local_syna_id_hex` is the caller's own Syna ID. When supplied, it must be
-/// a successor member, and an `add` event must name it as the target. When
-/// `expected_owner_id_hex` is supplied, the successor owner must equal it, so
-/// a malicious relay cannot substitute a different owner. Pass `None` only
-/// when the caller cannot know the value; the result is then weaker bootstrap
-/// evidence because the remaining roster and non-action fields are not
-/// authenticated without a predecessor. Clients with a trusted previous state
-/// must use [`verify_group_admin_update`] instead.
-#[uniffi::export(default(local_syna_id_hex = None, expected_owner_id_hex = None))]
+/// `expected_owner_id_hex` is REQUIRED and must be the authenticated group
+/// owner the caller already trusts (for example from a signed create event or
+/// a verified invite). `local_syna_id_hex` is the caller's own Syna ID; when
+/// supplied, an `add` event must name it as the target.
+///
+/// This form still cannot authenticate the rest of the roster. New-group
+/// bootstrap MUST use [`verify_group_bootstrap_chain`] with the complete
+/// create-to-current event chain.
+#[uniffi::export(default(local_syna_id_hex = None))]
 pub fn verify_group_admin_state(
     state: Vec<u8>,
     event: Vec<u8>,
     admin_public: Vec<u8>,
+    expected_owner_id_hex: String,
     local_syna_id_hex: Option<String>,
-    expected_owner_id_hex: Option<String>,
 ) -> Result<GroupInfo, FfiError> {
     let state = SignedGroupState::from_bytes(&state)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
@@ -1192,11 +1261,8 @@ pub fn verify_group_admin_state(
             "admin signing key does not match the group event actor",
         ));
     }
+    let expected_owner = parse_syna_id(&expected_owner_id_hex)?;
     let local_member = local_syna_id_hex
-        .as_deref()
-        .map(parse_syna_id)
-        .transpose()?;
-    let expected_owner = expected_owner_id_hex
         .as_deref()
         .map(parse_syna_id)
         .transpose()?;
@@ -1205,6 +1271,52 @@ pub fn verify_group_admin_state(
         .verify_admin_state_with_context(&admin_public, expected_owner, local_member)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     group_info(&update.state.membership)
+}
+
+/// Verifies a complete create-to-current signed group event chain and its
+/// current signed state.
+///
+/// This is the only accepted new-group bootstrap path. `expected_owner_id_hex`
+/// and `expected_owner_public` must come from an authenticated source (for
+/// example a verified prekey bundle for the owner named by a full invite link)
+/// and must be the owner that signed the `create` event. If ownership was
+/// transferred after creation and the caller only knows the current owner, the
+/// chain has no trusted anchor and fails closed. The first event must be the
+/// owner-signed `create` event, every event sequence must be contiguous from
+/// 1, every signature must bind to the event actor, every transition must
+/// apply cleanly, and the final state must equal the state produced by the
+/// chain and carry a valid successor signature.
+///
+/// A relay that omits, reorders, replays, or prunes any event fails closed.
+#[uniffi::export]
+pub fn verify_group_bootstrap_chain(
+    group_id_hex: String,
+    expected_owner_id_hex: String,
+    expected_owner_public: Vec<u8>,
+    events: Vec<GroupChainEventFfi>,
+    state: Vec<u8>,
+) -> Result<GroupInfo, FfiError> {
+    let group_id = parse_group_id(&group_id_hex)?;
+    let expected_owner = parse_syna_id(&expected_owner_id_hex)?;
+    let expected_owner_public =
+        fixed_array::<32>(&expected_owner_public, "expected owner signing key")?;
+    let mut chain = Vec::with_capacity(events.len());
+    for event in events {
+        chain.push(syna_core::group::GroupChainEvent {
+            event_seq: event.event_seq,
+            event_bytes: event.event,
+            actor_public: fixed_array::<32>(&event.actor_public, "event actor public key")?,
+        });
+    }
+    let membership = syna_core::group::verify_group_state_chain(
+        group_id,
+        expected_owner,
+        &expected_owner_public,
+        &chain,
+        &state,
+    )
+    .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&membership)
 }
 
 /// Verifies a member-initiated leave update against the preceding signed state.
@@ -1678,6 +1790,42 @@ impl LocalIdentity {
             .to_vec())
     }
 
+    /// Signs the canonical prekey or profile bundle-update transcript.
+    ///
+    /// `nonce` is the fresh 32-byte server nonce from `GET /v1/server`,
+    /// `update_kind` is `"prekey"` or `"profile"`, and `bundle_sha256` is the
+    /// SHA-256 of the exact canonical bundle bytes sent to the server.
+    /// `clear_one_time_prekey` must only be true for an intentional prekey
+    /// update that omits the one-time prekey.
+    pub fn sign_prekey_update(
+        &self,
+        server_id_hex: String,
+        nonce: Vec<u8>,
+        update_kind: String,
+        bundle_sha256: Vec<u8>,
+        clear_one_time_prekey: bool,
+    ) -> Result<Vec<u8>, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let nonce = fixed_array::<32>(&nonce, "prekey update nonce")?;
+        let bundle_sha256 = fixed_array::<32>(&bundle_sha256, "prekey bundle SHA-256")?;
+        let update_kind = PrekeyUpdateKind::parse(&update_kind)
+            .map_err(|_| FfiError::input("update kind must be prekey or profile"))?;
+        let syna_id = self.document.syna_id();
+        let transcript = PrekeyUpdateTranscript {
+            server_id: &server_id,
+            syna_id: &syna_id,
+            device_id: V1_DEVICE_ID,
+            nonce: &nonce,
+            update_kind,
+            bundle_sha256: &bundle_sha256,
+            clear_one_time_prekey,
+        };
+        Ok(transcript
+            .sign(&self.identity)
+            .map_err(|error| FfiError::crypto(error.to_string()))?
+            .to_vec())
+    }
+
     /// Signs the canonical account-deletion transcript.
     ///
     /// The server requires this signature in addition to the bearer token so a
@@ -1724,6 +1872,10 @@ impl RatchetSession {
     }
 
     /// Encrypts a payload and returns a canonical RATCHET envelope.
+    ///
+    /// Legacy convenience API: this discards the advanced session state. New
+    /// send paths MUST use [`Self::prepare_encrypt`] and persist
+    /// `next_state` before sending.
     pub fn encrypt(&self, payload: Vec<u8>, now_ms: u64) -> Result<Vec<u8>, FfiError> {
         let mut session = self
             .inner
@@ -1734,6 +1886,60 @@ impl RatchetSession {
             .map_err(|error| FfiError::protocol(error.to_string()))?
             .to_bytes()
             .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Encrypts a payload and returns the envelope plus the advanced session
+    /// state.
+    ///
+    /// Persist `next_state` before sending `envelope`. A retry after a crash
+    /// must resend the same envelope, never re-encrypt with the same chain
+    /// step.
+    pub fn prepare_encrypt(
+        &self,
+        payload: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<PreparedEnvelopeFfi, FfiError> {
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        let pending = session
+            .prepare_encrypt(&payload, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let envelope = pending
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(PreparedEnvelopeFfi {
+            envelope,
+            next_state: pending.next_state,
+        })
+    }
+
+    /// Encrypts a payload of the given kind (`ratchet`, `typing`, or `receipt`)
+    /// and returns the envelope plus the advanced session state.
+    pub fn prepare_encrypt_kind(
+        &self,
+        kind: String,
+        payload: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<PreparedEnvelopeFfi, FfiError> {
+        let kind = envelope_type_from_kind(&kind)?;
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        let pending = session
+            .prepare_encrypt_kind(kind, &payload, now_ms)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let envelope = pending
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(PreparedEnvelopeFfi {
+            envelope,
+            next_state: pending.next_state,
+        })
     }
 
     /// Decrypts a canonical RATCHET envelope.
@@ -1938,6 +2144,7 @@ impl Initiation {
 
 /// Accepts a SESSION_INIT envelope using locally stored prekeys.
 #[uniffi::export]
+#[allow(clippy::too_many_arguments)]
 pub fn accept_session(
     identity: Arc<LocalIdentity>,
     bundle_bytes: Vec<u8>,
@@ -2153,6 +2360,17 @@ fn parse_server_id(value: &str) -> Result<[u8; 16], FfiError> {
 
 fn parse_syna_id(value: &str) -> Result<SynaId, FfiError> {
     SynaId::from_hex(value.trim()).map_err(|_| FfiError::input("invalid Syna ID"))
+}
+
+fn envelope_type_from_kind(kind: &str) -> Result<syna_core::envelope::EnvelopeType, FfiError> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "ratchet" => Ok(syna_core::envelope::EnvelopeType::Ratchet),
+        "typing" => Ok(syna_core::envelope::EnvelopeType::Typing),
+        "receipt" => Ok(syna_core::envelope::EnvelopeType::Receipt),
+        _ => Err(FfiError::input(
+            "encryption kind must be ratchet, typing, or receipt",
+        )),
+    }
 }
 
 fn parse_reply(
@@ -2518,8 +2736,14 @@ impl MlsHandle {
             .map_err(mls_error)
     }
 
-    /// Processes an inbound MLS message for the given group.
-    pub fn process_message_for_group(
+    /// Processes an inbound MLS message for the given group with no
+    /// authorization policy.
+    ///
+    /// Explicit raw path for tests and low-level tooling only. It merges any
+    /// structurally valid commit from a group member. Production clients MUST
+    /// use [`Self::process_message_for_group_with_policy`] or
+    /// [`Self::process_message_for_group_authorized`].
+    pub fn process_message_for_group_unverified(
         &self,
         group_id: Vec<u8>,
         message: Vec<u8>,
@@ -2528,7 +2752,7 @@ impl MlsHandle {
         ensure_mls_size(&message, MLS_MAX_MESSAGE_BYTES, "MLS message")?;
         let mut client = self.lock()?;
         let processed = client
-            .process_message_for_group(group_id, &message)
+            .process_message_for_group_unverified(group_id, &message)
             .map_err(mls_error)?;
         Ok(MlsProcessedFfi {
             application: processed.application,
@@ -2559,23 +2783,40 @@ impl MlsHandle {
         })
     }
 
-    /// Processes an inbound MLS message and allows commits from any of the
-    /// supplied signed group managers (owner and admins).
-    pub fn process_message_for_group_authorized_members(
+    /// Processes an inbound MLS message under the verified signed group policy.
+    ///
+    /// `owner_id`, `admin_ids`, and `member_ids` are 16-byte credential
+    /// identities from a verified signed group state. For commits,
+    /// `member_ids` is the signed successor roster; for proposals it is the
+    /// current signed roster. If `member_ids` is empty the call uses the
+    /// weaker owner-only policy, which cannot check roster effects.
+    pub fn process_message_for_group_with_policy(
         &self,
         group_id: Vec<u8>,
         message: Vec<u8>,
-        commit_members: Vec<Vec<u8>>,
+        owner_id: Vec<u8>,
+        admin_ids: Vec<Vec<u8>>,
+        member_ids: Vec<Vec<u8>>,
     ) -> Result<MlsProcessedFfi, FfiError> {
         let group_id = mls_group_id(&group_id)?;
-        let authorized = commit_members
+        let owner = fixed_array::<16>(&owner_id, "group owner")?;
+        let admins = admin_ids
             .iter()
-            .map(|member| fixed_array::<16>(member, "commit member").map(|id| id.to_vec()))
+            .map(|member| fixed_array::<16>(member, "group admin"))
             .collect::<Result<Vec<_>, _>>()?;
+        let members = member_ids
+            .iter()
+            .map(|member| fixed_array::<16>(member, "group member"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let policy = if members.is_empty() {
+            syna_core::mls::MlsCommitPolicy::owner_only(owner)
+        } else {
+            syna_core::mls::MlsCommitPolicy::signed(owner, admins, members)
+        };
         ensure_mls_size(&message, MLS_MAX_MESSAGE_BYTES, "MLS message")?;
         let mut client = self.lock()?;
         let processed = client
-            .process_message_for_group_authorized_members(group_id, &message, &authorized)
+            .process_message_for_group_with_policy(group_id, &message, &policy)
             .map_err(mls_error)?;
         Ok(MlsProcessedFfi {
             application: processed.application,
@@ -2674,7 +2915,13 @@ fn mls_error(error: MlsError) -> FfiError {
         MlsError::MalformedState => FfiError::protocol("malformed MLS state"),
         MlsError::UnexpectedMessage => FfiError::protocol("unexpected MLS message type"),
         MlsError::UnauthorizedCommit => {
-            FfiError::protocol("MLS commit is not authorized by the group owner")
+            FfiError::protocol("MLS commit is not authorized by the signed group owner or admins")
+        }
+        MlsError::SignedRosterMismatch => {
+            FfiError::protocol("MLS message does not match the signed group membership")
+        }
+        MlsError::CannotRemoveOwner => {
+            FfiError::protocol("MLS commit would remove the signed group owner")
         }
         MlsError::IdentityMismatch => {
             FfiError::protocol("MLS identity does not match the group credential")
@@ -2871,6 +3118,61 @@ mod tests {
     }
 
     #[test]
+    fn prepared_encryption_restores_the_advanced_state_before_send() {
+        let alice = identity("Alice Prepared");
+        let bob = identity("Bob Prepared");
+        let bob_prekeys = bob
+            .create_prekeys(server_hex(), 11, 12, NOW, 60_000)
+            .unwrap();
+        let initiation =
+            initiate_session(alice.clone(), bob_prekeys.bundle.clone(), server_hex(), NOW).unwrap();
+        let bob_session = accept_session(
+            bob.clone(),
+            bob_prekeys.bundle,
+            server_hex(),
+            bob_prekeys.signed_prekey_secret,
+            bob_prekeys.one_time_prekey_secret,
+            initiation.envelope(),
+            NOW,
+            None,
+        )
+        .unwrap();
+        let alice_session = initiation.session();
+
+        // The caller persists the returned state before the network send, then
+        // crashes. Restoring that state must not reuse the chain step.
+        let prepared = alice_session
+            .prepare_encrypt(b"persist me".to_vec(), NOW)
+            .unwrap();
+        assert_eq!(
+            bob_session.decrypt(prepared.envelope.clone()).unwrap(),
+            b"persist me"
+        );
+        let restored = RatchetSession::from_state_bytes(prepared.next_state.clone()).unwrap();
+        let second = restored
+            .prepare_encrypt(b"after crash".to_vec(), NOW + 1)
+            .unwrap();
+        assert_eq!(
+            bob_session.decrypt(second.envelope).unwrap(),
+            b"after crash"
+        );
+
+        // The same explicit-state path serves typing and receipt kinds.
+        let typing = restored
+            .prepare_encrypt_kind("typing".to_owned(), Vec::new(), NOW + 2)
+            .unwrap();
+        assert_eq!(
+            bob_session.decrypt(typing.envelope).unwrap(),
+            Vec::<u8>::new()
+        );
+        assert!(
+            restored
+                .prepare_encrypt_kind("init".to_owned(), Vec::new(), NOW)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn spk_only_bundle_still_handshakes() {
         let alice = identity("Alice");
         let bob = identity("Bob");
@@ -2948,7 +3250,8 @@ mod tests {
             tls_fingerprint: Some(&fingerprint),
         };
         let forged_payload = forged.signing_bytes().unwrap();
-        let forged_signature = other.sign(&crypto::domain_separator("server-hello", &forged_payload));
+        let forged_signature =
+            other.sign(&crypto::domain_separator("server-hello", &forged_payload));
         assert!(
             verify_server_hello(
                 other.public_bytes().to_vec(),
@@ -3032,7 +3335,11 @@ mod tests {
         let renamed = identity.rename("Mei Chen".to_owned()).unwrap();
         assert_eq!(renamed.display_name(), "Mei Chen");
         let doc = renamed.identity_doc().unwrap();
-        let decoded = decode_message_body(encode_profile_update(doc).unwrap()).unwrap();
+        let decoded = decode_message_body_for_sender(
+            encode_profile_update(doc).unwrap(),
+            renamed.syna_id_hex(),
+        )
+        .unwrap();
         assert_eq!(decoded.kind, "profile");
         assert!(decoded.profile_doc.is_some());
         let prekeys = identity
@@ -3214,8 +3521,8 @@ mod tests {
             admin_added.state.clone(),
             admin_added.event.clone(),
             admin.signing_public(),
+            owner.syna_id_hex(),
             Some(member.syna_id_hex()),
-            Some(owner.syna_id_hex()),
         )
         .unwrap();
         assert_eq!(bootstrapped.owner_id_hex, owner.syna_id_hex());
@@ -3225,8 +3532,8 @@ mod tests {
                 admin_added.state.clone(),
                 admin_added.event.clone(),
                 admin.signing_public(),
+                owner.syna_id_hex(),
                 Some(second.syna_id_hex()),
-                Some(owner.syna_id_hex()),
             )
             .is_err()
         );
@@ -3235,8 +3542,8 @@ mod tests {
                 admin_added.state.clone(),
                 admin_added.event.clone(),
                 admin.signing_public(),
+                admin.syna_id_hex(),
                 Some(member.syna_id_hex()),
-                Some(admin.syna_id_hex()),
             )
             .is_err()
         );
@@ -3411,8 +3718,16 @@ mod tests {
         // The successor of a transfer is signed by the outgoing owner, not by
         // the new owner. The new owner re-signs the trusted state before
         // performing further owner actions, matching the repository sync flow.
-        let repaired =
-            repair_owned_group_state(member.clone(), transfer.state.clone(), NOW + 4).unwrap();
+        let repaired = repair_owned_group_state(
+            member.clone(),
+            added.state.clone(),
+            transfer.state.clone(),
+            transfer.event.clone(),
+            owner.signing_public(),
+            owner.signing_public(),
+            NOW + 4,
+        )
+        .unwrap();
         assert_eq!(repaired.info.owner_id_hex, member.syna_id_hex());
         verify_group_state(repaired.state.clone(), member.signing_public()).unwrap();
         let back = transfer_group_owner(
@@ -3567,7 +3882,7 @@ mod tests {
         let created = create_group(owner.clone(), "Core Team".to_owned(), NOW).unwrap();
         let added =
             add_group_member(owner.clone(), created.state, member.syna_id_hex(), NOW + 1).unwrap();
-        let left = leave_group(member.clone(), added.state, NOW + 2).unwrap();
+        let left = leave_group(member.clone(), added.state.clone(), NOW + 2).unwrap();
 
         assert!(
             rename_group(
@@ -3580,8 +3895,16 @@ mod tests {
             "owner actions must fail on a member-signed state"
         );
 
-        let repaired =
-            repair_owned_group_state(owner.clone(), left.state.clone(), NOW + 4).unwrap();
+        let repaired = repair_owned_group_state(
+            owner.clone(),
+            added.state.clone(),
+            left.state.clone(),
+            left.event.clone(),
+            owner.signing_public(),
+            member.signing_public(),
+            NOW + 4,
+        )
+        .unwrap();
         let verified = verify_group_state(repaired.state.clone(), owner.signing_public()).unwrap();
         assert_eq!(verified.name, "Core Team");
         assert_eq!(verified.epoch, left.info.epoch);
@@ -3600,7 +3923,16 @@ mod tests {
         assert_eq!(renamed.info.revision, verified.revision + 1);
 
         assert!(
-            repair_owned_group_state(member, left.state, NOW + 6).is_err(),
+            repair_owned_group_state(
+                member.clone(),
+                added.state,
+                left.state,
+                left.event,
+                owner.signing_public(),
+                member.signing_public(),
+                NOW + 6,
+            )
+            .is_err(),
             "a non-owner cannot repair state"
         );
     }
@@ -3686,6 +4018,22 @@ mod tests {
                 .is_err()
         );
         assert!(encode_text_message("hello".to_owned(), None, Some(9_000), None, None).is_err());
+    }
+
+    #[test]
+    fn profile_update_decode_is_bound_to_the_authenticated_sender() {
+        let alice = identity("Alice Profile");
+        let bob = identity("Bob Profile");
+        let body = encode_profile_update(alice.identity_doc().unwrap()).unwrap();
+
+        let decoded = decode_message_body_for_sender(body.clone(), alice.syna_id_hex()).unwrap();
+        assert_eq!(decoded.kind, "profile");
+        assert!(decoded.profile_doc.is_some());
+
+        assert!(
+            decode_message_body_for_sender(body, bob.syna_id_hex()).is_err(),
+            "a forwarded profile document must not decode as the forwarding sender"
+        );
     }
 
     #[test]
@@ -3866,6 +4214,72 @@ mod tests {
     }
 
     #[test]
+    fn prekey_update_bridge_signs_canonical_transcript() {
+        let identity = identity("Prekey Update");
+        let server_id = [0x31_u8; 16];
+        let nonce = [0x32_u8; 32];
+        let bundle_sha256 = [0x33_u8; 32];
+        let signature = identity
+            .sign_prekey_update(
+                hex(&server_id),
+                nonce.to_vec(),
+                "profile".to_owned(),
+                bundle_sha256.to_vec(),
+                false,
+            )
+            .unwrap();
+        let signature: [u8; 64] = signature.try_into().unwrap();
+        let syna_id = SynaId::from_hex(&identity.syna_id_hex()).unwrap();
+        PrekeyUpdateTranscript {
+            server_id: &server_id,
+            syna_id: &syna_id,
+            device_id: 0,
+            nonce: &nonce,
+            update_kind: PrekeyUpdateKind::Profile,
+            bundle_sha256: &bundle_sha256,
+            clear_one_time_prekey: false,
+        }
+        .verify(
+            identity.signing_public().as_slice().try_into().unwrap(),
+            &signature,
+        )
+        .unwrap();
+        assert!(
+            identity
+                .sign_prekey_update(
+                    hex(&server_id),
+                    nonce.to_vec(),
+                    "unknown".to_owned(),
+                    bundle_sha256.to_vec(),
+                    false,
+                )
+                .is_err()
+        );
+        assert!(
+            identity
+                .sign_prekey_update(
+                    hex(&server_id),
+                    vec![0_u8; 31],
+                    "prekey".to_owned(),
+                    bundle_sha256.to_vec(),
+                    false,
+                )
+                .is_err()
+        );
+        assert!(
+            identity
+                .sign_prekey_update(
+                    hex(&server_id),
+                    nonce.to_vec(),
+                    "prekey".to_owned(),
+                    vec![0_u8; 31],
+                    false,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
     fn owner_transfer_bridge_signs_and_validates_inputs() {
         let owner = identity("Owner Transfer");
         let target = identity("Target Transfer");
@@ -3993,6 +4407,91 @@ mod tests {
     }
 
     #[test]
+    fn mls_policy_rejects_an_ordinary_member_commit() {
+        let pair = mls_pair();
+        let alice_id = decode_hex(&pair.alice.syna_id_hex()).unwrap();
+        let bob_id = decode_hex(&pair.bob.syna_id_hex()).unwrap();
+        let epoch_before = pair.alice_handle.epoch().unwrap();
+
+        let commit = pair
+            .bob_handle
+            .remove_members(pair.bob.clone(), vec![alice_id.clone()])
+            .unwrap();
+        let error = pair
+            .alice_handle
+            .process_message_for_group_with_policy(
+                pair.group_id.to_vec(),
+                commit.commit,
+                alice_id.clone(),
+                Vec::new(),
+                vec![alice_id, bob_id],
+            )
+            .unwrap_err();
+        assert!(matches!(error, FfiError::Protocol { .. }));
+        assert_eq!(pair.alice_handle.epoch().unwrap(), epoch_before);
+    }
+
+    #[test]
+    fn mls_bootstrap_chain_verifies_create_to_current_state() {
+        let owner = identity("Chain Owner");
+        let member = identity("Chain Member");
+        let created = create_group(owner.clone(), "Chain Group".to_owned(), NOW).unwrap();
+        let added = add_group_member(
+            owner.clone(),
+            created.state.clone(),
+            member.syna_id_hex(),
+            NOW + 1,
+        )
+        .unwrap();
+        let owner_public = owner.signing_public();
+        let owner_id = owner.syna_id_hex();
+        let events = vec![
+            GroupChainEventFfi {
+                event_seq: 1,
+                event: created.event,
+                actor_public: owner_public.clone(),
+            },
+            GroupChainEventFfi {
+                event_seq: 2,
+                event: added.event,
+                actor_public: owner_public.clone(),
+            },
+        ];
+        let info = verify_group_bootstrap_chain(
+            created.info.group_id_hex.clone(),
+            owner_id.clone(),
+            owner_public.clone(),
+            events.clone(),
+            added.state.clone(),
+        )
+        .unwrap();
+        assert_eq!(info.owner_id_hex, owner_id);
+        assert_eq!(info.members.len(), 2);
+
+        // Missing create event and missing trailing event both fail closed.
+        assert!(
+            verify_group_bootstrap_chain(
+                created.info.group_id_hex.clone(),
+                owner_id.clone(),
+                owner_public.clone(),
+                vec![events[1].clone()],
+                added.state.clone(),
+            )
+            .is_err()
+        );
+        assert!(
+            verify_group_bootstrap_chain(
+                created.info.group_id_hex,
+                owner_id,
+                owner_public,
+                vec![events[0].clone()],
+                added.state,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn mls_group_round_trips_application_messages() {
         let pair = mls_pair();
         assert_eq!(pair.alice_handle.groups(), vec![pair.group_id.to_vec()]);
@@ -4018,7 +4517,7 @@ mod tests {
             .unwrap();
         let processed = pair
             .bob_handle
-            .process_message_for_group(pair.group_id.to_vec(), message)
+            .process_message_for_group_unverified(pair.group_id.to_vec(), message)
             .unwrap();
         assert_eq!(
             processed.application.as_deref(),
@@ -4032,7 +4531,7 @@ mod tests {
             .unwrap();
         let processed = pair
             .alice_handle
-            .process_message_for_group(pair.group_id.to_vec(), reply)
+            .process_message_for_group_unverified(pair.group_id.to_vec(), reply)
             .unwrap();
         assert_eq!(
             processed.application.as_deref(),
@@ -4050,7 +4549,7 @@ mod tests {
             .unwrap();
         let processed = pair
             .bob_handle
-            .process_message_for_group(pair.group_id.to_vec(), first)
+            .process_message_for_group_unverified(pair.group_id.to_vec(), first)
             .unwrap();
         assert_eq!(
             processed.application.as_deref(),
@@ -4072,7 +4571,7 @@ mod tests {
         assert_eq!(bob_restored.epoch().unwrap(), 1);
 
         let processed = bob_restored
-            .process_message_for_group(pair.group_id.to_vec(), pending)
+            .process_message_for_group_unverified(pair.group_id.to_vec(), pending)
             .unwrap();
         assert_eq!(
             processed.application.as_deref(),
@@ -4083,7 +4582,7 @@ mod tests {
             .create_message(pair.bob.clone(), b"bob after export".to_vec())
             .unwrap();
         let processed = alice_restored
-            .process_message_for_group(pair.group_id.to_vec(), reply)
+            .process_message_for_group_unverified(pair.group_id.to_vec(), reply)
             .unwrap();
         assert_eq!(
             processed.application.as_deref(),
@@ -4127,7 +4626,7 @@ mod tests {
         *tampered_message.last_mut().unwrap() ^= 0x01;
         assert!(
             pair.bob_handle
-                .process_message_for_group(pair.group_id.to_vec(), tampered_message)
+                .process_message_for_group_unverified(pair.group_id.to_vec(), tampered_message)
                 .is_err()
         );
     }
@@ -4149,12 +4648,12 @@ mod tests {
         assert!(handle.select_group(vec![0_u8; 15]).is_err());
         assert!(
             handle
-                .process_message_for_group(vec![0_u8; 15], vec![1_u8])
+                .process_message_for_group_unverified(vec![0_u8; 15], vec![1_u8])
                 .is_err()
         );
         assert!(
             handle
-                .process_message_for_group(
+                .process_message_for_group_unverified(
                     [0_u8; 16].to_vec(),
                     vec![0_u8; MLS_MAX_MESSAGE_BYTES + 1],
                 )

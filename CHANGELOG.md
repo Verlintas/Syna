@@ -12,7 +12,21 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 
 ## Unreleased
 
+Prepared release metadata: `syna.versionName=0.1.2`, `syna.versionCode=4`, tag
+`v0.1.2`. These values are prepared only; this version has not been built or
+published.
+
 ### Added
+
+- Release tooling now stages tag-derived asset names, writes a `build-info.json`
+  with the Rust/JDK/NDK/Gradle versions, `Cargo.lock` SHA-256, workflow run, and
+  action commit pins, and verifies DMG/MSI/DEB payloads for the bundled relay
+  and forbidden files.
+- The Android and Server GUI release workflows verify that the workflow ref is
+  the release tag, the checked-out commit equals the tag commit, and
+  `syna.versionName` equals the tag without `v` before any signing or packaging.
+- `scripts/android-release-signing-cert.sha256` commits the public APK signing
+  certificate SHA-256; release builds fail if `apksigner --print-certs` differs.
 
 - Android: review a joined or claimed server before admission. The preview shows
   the signed server name, Syna ID, identity fingerprint, and TLS fingerprint.
@@ -90,16 +104,38 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   serialize backup with restore.
 - A non-loopback relay bind without TLS now refuses to start unless
   `SYNA_ALLOW_INSECURE_BIND=1` is set explicitly.
+- Release signing runs behind a protected `release` environment and verifies
+  the tag commit, `syna.versionName`, and the committed APK certificate
+  fingerprint. CI no longer uploads the R8 mapping file as a public workflow
+  artifact.
+- CI publishes Sigstore-signed checksums for attached release assets and stages
+  a `build-info.json`; checksum integrity is documented separately from origin
+  authentication. Final DMG/MSI/DEB payloads are opened and scanned for
+  forbidden data, secret, and debug files.
+- The website now states that the relay sees ciphertext plus routing metadata
+  and links the threat model; HSTS and Permissions-Policy headers are configured.
 
 ### Known limitations
 
 ## v0.1.1 Community — 2026-12-02
 
+### Security
+
+- **Withdrawn for security-sensitive use.** The published v0.1.1 binaries do
+  not correspond to source tag `v0.1.1`. The tag commit `f7c7522` records
+  `versionCode` 2, while the published APK is `versionCode` 3 built from
+  post-tag commit `e186a5f`; the published MSI/DEB were built from post-tag
+  commit `8935737`. Do not treat the assets as reproducible from the tag and do
+  not use v0.1.1 for groups with untrusted members. See
+  [docs/release-notes/v0.1.1.md](docs/release-notes/v0.1.1.md).
+
 ### Fixed
 
 - Android first-server claim after a fresh install or after removing the last
   saved server. The connect flow now accepts the initial server identity while
-  still verifying the TLS pin and signed server hello. APK versionCode is 3.
+  still verifying the TLS pin and signed server hello. The published APK is
+  `versionCode` 3; the tag tree records `versionCode` 2 (see the Security
+  advisory above).
 
 ### Changed
 
@@ -111,7 +147,6 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Remove stale "M1" labels and the incorrect "no TLS" claim from the Server
   GUI; its footer now describes relay supervision, storage/TLS configuration,
   and local backups accurately.
-- Android `versionCode` is now 2; the release version is `0.1.1`.
 
 ## v0.1.0 Community — 2026-12-02
 

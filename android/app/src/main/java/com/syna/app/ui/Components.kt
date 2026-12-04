@@ -995,6 +995,24 @@ fun TypingDots(
     modifier: Modifier = Modifier,
     color: Color = LocalSynaVisuals.current.mutedText,
 ) {
+    if (isReducedMotion()) {
+        // Reduced motion: a static three-dot mark keeps the state legible
+        // without a loop. The "typing" text beside it carries the meaning.
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .size(3.dp)
+                        .background(color.copy(alpha = 0.65f), CircleShape),
+                )
+            }
+        }
+        return
+    }
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(
         label = "typing-dots",
     )

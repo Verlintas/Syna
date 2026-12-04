@@ -43,3 +43,6 @@ local.properties
 # Local release bundles and internal design scratch
 /*.zip
 /prototype/
+
+# Local-only security audit material; never commit or publish
+/.audit/

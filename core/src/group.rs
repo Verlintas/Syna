@@ -21,8 +21,10 @@
 //! actor and must check the transition with [`GroupUpdate::verify_leave`] (or
 //! equivalent event application). The sole owner may leave only as the last
 //! member; that produces the terminal zero-member state. Because that successor
-//! is member-signed, the owner must call [`repair_owned_group_state`] to
-//! re-sign the trusted membership before performing further owner-only actions.
+//! is member-signed, the owner must call [`repair_owned_group_state_verified`]
+//! with a trusted predecessor, the leave/transfer event, and both signer keys
+//! before performing further owner-only actions. The old state-only repair
+//! entry point is fail-closed.
 //!
 //! Ownership transfer is the other owner transition. Only the current owner
 //! signs a `transfer_owner` event, but the successor state names the target as
@@ -1705,6 +1707,106 @@ impl GroupEventInfo {
     }
 }
 
+/// One signed membership event in a complete create-to-current event chain.
+///
+/// `event_seq` is the relay-assigned, contiguous sequence starting at 1.
+/// `actor_public` must derive the event's signed actor Syna ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupChainEvent {
+    /// Relay-assigned sequence, starting at 1 and contiguous.
+    pub event_seq: u64,
+    /// Canonical signed [`GroupEvent`] bytes.
+    pub event_bytes: Vec<u8>,
+    /// Ed25519 signing key claimed for this event.
+    pub actor_public: [u8; ED25519_PUBLIC_LEN],
+}
+
+/// Verifies a group's complete signed event chain from `create` to its current
+/// signed state.
+///
+/// This is the only accepted new-group bootstrap path. It requires:
+///
+/// - at least one event whose sequence is exactly `1..=n`;
+/// - a first `create` event signed by `expected_owner`, the authenticated owner
+///   the caller already trusts;
+/// - a valid signature on every event, bound to the Syna ID derived from the
+///   supplied actor key;
+/// - every transition to apply cleanly under the owner/admin/leave/transfer
+///   rules in [`GroupMembership::apply_event`];
+/// - `final_state_bytes` to be a signed state whose membership is exactly the
+///   state produced by the chain; and
+/// - the final state signature to be by the actor of the last verified event
+///   (the owner for owner actions, an admin for delegated actions, the leaver
+///   for `leave`, or the outgoing owner for `transfer_owner`).
+///
+/// Any missing event, replayed or reordered sequence, forged signature, or
+/// roster mismatch fails closed. A relay that prunes the create event or any
+/// intermediate event therefore cannot bootstrap a new member.
+pub fn verify_group_state_chain(
+    group_id: GroupId,
+    expected_owner: SynaId,
+    expected_owner_public: &[u8; ED25519_PUBLIC_LEN],
+    events: &[GroupChainEvent],
+    final_state_bytes: &[u8],
+) -> Result<GroupMembership, GroupError> {
+    if SynaId::from_public_key(expected_owner_public) != expected_owner {
+        return Err(GroupError::InvalidSignature);
+    }
+    if events.is_empty() {
+        return Err(GroupError::InvalidEvent);
+    }
+
+    let mut membership: Option<GroupMembership> = None;
+    let mut last_actor_public = [0_u8; ED25519_PUBLIC_LEN];
+    for (index, item) in events.iter().enumerate() {
+        let expected_seq = u64::try_from(index)
+            .map_err(|_| GroupError::InvalidEvent)?
+            .checked_add(1)
+            .ok_or(GroupError::InvalidEvent)?;
+        if item.event_seq != expected_seq {
+            return Err(GroupError::InvalidEvent);
+        }
+        let event = GroupEvent::from_bytes(&item.event_bytes)?;
+        if event.group_id != group_id {
+            return Err(GroupError::GroupMismatch);
+        }
+        if SynaId::from_public_key(&item.actor_public) != event.actor {
+            return Err(GroupError::InvalidSignature);
+        }
+        event.verify(&item.actor_public)?;
+        if index == 0 {
+            if event.action != GroupAction::Create || event.actor != expected_owner {
+                // The chain must be anchored in the owner the caller already
+                // authenticated. A later transfer does not substitute for the
+                // create anchor in the bootstrap path.
+                return Err(GroupError::NotOwner);
+            }
+            membership = Some(GroupMembership::from_create(&event)?);
+        } else {
+            let current = membership.take().ok_or(GroupError::InvalidEvent)?;
+            membership = Some(current.apply_event(&event)?);
+        }
+        last_actor_public = item.actor_public;
+    }
+
+    let computed = membership.ok_or(GroupError::InvalidEvent)?;
+    let final_state = SignedGroupState::from_bytes(final_state_bytes)?;
+    if final_state.membership != computed {
+        return Err(GroupError::InvalidMembership);
+    }
+    final_state
+        .membership
+        .owner()
+        .ok_or(GroupError::InvalidOwner)?;
+    // Every event's actor is role-checked by `apply_event`, and the successor
+    // state is signed by the actor that produced it: the owner for owner
+    // actions, an admin for delegated actions, the leaver for leave, and the
+    // outgoing owner for a transfer. Binding the final state to the last event
+    // actor therefore verifies the complete chain without trusting relay labels.
+    final_state.verify_signed_by(&last_actor_public)?;
+    Ok(computed)
+}
+
 /// A signed group state and the signed membership event that produced it.
 ///
 /// For ordinary owner-driven updates the state is owner-signed. For a
@@ -1882,47 +1984,25 @@ impl GroupUpdate {
         self.verify_admin(previous, &admin_doc.signing_public)
     }
 
-    /// Verifies an admin-signed successor state without a preceding state.
-    ///
-    /// This is the bootstrap path for a member who was added by an admin and
-    /// therefore has no earlier local state to check a transition against. It
-    /// verifies the event and state against the same admin key, restricts the
-    /// action to the delegated set, requires the signer to be an admin in the
-    /// successor, requires the event to name the successor's group, epoch, and
-    /// revision, and checks the delegated event against the successor fields:
-    /// an added target is present with the event role and join time, a removed
-    /// target is absent, and a rename or avatar change matches the event.
-    ///
-    /// This form cannot bind the successor owner to a previously known owner,
-    /// or bind an add to the local new member. Callers that know either value
-    /// should use [`Self::verify_admin_state_with_context`]. Without a
-    /// predecessor the verifier also cannot prove that unrelated state fields
-    /// (the rest of the roster, or fields the action does not carry) were not
-    /// changed; prefer [`Self::verify_admin`] whenever a trusted previous state
-    /// is available.
-    pub fn verify_admin_state(
-        &self,
-        admin_public: &[u8; ED25519_PUBLIC_LEN],
-    ) -> Result<(), GroupError> {
-        self.verify_admin_state_with_context(admin_public, None, None)
-    }
-
     /// Verifies an admin-signed successor state with caller-known bootstrap
     /// context.
     ///
-    /// `expected_owner` binds the successor owner to the owner the caller
-    /// already trusts (for example, from a signed invite or the group's create
-    /// event), so a malicious relay cannot substitute a different owner.
-    /// `local_member` is the caller's own Syna ID; it must be present in the
-    /// successor, and an `add` event must name exactly that member as its
-    /// target. Pass `None` only when the caller genuinely cannot know the
-    /// value, and treat the result as weaker bootstrap evidence.
+    /// `expected_owner` is the authenticated owner the caller already trusts
+    /// (for example from the group's signed create event or a verified invite).
+    /// The successor owner must equal it, so a malicious relay cannot
+    /// substitute a different owner. `local_member` is the caller's own Syna
+    /// ID; when supplied, it must be present in the successor and an `add`
+    /// event must name exactly that member as its target.
     ///
-    /// All other checks from [`Self::verify_admin_state`] still apply.
+    /// This form still cannot authenticate the rest of the roster or fields the
+    /// action does not carry. New-group bootstrap MUST use
+    /// [`verify_group_state_chain`] with a complete verified event chain and a
+    /// caller-supplied authenticated owner instead. This method is only for a
+    /// signed admin transition with an independently known owner binding.
     pub fn verify_admin_state_with_context(
         &self,
         admin_public: &[u8; ED25519_PUBLIC_LEN],
-        expected_owner: Option<SynaId>,
+        expected_owner: SynaId,
         local_member: Option<SynaId>,
     ) -> Result<(), GroupError> {
         self.event.verify(admin_public)?;
@@ -1947,9 +2027,7 @@ impl GroupUpdate {
         {
             return Err(GroupError::NotAuthorized);
         }
-        if let Some(expected_owner) = expected_owner
-            && owner.syna_id != expected_owner
-        {
+        if owner.syna_id != expected_owner {
             return Err(GroupError::InvalidOwner);
         }
         if let Some(local_member) = local_member {
@@ -2191,29 +2269,51 @@ fn leave_group_from_state(
     Ok(GroupUpdate { state, event })
 }
 
-/// Re-establishes owner-signed state after a member-signed self-leave.
+/// Re-signs a verified successor group state with the new owner's key.
 ///
-/// A self-leave produces a successor state signed by the leaving member rather
-/// than the owner. The server keeps that state as authoritative, but ordinary
-/// owner operations require an owner-signed state. This operation lets the
-/// owner re-sign the stored membership.
+/// This is the only supported repair path. It requires a caller-trusted
+/// predecessor state (`previous_state_bytes`), the successor state returned by
+/// the relay, the signed transition event, and the two public keys needed to
+/// authenticate them:
 ///
-/// The current state is decoded and structurally validated, and `identity` must
-/// be the current owner with the owner role. Its signature is deliberately
-/// **not** verified, because after a member leave it is a member signature that
-/// cannot be checked against the owner key. Callers must therefore only repair
-/// state bytes they already trust (for example the server's stored state).
+/// - `previous_owner_public` must verify the preceding owner-signed state;
+/// - `transition_signer_public` must verify the leave or transfer event and the
+///   successor state (the leaving member for `leave`, the outgoing owner for
+///   `transfer_owner`).
 ///
-/// The repair is a no-op `update_name` event carrying the current name at the
-/// current epoch with `revision + 1`; membership, name, epoch, and avatar are
-/// preserved. Both the event and the successor state are signed by the owner.
-pub fn repair_owned_group_state(
+/// The transition is checked with [`GroupUpdate::verify_leave`] or
+/// [`GroupUpdate::verify_transfer`], which proves the successor membership is
+/// exactly `previous + event`. The local identity must be the successor's
+/// owner. Only then is the trusted membership re-signed with a no-op
+/// `update_name` event at the same epoch and `revision + 1`.
+///
+/// This function never re-signs state from the relay alone. In particular, an
+/// admin-signed first-sync state cannot be laundered into owner-signed state.
+pub fn repair_owned_group_state_verified(
     identity: &Identity,
-    state_bytes: &[u8],
+    previous_state_bytes: &[u8],
+    successor_state_bytes: &[u8],
+    event_bytes: &[u8],
+    previous_owner_public: &[u8; ED25519_PUBLIC_LEN],
+    transition_signer_public: &[u8; ED25519_PUBLIC_LEN],
     now_ms: u64,
 ) -> Result<GroupUpdate, GroupError> {
-    let previous = SignedGroupState::from_bytes(state_bytes)?;
-    let current = &previous.membership;
+    let previous = SignedGroupState::from_bytes(previous_state_bytes)?;
+    previous.verify(previous_owner_public)?;
+    let successor = SignedGroupState::from_bytes(successor_state_bytes)?;
+    let event = GroupEvent::from_bytes(event_bytes)?;
+    let update = GroupUpdate {
+        state: successor.clone(),
+        event: event.clone(),
+    };
+    match event.action {
+        GroupAction::Leave => update.verify_leave(&previous, transition_signer_public)?,
+        GroupAction::TransferOwner => {
+            update.verify_transfer(&previous, transition_signer_public)?;
+        }
+        _ => return Err(GroupError::InvalidAction),
+    }
+    let current = successor.membership;
     let owner = current.owner().ok_or(GroupError::InvalidOwner)?;
     if owner.role != GroupRole::Owner || owner.syna_id != identity.syna_id() {
         return Err(GroupError::NotOwner);
@@ -2235,6 +2335,21 @@ pub fn repair_owned_group_state(
     let updated = current.apply_event(&event)?;
     let state = updated.sign(identity)?;
     Ok(GroupUpdate { state, event })
+}
+
+/// Fail-closed compatibility stub for the former unverified repair path.
+///
+/// The old API re-signed relay-supplied membership bytes after only checking
+/// that the decoded owner field named the caller, which let a malicious relay
+/// launder admin-signed attacker state into owner-signed state. Use
+/// [`repair_owned_group_state_verified`] with a trusted predecessor, the signed
+/// transition event, and both signer public keys instead.
+pub fn repair_owned_group_state(
+    _identity: &Identity,
+    _state_bytes: &[u8],
+    _now_ms: u64,
+) -> Result<GroupUpdate, GroupError> {
+    Err(GroupError::UnverifiedRepair)
 }
 
 /// Errors returned by group state and event operations.
@@ -2327,6 +2442,9 @@ pub enum GroupError {
     /// Group avatar fields were incomplete or invalid.
     #[error("invalid group avatar")]
     InvalidAvatar,
+    /// The unverified group-state repair path was called.
+    #[error("group state repair requires a verified predecessor transition")]
+    UnverifiedRepair,
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.syna.app.data.NavigationIntentTrust
 import com.syna.app.data.Phase
 import com.syna.app.data.UiSnapshot
 
@@ -77,5 +78,6 @@ object LauncherShortcutPublisher {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
+            NavigationIntentTrust.append(context, this)
         }
 }

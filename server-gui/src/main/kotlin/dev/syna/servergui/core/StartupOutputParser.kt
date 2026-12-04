@@ -52,7 +52,10 @@ class StartupOutputParser {
         inviteCodeLine.find(line)?.let {
             info = info.copy(inviteAlreadyUsed = false, inviteCode = it.groupValues[1])
         }
-        listeningLine.find(line)?.let {
+        // Anchor the message after an optional tracing prefix. A line that
+        // merely quotes the phrase ("failed before Syna server listening") is
+        // not a readiness signal.
+        listeningLine.find(stripTracingPrefix(line))?.let {
             info = info.copy(listening = true, listenBind = it.groupValues[1].ifEmpty { null })
         }
 
@@ -60,6 +63,12 @@ class StartupOutputParser {
     }
 
     fun snapshot(): StartupInfo = info
+
+    private fun stripTracingPrefix(line: String): String {
+        // 2026-11-29T19:46:56.939904Z  INFO syna_server: <message>
+        val tracing = Regex("""^\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+\S+:\s+""")
+        return tracing.replaceFirst(line, "")
+    }
 
     private companion object {
         const val CLAIMED_LINE = "Server is claimed by its owner."
@@ -71,6 +80,6 @@ class StartupOutputParser {
         val setupCodeLine = Regex("""^Setup code:\s+([0-9A-Za-z]{10})$""")
         val inviteUsedLine = Regex("""^Invite code:\s+already used$""")
         val inviteCodeLine = Regex("""^Invite code:\s+([0-9A-Za-z]{10})$""")
-        val listeningLine = Regex("""\bSyna server listening\b(?:\s+bind=(\S+))?""")
+        val listeningLine = Regex("""^Syna server listening\b(?:.*?\s+bind=(\S+))?.*$""")
     }
 }

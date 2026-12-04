@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -105,11 +106,19 @@ fun SynaApp(repository: SynaRepository) {
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var appLocked by remember {
-        mutableStateOf(snapshot.state.settings.appLockEnabled && !AppLockSession.unlocked)
+    val hostActivity = remember(context) { context.findHostActivity() }
+    val appLockState = remember(hostActivity) {
+        (hostActivity as? androidx.lifecycle.ViewModelStoreOwner)?.let {
+            ViewModelProvider(it)[AppLockViewModel::class.java]
+        } ?: AppLockViewModel()
     }
-    var appLeftAt by remember { mutableLongStateOf(0L) }
-    var appUnlockedAt by remember { mutableLongStateOf(0L) }
+    val appLocked = appLockState.locked ||
+        (
+            snapshot.phase == Phase.READY &&
+                snapshot.state.settings.appLockEnabled &&
+                !AppLockSession.unlocked &&
+                !appLockState.disableRequested
+            )
     var chatPeer by rememberSaveable { mutableStateOf<String?>(null) }
     var chatServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var chatTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -126,8 +135,18 @@ fun SynaApp(repository: SynaRepository) {
 
     LaunchedEffect(Unit) { repository.start() }
     LaunchedEffect(snapshot.phase, snapshot.state.settings.appLockEnabled) {
+        if (!snapshot.state.settings.appLockEnabled) {
+            AppLockSession.unlocked = false
+            appLockState.disableRequested = false
+            appLockState.locked = false
+        }
         if (snapshot.phase != Phase.READY) return@LaunchedEffect
-        appLocked = snapshot.state.settings.appLockEnabled && !AppLockSession.unlocked
+        if (snapshot.state.settings.appLockEnabled &&
+            !AppLockSession.unlocked &&
+            !appLockState.disableRequested
+        ) {
+            appLockState.locked = true
+        }
     }
     LaunchedEffect(snapshot.phase, snapshot.state.serverIdHex, shortcutKey, appLocked) {
         if (snapshot.phase == Phase.READY && appLocked) {
@@ -228,20 +247,28 @@ fun SynaApp(repository: SynaRepository) {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     val timeout = snapshot.state.settings.appLockTimeoutMs
-                    if (snapshot.state.settings.appLockEnabled &&
-                        appLeftAt > 0 &&
-                        (timeout == 0L || SystemClock.elapsedRealtime() - appLeftAt >= timeout) &&
-                        SystemClock.elapsedRealtime() - appUnlockedAt > 1_500
+                    if (AppLockPolicy.shouldLockAfterBackground(
+                            nowElapsed = SystemClock.elapsedRealtime(),
+                            leftAtElapsed = appLockState.leftAtElapsed,
+                            unlockedAtElapsed = appLockState.unlockedAtElapsed,
+                            timeoutMs = timeout,
+                            enabled = snapshot.state.settings.appLockEnabled,
+                        )
                     ) {
                         AppLockSession.unlocked = false
-                        appLocked = true
+                        appLockState.locked = true
                     }
-                    appLeftAt = 0
+                    appLockState.leftAtElapsed = 0
                     repository.setForeground(true)
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    if (snapshot.state.settings.appLockEnabled) {
-                        appLeftAt = SystemClock.elapsedRealtime()
+                    if (AppLockPolicy.shouldRecordBackground(
+                            enabled = snapshot.state.settings.appLockEnabled,
+                            changingConfigurations =
+                                hostActivity?.isChangingConfigurations == true,
+                        )
+                    ) {
+                        appLockState.leftAtElapsed = SystemClock.elapsedRealtime()
                     }
                     repository.setForeground(false)
                 }
@@ -254,18 +281,20 @@ fun SynaApp(repository: SynaRepository) {
     }
 
     SynaTheme(settings = snapshot.state.settings) {
+        val reducedMotion = isReducedMotion()
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (appLocked && snapshot.phase == Phase.READY) {
                 AppLockScreen(
                     onUnlocked = {
                         AppLockSession.unlocked = true
-                        appUnlockedAt = SystemClock.elapsedRealtime()
-                        appLeftAt = 0
-                        appLocked = false
+                        appLockState.unlockedAtElapsed = SystemClock.elapsedRealtime()
+                        appLockState.leftAtElapsed = 0
+                        appLockState.locked = false
                     },
                     onDisableLock = {
                         AppLockSession.unlocked = false
-                        appLocked = false
+                        appLockState.locked = false
+                        appLockState.disableRequested = true
                         repository.updateSettings(
                             snapshot.state.settings.copy(appLockEnabled = false),
                         )
@@ -275,9 +304,14 @@ fun SynaApp(repository: SynaRepository) {
             AnimatedContent(
                 targetState = snapshot.phase,
                 transitionSpec = {
-                    fadeIn(
-                        tween(SynaMotion.SLOW_MS, easing = SynaMotion.Standard),
-                    ) togetherWith fadeOut(tween(SynaMotion.STANDARD_MS))
+                    if (reducedMotion) {
+                        fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
+                            fadeOut(tween(SynaMotion.QUICK_MS))
+                    } else {
+                        fadeIn(
+                            tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+                        ) togetherWith fadeOut(tween(SynaMotion.STANDARD_MS))
+                    }
                 },
                 label = "phase-route",
             ) { phase ->
@@ -326,7 +360,10 @@ fun SynaApp(repository: SynaRepository) {
                     AnimatedContent(
                         targetState = peer,
                         transitionSpec = {
-                            if (targetState != null) {
+                            if (reducedMotion) {
+                                fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
+                                    fadeOut(tween(SynaMotion.QUICK_MS))
+                            } else if (targetState != null) {
                                 (
                                     fadeIn(
                                         tween(
@@ -381,7 +418,13 @@ fun SynaApp(repository: SynaRepository) {
                                 repository.setActiveChat(peerId)
                             },
                             onRemoveServer = { serverId -> repository.removeServer(serverId) },
-                            onSetArchived = { peer, archived -> repository.setArchived(peer, archived) },
+                            onSetArchived = { peer, archived ->
+                                repository.setArchived(
+                                    peer,
+                                    archived,
+                                    expectedServerId = snapshot.state.serverIdHex,
+                                )
+                            },
                             onAddContact = { input -> repository.addContact(input) },
                             onPreviewContact = { input -> repository.previewContact(input) },
                             onCreateGroup = { name, members -> repository.createGroup(name, members) },
@@ -498,11 +541,17 @@ fun SynaApp(repository: SynaRepository) {
                             onTransferOwner = { memberId ->
                                 repository.transferGroupOwner(peer, memberId)
                             },
+                            onAcceptOwnership = {
+                                repository.acceptGroupOwnership(peer)
+                            },
                             onLeaveGroup = { repository.leaveGroup(peer) },
                             onClearChat = {
                                 scope.launch { runCatching { repository.clearChat(peer) } }
                             },
                             onRepairMls = { repository.repairMlsGroup(peer) },
+                            onRepairOwnedGroup = {
+                                repository.repairOwnedGroupFromVerifiedTransition(peer)
+                            },
                             onRename = { name ->
                                 repository.renameGroup(peer, name)
                             },
@@ -515,7 +564,13 @@ fun SynaApp(repository: SynaRepository) {
                             },
                             onSetArchived = { archived ->
                                 scope.launch {
-                                    runCatching { repository.setArchived(peer, archived) }
+                                    runCatching {
+                                        repository.setArchived(
+                                            peer,
+                                            archived,
+                                            expectedServerId = chatServerId,
+                                        )
+                                    }
                                 }
                             },
                             onSetDisappearing = { duration ->
@@ -540,7 +595,12 @@ fun SynaApp(repository: SynaRepository) {
                             onSendAttachment = { uri, reply ->
                                 scope.launch {
                                     runCatching {
-                                        repository.sendGroupAttachment(peer, uri, reply)
+                                        repository.sendGroupAttachment(
+                                            peer,
+                                            uri,
+                                            reply,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -552,7 +612,13 @@ fun SynaApp(repository: SynaRepository) {
                             onSendVoice = { path, duration, reply ->
                                 scope.launch {
                                     runCatching {
-                                        repository.sendGroupVoice(peer, path, duration, reply)
+                                        repository.sendGroupVoice(
+                                            peer,
+                                            path,
+                                            duration,
+                                            reply,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -570,7 +636,11 @@ fun SynaApp(repository: SynaRepository) {
                             onForward = { messageId, targetId ->
                                 scope.launch {
                                     runCatching {
-                                        repository.forwardMessage(messageId, targetId)
+                                        repository.forwardMessage(
+                                            messageId,
+                                            targetId,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -667,7 +737,13 @@ fun SynaApp(repository: SynaRepository) {
                             },
                             onSetArchived = { archived ->
                                 scope.launch {
-                                    runCatching { repository.setArchived(peer, archived) }
+                                    runCatching {
+                                        repository.setArchived(
+                                            peer,
+                                            archived,
+                                            expectedServerId = chatServerId,
+                                        )
+                                    }
                                 }
                             },
                             onSetDisappearing = { duration ->
@@ -701,7 +777,12 @@ fun SynaApp(repository: SynaRepository) {
                             onSendAttachment = { uri, reply ->
                                 scope.launch {
                                     runCatching {
-                                        repository.sendAttachment(peer, uri, reply)
+                                        repository.sendAttachment(
+                                            peer,
+                                            uri,
+                                            reply,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -714,7 +795,13 @@ fun SynaApp(repository: SynaRepository) {
                             onSendVoice = { path, duration, reply ->
                                 scope.launch {
                                     runCatching {
-                                        repository.sendVoice(peer, path, duration, reply)
+                                        repository.sendVoice(
+                                            peer,
+                                            path,
+                                            duration,
+                                            reply,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -732,7 +819,11 @@ fun SynaApp(repository: SynaRepository) {
                             onForward = { messageId, targetId ->
                                 scope.launch {
                                     runCatching {
-                                        repository.forwardMessage(messageId, targetId)
+                                        repository.forwardMessage(
+                                            messageId,
+                                            targetId,
+                                            expectedServerId = chatServerId,
+                                        )
                                     }
                                 }
                             },
@@ -804,6 +895,18 @@ fun SynaApp(repository: SynaRepository) {
 /** Process-local unlock marker survives activity recreation but not process death. */
 internal object AppLockSession {
     var unlocked: Boolean = false
+}
+
+/**
+ * Lock lifecycle state held in a ViewModel so rotation, folding, and system
+ * theme changes keep the same unlock/timeout state. A ViewModel is cleared on
+ * process death, which correctly makes the next launch locked again.
+ */
+internal class AppLockViewModel : androidx.lifecycle.ViewModel() {
+    var locked by mutableStateOf(false)
+    var leftAtElapsed by mutableLongStateOf(0L)
+    var unlockedAtElapsed by mutableLongStateOf(0L)
+    var disableRequested by mutableStateOf(false)
 }
 
 /**

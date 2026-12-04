@@ -9,6 +9,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.syna.app.data.NavigationIntentTrust
+import com.syna.app.data.NotificationIdentityEpoch
+import com.syna.app.ui.AppLockSession
 import com.syna.app.ui.MAX_SHARED_ATTACHMENT_BYTES
 import com.syna.app.ui.ShareAttachmentRules
 import com.syna.app.ui.ShareTargetInbox
@@ -56,11 +59,16 @@ class MainActivity : ComponentActivity() {
         if (!processNavigation) return
         when (intent.action) {
             ShortcutContract.ACTION_OPEN_CHAT -> {
-                val target = parseShortcutOpenIntent(
-                    action = intent.action,
-                    serverIdHex = intent.getStringExtra(ShortcutContract.EXTRA_SERVER_ID),
-                    peerIdHex = intent.getStringExtra(ShortcutContract.EXTRA_PEER_ID),
-                )
+                val trusted = navigationExtrasTrusted(intent)
+                val target = if (trusted) {
+                    parseShortcutOpenIntent(
+                        action = intent.action,
+                        serverIdHex = intent.getStringExtra(ShortcutContract.EXTRA_SERVER_ID),
+                        peerIdHex = intent.getStringExtra(ShortcutContract.EXTRA_PEER_ID),
+                    )
+                } else {
+                    null
+                }
                 if (target != null) {
                     LauncherShortcutPublisher.reportUsed(this, target)
                     SynaNavigation.request(target.peerIdHex, target.serverIdHex)
@@ -72,6 +80,9 @@ class MainActivity : ComponentActivity() {
                 intent.removeExtra(ShortcutContract.EXTRA_PEER_ID)
             }
             ShortcutContract.ACTION_OPEN_TAB -> {
+                // Static launcher shortcuts cannot carry a dynamic nonce. The
+                // tab action never switches servers, opens a chat, or sends a
+                // receipt, so it stays available; ids are still ignored.
                 val tab = parseShortcutTabIntent(
                     action = intent.action,
                     tabExtra = intent.getStringExtra(ShortcutContract.EXTRA_TAB),
@@ -81,7 +92,9 @@ class MainActivity : ComponentActivity() {
                 intent.removeExtra(ShortcutContract.EXTRA_TAB)
             }
             // Notification content intents are explicit and carry no action.
-            // Other actions are ignored rather than interpreted as deep links.
+            // Any app can address this exported activity, so navigation extras
+            // are accepted only with the internal nonce/epoch and while the
+            // app-lock overlay is not blocking content.
             null -> {
                 val peerId = normalizeShortcutId(
                     intent.getStringExtra(SynaNavigation.EXTRA_PEER_ID),
@@ -89,12 +102,35 @@ class MainActivity : ComponentActivity() {
                 val serverId = normalizeShortcutId(
                     intent.getStringExtra(SynaNavigation.EXTRA_SERVER_ID),
                 )
-                SynaNavigation.request(peerId, serverId)
+                if ((peerId != null || serverId != null) && navigationExtrasTrusted(intent)) {
+                    SynaNavigation.request(peerId, serverId)
+                }
                 intent.removeExtra(SynaNavigation.EXTRA_PEER_ID)
                 intent.removeExtra(SynaNavigation.EXTRA_SERVER_ID)
             }
             else -> Unit
         }
+    }
+
+    /**
+     * True only for Intents created by this app (launcher shortcut nonce or the
+     * current process notification epoch) and never while the app-lock overlay
+     * is up. Forged extras from another app are dropped even at cold start.
+     */
+    private fun navigationExtrasTrusted(intent: Intent): Boolean {
+        if (!NavigationIntentTrust.isTrusted(this, intent)) {
+            removeNavigationTrustExtras(intent)
+            return false
+        }
+        val snapshot = (application as? SynaApplication)?.repository?.snapshot?.value
+        val appLocked = snapshot?.state?.settings?.appLockEnabled == true &&
+            !AppLockSession.unlocked
+        return !appLocked
+    }
+
+    private fun removeNavigationTrustExtras(intent: Intent) {
+        intent.removeExtra(NavigationIntentTrust.EXTRA_NAVIGATION_NONCE)
+        intent.removeExtra(NotificationIdentityEpoch.EXTRA_DELIVERY_EPOCH)
     }
 
     /**

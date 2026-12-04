@@ -2,7 +2,9 @@ package com.syna.app.data
 
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SynaApiTest {
@@ -84,5 +86,67 @@ class SynaApiTest {
         assertThrows(Exception::class.java) {
             json.decodeFromString<GroupEventHistoryDto>("""{"events":[]}""")
         }
+    }
+
+    @Test
+    fun groupEventsWakeThePoller() {
+        assertTrue(
+            isEventStreamWake("""{"type":"group","group_id":"${"ab".repeat(16)}","seq":42}"""),
+        )
+        assertTrue(isEventStreamWake("""{"type":"envelope","seq":7}"""))
+        assertTrue(isEventStreamWake("""{"type":"resync"}"""))
+        assertTrue(isEventStreamWake("""{"type":"ready"}"""))
+        assertFalse(isEventStreamWake("""{"type":"unauthenticated"}"""))
+        assertFalse(isEventStreamWake("""{"type":"group"} trailing"""))
+        assertFalse(isEventStreamWake("not json"))
+    }
+
+    @Test
+    fun retryAfterIsParsedAndBounded() {
+        assertEquals(1_000L, parseRetryAfterMs("1"))
+        assertEquals(120_000L, parseRetryAfterMs(" 120 "))
+        assertEquals(0L, parseRetryAfterMs("0"))
+        assertEquals(3_600_000L, parseRetryAfterMs("99999"))
+        assertEquals(null, parseRetryAfterMs(null))
+        assertEquals(null, parseRetryAfterMs("soon"))
+    }
+
+    @Test
+    fun transferConsentRejectionExplainsTheNextStep() {
+        val failure = ApiException(
+            status = 409,
+            code = "transfer_consent_required",
+            serverMessage = "the target member must accept group ownership before the transfer",
+        )
+        assertEquals(
+            "Ask the target to open Group Info → Accept ownership transfer, then retry.",
+            failure.displayMessage,
+        )
+    }
+
+    @Test
+    fun prekeyUpdateDtoCarriesTheSignedTranscriptFields() {
+        val json = Json {
+            encodeDefaults = true
+            explicitNulls = false
+        }
+        val encoded = json.encodeToString(
+            BundleUpdateDto.serializer(),
+            BundleUpdateDto(
+                bundle = "AAEC",
+                nonce = "ab".repeat(32),
+                signature = "cd".repeat(64),
+                updateKind = "profile",
+                clearOneTimePrekey = true,
+            ),
+        )
+        val decoded = json.decodeFromString(BundleUpdateDto.serializer(), encoded)
+        assertEquals("AAEC", decoded.bundle)
+        assertEquals("ab".repeat(32), decoded.nonce)
+        assertEquals("cd".repeat(64), decoded.signature)
+        assertEquals("profile", decoded.updateKind)
+        assertTrue(decoded.clearOneTimePrekey)
+        assertTrue(encoded.contains("\"update_kind\":\"profile\""))
+        assertTrue(encoded.contains("\"clear_one_time_prekey\":true"))
     }
 }

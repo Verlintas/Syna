@@ -196,12 +196,19 @@ Non-secret GUI settings are stored as JSON:
 `SYNA_GUI_CONFIG_DIR` overrides the directory (useful for testing and packaged
 deployments).
 
-The file contains only `schemaVersion`, `databasePath`, `bindAddress`,
-`tlsEnabled`, `tlsDirectory`, `blobDirectory`, `avatarDirectory`,
-`advertisedUrl`, `serverBinaryPath`, and `wizardCompleted`. Avatar storage is
+The file contains only non-secret preferences: `schemaVersion`,
+`databasePath`, `bindAddress`, `tlsEnabled`, `tlsDirectory`, `blobDirectory`,
+`avatarDirectory`, `advertisedUrl`, `serverBinaryPath`, `wizardCompleted`,
+`language`, and the automatic-backup schedule/status fields. Avatar storage is
 passed to the server as `SYNA_AVATARS`. It never contains pairing codes, tokens,
 keys, or logs. On POSIX systems the directory is written with `0700` and the
-file with `0600` permissions.
+file with `0600` permissions; on Windows the GUI applies an owner-only ACL when
+the filesystem supports it. A config file that is a symlink, is not owned by the
+current user, or is group/world-writable is not trusted and the GUI starts from
+defaults with a warning.
+
+Relative and `~` paths are converted to absolute paths when saved, so a later
+launch from a different working directory cannot re-resolve them somewhere else.
 
 Default TLS certificate, blob, and avatar directories are siblings of the
 database under the per-user data directory (`tls/`, `blobs/`, and `avatars/`). The TLS private key is written
@@ -239,15 +246,25 @@ Working surfaces:
   timestamped local backup folder (SQLite snapshot, TLS, blobs, avatars). The
   folder contains private keys and is not encrypted or uploaded by Syna.
   Backups and restores are serialized, so only one data operation runs at a time.
+  The GUI verifies the database SHA-256/SQLite header, manifest counts, per-file
+  hashes when the server records them, aggregate tree hashes, and TLS PEM files,
+  and records whether the folder is a manual, automatic, or safety backup.
 - **Automatic backups** (optional) run on a persisted interval while the GUI and
-  relay are running, keep a bounded number of `syna-backup-*` folders, and
-  report the last result. They use the same operation gate as manual backup and
-  restore.
-- **Restore…** verifies the manifest and database SHA-256, creates a safety
-  backup, stops the relay, replaces the database/TLS/blobs/avatars, and restarts
-  when requested. Every component is staged before the swap; a failure rolls
-  the replaced components back, and an interrupted swap is recovered on the next
-  start. The live database, TLS, blob, and avatar paths must not overlap.
+  relay are running, keep a bounded number of automatic `syna-backup-*` folders,
+  and report the last result. They use the same operation gate as manual backup
+  and restore. Retention never deletes manual backups or safety snapshots.
+- **Restore…** verifies the manifest, database SHA-256/header, per-file hashes,
+  aggregate tree hashes, and TLS material. It first writes a raw safety snapshot
+  of every live component that exists (database, TLS, blobs, avatars) without
+  requiring the relay binary or a readable SQLite database, verifies that
+  snapshot with the same inspector used for manual backups, stops the relay,
+  replaces the database/TLS/blobs/avatars, and restarts when requested. Every
+  component is staged before the swap, staged trees are re-hashed, each file and
+  destination directory is fsynced, and the journal's `complete` flag is written
+  only after the data is durable. A failure rolls the replaced components back,
+  and an interrupted swap is recovered on the next start. Live paths must not
+  overlap or traverse symlinked/dangling components, and recovery refuses
+  journals that do not describe the configured live paths.
 - Reachability and NAT guidance: loopback-only binds, missing advertised URLs,
   plaintext HTTP, and TLS-disabled exposure are called out. The GUI explains
   that Syna has no built-in NAT traversal and that HTTP proxies terminating TLS
@@ -288,10 +305,15 @@ There are intentionally no disabled or fake controls for those features.
   on a trusted local network. The default bind is loopback; binding beyond
   loopback exposes the server to other machines.
 - **No persistence of logs.** Logs are bounded to the last 3,000 lines in memory.
-- **Child lifetime.** Closing the GUI stops the supervised server (SIGTERM, then a
-  forced kill after a short grace period: five seconds for Stop, two seconds on
-  window close). A hard JVM crash or operating-system kill may leave the child
-  process running; there is no service manager or supervision daemon in M1.
+- **Child lifetime and ownership.** Closing the GUI stops the supervised server
+  (SIGTERM, then a forced kill after a short grace period: five seconds for Stop,
+  two seconds on window close). A hard JVM crash or operating-system kill may
+  leave the child process running; the next launch detects the relay PID or a
+  listening endpoint and refuses to start another relay or restore over it. The
+  GUI also holds an exclusive per-data-directory lock for its lifetime, so two
+  GUI processes cannot replay or replace the same journal. The child receives a
+  sanitized environment: inherited `SYNA_*` mode overrides are dropped and
+  reported in the logs.
 - **Clipboard.** Copy buttons place plain text on the system clipboard. Clear it
   after handling a setup or invite code when appropriate.
 - **No telemetry.** The GUI does not collect or upload data.
@@ -311,10 +333,18 @@ The tests cover:
 - Binary-resolution order, including the bundled app-resources candidate.
 - A real child-process integration test using a fake executable: parsed startup
   state, redacted logs, stop, and clearing codes.
-- Backup verification/restore plans, scheduled-backup due calculations,
-  retention safety, config migration, and recovery behavior.
+- Backup verification/restore plans, per-file and per-tree hashes, TLS/header
+  checks, scheduled-backup due calculations, automatic-only retention, config
+  migration, and config read-merge-write concurrency.
+- Restore journal version/path/ownership validation, no-adoption of orphan
+  copies, world-writable live parents, fsync ordering, safety-snapshot coverage
+  and exit-zero verification failures, and restart-result reporting.
+- Per-data-directory locking, recorded-relay/PID and listening-endpoint
+  detection, single-pass recovery coordination, sanitized child environments,
+  dangling-symlink rejection, startup timeout parsing, and URL userinfo/scheme
+  validation.
 
-The current suite has 98 tests.
+The current suite has 151 tests.
 
 ## Source map
 
@@ -326,6 +356,10 @@ src/main/kotlin/dev/syna/servergui/
   core/ServerBinaryResolver.kt
   core/StartupOutputParser.kt
   core/ServerSupervisor.kt   child process, state, bounded redacted logs
+  core/DataOwnership.kt      per-data-directory lock, relay PID/bind probes, env isolation
+  core/Durability.kt         fsync seams for journal and staged restore data
+  core/RecoveryCoordinator.kt single startup/operation recovery pass
+  core/SafetySnapshot.kt     raw pre-restore copy of every live component
   core/OutputText.kt         ANSI stripping, redaction, display grouping
   ui/                        theme, components, wizard, dashboard, logs, settings
 ```

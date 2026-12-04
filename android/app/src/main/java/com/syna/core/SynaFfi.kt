@@ -404,7 +404,7 @@ internal inline fun<T, reified E: Throwable> uniffiTraitInterfaceCallWithError(
         }
     }
 }
-// Initial value and increment amount for handles. 
+// Initial value and increment amount for handles.
 // These ensure that Kotlin-generated handles always have the lowest bit set
 private const val UNIFFI_HANDLEMAP_INITIAL = 1.toLong()
 private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
@@ -414,7 +414,7 @@ private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
 // This is used pass an opaque 64-bit handle representing a foreign object to the Rust code.
 internal class UniffiHandleMap<T: Any> {
     private val map = ConcurrentHashMap<Long, T>()
-    // Start 
+    // Start
     private val counter = java.util.concurrent.atomic.AtomicLong(UNIFFI_HANDLEMAP_INITIAL)
 
     val size: Int
@@ -753,6 +753,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_decode_message_body(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_decode_message_body_for_sender(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_decrypt_blob(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_decrypt_blob_chunk(
@@ -815,6 +817,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_admin_update(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_group_bootstrap_chain(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_leave_update(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_state(
@@ -863,6 +867,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_sign_deletion(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_localidentity_sign_prekey_update(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_signing_public(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_syna_id_hex(
@@ -897,11 +903,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_mlshandle_members(
     ): Int
-    external fun uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group(
-    ): Int
     external fun uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_authorized(
     ): Int
-    external fun uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_authorized_members(
+    external fun uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_unverified(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_with_policy(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_mlshandle_propose_self_remove(
     ): Int
@@ -925,6 +931,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_peer_id_hex(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt_kind(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_session_id_hex(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_state_bytes(
@@ -940,257 +950,267 @@ internal object IntegrityCheckingUniffiLib {
     external fun ffi_syna_ffi_uniffi_contract_version(
     ): Int
 
-        
+
 }
 
 internal object UniffiLib {
-    
+
     // The Cleaner for the whole library
     internal val CLEANER: UniffiCleaner by lazy {
         UniffiCleaner.create()
     }
-    
+
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "syna_ffi"))
         uniffiEnsureInitialized()
-        
+
     }
 
     internal fun ensureInitialized() = Unit
-    external fun uniffi_syna_ffi_fn_clone_blobdecryptsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_clone_blobdecryptsession(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_free_blobdecryptsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_free_blobdecryptsession(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_constructor_blobdecryptsession_new(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`plaintextSize`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_constructor_blobdecryptsession_new(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`plaintextSize`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_blobdecryptsession_decrypt(`ptr`: Long,`chunkIndex`: Long,`ciphertext`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_blobdecryptsession_decrypt(`ptr`: Long,`chunkIndex`: Long,`ciphertext`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_blobdecryptsession_finish(`ptr`: Long,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_blobdecryptsession_finish(`ptr`: Long,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_clone_blobencryptsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_clone_blobencryptsession(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_free_blobencryptsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_free_blobencryptsession(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_constructor_blobencryptsession_new(`plaintextSize`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_constructor_blobencryptsession_new(`plaintextSize`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_blobencryptsession_feed(`ptr`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_blobencryptsession_feed(`ptr`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_blobencryptsession_finish(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_blobencryptsession_finish(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_clone_initiation(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_clone_initiation(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_free_initiation(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_free_initiation(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_method_initiation_envelope(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_initiation_envelope(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_initiation_peer_id_hex(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_initiation_peer_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_initiation_session(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_initiation_session(`ptr`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_clone_localidentity(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_clone_localidentity(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_free_localidentity(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_free_localidentity(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_method_localidentity_clear_avatar(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_clear_avatar(`ptr`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_localidentity_create_prekeys(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`signedPrekeyId`: Int,`oneTimePrekeyId`: Int,`nowMs`: Long,`signedPrekeyTtlMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_create_prekeys(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`signedPrekeyId`: Int,`oneTimePrekeyId`: Int,`nowMs`: Long,`signedPrekeyTtlMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_display_name(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_display_name(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_identity_doc(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_identity_doc(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle(`ptr`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle(`ptr`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_rename(`ptr`: Long,`displayName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_rename(`ptr`: Long,`displayName`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_localidentity_replace_document(`ptr`: Long,`avatarId`: RustBuffer.ByValue,`avatarHash`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_replace_document(`ptr`: Long,`avatarId`: RustBuffer.ByValue,`avatarHash`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_localidentity_secrets_for_storage(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_secrets_for_storage(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_sign_auth(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`serverNonce`: RustBuffer.ByValue,`clientNonce`: RustBuffer.ByValue,`tlsExporter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_sign_auth(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`serverNonce`: RustBuffer.ByValue,`clientNonce`: RustBuffer.ByValue,`tlsExporter`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_sign_deletion(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`timestamp`: Long,`action`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_sign_deletion(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`timestamp`: Long,`action`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_signing_public(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_sign_prekey_update(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`updateKind`: RustBuffer.ByValue,`bundleSha256`: RustBuffer.ByValue,`clearOneTimePrekey`: Byte,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_syna_id_hex(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_signing_public(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_syna_id_human(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_syna_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_localidentity_update_avatar(`ptr`: Long,`avatarId`: RustBuffer.ByValue,`avatarHash`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_localidentity_syna_id_human(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_localidentity_update_avatar(`ptr`: Long,`avatarId`: RustBuffer.ByValue,`avatarHash`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_clone_mlshandle(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_clone_mlshandle(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_free_mlshandle(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_free_mlshandle(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_constructor_mlshandle_new(uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_constructor_mlshandle_new(uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_mlshandle_active_group(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_active_group(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_mlshandle_add_members(`ptr`: Long,`identity`: Long,`keyPackages`: RustBuffer.ByValue,`expectedMemberIds`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_commit_pending_proposals(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_commit_pending_proposals(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_create_group(`ptr`: Long,`identity`: Long,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_create_group(`ptr`: Long,`identity`: Long,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_method_mlshandle_create_key_package(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_create_key_package(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_create_message(`ptr`: Long,`identity`: Long,`payload`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_create_message(`ptr`: Long,`identity`: Long,`payload`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_epoch(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_epoch(`ptr`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_mlshandle_export_state(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_export_state(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_forget_group(`ptr`: Long,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_forget_group(`ptr`: Long,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_method_mlshandle_groups(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_groups(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_mlshandle_join_from_welcome(`ptr`: Long,`identity`: Long,`welcome`: RustBuffer.ByValue,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_method_mlshandle_key_package_count(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_key_package_count(`ptr`: Long,uniffi_out_err: Pointer,
     ): Int
-    external fun uniffi_syna_ffi_fn_method_mlshandle_members(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_members(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group(`ptr`: Long,`groupId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_authorized(`ptr`: Long,`groupId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,`commitOwner`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_authorized(`ptr`: Long,`groupId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,`commitOwner`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_unverified(`ptr`: Long,`groupId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_authorized_members(`ptr`: Long,`groupId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,`commitMembers`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_with_policy(`ptr`: Long,`groupId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,`ownerId`: RustBuffer.ByValue,`adminIds`: RustBuffer.ByValue,`memberIds`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_propose_self_remove(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_propose_self_remove(`ptr`: Long,`identity`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_remove_members(`ptr`: Long,`identity`: Long,`memberIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_remove_members(`ptr`: Long,`identity`: Long,`memberIds`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_mlshandle_select_group(`ptr`: Long,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_mlshandle_select_group(`ptr`: Long,`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_clone_ratchetsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_clone_ratchetsession(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_free_ratchetsession(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_free_ratchetsession(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_constructor_ratchetsession_from_state_bytes(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_constructor_ratchetsession_from_state_bytes(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt(`ptr`: Long,`payload`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt(`ptr`: Long,`payload`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_group(`ptr`: Long,`payload`: RustBuffer.ByValue,`groupIdHex`: RustBuffer.ByValue,`groupEpoch`: Long,`membershipHashHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_group(`ptr`: Long,`payload`: RustBuffer.ByValue,`groupIdHex`: RustBuffer.ByValue,`groupEpoch`: Long,`membershipHashHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_receipt(`ptr`: Long,`messageIds`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_receipt(`ptr`: Long,`messageIds`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_typing(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_typing(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_matches_envelope(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_matches_envelope(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Byte
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_peer_id_hex(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_peer_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_session_id_hex(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_prepare_encrypt(`ptr`: Long,`payload`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_method_ratchetsession_state_bytes(`ptr`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_prepare_encrypt_kind(`ptr`: Long,`kind`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_session_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_state_bytes(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_blob_chunk_count(`plaintextSize`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_blob_chunk_count(`plaintextSize`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_blob_ciphertext_size(`plaintextSize`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_blob_ciphertext_size(`plaintextSize`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_clear_group_avatar(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_clear_group_avatar(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_create_group(`identity`: Long,`name`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_create_group(`identity`: Long,`name`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_create_local_identity(`displayName`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_create_local_identity(`displayName`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_decode_group_event_info(`eventSeq`: Long,`createdAt`: Long,`event`: RustBuffer.ByValue,`groupIdHex`: RustBuffer.ByValue,`eventActor`: RustBuffer.ByValue,`eventActorPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_decode_group_event_info(`eventSeq`: Long,`createdAt`: Long,`event`: RustBuffer.ByValue,`groupIdHex`: RustBuffer.ByValue,`eventActor`: RustBuffer.ByValue,`eventActorPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_decode_message_body(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_decode_message_body(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_decrypt_blob(`ciphertext`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`plaintextSize`: Long,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_decode_message_body_for_sender(`bytes`: RustBuffer.ByValue,`expectedSenderIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_decrypt_blob_chunk(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`chunkIndex`: Long,`plaintextSize`: Long,`ciphertext`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_decrypt_blob(`ciphertext`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`plaintextSize`: Long,`expectedSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encode_attachment_message(`kind`: RustBuffer.ByValue,`blobId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`plaintextSize`: Long,`ciphertextSize`: Long,`plaintextSha256`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`fileName`: RustBuffer.ByValue,`durationMs`: RustBuffer.ByValue,`expiresInMs`: RustBuffer.ByValue,`burnAfterReadMs`: RustBuffer.ByValue,`replySenderIdHex`: RustBuffer.ByValue,`replyPreview`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_decrypt_blob_chunk(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`chunkIndex`: Long,`plaintextSize`: Long,`ciphertext`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encode_edit_message(`target`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encode_attachment_message(`kind`: RustBuffer.ByValue,`blobId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`plaintextSize`: Long,`ciphertextSize`: Long,`plaintextSha256`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`fileName`: RustBuffer.ByValue,`durationMs`: RustBuffer.ByValue,`expiresInMs`: RustBuffer.ByValue,`burnAfterReadMs`: RustBuffer.ByValue,`replySenderIdHex`: RustBuffer.ByValue,`replyPreview`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encode_profile_update(`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encode_edit_message(`target`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encode_reaction_message(`target`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encode_profile_update(`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encode_text_message(`text`: RustBuffer.ByValue,`expiresInMs`: RustBuffer.ByValue,`burnAfterReadMs`: RustBuffer.ByValue,`replySenderIdHex`: RustBuffer.ByValue,`replyPreview`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encode_reaction_message(`target`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encrypt_blob(`plaintext`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encode_text_message(`text`: RustBuffer.ByValue,`expiresInMs`: RustBuffer.ByValue,`burnAfterReadMs`: RustBuffer.ByValue,`replySenderIdHex`: RustBuffer.ByValue,`replyPreview`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_encrypt_blob_chunk(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`chunkIndex`: Long,`plaintextSize`: Long,`plaintext`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encrypt_blob(`plaintext`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_group_state_owner_id(`stateBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_encrypt_blob_chunk(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`chunkIndex`: Long,`plaintextSize`: Long,`plaintext`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_hex_decode(`value`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_group_state_owner_id(`stateBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_hex_encode(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_hex_decode(`value`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_initiate_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_hex_encode(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_initiate_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_inspect_envelope(`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_inspect_envelope(`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_leave_group(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_leave_group(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_message_body_kind(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_message_body_kind(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_mls_import_state(`state`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_mls_import_state(`state`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_normalize_syna_id(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_normalize_syna_id(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_remove_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_remove_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_rename_group(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_rename_group(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_repair_owned_group_state(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_repair_owned_group_state(`identity`: Long,`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`previousOwnerPublic`: RustBuffer.ByValue,`transitionSignerPublic`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_restore_local_identity(`signingSeed`: RustBuffer.ByValue,`dhSecret`: RustBuffer.ByValue,`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_restore_local_identity(`signingSeed`: RustBuffer.ByValue,`dhSecret`: RustBuffer.ByValue,`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_safety_number(`firstSigningPublic`: RustBuffer.ByValue,`secondSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_safety_number(`firstSigningPublic`: RustBuffer.ByValue,`secondSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_set_group_member_role(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_set_group_member_role(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_sign_admission(`identity`: Long,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,`inviteId`: RustBuffer.ByValue,`bundleSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_sign_admission(`identity`: Long,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,`inviteId`: RustBuffer.ByValue,`bundleSha256`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_sign_owner_transfer(`identity`: Long,`serverIdHex`: RustBuffer.ByValue,`toHex`: RustBuffer.ByValue,`timestamp`: Long,`nonceHex`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_sign_owner_transfer(`identity`: Long,`serverIdHex`: RustBuffer.ByValue,`toHex`: RustBuffer.ByValue,`timestamp`: Long,`nonceHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_syna_id_human(`synaIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_syna_id_human(`synaIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_transfer_group_owner(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`targetSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_transfer_group_owner(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`targetSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_update_group_avatar(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`avatarIdHex`: RustBuffer.ByValue,`avatarHashHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_update_group_avatar(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`avatarIdHex`: RustBuffer.ByValue,`avatarHashHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_group_admin_state(`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`adminPublic`: RustBuffer.ByValue,`localSynaIdHex`: RustBuffer.ByValue,`expectedOwnerIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_group_admin_state(`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`adminPublic`: RustBuffer.ByValue,`expectedOwnerIdHex`: RustBuffer.ByValue,`localSynaIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_group_admin_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`adminPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_group_admin_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`adminPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_group_leave_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`actorPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_group_bootstrap_chain(`groupIdHex`: RustBuffer.ByValue,`expectedOwnerIdHex`: RustBuffer.ByValue,`expectedOwnerPublic`: RustBuffer.ByValue,`events`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_group_state(`stateBytes`: RustBuffer.ByValue,`ownerSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_group_leave_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`actorPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_group_transfer_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`previousOwnerPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_group_state(`stateBytes`: RustBuffer.ByValue,`ownerSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_identity_doc(`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_group_transfer_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`previousOwnerPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_prekey_bundle(`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_identity_doc(`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_verify_server_hello(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_prekey_bundle(`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_verify_server_hello(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun uniffi_syna_ffi_fn_func_verify_server_profile(`profileBytes`: RustBuffer.ByValue,`serverPub`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_syna_ffi_fn_func_verify_server_profile(`profileBytes`: RustBuffer.ByValue,`serverPub`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun ffi_syna_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun ffi_syna_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun ffi_syna_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
-    external fun ffi_syna_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun ffi_syna_ffi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1198,7 +1218,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_u8(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_syna_ffi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1206,7 +1226,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_i8(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer,
     ): Byte
     external fun ffi_syna_ffi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1214,7 +1234,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_u16(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_syna_ffi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1222,7 +1242,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_i16(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer,
     ): Short
     external fun ffi_syna_ffi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1230,7 +1250,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_u32(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_syna_ffi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1238,7 +1258,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_i32(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer,
     ): Int
     external fun ffi_syna_ffi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1246,7 +1266,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_u64(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun ffi_syna_ffi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1254,7 +1274,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_i64(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun ffi_syna_ffi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1262,7 +1282,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_f32(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer,
     ): Float
     external fun ffi_syna_ffi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1270,7 +1290,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_f64(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer,
     ): Double
     external fun ffi_syna_ffi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1278,7 +1298,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_rust_buffer(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun ffi_syna_ffi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1286,10 +1306,10 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_syna_ffi_rust_future_free_void(`handle`: Long,
     ): Unit
-    external fun ffi_syna_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer, 
+    external fun ffi_syna_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer,
     ): Unit
 
-        
+
 }
 
 private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
@@ -1327,7 +1347,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_decode_group_event_info() and 0xFFFF) != 11579) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_decode_message_body() and 0xFFFF) != 29970) {
+    if ((lib.uniffi_syna_ffi_checksum_func_decode_message_body() and 0xFFFF) != 11407) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_decode_message_body_for_sender() and 0xFFFF) != 23515) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_decrypt_blob() and 0xFFFF) != 32834) {
@@ -1390,7 +1413,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_rename_group() and 0xFFFF) != 46828) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_repair_owned_group_state() and 0xFFFF) != 45371) {
+    if ((lib.uniffi_syna_ffi_checksum_func_repair_owned_group_state() and 0xFFFF) != 32294) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_restore_local_identity() and 0xFFFF) != 42019) {
@@ -1417,10 +1440,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_update_group_avatar() and 0xFFFF) != 62963) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_verify_group_admin_state() and 0xFFFF) != 35091) {
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_group_admin_state() and 0xFFFF) != 14906) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_group_admin_update() and 0xFFFF) != 14501) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_group_bootstrap_chain() and 0xFFFF) != 31697) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_group_leave_update() and 0xFFFF) != 27398) {
@@ -1495,6 +1521,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_sign_deletion() and 0xFFFF) != 44842) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_method_localidentity_sign_prekey_update() and 0xFFFF) != 15913) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_signing_public() and 0xFFFF) != 16095) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1546,13 +1575,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_members() and 0xFFFF) != 56264) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group() and 0xFFFF) != 44196) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_authorized() and 0xFFFF) != 43885) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_authorized_members() and 0xFFFF) != 7719) {
+    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_unverified() and 0xFFFF) != 56782) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_process_message_for_group_with_policy() and 0xFFFF) != 14654) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_propose_self_remove() and 0xFFFF) != 61253) {
@@ -1570,7 +1599,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_receipt() and 0xFFFF) != 4878) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_encrypt() and 0xFFFF) != 14013) {
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_encrypt() and 0xFFFF) != 10279) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_group() and 0xFFFF) != 32842) {
@@ -1586,6 +1615,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_peer_id_hex() and 0xFFFF) != 44020) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt() and 0xFFFF) != 27593) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt_kind() and 0xFFFF) != 29465) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_session_id_hex() and 0xFFFF) != 28333) {
@@ -1681,7 +1716,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
         }
     }
 
-/** 
+/**
  * Placeholder object used to signal that we're constructing an interface with a FFI handle.
  *
  * This is the first argument for interface constructors that input a raw handle. It exists is that
@@ -1692,7 +1727,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  * */
 object UniffiWithHandle
 
-/** 
+/**
  * Used to instantiate an interface without an actual pointer, for fakes in tests, mostly.
  *
  * @suppress
@@ -2011,17 +2046,17 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
  * [`finish`](Self::finish) to verify the total plaintext size and SHA-256.
  */
 public interface BlobDecryptSessionInterface {
-    
+
     /**
      * Verifies and decrypts the next chunk in order.
      */
     fun `decrypt`(`chunkIndex`: kotlin.ULong, `ciphertext`: kotlin.ByteArray): kotlin.ByteArray
-    
+
     /**
      * Verifies the stream length and expected plaintext SHA-256.
      */
     fun `finish`(`expectedSha256`: kotlin.ByteArray)
-    
+
     companion object
 }
 
@@ -2059,11 +2094,11 @@ open class BlobDecryptSession: Disposable, AutoCloseable, BlobDecryptSessionInte
      * Starts a session from the descriptor key, nonce prefix, and size.
      */
     constructor(`key`: kotlin.ByteArray, `noncePrefix`: kotlin.ByteArray, `plaintextSize`: kotlin.ULong) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_constructor_blobdecryptsession_new(
-    
-        
+
+
         FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`noncePrefix`),
         FfiConverterULong.lower(`plaintextSize`),_status)
@@ -2151,7 +2186,7 @@ open class BlobDecryptSession: Disposable, AutoCloseable, BlobDecryptSessionInte
         }
     }
 
-    
+
     /**
      * Verifies and decrypts the next chunk in order.
      */
@@ -2161,44 +2196,44 @@ open class BlobDecryptSession: Disposable, AutoCloseable, BlobDecryptSessionInte
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_blobdecryptsession_decrypt(
         it,
-        
+
         FfiConverterULong.lower(`chunkIndex`),
         FfiConverterByteArray.lower(`ciphertext`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Verifies the stream length and expected plaintext SHA-256.
      */
     @Throws(FfiException::class)override fun `finish`(`expectedSha256`: kotlin.ByteArray)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_blobdecryptsession_finish(
         it,
-        
+
         FfiConverterByteArray.lower(`expectedSha256`),_status)
 }
     }
-    
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -2329,17 +2364,17 @@ public object FfiConverterTypeBlobDecryptSession: FfiConverter<BlobDecryptSessio
  * plaintext digest. Memory stays bounded by one 256 KiB plaintext chunk.
  */
 public interface BlobEncryptSessionInterface {
-    
+
     /**
      * Feeds plaintext and returns every chunk completed by this call.
      */
     fun `feed`(`data`: kotlin.ByteArray): List<BlobChunkFfi>
-    
+
     /**
      * Finishes the stream and returns the key material and plaintext digest.
      */
     fun `finish`(): BlobEncryptionFfi
-    
+
     companion object
 }
 
@@ -2378,11 +2413,11 @@ open class BlobEncryptSession: Disposable, AutoCloseable, BlobEncryptSessionInte
      * Starts a session for a known plaintext size (at most 100 MiB).
      */
     constructor(`plaintextSize`: kotlin.ULong) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_constructor_blobencryptsession_new(
-    
-        
+
+
         FfiConverterULong.lower(`plaintextSize`),_status)
 }
     )
@@ -2468,7 +2503,7 @@ open class BlobEncryptSession: Disposable, AutoCloseable, BlobEncryptSessionInte
         }
     }
 
-    
+
     /**
      * Feeds plaintext and returns every chunk completed by this call.
      */
@@ -2478,15 +2513,15 @@ open class BlobEncryptSession: Disposable, AutoCloseable, BlobEncryptSessionInte
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_blobencryptsession_feed(
         it,
-        
+
         FfiConverterByteArray.lower(`data`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Finishes the stream and returns the key material and plaintext digest.
      */
@@ -2501,20 +2536,20 @@ open class BlobEncryptSession: Disposable, AutoCloseable, BlobEncryptSessionInte
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -2641,22 +2676,22 @@ public object FfiConverterTypeBlobEncryptSession: FfiConverter<BlobEncryptSessio
  * The result of initiating a session.
  */
 public interface InitiationInterface {
-    
+
     /**
      * Canonical SESSION_INIT envelope bytes.
      */
     fun `envelope`(): kotlin.ByteArray
-    
+
     /**
      * Peer Syna ID as hex.
      */
     fun `peerIdHex`(): kotlin.String
-    
+
     /**
      * The established sending session.
      */
     fun `session`(): RatchetSession
-    
+
     companion object
 }
 
@@ -2769,7 +2804,7 @@ open class Initiation: Disposable, AutoCloseable, InitiationInterface
         }
     }
 
-    
+
     /**
      * Canonical SESSION_INIT envelope bytes.
      */override fun `envelope`(): kotlin.ByteArray {
@@ -2783,9 +2818,9 @@ open class Initiation: Disposable, AutoCloseable, InitiationInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Peer Syna ID as hex.
      */override fun `peerIdHex`(): kotlin.String {
@@ -2799,9 +2834,9 @@ open class Initiation: Disposable, AutoCloseable, InitiationInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * The established sending session.
      */override fun `session`(): RatchetSession {
@@ -2815,20 +2850,20 @@ open class Initiation: Disposable, AutoCloseable, InitiationInterface
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -2955,51 +2990,51 @@ public object FfiConverterTypeInitiation: FfiConverter<Initiation, Long> {
  * A long-term identity held inside Rust.
  */
 public interface LocalIdentityInterface {
-    
+
     /**
      * Returns a new identity object with the avatar removed.
      */
     fun `clearAvatar`(): LocalIdentity
-    
+
     /**
      * Creates a signed prekey and one-time prekey bound to a server.
      */
     fun `createPrekeys`(`serverIdHex`: kotlin.String, `signedPrekeyId`: kotlin.UInt, `oneTimePrekeyId`: kotlin.UInt, `nowMs`: kotlin.ULong, `signedPrekeyTtlMs`: kotlin.ULong): PreKeyMaterial
-    
+
     /**
      * Current display name.
      */
     fun `displayName`(): kotlin.String
-    
+
     /**
      * Canonical signed identity document.
      */
     fun `identityDoc`(): kotlin.ByteArray
-    
+
     /**
      * Rebinds an existing prekey bundle to the current signed identity document.
      */
     fun `rebuildPrekeyBundle`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String): kotlin.ByteArray
-    
+
     /**
      * Returns a new identity object with a renamed signed profile.
      */
     fun `rename`(`displayName`: kotlin.String): LocalIdentity
-    
+
     fun `replaceDocument`(`avatarId`: kotlin.ByteArray?, `avatarHash`: kotlin.ByteArray?): LocalIdentity
-    
+
     /**
      * Exports secrets for the encrypted at-rest store.
      *
      * Kotlin must immediately encrypt the result and zero the buffers.
      */
     fun `secretsForStorage`(): IdentitySecrets
-    
+
     /**
      * Signs the server authentication transcript.
      */
     fun `signAuth`(`serverIdHex`: kotlin.String, `serverNonce`: kotlin.ByteArray, `clientNonce`: kotlin.ByteArray, `tlsExporter`: kotlin.ByteArray): kotlin.ByteArray
-    
+
     /**
      * Signs the canonical account-deletion transcript.
      *
@@ -3007,27 +3042,38 @@ public interface LocalIdentityInterface {
      * stolen token alone cannot destroy the identity.
      */
     fun `signDeletion`(`serverIdHex`: kotlin.String, `nonce`: kotlin.ByteArray, `timestamp`: kotlin.ULong, `action`: kotlin.String): kotlin.ByteArray
-    
+
+    /**
+     * Signs the canonical prekey or profile bundle-update transcript.
+     *
+     * `nonce` is the fresh 32-byte server nonce from `GET /v1/server`,
+     * `update_kind` is `"prekey"` or `"profile"`, and `bundle_sha256` is the
+     * SHA-256 of the exact canonical bundle bytes sent to the server.
+     * `clear_one_time_prekey` must only be true for an intentional prekey
+     * update that omits the one-time prekey.
+     */
+    fun `signPrekeyUpdate`(`serverIdHex`: kotlin.String, `nonce`: kotlin.ByteArray, `updateKind`: kotlin.String, `bundleSha256`: kotlin.ByteArray, `clearOneTimePrekey`: kotlin.Boolean): kotlin.ByteArray
+
     /**
      * Ed25519 public key bytes.
      */
     fun `signingPublic`(): kotlin.ByteArray
-    
+
     /**
      * Hex Syna ID used by the server API.
      */
     fun `synaIdHex`(): kotlin.String
-    
+
     /**
      * Human-readable Syna ID.
      */
     fun `synaIdHuman`(): kotlin.String
-    
+
     /**
      * Returns a new identity object with a replaced signed avatar reference.
      */
     fun `updateAvatar`(`avatarId`: kotlin.ByteArray, `avatarHash`: kotlin.ByteArray): LocalIdentity
-    
+
     companion object
 }
 
@@ -3140,7 +3186,7 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
         }
     }
 
-    
+
     /**
      * Returns a new identity object with the avatar removed.
      */
@@ -3155,9 +3201,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Creates a signed prekey and one-time prekey bound to a server.
      */
@@ -3167,7 +3213,7 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_create_prekeys(
         it,
-        
+
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterUInt.lower(`signedPrekeyId`),
         FfiConverterUInt.lower(`oneTimePrekeyId`),
@@ -3177,9 +3223,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Current display name.
      */override fun `displayName`(): kotlin.String {
@@ -3193,9 +3239,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Canonical signed identity document.
      */
@@ -3210,9 +3256,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Rebinds an existing prekey bundle to the current signed identity document.
      */
@@ -3222,16 +3268,16 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle(
         it,
-        
+
         FfiConverterByteArray.lower(`bundleBytes`),
         FfiConverterString.lower(`serverIdHex`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Returns a new identity object with a renamed signed profile.
      */
@@ -3241,31 +3287,31 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_rename(
         it,
-        
+
         FfiConverterString.lower(`displayName`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     @Throws(FfiException::class)override fun `replaceDocument`(`avatarId`: kotlin.ByteArray?, `avatarHash`: kotlin.ByteArray?): LocalIdentity {
             return FfiConverterTypeLocalIdentity.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_replace_document(
         it,
-        
+
         FfiConverterOptionalByteArray.lower(`avatarId`),
         FfiConverterOptionalByteArray.lower(`avatarHash`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Exports secrets for the encrypted at-rest store.
      *
@@ -3282,9 +3328,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Signs the server authentication transcript.
      */
@@ -3294,7 +3340,7 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_sign_auth(
         it,
-        
+
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`serverNonce`),
         FfiConverterByteArray.lower(`clientNonce`),
@@ -3303,9 +3349,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Signs the canonical account-deletion transcript.
      *
@@ -3318,7 +3364,7 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_sign_deletion(
         it,
-        
+
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`nonce`),
         FfiConverterULong.lower(`timestamp`),
@@ -3327,9 +3373,37 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
+    /**
+     * Signs the canonical prekey or profile bundle-update transcript.
+     *
+     * `nonce` is the fresh 32-byte server nonce from `GET /v1/server`,
+     * `update_kind` is `"prekey"` or `"profile"`, and `bundle_sha256` is the
+     * SHA-256 of the exact canonical bundle bytes sent to the server.
+     * `clear_one_time_prekey` must only be true for an intentional prekey
+     * update that omits the one-time prekey.
+     */
+    @Throws(FfiException::class)override fun `signPrekeyUpdate`(`serverIdHex`: kotlin.String, `nonce`: kotlin.ByteArray, `updateKind`: kotlin.String, `bundleSha256`: kotlin.ByteArray, `clearOneTimePrekey`: kotlin.Boolean): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_localidentity_sign_prekey_update(
+        it,
+
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterByteArray.lower(`nonce`),
+        FfiConverterString.lower(`updateKind`),
+        FfiConverterByteArray.lower(`bundleSha256`),
+        FfiConverterBoolean.lower(`clearOneTimePrekey`),_status)
+}
+    }
+    )
+    }
+
+
+
     /**
      * Ed25519 public key bytes.
      */override fun `signingPublic`(): kotlin.ByteArray {
@@ -3343,9 +3417,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Hex Syna ID used by the server API.
      */override fun `synaIdHex`(): kotlin.String {
@@ -3359,9 +3433,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Human-readable Syna ID.
      */override fun `synaIdHuman`(): kotlin.String {
@@ -3375,9 +3449,9 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Returns a new identity object with a replaced signed avatar reference.
      */
@@ -3387,27 +3461,27 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_update_avatar(
         it,
-        
+
         FfiConverterByteArray.lower(`avatarId`),
         FfiConverterByteArray.lower(`avatarHash`),_status)
 }
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -3538,14 +3612,14 @@ public object FfiConverterTypeLocalIdentity: FfiConverter<LocalIdentity, Long> {
  * methods, while the infallible getters return empty values.
  */
 public interface MlsHandleInterface {
-    
+
     /**
      * Returns the active group ID, if any.
      *
      * Returns `None` when the internal lock is poisoned.
      */
     fun `activeGroup`(): kotlin.ByteArray?
-    
+
     /**
      * Adds members from TLS-serialized key packages to the active group.
      *
@@ -3557,32 +3631,32 @@ public interface MlsHandleInterface {
      * ones.
      */
     fun `addMembers`(`identity`: LocalIdentity, `keyPackages`: List<kotlin.ByteArray>, `expectedMemberIds`: List<kotlin.ByteArray>): MlsAddResultFfi
-    
+
     /**
      * Commits all pending proposals and returns the commit for the group.
      */
     fun `commitPendingProposals`(`identity`: LocalIdentity): MlsCommitResultFfi
-    
+
     /**
      * Creates a new group with a 16-byte group ID and selects it.
      */
     fun `createGroup`(`identity`: LocalIdentity, `groupId`: kotlin.ByteArray)
-    
+
     /**
      * Creates a TLS-serialized KeyPackage for the identity.
      */
     fun `createKeyPackage`(`identity`: LocalIdentity): kotlin.ByteArray
-    
+
     /**
      * Encrypts an application payload in the active group.
      */
     fun `createMessage`(`identity`: LocalIdentity, `payload`: kotlin.ByteArray): kotlin.ByteArray
-    
+
     /**
      * Returns the current epoch of the active group.
      */
     fun `epoch`(): kotlin.ULong
-    
+
     /**
      * Exports the complete MLS state as a secret snapshot.
      *
@@ -3590,19 +3664,19 @@ public interface MlsHandleInterface {
      * before writing it to durable storage.
      */
     fun `exportState`(): kotlin.ByteArray
-    
+
     /**
      * Deletes local MLS state for a group (leave/re-add cleanup).
      */
     fun `forgetGroup`(`groupId`: kotlin.ByteArray)
-    
+
     /**
      * Returns all group IDs in lexicographic order.
      *
      * Returns an empty list when the internal lock is poisoned.
      */
     fun `groups`(): List<kotlin.ByteArray>
-    
+
     /**
      * Joins the expected group from a TLS-serialized Welcome and selects it.
      *
@@ -3610,41 +3684,52 @@ public interface MlsHandleInterface {
      * signing key, and the Welcome's group ID must equal `group_id`.
      */
     fun `joinFromWelcome`(`identity`: LocalIdentity, `welcome`: kotlin.ByteArray, `groupId`: kotlin.ByteArray)
-    
+
     /**
      * Returns the number of stored KeyPackages.
      *
      * Returns zero when the internal lock is poisoned.
      */
     fun `keyPackageCount`(): kotlin.UInt
-    
+
     /**
      * Returns the credential identity of every member of the active group.
      */
     fun `members`(): List<kotlin.ByteArray>
-    
-    /**
-     * Processes an inbound MLS message for the given group.
-     */
-    fun `processMessageForGroup`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray): MlsProcessedFfi
-    
+
     /**
      * Processes an inbound MLS message and enforces the owner-only commit
      * policy against the signed group owner's Syna ID.
      */
     fun `processMessageForGroupAuthorized`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray, `commitOwner`: kotlin.ByteArray): MlsProcessedFfi
-    
+
     /**
-     * Processes an inbound MLS message and allows commits from any of the
-     * supplied signed group managers (owner and admins).
+     * Processes an inbound MLS message for the given group with no
+     * authorization policy.
+     *
+     * Explicit raw path for tests and low-level tooling only. It merges any
+     * structurally valid commit from a group member. Production clients MUST
+     * use [`Self::process_message_for_group_with_policy`] or
+     * [`Self::process_message_for_group_authorized`].
      */
-    fun `processMessageForGroupAuthorizedMembers`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray, `commitMembers`: List<kotlin.ByteArray>): MlsProcessedFfi
-    
+    fun `processMessageForGroupUnverified`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray): MlsProcessedFfi
+
+    /**
+     * Processes an inbound MLS message under the verified signed group policy.
+     *
+     * `owner_id`, `admin_ids`, and `member_ids` are 16-byte credential
+     * identities from a verified signed group state. For commits,
+     * `member_ids` is the signed successor roster; for proposals it is the
+     * current signed roster. If `member_ids` is empty the call uses the
+     * weaker owner-only policy, which cannot check roster effects.
+     */
+    fun `processMessageForGroupWithPolicy`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray, `ownerId`: kotlin.ByteArray, `adminIds`: List<kotlin.ByteArray>, `memberIds`: List<kotlin.ByteArray>): MlsProcessedFfi
+
     /**
      * Creates a self-removal proposal for another member to commit.
      */
     fun `proposeSelfRemove`(`identity`: LocalIdentity): kotlin.ByteArray
-    
+
     /**
      * Removes one or more members from the active group.
      *
@@ -3652,12 +3737,12 @@ public interface MlsHandleInterface {
      * rejected and must use a self-remove proposal instead.
      */
     fun `removeMembers`(`identity`: LocalIdentity, `memberIds`: List<kotlin.ByteArray>): MlsCommitResultFfi
-    
+
     /**
      * Selects an existing group as the active group.
      */
     fun `selectGroup`(`groupId`: kotlin.ByteArray)
-    
+
     companion object
 }
 
@@ -3696,10 +3781,10 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
      * Creates an empty MLS client with fresh in-memory storage.
      */
     constructor() :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_syna_ffi_fn_constructor_mlshandle_new(
-    
+
         _status)
 }
     )
@@ -3785,7 +3870,7 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
         }
     }
 
-    
+
     /**
      * Returns the active group ID, if any.
      *
@@ -3801,9 +3886,9 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Adds members from TLS-serialized key packages to the active group.
      *
@@ -3820,7 +3905,7 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_add_members(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterSequenceByteArray.lower(`keyPackages`),
         FfiConverterSequenceByteArray.lower(`expectedMemberIds`),_status)
@@ -3828,9 +3913,9 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Commits all pending proposals and returns the commit for the group.
      */
@@ -3840,33 +3925,33 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_commit_pending_proposals(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Creates a new group with a 16-byte group ID and selects it.
      */
     @Throws(FfiException::class)override fun `createGroup`(`identity`: LocalIdentity, `groupId`: kotlin.ByteArray)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_create_group(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`groupId`),_status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Creates a TLS-serialized KeyPackage for the identity.
      */
@@ -3876,15 +3961,15 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_create_key_package(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Encrypts an application payload in the active group.
      */
@@ -3894,16 +3979,16 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_create_message(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`payload`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Returns the current epoch of the active group.
      */
@@ -3918,9 +4003,9 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Exports the complete MLS state as a secret snapshot.
      *
@@ -3938,26 +4023,26 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Deletes local MLS state for a group (leave/re-add cleanup).
      */
     @Throws(FfiException::class)override fun `forgetGroup`(`groupId`: kotlin.ByteArray)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_forget_group(
         it,
-        
+
         FfiConverterByteArray.lower(`groupId`),_status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Returns all group IDs in lexicographic order.
      *
@@ -3973,9 +4058,9 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Joins the expected group from a TLS-serialized Welcome and selects it.
      *
@@ -3983,21 +4068,21 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
      * signing key, and the Welcome's group ID must equal `group_id`.
      */
     @Throws(FfiException::class)override fun `joinFromWelcome`(`identity`: LocalIdentity, `welcome`: kotlin.ByteArray, `groupId`: kotlin.ByteArray)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_join_from_welcome(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`welcome`),
         FfiConverterByteArray.lower(`groupId`),_status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Returns the number of stored KeyPackages.
      *
@@ -4013,9 +4098,9 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Returns the credential identity of every member of the active group.
      */
@@ -4030,28 +4115,9 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
-    /**
-     * Processes an inbound MLS message for the given group.
-     */
-    @Throws(FfiException::class)override fun `processMessageForGroup`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray): MlsProcessedFfi {
-            return FfiConverterTypeMlsProcessedFfi.lift(
-    callWithHandle {
-    uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group(
-        it,
-        
-        FfiConverterByteArray.lower(`groupId`),
-        FfiConverterByteArray.lower(`message`),_status)
-}
-    }
-    )
-    }
-    
 
-    
+
     /**
      * Processes an inbound MLS message and enforces the owner-only commit
      * policy against the signed group owner's Syna ID.
@@ -4062,7 +4128,7 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_authorized(
         it,
-        
+
         FfiConverterByteArray.lower(`groupId`),
         FfiConverterByteArray.lower(`message`),
         FfiConverterByteArray.lower(`commitOwner`),_status)
@@ -4070,30 +4136,62 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     }
     )
     }
-    
 
-    
+
+
     /**
-     * Processes an inbound MLS message and allows commits from any of the
-     * supplied signed group managers (owner and admins).
+     * Processes an inbound MLS message for the given group with no
+     * authorization policy.
+     *
+     * Explicit raw path for tests and low-level tooling only. It merges any
+     * structurally valid commit from a group member. Production clients MUST
+     * use [`Self::process_message_for_group_with_policy`] or
+     * [`Self::process_message_for_group_authorized`].
      */
-    @Throws(FfiException::class)override fun `processMessageForGroupAuthorizedMembers`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray, `commitMembers`: List<kotlin.ByteArray>): MlsProcessedFfi {
+    @Throws(FfiException::class)override fun `processMessageForGroupUnverified`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray): MlsProcessedFfi {
             return FfiConverterTypeMlsProcessedFfi.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_authorized_members(
+    UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_unverified(
         it,
-        
+
         FfiConverterByteArray.lower(`groupId`),
-        FfiConverterByteArray.lower(`message`),
-        FfiConverterSequenceByteArray.lower(`commitMembers`),_status)
+        FfiConverterByteArray.lower(`message`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
+    /**
+     * Processes an inbound MLS message under the verified signed group policy.
+     *
+     * `owner_id`, `admin_ids`, and `member_ids` are 16-byte credential
+     * identities from a verified signed group state. For commits,
+     * `member_ids` is the signed successor roster; for proposals it is the
+     * current signed roster. If `member_ids` is empty the call uses the
+     * weaker owner-only policy, which cannot check roster effects.
+     */
+    @Throws(FfiException::class)override fun `processMessageForGroupWithPolicy`(`groupId`: kotlin.ByteArray, `message`: kotlin.ByteArray, `ownerId`: kotlin.ByteArray, `adminIds`: List<kotlin.ByteArray>, `memberIds`: List<kotlin.ByteArray>): MlsProcessedFfi {
+            return FfiConverterTypeMlsProcessedFfi.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_process_message_for_group_with_policy(
+        it,
+
+        FfiConverterByteArray.lower(`groupId`),
+        FfiConverterByteArray.lower(`message`),
+        FfiConverterByteArray.lower(`ownerId`),
+        FfiConverterSequenceByteArray.lower(`adminIds`),
+        FfiConverterSequenceByteArray.lower(`memberIds`),_status)
+}
+    }
+    )
+    }
+
+
+
     /**
      * Creates a self-removal proposal for another member to commit.
      */
@@ -4103,15 +4201,15 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_propose_self_remove(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Removes one or more members from the active group.
      *
@@ -4124,44 +4222,44 @@ open class MlsHandle: Disposable, AutoCloseable, MlsHandleInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_remove_members(
         it,
-        
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterSequenceByteArray.lower(`memberIds`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Selects an existing group as the active group.
      */
     @Throws(FfiException::class)override fun `selectGroup`(`groupId`: kotlin.ByteArray)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_mlshandle_select_group(
         it,
-        
+
         FfiConverterByteArray.lower(`groupId`),_status)
 }
     }
-    
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -4288,57 +4386,77 @@ public object FfiConverterTypeMlsHandle: FfiConverter<MlsHandle, Long> {
  * A live ratchet session held inside Rust.
  */
 public interface RatchetSessionInterface {
-    
+
     /**
      * Decrypts a canonical RATCHET envelope.
      */
     fun `decrypt`(`envelopeBytes`: kotlin.ByteArray): kotlin.ByteArray
-    
+
     /**
      * Decrypts a receipt envelope and returns its 16-byte message IDs.
      */
     fun `decryptReceipt`(`envelopeBytes`: kotlin.ByteArray): List<kotlin.ByteArray>
-    
+
     /**
      * Encrypts a payload and returns a canonical RATCHET envelope.
+     *
+     * Legacy convenience API: this discards the advanced session state. New
+     * send paths MUST use [`Self::prepare_encrypt`] and persist
+     * `next_state` before sending.
      */
     fun `encrypt`(`payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): kotlin.ByteArray
-    
+
     /**
      * Encrypts a pairwise group message with authenticated group routing.
      */
     fun `encryptGroup`(`payload`: kotlin.ByteArray, `groupIdHex`: kotlin.String, `groupEpoch`: kotlin.ULong, `membershipHashHex`: kotlin.String, `nowMs`: kotlin.ULong): kotlin.ByteArray
-    
+
     /**
      * Encrypts a read receipt for the given 16-byte message IDs.
      */
     fun `encryptReceipt`(`messageIds`: List<kotlin.ByteArray>, `nowMs`: kotlin.ULong): kotlin.ByteArray
-    
+
     /**
      * Encrypts an empty typing notification.
      */
     fun `encryptTyping`(`nowMs`: kotlin.ULong): kotlin.ByteArray
-    
+
     /**
      * Returns whether an envelope belongs to this session.
      */
     fun `matchesEnvelope`(`envelopeBytes`: kotlin.ByteArray): kotlin.Boolean
-    
+
     /**
      * Peer Syna ID as hex.
      */
     fun `peerIdHex`(): kotlin.String
-    
+
+    /**
+     * Encrypts a payload and returns the envelope plus the advanced session
+     * state.
+     *
+     * Persist `next_state` before sending `envelope`. A retry after a crash
+     * must resend the same envelope, never re-encrypt with the same chain
+     * step.
+     */
+    fun `prepareEncrypt`(`payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi
+
+    /**
+     * Encrypts a payload of the given kind (`ratchet`, `typing`, or `receipt`)
+     * and returns the envelope plus the advanced session state.
+     */
+    fun `prepareEncryptKind`(`kind`: kotlin.String, `payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi
+
     /**
      * Session ID as hex.
      */
     fun `sessionIdHex`(): kotlin.String
-    
+
     /**
      * Returns a secret snapshot for encrypted at-rest storage.
      */
     fun `stateBytes`(): kotlin.ByteArray
-    
+
     companion object
 }
 
@@ -4451,7 +4569,7 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
         }
     }
 
-    
+
     /**
      * Decrypts a canonical RATCHET envelope.
      */
@@ -4461,15 +4579,15 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_decrypt(
         it,
-        
+
         FfiConverterByteArray.lower(`envelopeBytes`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Decrypts a receipt envelope and returns its 16-byte message IDs.
      */
@@ -4479,17 +4597,21 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt(
         it,
-        
+
         FfiConverterByteArray.lower(`envelopeBytes`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Encrypts a payload and returns a canonical RATCHET envelope.
+     *
+     * Legacy convenience API: this discards the advanced session state. New
+     * send paths MUST use [`Self::prepare_encrypt`] and persist
+     * `next_state` before sending.
      */
     @Throws(FfiException::class)override fun `encrypt`(`payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
@@ -4497,16 +4619,16 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_encrypt(
         it,
-        
+
         FfiConverterByteArray.lower(`payload`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Encrypts a pairwise group message with authenticated group routing.
      */
@@ -4516,7 +4638,7 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_encrypt_group(
         it,
-        
+
         FfiConverterByteArray.lower(`payload`),
         FfiConverterString.lower(`groupIdHex`),
         FfiConverterULong.lower(`groupEpoch`),
@@ -4526,9 +4648,9 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Encrypts a read receipt for the given 16-byte message IDs.
      */
@@ -4538,16 +4660,16 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_encrypt_receipt(
         it,
-        
+
         FfiConverterSequenceByteArray.lower(`messageIds`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Encrypts an empty typing notification.
      */
@@ -4557,15 +4679,15 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_encrypt_typing(
         it,
-        
+
         FfiConverterULong.lower(`nowMs`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Returns whether an envelope belongs to this session.
      */
@@ -4575,15 +4697,15 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_matches_envelope(
         it,
-        
+
         FfiConverterByteArray.lower(`envelopeBytes`),_status)
 }
     }
     )
     }
-    
 
-    
+
+
     /**
      * Peer Syna ID as hex.
      */
@@ -4598,9 +4720,54 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     }
     )
     }
-    
 
-    
+
+
+    /**
+     * Encrypts a payload and returns the envelope plus the advanced session
+     * state.
+     *
+     * Persist `next_state` before sending `envelope`. A retry after a crash
+     * must resend the same envelope, never re-encrypt with the same chain
+     * step.
+     */
+    @Throws(FfiException::class)override fun `prepareEncrypt`(`payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi {
+            return FfiConverterTypePreparedEnvelopeFfi.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_prepare_encrypt(
+        it,
+
+        FfiConverterByteArray.lower(`payload`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Encrypts a payload of the given kind (`ratchet`, `typing`, or `receipt`)
+     * and returns the envelope plus the advanced session state.
+     */
+    @Throws(FfiException::class)override fun `prepareEncryptKind`(`kind`: kotlin.String, `payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi {
+            return FfiConverterTypePreparedEnvelopeFfi.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_prepare_encrypt_kind(
+        it,
+
+        FfiConverterString.lower(`kind`),
+        FfiConverterByteArray.lower(`payload`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+
+
+
     /**
      * Session ID as hex.
      */
@@ -4615,9 +4782,9 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Returns a secret snapshot for encrypted at-rest storage.
      */
@@ -4632,16 +4799,16 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
+
+
+
+
+
+
     companion object {
-        
+
     /**
      * Restores a session from a snapshot produced by `state_bytes`.
      */
@@ -4649,17 +4816,17 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_constructor_ratchetsession_from_state_bytes(
-    
-        
+
+
         FfiConverterByteArray.lower(`bytes`),_status)
 }
     )
     }
-    
 
-        
+
+
     }
-    
+
 }
 
 
@@ -4696,53 +4863,53 @@ data class AttachmentInfo (
      * Server-issued blob identifier.
      */
     var `blobId`: kotlin.ByteArray
-    , 
+    ,
     /**
      * File key.
      */
     var `key`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Nonce prefix.
      */
     var `noncePrefix`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Plaintext size.
      */
     var `plaintextSize`: kotlin.ULong
-    , 
+    ,
     /**
      * Ciphertext size.
      */
     var `ciphertextSize`: kotlin.ULong
-    , 
+    ,
     /**
      * SHA-256 of the plaintext.
      */
     var `plaintextSha256`: kotlin.ByteArray
-    , 
+    ,
     /**
      * MIME type.
      */
     var `mime`: kotlin.String
-    , 
+    ,
     /**
      * Optional display file name.
      */
     var `fileName`: kotlin.String?
-    , 
+    ,
     /**
      * Optional voice duration in milliseconds.
      */
     var `durationMs`: kotlin.ULong?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -4799,18 +4966,18 @@ data class BlobChunkFfi (
      * Zero-based chunk index.
      */
     var `index`: kotlin.ULong
-    , 
+    ,
     /**
      * Sealed ciphertext including the AES-GCM tag.
      */
     var `ciphertext`: kotlin.ByteArray
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -4846,38 +5013,38 @@ data class BlobEncryptionFfi (
      * Random file key.
      */
     var `key`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Random 4-byte nonce prefix.
      */
     var `noncePrefix`: kotlin.ByteArray
-    , 
+    ,
     /**
      * SHA-256 of all plaintext bytes fed to the session.
      */
     var `plaintextSha256`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Plaintext size promised at construction.
      */
     var `plaintextSize`: kotlin.ULong
-    , 
+    ,
     /**
      * Expected ciphertext size.
      */
     var `ciphertextSize`: kotlin.ULong
-    , 
+    ,
     /**
      * A final short chunk that was still buffered, if any.
      */
     var `finalChunk`: BlobChunkFfi?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -4925,38 +5092,38 @@ data class EncryptedBlobFfi (
      * Random file key.
      */
     var `key`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Random nonce prefix.
      */
     var `noncePrefix`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Chunked ciphertext.
      */
     var `ciphertext`: kotlin.ByteArray
-    , 
+    ,
     /**
      * SHA-256 of the plaintext.
      */
     var `plaintextSha256`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Plaintext size.
      */
     var `plaintextSize`: kotlin.ULong
-    , 
+    ,
     /**
      * Ciphertext size.
      */
     var `ciphertextSize`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5004,78 +5171,78 @@ data class EnvelopeInfo (
      * Envelope kind: `init`, `ratchet`, `receipt`, `typing`, or `group_invite`.
      */
     var `kind`: kotlin.String
-    , 
+    ,
     /**
      * Sender Syna ID as hex.
      */
     var `senderIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Recipient Syna ID as hex.
      */
     var `recipientIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Protocol message ID as hex.
      */
     var `messageIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Session ID as hex, when present.
      */
     var `sessionIdHex`: kotlin.String?
-    , 
+    ,
     /**
      * Group ID as hex, when the envelope is a group message.
      */
     var `groupIdHex`: kotlin.String?
-    , 
+    ,
     /**
      * Group epoch, when present.
      */
     var `groupEpoch`: kotlin.ULong?
-    , 
+    ,
     /**
      * Group membership hash as hex, when present.
      */
     var `membershipHashHex`: kotlin.String?
-    , 
+    ,
     /**
      * Verified display name for `init` envelopes.
      */
     var `senderDisplayName`: kotlin.String?
-    , 
+    ,
     /**
      * Verified Ed25519 signing key for `init` envelopes.
      */
     var `senderSigningPublic`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * Verified avatar identifier for `init` envelopes.
      */
     var `senderAvatarId`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * Verified avatar SHA-256 for `init` envelopes.
      */
     var `senderAvatarHash`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * Verified profile version for `init` envelopes.
      */
     var `senderProfileVersion`: kotlin.ULong?
-    , 
+    ,
     /**
      * Whether an `init` envelope consumed a one-time prekey.
      */
     var `usesOneTimePrekey`: kotlin.Boolean
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5140,6 +5307,61 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
 
 
 /**
+ * One signed event in a complete create-to-current group chain.
+ */
+data class GroupChainEventFfi (
+    /**
+     * Relay-assigned sequence, starting at 1 and contiguous.
+     */
+    var `eventSeq`: kotlin.ULong
+    ,
+    /**
+     * Canonical signed group event bytes.
+     */
+    var `event`: kotlin.ByteArray
+    ,
+    /**
+     * Ed25519 signing key claimed for this event.
+     */
+    var `actorPublic`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGroupChainEventFfi: FfiConverterRustBuffer<GroupChainEventFfi> {
+    override fun read(buf: ByteBuffer): GroupChainEventFfi {
+        return GroupChainEventFfi(
+            FfiConverterULong.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GroupChainEventFfi) = (
+            FfiConverterULong.allocationSize(value.`eventSeq`) +
+            FfiConverterByteArray.allocationSize(value.`event`) +
+            FfiConverterByteArray.allocationSize(value.`actorPublic`)
+    )
+
+    override fun write(value: GroupChainEventFfi, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`eventSeq`, buf)
+            FfiConverterByteArray.write(value.`event`, buf)
+            FfiConverterByteArray.write(value.`actorPublic`, buf)
+    }
+}
+
+
+
+/**
  * Verified metadata for one historical group membership event.
  *
  * Returned only after the event's Ed25519 signature, group binding, and the
@@ -5150,74 +5372,74 @@ data class GroupEventInfo (
      * Relay-assigned event sequence, greater than zero.
      */
     var `eventSeq`: kotlin.ULong
-    , 
+    ,
     /**
      * Group ID as lowercase hex.
      */
     var `groupIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Stable action name: `create`, `add`, `remove`, `leave`, `update_name`,
      * `update_avatar`, or `transfer_owner`.
      */
     var `action`: kotlin.String
-    , 
+    ,
     /**
      * Verified actor Syna ID as lowercase hex.
      */
     var `actorIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Target member Syna ID as lowercase hex, for add/remove/leave.
      */
     var `targetIdHex`: kotlin.String?
-    , 
+    ,
     /**
      * `owner`, `admin`, or `member`, for create/add.
      */
     var `role`: kotlin.String?
-    , 
+    ,
     /**
      * Signed group name, for create/update-name; at most 64 Unicode scalars.
      */
     var `name`: kotlin.String?
-    , 
+    ,
     /**
      * Signed event time in Unix milliseconds.
      */
     var `timestamp`: kotlin.ULong
-    , 
+    ,
     /**
      * Server receipt time in Unix milliseconds.
      */
     var `createdAt`: kotlin.ULong
-    , 
+    ,
     /**
      * Previous membership hash as lowercase hex.
      */
     var `previousHashHex`: kotlin.String
-    , 
+    ,
     /**
      * Whether an update-avatar event carries an avatar (`false` clears it).
      */
     var `avatarPresent`: kotlin.Boolean
-    , 
+    ,
     /**
      * Membership epoch after the event.
      */
     var `epoch`: kotlin.ULong
-    , 
+    ,
     /**
      * Membership revision after the event.
      */
     var `revision`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5286,63 +5508,63 @@ data class GroupInfo (
      * Group ID as hex.
      */
     var `groupIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Group name.
      */
     var `name`: kotlin.String
-    , 
+    ,
     /**
      * Membership epoch.
      */
     var `epoch`: kotlin.ULong
-    , 
+    ,
     /**
      * Membership revision.
      */
     var `revision`: kotlin.ULong
-    , 
+    ,
     /**
      * Membership hash as hex.
      */
     var `membershipHashHex`: kotlin.String
-    , 
+    ,
     /**
      * Owner Syna ID as hex.
      */
     var `ownerIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Members.
      */
     var `members`: List<GroupMemberInfo>
-    , 
+    ,
     /**
      * Creation time.
      */
     var `createdAt`: kotlin.ULong
-    , 
+    ,
     /**
      * Last update time.
      */
     var `updatedAt`: kotlin.ULong
-    , 
+    ,
     /**
      * Group avatar ID as lowercase hex, when present.
      */
     var `avatarIdHex`: kotlin.String?
-    , 
+    ,
     /**
      * SHA-256 of the exact group avatar bytes as lowercase hex, when present.
      */
     var `avatarHashHex`: kotlin.String?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5405,23 +5627,23 @@ data class GroupMemberInfo (
      * Member Syna ID as hex.
      */
     var `synaIdHex`: kotlin.String
-    , 
+    ,
     /**
      * `owner`, `admin`, or `member`.
      */
     var `role`: kotlin.String
-    , 
+    ,
     /**
      * Join time in Unix milliseconds.
      */
     var `joinedAt`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5460,23 +5682,23 @@ data class GroupUpdate (
      * Canonical signed group state.
      */
     var `state`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Canonical signed event.
      */
     var `event`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Verified membership information.
      */
     var `info`: GroupInfo
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5515,23 +5737,23 @@ data class IdentitySecrets (
      * Ed25519 signing seed.
      */
     var `signingSeed`: kotlin.ByteArray
-    , 
+    ,
     /**
      * X25519 identity secret.
      */
     var `dhSecret`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Canonical signed identity document.
      */
     var `identityDoc`: kotlin.ByteArray
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5570,68 +5792,68 @@ data class MessageBodyInfo (
      * `text`, `image`, `file`, `voice`, `profile`, `reaction`, or `edit`.
      */
     var `kind`: kotlin.String
-    , 
+    ,
     /**
      * Text content.
      */
     var `text`: kotlin.String?
-    , 
+    ,
     /**
      * Attachment metadata for media/file/voice messages.
      */
     var `attachment`: AttachmentInfo?
-    , 
+    ,
     /**
      * Signed identity document for profile updates.
      */
     var `profileDoc`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * Optional disappearing-message lifetime in milliseconds.
      */
     var `expiresInMs`: kotlin.ULong?
-    , 
+    ,
     /**
      * Optional burn-after-reading lifetime in milliseconds.
      */
     var `burnAfterReadMs`: kotlin.ULong?
-    , 
+    ,
     /**
      * Syna ID of the quoted message's author as lowercase hex, when replying.
      */
     var `replySenderIdHex`: kotlin.String?
-    , 
+    ,
     /**
      * Short preview of the quoted message, when replying.
      */
     var `replyPreview`: kotlin.String?
-    , 
+    ,
     /**
      * Target message reference for reaction control messages.
      */
     var `reactionTarget`: kotlin.String?
-    , 
+    ,
     /**
      * Emoji for reaction control messages.
      */
     var `reactionEmoji`: kotlin.String?
-    , 
+    ,
     /**
      * Target message reference for edit control messages.
      */
     var `editTarget`: kotlin.String?
-    , 
+    ,
     /**
      * Replacement text for edit control messages.
      */
     var `editText`: kotlin.String?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5697,18 +5919,18 @@ data class MlsAddResultFfi (
      * TLS-serialized MLS commit for existing members.
      */
     var `commit`: kotlin.ByteArray
-    , 
+    ,
     /**
      * TLS-serialized MLS Welcome for newly added members.
      */
     var `welcome`: kotlin.ByteArray
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5744,13 +5966,13 @@ data class MlsCommitResultFfi (
      * TLS-serialized commit for existing members.
      */
     var `commit`: kotlin.ByteArray
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5783,23 +6005,23 @@ data class MlsProcessedFfi (
      * Application plaintext, when the message was an application message.
      */
     var `application`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * Whether merging the message advanced the group epoch.
      */
     var `epochAdvanced`: kotlin.Boolean
-    , 
+    ,
     /**
      * MLS-authenticated sender Syna ID, when the message came from a member.
      */
     var `sender`: kotlin.ByteArray?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5838,43 +6060,43 @@ data class PeerInfo (
      * Syna ID as lowercase hexadecimal, used by the server API.
      */
     var `synaIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Human-readable Syna ID for QR codes and display.
      */
     var `synaIdHuman`: kotlin.String
-    , 
+    ,
     /**
      * Display name from the signed identity document.
      */
     var `displayName`: kotlin.String
-    , 
+    ,
     /**
      * Ed25519 signing public key for safety-number verification.
      */
     var `signingPublic`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Server-issued avatar identifier, when the profile has an avatar.
      */
     var `avatarId`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * SHA-256 of the exact avatar image bytes, when present.
      */
     var `avatarHash`: kotlin.ByteArray?
-    , 
+    ,
     /**
      * Signed monotonic profile version.
      */
     var `profileVersion`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5925,33 +6147,33 @@ data class PreKeyMaterial (
      * Canonical prekey bundle for upload.
      */
     var `bundle`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Signed prekey identifier.
      */
     var `signedPrekeyId`: kotlin.UInt
-    , 
+    ,
     /**
      * Signed prekey X25519 secret.
      */
     var `signedPrekeySecret`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Optional one-time prekey identifier.
      */
     var `oneTimePrekeyId`: kotlin.UInt?
-    , 
+    ,
     /**
      * Optional one-time prekey X25519 secret.
      */
     var `oneTimePrekeySecret`: kotlin.ByteArray?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -5989,6 +6211,57 @@ public object FfiConverterTypePreKeyMaterial: FfiConverterRustBuffer<PreKeyMater
 
 
 /**
+ * An encrypted envelope plus the exact session state that produced it.
+ *
+ * Callers MUST persist `next_state` (or replace their stored session snapshot
+ * with it) before sending `envelope`. Retrying after a crash must resend the
+ * same envelope bytes, never encrypt the payload again.
+ */
+data class PreparedEnvelopeFfi (
+    /**
+     * Canonical envelope bytes to send.
+     */
+    var `envelope`: kotlin.ByteArray
+    ,
+    /**
+     * Complete session snapshot after this encryption.
+     */
+    var `nextState`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePreparedEnvelopeFfi: FfiConverterRustBuffer<PreparedEnvelopeFfi> {
+    override fun read(buf: ByteBuffer): PreparedEnvelopeFfi {
+        return PreparedEnvelopeFfi(
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PreparedEnvelopeFfi) = (
+            FfiConverterByteArray.allocationSize(value.`envelope`) +
+            FfiConverterByteArray.allocationSize(value.`nextState`)
+    )
+
+    override fun write(value: PreparedEnvelopeFfi, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`envelope`, buf)
+            FfiConverterByteArray.write(value.`nextState`, buf)
+    }
+}
+
+
+
+/**
  * Verified server profile metadata.
  */
 data class ServerProfileInfo (
@@ -5996,38 +6269,38 @@ data class ServerProfileInfo (
      * Server ID as lowercase hexadecimal.
      */
     var `serverIdHex`: kotlin.String
-    , 
+    ,
     /**
      * Server display name.
      */
     var `name`: kotlin.String
-    , 
+    ,
     /**
      * Server avatar identifier as lowercase hex, when present.
      */
     var `avatarIdHex`: kotlin.String?
-    , 
+    ,
     /**
      * SHA-256 of the exact server avatar bytes as lowercase hex, when present.
      */
     var `avatarHashHex`: kotlin.String?
-    , 
+    ,
     /**
      * Signed monotonic profile version.
      */
     var `profileVersion`: kotlin.ULong
-    , 
+    ,
     /**
      * Last update time in Unix milliseconds.
      */
     var `updatedAt`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -6073,12 +6346,12 @@ public object FfiConverterTypeServerProfileInfo: FfiConverterRustBuffer<ServerPr
  * FFI error surfaced to Kotlin.
  */
 sealed class FfiException: kotlin.Exception() {
-    
+
     /**
      * A caller supplied malformed input.
      */
     class InvalidInput(
-        
+
         /**
          * Human-readable reason.
          */
@@ -6087,12 +6360,12 @@ sealed class FfiException: kotlin.Exception() {
         override val message
             get() = "reason=${ `reason` }"
     }
-    
+
     /**
      * A cryptographic operation failed.
      */
     class Crypto(
-        
+
         /**
          * Human-readable reason.
          */
@@ -6101,12 +6374,12 @@ sealed class FfiException: kotlin.Exception() {
         override val message
             get() = "reason=${ `reason` }"
     }
-    
+
     /**
      * A protocol object failed validation.
      */
     class Protocol(
-        
+
         /**
          * Human-readable reason.
          */
@@ -6115,16 +6388,16 @@ sealed class FfiException: kotlin.Exception() {
         override val message
             get() = "reason=${ `reason` }"
     }
-    
 
-    
+
+
 
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiException> {
         override fun lift(error_buf: RustBuffer.ByValue): FfiException = FfiConverterTypeFfiError.lift(error_buf)
     }
 
-    
+
 }
 
 /**
@@ -6132,7 +6405,7 @@ sealed class FfiException: kotlin.Exception() {
  */
 public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
     override fun read(buf: ByteBuffer): FfiException {
-        
+
 
         return when(buf.getInt()) {
             1 -> FfiException.InvalidInput(
@@ -6444,6 +6717,34 @@ public object FfiConverterSequenceTypeBlobChunkFfi: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeGroupChainEventFfi: FfiConverterRustBuffer<List<GroupChainEventFfi>> {
+    override fun read(buf: ByteBuffer): List<GroupChainEventFfi> {
+        val len = buf.getInt()
+        return List<GroupChainEventFfi>(len) {
+            FfiConverterTypeGroupChainEventFfi.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<GroupChainEventFfi>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGroupChainEventFfi.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<GroupChainEventFfi>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeGroupChainEventFfi.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<List<GroupMemberInfo>> {
     override fun read(buf: ByteBuffer): List<GroupMemberInfo> {
         val len = buf.getInt()
@@ -6472,8 +6773,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_session(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`bundleBytes`),
         FfiConverterString.lower(`serverIdHex`),
@@ -6485,7 +6786,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Adds an ordinary member to a group. Owner or admin only; an admin may not
@@ -6495,8 +6796,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_add_group_member(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`memberSynaIdHex`),
@@ -6504,7 +6805,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Returns the number of 256 KiB chunks for a plaintext attachment size.
@@ -6512,13 +6813,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterULong.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_blob_chunk_count(
-    
-        
+
+
         FfiConverterULong.lower(`plaintextSize`),_status)
 }
     )
     }
-    
+
 
         /**
          * Returns the expected ciphertext size for a plaintext attachment size.
@@ -6526,13 +6827,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterULong.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_blob_ciphertext_size(
-    
-        
+
+
         FfiConverterULong.lower(`plaintextSize`),_status)
 }
     )
     }
-    
+
 
         /**
          * Clears the group avatar reference. Owner or admin only.
@@ -6541,15 +6842,15 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_clear_group_avatar(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }
-    
+
 
         /**
          * Creates a new group owned by this identity.
@@ -6558,15 +6859,15 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_create_group(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterString.lower(`name`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }
-    
+
 
         /**
          * Creates a fresh identity and self-signed identity document.
@@ -6575,14 +6876,14 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeLocalIdentity.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_create_local_identity(
-    
-        
+
+
         FfiConverterString.lower(`displayName`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }
-    
+
 
         /**
          * Verifies one historical signed group event from the relay event history.
@@ -6595,8 +6896,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupEventInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_decode_group_event_info(
-    
-        
+
+
         FfiConverterULong.lower(`eventSeq`),
         FfiConverterULong.lower(`createdAt`),
         FfiConverterByteArray.lower(`event`),
@@ -6606,22 +6907,48 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
-         * Decodes a message body. Returns a protocol error for legacy raw text.
+         * Decodes a message body without a sender binding. Returns a protocol error
+         * for legacy raw text.
+         *
+         * Profile updates (`kind = "profile"`) carry a self-signed identity document
+         * and MUST be decoded with [`decode_message_body_for_sender`] so the document
+         * is bound to the authenticated envelope sender.
          */
     @Throws(FfiException::class) fun `decodeMessageBody`(`bytes`: kotlin.ByteArray): MessageBodyInfo {
             return FfiConverterTypeMessageBodyInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_decode_message_body(
-    
-        
+
+
         FfiConverterByteArray.lower(`bytes`),_status)
 }
     )
     }
-    
+
+
+        /**
+         * Decodes a message body and binds a profile update to its authenticated
+         * sender.
+         *
+         * `expected_sender_id_hex` must be the MLS-authenticated or envelope-
+         * authenticated sender, never relay metadata. An embedded profile document
+         * for any other identity is rejected with a protocol error.
+         */
+    @Throws(FfiException::class) fun `decodeMessageBodyForSender`(`bytes`: kotlin.ByteArray, `expectedSenderIdHex`: kotlin.String): MessageBodyInfo {
+            return FfiConverterTypeMessageBodyInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_decode_message_body_for_sender(
+
+
+        FfiConverterByteArray.lower(`bytes`),
+        FfiConverterString.lower(`expectedSenderIdHex`),_status)
+}
+    )
+    }
+
 
         /**
          * Decrypts and verifies a downloaded attachment.
@@ -6630,8 +6957,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_decrypt_blob(
-    
-        
+
+
         FfiConverterByteArray.lower(`ciphertext`),
         FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`noncePrefix`),
@@ -6640,7 +6967,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Decrypts one independently sealed blob chunk.
@@ -6652,8 +6979,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_decrypt_blob_chunk(
-    
-        
+
+
         FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`noncePrefix`),
         FfiConverterULong.lower(`chunkIndex`),
@@ -6662,7 +6989,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Encodes an attachment message body.
@@ -6671,8 +6998,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encode_attachment_message(
-    
-        
+
+
         FfiConverterString.lower(`kind`),
         FfiConverterByteArray.lower(`blobId`),
         FfiConverterByteArray.lower(`key`),
@@ -6690,7 +7017,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Encodes an encrypted text-edit control body.
@@ -6704,14 +7031,14 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encode_edit_message(
-    
-        
+
+
         FfiConverterString.lower(`target`),
         FfiConverterString.lower(`text`),_status)
 }
     )
     }
-    
+
 
         /**
          * Encodes a signed profile update.
@@ -6720,13 +7047,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encode_profile_update(
-    
-        
+
+
         FfiConverterByteArray.lower(`identityDoc`),_status)
 }
     )
     }
-    
+
 
         /**
          * Encodes an encrypted emoji reaction control body.
@@ -6739,14 +7066,14 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encode_reaction_message(
-    
-        
+
+
         FfiConverterString.lower(`target`),
         FfiConverterString.lower(`emoji`),_status)
 }
     )
     }
-    
+
 
         /**
          * Encodes a text message body.
@@ -6755,8 +7082,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encode_text_message(
-    
-        
+
+
         FfiConverterString.lower(`text`),
         FfiConverterOptionalULong.lower(`expiresInMs`),
         FfiConverterOptionalULong.lower(`burnAfterReadMs`),
@@ -6765,7 +7092,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Encrypts an attachment for upload.
@@ -6774,13 +7101,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeEncryptedBlobFfi.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encrypt_blob(
-    
-        
+
+
         FfiConverterByteArray.lower(`plaintext`),_status)
 }
     )
     }
-    
+
 
         /**
          * Encrypts one 256 KiB blob chunk (the final chunk may be shorter).
@@ -6792,8 +7119,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_encrypt_blob_chunk(
-    
-        
+
+
         FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`noncePrefix`),
         FfiConverterULong.lower(`chunkIndex`),
@@ -6802,7 +7129,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Returns the owner Syna ID encoded in a structurally valid group state.
@@ -6814,13 +7141,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterString.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_group_state_owner_id(
-    
-        
+
+
         FfiConverterByteArray.lower(`stateBytes`),_status)
 }
     )
     }
-    
+
 
         /**
          * Decodes a lowercase or uppercase hexadecimal string.
@@ -6829,13 +7156,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_hex_decode(
-    
-        
+
+
         FfiConverterString.lower(`value`),_status)
 }
     )
     }
-    
+
 
         /**
          * Encodes a byte slice as lowercase hexadecimal for Kotlin callers.
@@ -6843,13 +7170,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_hex_encode(
-    
-        
+
+
         FfiConverterByteArray.lower(`bytes`),_status)
 }
     )
     }
-    
+
 
         /**
          * Initiates a 1:1 session and returns the SESSION_INIT envelope to send.
@@ -6858,8 +7185,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeInitiation.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_initiate_session(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`bundleBytes`),
         FfiConverterString.lower(`serverIdHex`),
@@ -6867,7 +7194,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Extracts routing metadata from an envelope and verifies an initiator's
@@ -6877,13 +7204,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeEnvelopeInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_inspect_envelope(
-    
-        
+
+
         FfiConverterByteArray.lower(`envelopeBytes`),_status)
 }
     )
     }
-    
+
 
         /**
          * Leaves a group as the local identity. Owners may leave only when alone.
@@ -6892,15 +7219,15 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_leave_group(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }
-    
+
 
         /**
          * Reports the kind of a canonical message body without validating its fields.
@@ -6913,13 +7240,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterOptionalString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_message_body_kind(
-    
-        
+
+
         FfiConverterByteArray.lower(`bytes`),_status)
 }
     )
     }
-    
+
 
         /**
          * Restores an MLS client from a snapshot produced by [`MlsHandle::export_state`].
@@ -6928,13 +7255,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeMlsHandle.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_mls_import_state(
-    
-        
+
+
         FfiConverterByteArray.lower(`state`),_status)
 }
     )
     }
-    
+
 
         /**
          * Accepts either a human Syna ID or a 32-character server ID and returns hex.
@@ -6943,13 +7270,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterString.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_normalize_syna_id(
-    
-        
+
+
         FfiConverterString.lower(`input`),_status)
 }
     )
     }
-    
+
 
         /**
          * Removes a member from a group. Owner or admin only; an admin may remove
@@ -6959,8 +7286,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_remove_group_member(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`memberSynaIdHex`),
@@ -6968,7 +7295,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Renames a group. Owner or admin only.
@@ -6977,8 +7304,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_rename_group(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`name`),
@@ -6986,29 +7313,35 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
-         * Re-signs trusted group state with the owner key after a member-signed leave.
+         * Re-signs a verified successor group state with the new owner's key.
          *
-         * The owner must be the current owner in the decoded state. The current state
-         * signature is not verified, so `state_bytes` must come from a trusted source
-         * such as the server's stored group state. The returned update contains a
-         * no-op name event and successor state, both signed by the owner.
+         * This never re-signs relay-supplied state on its own. The caller must supply
+         * the locally trusted predecessor state, the successor returned by the relay,
+         * the signed leave/transfer event, and the public keys that authenticate the
+         * predecessor owner and the transition signer. The transition must prove
+         * `successor == previous + event`; the local identity must be the successor's
+         * owner. Only then is the membership re-signed with a no-op name event.
          */
-    @Throws(FfiException::class) fun `repairOwnedGroupState`(`identity`: LocalIdentity, `stateBytes`: kotlin.ByteArray, `nowMs`: kotlin.ULong): GroupUpdate {
+    @Throws(FfiException::class) fun `repairOwnedGroupState`(`identity`: LocalIdentity, `previousState`: kotlin.ByteArray, `state`: kotlin.ByteArray, `event`: kotlin.ByteArray, `previousOwnerPublic`: kotlin.ByteArray, `transitionSignerPublic`: kotlin.ByteArray, `nowMs`: kotlin.ULong): GroupUpdate {
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_repair_owned_group_state(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
-        FfiConverterByteArray.lower(`stateBytes`),
+        FfiConverterByteArray.lower(`previousState`),
+        FfiConverterByteArray.lower(`state`),
+        FfiConverterByteArray.lower(`event`),
+        FfiConverterByteArray.lower(`previousOwnerPublic`),
+        FfiConverterByteArray.lower(`transitionSignerPublic`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }
-    
+
 
         /**
          * Restores an identity from the encrypted local store.
@@ -7017,15 +7350,15 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeLocalIdentity.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_restore_local_identity(
-    
-        
+
+
         FfiConverterByteArray.lower(`signingSeed`),
         FfiConverterByteArray.lower(`dhSecret`),
         FfiConverterByteArray.lower(`identityDoc`),_status)
 }
     )
     }
-    
+
 
         /**
          * Derives the 12-group safety number for two signing public keys.
@@ -7034,14 +7367,14 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterString.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_safety_number(
-    
-        
+
+
         FfiConverterByteArray.lower(`firstSigningPublic`),
         FfiConverterByteArray.lower(`secondSigningPublic`),_status)
 }
     )
     }
-    
+
 
         /**
          * Promotes or demotes a current member. Owner only.
@@ -7054,8 +7387,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_set_group_member_role(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`memberSynaIdHex`),
@@ -7064,7 +7397,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Signs the canonical setup or invite admission transcript.
@@ -7077,8 +7410,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_sign_admission(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`serverId`),
         FfiConverterByteArray.lower(`nonce`),
@@ -7088,7 +7421,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Signs the canonical server-owner transfer transcript.
@@ -7102,8 +7435,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterString.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_sign_owner_transfer(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterString.lower(`toHex`),
@@ -7112,7 +7445,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Returns the human form of a hex Syna ID.
@@ -7121,13 +7454,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterString.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_syna_id_human(
-    
-        
+
+
         FfiConverterString.lower(`synaIdHex`),_status)
 }
     )
     }
-    
+
 
         /**
          * Transfers group ownership to another current member. Owner only.
@@ -7143,8 +7476,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_transfer_group_owner(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`targetSynaIdHex`),
@@ -7152,7 +7485,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Sets or replaces the group avatar reference. Owner or admin only.
@@ -7161,8 +7494,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupUpdate.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_update_group_avatar(
-    
-        
+
+
         FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`avatarIdHex`),
@@ -7171,41 +7504,42 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
-         * Verifies an admin-signed state without a preceding local state.
+         * Verifies an admin-signed state with caller-known owner and member bindings.
          *
-         * This is the bootstrap path for a member added by an admin. It checks the
-         * event and state signatures, the delegated action set, the signer's admin
-         * role, the event's group/epoch/revision binding, and that the event matches
-         * the successor state: an added target is present with the event role and
-         * join time, a removed target is absent, and a rename/avatar change matches.
+         * This is not a new-group bootstrap API. It checks the event and state
+         * signatures against the same admin key, the delegated action set, the
+         * signer's admin role, the event's group/epoch/revision binding, and that the
+         * event matches the successor state: an added target is present with the
+         * event role and join time, a removed target is absent, and a rename/avatar
+         * change matches.
          *
-         * `local_syna_id_hex` is the caller's own Syna ID. When supplied, it must be
-         * a successor member, and an `add` event must name it as the target. When
-         * `expected_owner_id_hex` is supplied, the successor owner must equal it, so
-         * a malicious relay cannot substitute a different owner. Pass `None` only
-         * when the caller cannot know the value; the result is then weaker bootstrap
-         * evidence because the remaining roster and non-action fields are not
-         * authenticated without a predecessor. Clients with a trusted previous state
-         * must use [`verify_group_admin_update`] instead.
+         * `expected_owner_id_hex` is REQUIRED and must be the authenticated group
+         * owner the caller already trusts (for example from a signed create event or
+         * a verified invite). `local_syna_id_hex` is the caller's own Syna ID; when
+         * supplied, an `add` event must name it as the target.
+         *
+         * This form still cannot authenticate the rest of the roster. New-group
+         * bootstrap MUST use [`verify_group_bootstrap_chain`] with the complete
+         * create-to-current event chain.
          */
-    @Throws(FfiException::class) fun `verifyGroupAdminState`(`state`: kotlin.ByteArray, `event`: kotlin.ByteArray, `adminPublic`: kotlin.ByteArray, `localSynaIdHex`: kotlin.String? = null, `expectedOwnerIdHex`: kotlin.String? = null): GroupInfo {
+    @Throws(FfiException::class) fun `verifyGroupAdminState`(`state`: kotlin.ByteArray, `event`: kotlin.ByteArray, `adminPublic`: kotlin.ByteArray, `expectedOwnerIdHex`: kotlin.String, `localSynaIdHex`: kotlin.String? = null): GroupInfo {
             return FfiConverterTypeGroupInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_group_admin_state(
-    
-        
+
+
         FfiConverterByteArray.lower(`state`),
         FfiConverterByteArray.lower(`event`),
         FfiConverterByteArray.lower(`adminPublic`),
-        FfiConverterOptionalString.lower(`localSynaIdHex`),
-        FfiConverterOptionalString.lower(`expectedOwnerIdHex`),_status)
+        FfiConverterString.lower(`expectedOwnerIdHex`),
+        FfiConverterOptionalString.lower(`localSynaIdHex`),_status)
 }
     )
     }
-    
+
 
         /**
          * Verifies an admin-signed group update against the preceding signed state.
@@ -7220,8 +7554,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_group_admin_update(
-    
-        
+
+
         FfiConverterByteArray.lower(`previousState`),
         FfiConverterByteArray.lower(`state`),
         FfiConverterByteArray.lower(`event`),
@@ -7229,7 +7563,40 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
+
+        /**
+         * Verifies a complete create-to-current signed group event chain and its
+         * current signed state.
+         *
+         * This is the only accepted new-group bootstrap path. `expected_owner_id_hex`
+         * and `expected_owner_public` must come from an authenticated source (for
+         * example a verified prekey bundle for the owner named by a full invite link)
+         * and must be the owner that signed the `create` event. If ownership was
+         * transferred after creation and the caller only knows the current owner, the
+         * chain has no trusted anchor and fails closed. The first event must be the
+         * owner-signed `create` event, every event sequence must be contiguous from
+         * 1, every signature must bind to the event actor, every transition must
+         * apply cleanly, and the final state must equal the state produced by the
+         * chain and carry a valid successor signature.
+         *
+         * A relay that omits, reorders, replays, or prunes any event fails closed.
+         */
+    @Throws(FfiException::class) fun `verifyGroupBootstrapChain`(`groupIdHex`: kotlin.String, `expectedOwnerIdHex`: kotlin.String, `expectedOwnerPublic`: kotlin.ByteArray, `events`: List<GroupChainEventFfi>, `state`: kotlin.ByteArray): GroupInfo {
+            return FfiConverterTypeGroupInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_group_bootstrap_chain(
+
+
+        FfiConverterString.lower(`groupIdHex`),
+        FfiConverterString.lower(`expectedOwnerIdHex`),
+        FfiConverterByteArray.lower(`expectedOwnerPublic`),
+        FfiConverterSequenceTypeGroupChainEventFfi.lower(`events`),
+        FfiConverterByteArray.lower(`state`),_status)
+}
+    )
+    }
+
 
         /**
          * Verifies a member-initiated leave update against the preceding signed state.
@@ -7242,8 +7609,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_group_leave_update(
-    
-        
+
+
         FfiConverterByteArray.lower(`previousState`),
         FfiConverterByteArray.lower(`state`),
         FfiConverterByteArray.lower(`event`),
@@ -7251,7 +7618,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Verifies a signed group state with the owner's signing public key.
@@ -7260,14 +7627,14 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_group_state(
-    
-        
+
+
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterByteArray.lower(`ownerSigningPublic`),_status)
 }
     )
     }
-    
+
 
         /**
          * Verifies an ownership-transfer update against the preceding signed state.
@@ -7281,8 +7648,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeGroupInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_group_transfer_update(
-    
-        
+
+
         FfiConverterByteArray.lower(`previousState`),
         FfiConverterByteArray.lower(`state`),
         FfiConverterByteArray.lower(`event`),
@@ -7290,7 +7657,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 }
     )
     }
-    
+
 
         /**
          * Verifies and describes a signed identity document.
@@ -7299,13 +7666,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypePeerInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_identity_doc(
-    
-        
+
+
         FfiConverterByteArray.lower(`identityDoc`),_status)
 }
     )
     }
-    
+
 
         /**
          * Verifies and describes a prekey bundle returned by the server.
@@ -7314,33 +7681,33 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypePeerInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_prekey_bundle(
-    
-        
+
+
         FfiConverterByteArray.lower(`bundleBytes`),
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }
-    
+
 
         /**
          * Verifies a signed server hello returned by `GET /v1/server`.
          */
     @Throws(FfiException::class) fun `verifyServerHello`(`serverPub`: kotlin.ByteArray, `serverId`: kotlin.ByteArray, `nonce`: kotlin.ByteArray, `tlsFingerprintHex`: kotlin.String, `signature`: kotlin.ByteArray)
-        = 
+        =
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_server_hello(
-    
-        
+
+
         FfiConverterByteArray.lower(`serverPub`),
         FfiConverterByteArray.lower(`serverId`),
         FfiConverterByteArray.lower(`nonce`),
         FfiConverterString.lower(`tlsFingerprintHex`),
         FfiConverterByteArray.lower(`signature`),_status)
 }
-    
-    
+
+
 
         /**
          * Verifies a signed server profile with the server's pinned Ed25519 key.
@@ -7349,13 +7716,13 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeServerProfileInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_verify_server_profile(
-    
-        
+
+
         FfiConverterByteArray.lower(`profileBytes`),
         FfiConverterByteArray.lower(`serverPub`),_status)
 }
     )
     }
-    
+
 
 

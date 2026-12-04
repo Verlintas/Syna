@@ -1,21 +1,59 @@
 name: Server GUI release
 
 on:
-  workflow_dispatch:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.91.0"
 
 jobs:
+  provenance:
+    name: Verify release tag and version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      package_version: ${{ steps.release.outputs.package_version }}
+      commit: ${{ steps.release.outputs.commit }}
+      mac_package_version: ${{ steps.release.outputs.mac_package_version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Require a tag ref and a matching version
+        id: release
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "::error::Release workflows must run from a v* tag ref. Selected ref: ${GITHUB_REF}."
+            exit 1
+          fi
+          TAG="${GITHUB_REF_NAME}"
+          ./scripts/verify-release-tag.sh "$TAG" \
+            --require-head --require-version --require-clean --require-notes
+          VERSION="${TAG#v}"
+          BASE="${VERSION%%-*}"
+          IFS=. read -r MAJOR MINOR PATCH <<< "$BASE"
+          MAC_PACKAGE_VERSION="$((MAJOR + 1)).$MINOR.$PATCH"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "package_version=$BASE" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+          echo "mac_package_version=$MAC_PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+
   package:
     name: Package ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    needs: provenance
     strategy:
       fail-fast: false
       matrix:
@@ -35,21 +73,35 @@ jobs:
             gradle_task: packageDeb
             artifact_glob: server-gui/build/compose/binaries/main/deb/*.deb
             artifact_name: syna-server-linux
+    env:
+      RELEASE_TAG: ${{ needs.provenance.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.provenance.outputs.version }}
+      PACKAGE_VERSION: ${{ needs.provenance.outputs.package_version }}
+      RELEASE_COMMIT: ${{ needs.provenance.outputs.commit }}
+      MAC_PACKAGE_VERSION: ${{ needs.provenance.outputs.mac_package_version }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Re-verify the release tag in the packaging job
+        run: |
+          ./scripts/verify-release-tag.sh "$RELEASE_TAG" \
+            --require-head --require-version --require-clean --require-notes
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Set up Gradle with cache
-        uses: gradle/actions/setup-gradle@v4
 
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
@@ -64,66 +116,103 @@ jobs:
           choco upgrade wixtoolset --no-progress -y
           echo "C:\Program Files (x86)\WiX Toolset v3.14\bin" >> $env:GITHUB_PATH
 
-      - name: Build relay binary
-        run: cargo build --release -p syna-server
+      - name: Run Rust tests with locked dependencies
+        run: cargo test --locked --workspace
 
-      - name: Build installer
+      - name: Run Server GUI tests
         shell: bash
         run: |
+          set -euo pipefail
           cd server-gui
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cmd //c gradlew.bat ${{ matrix.gradle_task }} verifyReleaseArtifacts --no-daemon
+            cmd //c gradlew.bat test --no-daemon --no-build-cache -Dorg.gradle.caching=false
           else
-            ./gradlew ${{ matrix.gradle_task }} verifyReleaseArtifacts --no-daemon
+            ./gradlew test --no-daemon --no-build-cache -Dorg.gradle.caching=false
           fi
 
-      - name: Verify MSI payload extracts
+      - name: Build relay binary with locked dependencies
+        run: cargo build --release --locked -p syna-server
+
+      - name: Build installer and verify payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd server-gui
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cmd //c gradlew.bat ${{ matrix.gradle_task }} verifyReleaseArtifacts \
+              --no-daemon --no-build-cache -Dorg.gradle.caching=false
+          else
+            ./gradlew ${{ matrix.gradle_task }} verifyReleaseArtifacts \
+              --no-daemon --no-build-cache -Dorg.gradle.caching=false
+          fi
+
+      - name: Verify final macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG="$(find server-gui/build/compose/binaries/main/dmg -type f -name '*.dmg' -print -quit)"
+          test -n "$DMG"
+          ./scripts/verify-installer.sh dmg "$DMG" "$RELEASE_VERSION" "$MAC_PACKAGE_VERSION"
+
+      - name: Verify final Windows MSI
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $msi = Get-ChildItem server-gui/build/compose/binaries/main/msi/*.msi |
             Select-Object -First 1
           if (-not $msi) { throw "No MSI artifact was produced." }
-          $target = Join-Path $env:RUNNER_TEMP "syna-msi-extract"
-          New-Item -ItemType Directory -Force -Path $target | Out-Null
-          $arguments = "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$target`""
-          $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
-          if ($process.ExitCode -ne 0) {
-            throw "MSI administrative install failed with exit code $($process.ExitCode)"
-          }
-          $app = Get-ChildItem $target -Recurse -Filter "Syna Server.exe" |
-            Select-Object -First 1
-          if (-not $app) { throw "MSI payload is missing Syna Server.exe." }
-          Write-Host "MSI payload verified: $($app.FullName)"
+          ./scripts/verify-installer-msi.ps1 -Msi $msi.FullName -ExpectedVersion $env:PACKAGE_VERSION
 
-      - name: Generate checksums
+      - name: Verify final Linux DEB
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          python - <<'PY'
+          set -euo pipefail
+          DEB="$(find server-gui/build/compose/binaries/main/deb -type f -name '*.deb' -print -quit)"
+          test -n "$DEB"
+          ./scripts/verify-installer.sh deb "$DEB" "$PACKAGE_VERSION"
+
+      - name: Stage installer, checksums, and build info
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$GITHUB_WORKSPACE/server-gui/build/release-artifacts"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          INSTALLER="$(find server-gui/build/compose/binaries/main \
+            -mindepth 2 -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.deb' \) \
+            -print -quit)"
+          test -n "$INSTALLER"
+          cp "$INSTALLER" "$STAGE/"
+          cp server-gui/build/reports/server-gui/release-artifacts.txt "$STAGE/"
+          ./scripts/generate-build-info.sh \
+            "$STAGE/build-info.json" "$RELEASE_TAG" "$RELEASE_VERSION" "$RUNNER_OS"
+          python - "$STAGE" <<'PY'
           import hashlib
+          import sys
           from pathlib import Path
 
-          root = Path("server-gui/build/compose/binaries/main")
-          files = sorted(
-              path for path in root.rglob("*")
-              if path.is_file() and path.suffix.lower() in {".dmg", ".msi", ".deb"}
-          )
-          if not files:
-              raise SystemExit("No installer artifact was produced.")
-          checksums = root / "SHA256SUMS"
-          with checksums.open("w", encoding="utf-8") as output:
-              for path in files:
-                  digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                  output.write(f"{digest}  {path}\n")
-          print(checksums.read_text())
+          stage = Path(sys.argv[1])
+          checksums = stage / "SHA256SUMS"
+          lines = []
+          for path in sorted(stage.iterdir()):
+              if not path.is_file() or path.name == "SHA256SUMS":
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}\n")
+          checksums.write_text("".join(lines), encoding="utf-8")
+          print(checksums.read_text(encoding="utf-8"), end="")
+          for line in lines:
+              digest, name = line.split("  ", 1)
+              actual = hashlib.sha256((stage / name.strip()).read_bytes()).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"checksum mismatch for {name.strip()}")
           PY
 
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
+      - name: Upload installer and verification material
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact_name }}
           if-no-files-found: error
-          path: |
-            ${{ matrix.artifact_glob }}
-            server-gui/build/compose/binaries/main/SHA256SUMS
-            server-gui/build/reports/server-gui/release-artifacts.txt
+          path: server-gui/build/release-artifacts/*

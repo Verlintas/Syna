@@ -917,11 +917,12 @@ private fun RestoreSection(
                     result.restoredTrees.joinToString(", "),
                 )
             }
-            result.safetyBackup?.destination?.let { destination ->
+            val safetyBackup = result.safetyBackup
+            if (safetyBackup?.success == true && safetyBackup.destination != null) {
                 DetailRow(
                     label = strings[StringKey.LABEL_SAFETY_BACKUP],
-                    value = destination.toString(),
-                    copyValue = destination.toString(),
+                    value = safetyBackup.destination.toString(),
+                    copyValue = safetyBackup.destination.toString(),
                     mono = true,
                 )
             }

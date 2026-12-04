@@ -12,11 +12,20 @@ URL, the one-time setup code and QR, logs, process control, and local **Backup n
 process with `SYNA_BACKUP_DIR` while the relay keeps running. Automatic backups use the same
 process on a persisted 1–168 hour schedule while the GUI is open and the relay is RUNNING;
 the Backup card shows the enabled state, destination, interval, retention, last/next run, and
-last result. Restore verifies a chosen backup folder
-(required files, manifest, and database SHA-256), requires the relay to be stopped, asks
-for the typed word `RESTORE`, writes a local safety backup, replaces the database, TLS,
-blob, and avatar paths, and restarts the relay if it was running. The backup folder
-contains private server keys and is never uploaded or encrypted by Syna. Member invites are created
+last result. The manifest records whether a folder is manual, automatic, or a safety
+snapshot; retention prunes only automatic folders. Restore verifies a chosen backup folder (required files, manifest, database
+SHA-256/SQLite header, per-file hashes when present, aggregate tree hashes, and parseable
+TLS PEM files), requires the relay to be stopped, asks for the typed word `RESTORE`,
+writes a raw safety snapshot of every live component that exists (independent of the TLS
+switch, relay binary, or SQLite validity), verifies it with the same inspector used for
+manual backups, replaces the database, TLS, blob, and avatar paths, and restarts the
+relay if it was running. Staged files and directories are fsynced; the restore journal's
+`complete` flag is written only after the swaps are durable. The GUI holds a
+per-data-directory lock for its lifetime and refuses to start or restore when another
+GUI, a recorded relay PID, or a listening endpoint still owns the data. Journals are
+versioned and must name only configured live paths and direct `.syna-restore-*` siblings;
+orphan copies without a journal are reported, never adopted. The backup folder contains
+private server keys and is never uploaded or encrypted by Syna. Member invites are created
 from the owner client after claim; the GUI does not hold owner credentials. It has no admin API, ACME client,
 remote administration, or signed server-profile/avatar/badge editor yet. Its reachability
 card documents loopback/public-bind, scheme, and NAT limitations. Later sections describe

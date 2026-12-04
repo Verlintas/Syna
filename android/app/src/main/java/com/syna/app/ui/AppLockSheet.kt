@@ -75,6 +75,14 @@ fun AppLockSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = visuals.mutedText,
             )
+            if (!secure) {
+                Spacer(Modifier.height(10.dp))
+                InlineNotice(
+                    text = "This device has no screen lock. Set one in Android settings before " +
+                        "enabling App lock.",
+                    tone = NoticeTone.WARNING,
+                )
+            }
             Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -103,6 +111,14 @@ fun AppLockSheet(
             if (error != null) {
                 Spacer(Modifier.height(10.dp))
                 InlineNotice(text = error.orEmpty(), tone = NoticeTone.ERROR)
+            }
+            if (settings.appLockEnabled) {
+                Spacer(Modifier.height(12.dp))
+                InlineNotice(
+                    text = "While Syna is locked, notification details and reply actions are " +
+                        "hidden. Lock-screen previews are still controlled by Android.",
+                    tone = NoticeTone.NEUTRAL,
+                )
             }
             Spacer(Modifier.height(20.dp))
             Text(

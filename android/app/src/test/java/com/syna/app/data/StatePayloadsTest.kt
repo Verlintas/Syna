@@ -78,6 +78,55 @@ class StatePayloadsTest {
         assertEquals(setOf("aaaa", "bbbb"), split.messageRowsByServerId.keys)
     }
 
+    @Test
+    fun reassemblyKeepsBackgroundSweepMessagesOnTheLoadedServer() {
+        val state = sampleState().copy(
+            activeServerId = "aaaa",
+            serverIdHex = "bbbb",
+            serverStates = linkedMapOf(
+                "aaaa" to PersistedServerState(
+                    serverUrl = "https://other.test",
+                    serverName = "Other",
+                    messages = listOf(message("a-message", "peer-a")),
+                ),
+                "bbbb" to PersistedServerState(
+                    serverUrl = "https://relay.test",
+                    serverName = "Syna Test",
+                    messages = emptyList(),
+                ),
+            ),
+            messages = listOf(message("b-message", "peer-b")),
+        )
+        val split = StatePayloads.split(state, hasher, codec)
+        val rowsByServer = split.messageRowsByServerId.mapValues { (_, rows) ->
+            rows.map { row ->
+                codec.decodeFromString(ChatMessage.serializer(), row.json)
+            }
+        }
+        val merged = StatePayloads.assembleJson(
+            metaJson = split.metaJson,
+            serverJsonById = split.serverJsonById,
+            messagesByServerId = rowsByServer,
+            codec = codec,
+        )
+        val decoded = codec.decodeFromString(
+            PersistedState.serializer(),
+            migratePersistedStateJson(merged, codec),
+        )
+
+        assertEquals("aaaa", decoded.activeServerId)
+        assertEquals("bbbb", decoded.serverIdHex)
+        assertEquals(listOf("b-message"), decoded.messages.map { it.id })
+        assertEquals(
+            listOf("a-message"),
+            decoded.serverStates.getValue("aaaa").messages.map { it.id },
+        )
+        assertEquals(
+            listOf("b-message"),
+            decoded.serverStates.getValue("bbbb").messages.map { it.id },
+        )
+    }
+
     private fun message(id: String, peer: String): ChatMessage = ChatMessage(
         id = id,
         peerIdHex = peer,

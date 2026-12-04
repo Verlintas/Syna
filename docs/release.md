@@ -14,6 +14,29 @@ repository.
 > **Pre-release warning:** Syna is unaudited and uses an unaudited
 > cryptography/protocol implementation. Do not describe a release as
 > production-ready or audited. See [`../SECURITY.md`](../SECURITY.md).
+>
+> **v0.1.1 is withdrawn for security-sensitive use.** Its published binaries
+> were rebuilt from post-tag commits and do not correspond to the tag. See
+> [the v0.1.1 advisory](release-notes/v0.1.1.md).
+
+## Release provenance rule
+
+A release tag is `v<versionName>`, and every release artifact must be built from
+the commit that tag peels to. CI enforces all of the following before signing or
+packaging:
+
+- the workflow ref is `refs/tags/v<versionName>`; branch dispatch fails;
+- `HEAD` equals `git rev-parse <tag>^{commit}`;
+- `syna.versionName` in `android/gradle.properties` equals `<versionName>`;
+- the tag is annotated and the release notes file exists;
+- the attached artifact run has `head_sha` equal to the tag commit.
+
+Use the guard locally:
+
+```sh
+./scripts/verify-release-tag.sh v0.1.2 \
+  --require-head --require-version --require-clean --require-notes
+```
 
 ## v1 Community vs Hardened
 
@@ -46,11 +69,14 @@ and verification detail below still applies.
 - Android SDK with:
   - platform 36 (`compileSdk`/`targetSdk` 36),
   - build-tools 36 (for `apksigner` and `aapt`),
-  - NDK **27.0.12077973**, or set `SYNA_NDK_PATH` to another installed NDK.
-- Rust with the Android targets:
+  - NDK **27.0.12077973** (the pinned release NDK; another NDK fails unless
+    `SYNA_ALLOW_NDK_MISMATCH=1` is set for a non-release experiment).
+- Rust **1.91.0** with the Android targets:
 
   ```sh
-  rustup target add aarch64-linux-android x86_64-linux-android
+  rustup toolchain install 1.91.0 --profile minimal
+  rustup target add --toolchain 1.91.0 \
+    aarch64-linux-android x86_64-linux-android
   ```
 
 - A clean checkout and enough disk space for Rust and Gradle outputs.
@@ -71,32 +97,38 @@ environment or Gradle properties, not from `local.properties`.
 
 ## 2. Versioning
 
-`android/gradle.properties` is the single source of truth:
+`android/gradle.properties` is the single release version source for both the
+Android client and the Server GUI:
 
 ```properties
-syna.versionCode=1
-syna.versionName=0.1.0
+syna.versionCode=4
+syna.versionName=0.1.2
 ```
 
 - `syna.versionCode` is a positive integer. **Increment it for every build you
   distribute**, including rebuilds of the same version after a packaging fix.
   Android refuses to install a lower `versionCode` over an existing install.
-- `syna.versionName` is the user-visible version. Use a tag such as `v0.1.0`
-  that matches it.
-- Both are read by `android/app/build.gradle.kts`. CI does not override them.
-  A deliberate local override is possible with
-  `./gradlew -Psyna.versionCode=2 -Psyna.versionName=0.1.1 ...`, but a release
-  should be built from the committed values.
+- `syna.versionName` is the user-visible version. The release tag must be
+  `v<versionName>`; for the prepared 0.1.2 metadata that is `v0.1.2`.
+- Both are read by `android/app/build.gradle.kts`. The Server GUI reads the same
+  file from `server-gui/build.gradle.kts`; a hardcoded Server GUI version is a
+  policy error. CI enforces the tag/version equality.
+- A deliberate local override is possible with
+  `./gradlew -Psyna.versionCode=5 -Psyna.versionName=0.1.3 ...`, but a release
+  must be built from the committed values.
 - Changing the application ID (`com.syna.app`) creates a different app. Existing
   users cannot upgrade to it, and their local state is not migrated.
 
 Recommended tag/release flow:
 
 1. Update `syna.versionName`; increment `syna.versionCode`.
-2. Update release notes and regenerate native libraries if Rust changed.
+2. Update release notes (`docs/release-notes/v<version>.md`) and regenerate native
+   libraries if Rust changed.
 3. Build and verify the APK.
-4. Commit the version change and tag it (`git tag v0.1.0`).
-5. Publish the APK, checksums, signatures, and notes.
+4. Commit the version change. Create an annotated tag and sign it:
+   `git tag -a v0.1.2 -m 'Syna v0.1.2 Community'` (prefer `-s`).
+5. Workflow-dispatch the release workflows **from the tag ref**, review the
+   draft, and publish only after the release gate is cleared.
 6. If the build is bad, do not reuse the version code; publish a new build with
    a higher one.
 
@@ -188,8 +220,8 @@ cd android
 
 ### 3.3 CI signing secrets
 
-`.github/workflows/android-release.yml` uses repository secrets, never checked-in
-files:
+`.github/workflows/android-release.yml` uses a protected GitHub environment
+named `release`, never checked-in files:
 
 | Secret | Contents |
 | --- | --- |
@@ -207,17 +239,90 @@ base64 -i "$HOME/.syna/keys/syna-release.jks" | tr -d '\n'
 base64 -w0 "$HOME/.syna/keys/syna-release.jks"
 ```
 
-Paste the result into the `SYNA_KEYSTORE_BASE64` secret. The workflow decodes it
-into `$RUNNER_TEMP`, builds, verifies, uploads only the signed APK/AAB (and the
-R8 mapping), and removes the temporary keystore in an `always()` step. If the
-four secrets are absent, the signed job is skipped; the unsigned job still
-builds and verifies the release variant.
+**Repository settings that only the owner can change:**
+
+1. **Settings → Environments → `release`**.
+2. Add at least one **required reviewer**; enable **prevent self-review** when
+   more than one maintainer is available.
+3. Under **Deployment branches and tags**, choose **Selected branches and tags**
+   and add the tag rule `v*`. Add no branch rules. This is the tag-only
+   deployment policy.
+4. Move the four `SYNA_*` values into **Environment secrets** for `release`, then
+   delete any repository-level copies. A branch workflow must not be able to read
+   the signing key.
+5. Protect tags: **Settings → Rules → Rulesets** (or tag protection rules) so
+   only release managers can create, update, or delete `v*` tags.
+6. **Settings → Code security → Private vulnerability reporting → Enable**.
+
+The signing job fails if any of the four environment secrets is missing. The
+keystore is decoded into `$RUNNER_TEMP`, used, and deleted in an `always()` step.
+The signed job also re-verifies the tag and the APK certificate; it does not
+publish directly.
+
+#### Expected APK certificate
+
+The public SHA-256 fingerprint of the release signing certificate is committed
+at [`scripts/android-release-signing-cert.sha256`](../scripts/android-release-signing-cert.sha256):
+
+```text
+00:B5:07:0B:1E:11:42:17:B5:5F:A7:B0:5F:FA:EC:2A:3D:E5:5E:63:72:A3:98:04:6C:70:21:CE:23:3F:71:DA
+```
+
+This is public verification material, not a secret. The release workflow and
+`android/scripts/release-local.sh` run `apksigner --print-certs` and fail if the
+certificate differs. Do not "fix" a mismatch by editing this file unless you are
+performing the rotation procedure below.
+
+### 3.4 Signing-key rotation
+
+Android treats the signing key as the app identity. A new key cannot upgrade an
+installed app; Android reports a signature mismatch. Rotate only for a planned
+change or a suspected compromise.
+
+**Planned rotation (new app identity):**
+
+1. Generate the new keystore offline with the command in §3.1; keep two encrypted
+   backups and never commit it.
+2. Change the application ID (for example `com.syna.app2`) and bump
+   `versionCode`; update the app label/migration copy.
+3. Update `scripts/android-release-signing-cert.sha256` with the new public
+   fingerprint in a dedicated reviewed commit.
+4. Replace the four `release` environment secrets; remove the old values.
+5. Publish an advisory that the new application ID is a new install and that the
+   old app will not upgrade. Keep the old release and checksums online for
+   rollback.
+6. Run the normal tag/version guard. The workflow will reject the APK until the
+   committed fingerprint matches.
+
+**Compromise response:**
+
+1. Disable the `release` environment or remove its secrets immediately; revoke
+   GitHub access for anyone who could approve deployments.
+2. Treat every artifact signed with the old key as suspect. Pull or mark the
+   affected releases withdrawn and publish an advisory.
+3. Do not publish a same-app-ID update signed with a new key: Android will reject
+   it, and an attacker with the old key could still sign an accepted update.
+4. Move users to a new application ID or instruct them to uninstall the old app
+   (which deletes app-private state; `allowBackup=false` has no restore path).
+5. Update the expected certificate file and release notes only after the new key
+   and app identity are ready.
+
+**Routine password change:** re-export the same key with a new store password,
+update only the password environment secrets, and keep the certificate
+fingerprint unchanged. Verify with `apksigner --print-certs` before publishing.
 
 ## 4. Native libraries
 
 The Kotlin app loads `libsyna_ffi.so` from the UniFFI/JNA bridge. Native
 libraries are generated, not committed, and must be rebuilt whenever `ffi/` or
 `core/` changes.
+
+The release inputs are pinned:
+
+- Rust `1.91.0` from [`rust-toolchain.toml`](../rust-toolchain.toml);
+- Android NDK `27.0.12077973`;
+- Gradle `8.14.3` with `distributionSha256Sum` in the wrapper properties;
+- Cargo build with `--locked` against the committed `Cargo.lock`.
 
 ```sh
 # macOS example; use your SDK path on Linux.
@@ -228,16 +333,19 @@ export SYNA_NDK_PATH="$ANDROID_HOME/ndk/27.0.12077973"
 ./android/scripts/build-rust.sh
 ```
 
-The script cross-compiles `syna-ffi` in release mode and copies:
+The script fails if the NDK revision is not the pinned one; a non-release
+experiment can set `SYNA_ALLOW_NDK_MISMATCH=1`, but such a build must not be
+published. It cross-compiles `syna-ffi` in release mode with `cargo build
+--locked` and copies:
 
 ```text
 android/app/src/main/jniLibs/arm64-v8a/libsyna_ffi.so   # physical devices
 android/app/src/main/jniLibs/x86_64/libsyna_ffi.so      # emulators / x86_64
 ```
 
-Both ABIs are packaged in the APK by default. Physical-device releases only need
-`arm64-v8a`; do not delete the x86_64 file if emulator testing still matters.
-Verify the APK contents after building:
+Both ABIs are packaged in the APK by default. `verifyReleaseConfig` fails
+release packaging when either library is missing or empty, and
+`release-local.sh` inspects the final APK for both entries. Verify manually:
 
 ```sh
 unzip -l android/app/build/outputs/apk/release/app-release.apk \
@@ -299,12 +407,24 @@ not reused.
 
 For a one-command community build, export the four signing variables and run
 `./android/scripts/release-local.sh` from the repository root. The script never
-creates or stores a keystore; it runs the same clean, unit-test, lint, assemble,
-bundle, and `verifyReleaseConfig` tasks, verifies the APK with `apksigner` and
-`aapt` when the SDK tools are present, stages the APK/AAB plus `SHA256SUMS`
-under `android/app/build/outputs/community-release/`, and optionally signs the
-checksum file with GPG when `SYNA_GPG_KEY` is set. It refuses to overwrite an
-existing checksum file.
+creates or stores a keystore. It:
+
+- rebuilds the Rust Android libraries when either `.so` is missing or older than
+  `core/src`, `ffi/src`, `Cargo.toml`, or `Cargo.lock`; a build that remains
+  stale fails;
+- requires `apksigner`, `aapt`, `unzip`, and an Android SDK;
+- runs the same clean, unit-test, lint, assemble, bundle, and
+  `verifyReleaseConfig` tasks with the Gradle build cache disabled;
+- verifies the APK version, both native ABIs, and the committed signing
+  certificate fingerprint;
+- stages the APK/AAB, `build-info.json`, `native-libs-sha256.txt`, certificate
+  evidence, and `SHA256SUMS` under
+  `android/app/build/outputs/community-release/`;
+- optionally signs the checksum file with GPG when `SYNA_GPG_KEY` is set.
+
+It refuses to overwrite an existing checksum file. A tag-aware build can set
+`SYNA_RELEASE_TAG=v0.1.2`; the script then requires `HEAD` to equal the tag
+commit and `syna.versionName` to equal `0.1.2`.
 
 ### 5.4 Release checks
 
@@ -317,10 +437,14 @@ the following hold:
 - `android:allowBackup="false"`;
 - `android:usesCleartextTraffic="false"` (the debug manifest's plain-HTTP
   overlay is not merged into release);
-- the release manifest is not `debuggable` or `testOnly`.
+- the release manifest is not `debuggable` or `testOnly`;
+- both `src/main/jniLibs/arm64-v8a/libsyna_ffi.so` and
+  `src/main/jniLibs/x86_64/libsyna_ffi.so` exist and are non-empty
+  (`verifyReleaseNativeLibraries`).
 
 `assembleRelease`, `bundleRelease`, and the AGP package tasks depend on this
-check, so a normal release build cannot silently drift from these values.
+check, so a normal release build cannot silently drift from these values or
+package an APK without the native libraries.
 
 ### 5.5 Minification and mapping files
 
@@ -339,9 +463,12 @@ app/build/outputs/mapping/release/seeds.txt
 app/build/outputs/mapping/release/usage.txt
 ```
 
-Archive `mapping.txt` with the release (not necessarily publicly). If you
-change rules, rebuild and test the APK on a physical device; a successful
-compile does not prove reflection survived R8.
+Archive `mapping.txt` with the release in a **private** release-engineering
+location for crash deobfuscation. Never upload it as a public Actions artifact or
+a public GitHub Release asset: R8 mapping files disclose class, method, and field
+names and make reverse engineering easier. The release workflows no longer upload
+it. If you change rules, rebuild and test the APK on a physical device; a
+successful compile does not prove reflection survived R8.
 
 ## 6. Verifying artifacts
 
@@ -359,6 +486,18 @@ APK=android/app/build/outputs/apk/release/app-release.apk
 For a signed build, the output must say `Verifies` and list the expected
 certificate SHA-256. For an unsigned build, `apksigner verify` is expected to
 fail with `DOES NOT VERIFY`; that is not a release artifact.
+
+Use the checked-in helper to compare the certificate, version, and native ABIs in
+one step:
+
+```sh
+./scripts/verify-apk-release.sh \
+  android/app/build/outputs/apk/release/app-release.apk 0.1.2 4
+```
+
+The expected fingerprint is public verification material in
+`scripts/android-release-signing-cert.sha256`; the private key is never in this
+repository.
 
 Optionally check the AAB's JAR signature:
 
@@ -391,8 +530,11 @@ Confirm `package: name='com.syna.app'`, the expected version, `sdkVersion:'28'`,
 unzip -l "$APK" | grep -E 'lib/.*/libsyna_ffi.so|META-INF/.*\.(RSA|DSA|EC)$'
 ```
 
-The release APK should contain `lib/arm64-v8a/libsyna_ffi.so` (and normally
-`x86_64`), plus APK signing block output reported by `apksigner`.
+The release APK must contain `lib/arm64-v8a/libsyna_ffi.so` and
+`lib/x86_64/libsyna_ffi.so`, plus APK signing block output reported by
+`apksigner`. `release-local.sh` and `check-apk-contents.sh` fail when either
+entry is missing or when the APK contains a forbidden database, keystore, key,
+token, `.env`, or R8 mapping file.
 
 ### 6.4 Device smoke test
 
@@ -407,46 +549,62 @@ Test onboarding, connecting to a relay, sending/receiving a message, an
 attachment, a QR scan, and a notification. Record the device/Android version.
 Do not use an emulator as the only release verification.
 
-## 7. Checksums and publication
+## 7. Checksums, signatures, and publication
 
-Publish the signed APK, its SHA-256, and a detached signature over the checksum
-file. This lets users verify both integrity and origin independently of the
-transport used to download it. **GitHub Releases is the primary distribution
-channel**; see the `gh release create` commands in
+Publish the signed APK, a combined SHA-256 checksum file, and a signature over
+that checksum file. This lets users verify both integrity and origin
+independently of the transport used to download it. **GitHub Releases is the
+primary distribution channel**; see the `gh release create` commands in
 [community-release.md §6](community-release.md#github-releases).
 
+Checklist:
+
+- `syna-community-<version>.apk` (the installable artifact),
+- `syna-community-<version>.aab` (optional),
+- `SHA256SUMS` covering every published file by basename,
+- `SHA256SUMS.sigstore.json` from CI keyless signing (preferred), or
+  `SHA256SUMS.asc` from an offline GPG key,
+- `build-info-*.json` with toolchain versions, action commit pins, and the
+  `Cargo.lock` SHA-256,
+- release notes and the version/tag,
+- the R8 mapping file to a **private** release-engineering location, never the
+  public download directory,
+- the previous release and mapping for rollback.
+
+**Integrity vs origin.** `sha256sum -c SHA256SUMS` proves that the files match
+the checksum file. It does not prove who produced the checksum file: an attacker
+who can replace the download can usually replace the checksum too. The Sigstore
+bundle binds the checksum file to the GitHub Actions workflow identity and tag;
+a GPG signature binds it to the key whose fingerprint you published on a separate
+stable channel. Verify one of those before trusting a build.
+
+CI release verification (preferred):
+
 ```sh
-cd android/app/build/outputs/apk/release
-shasum -a 256 app-release.apk > app-release.apk.sha256
-gpg --armor --detach-sign app-release.apk.sha256
-# or sign the APK itself:
-gpg --armor --detach-sign app-release.apk
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity \
+    "https://github.com/Verlintas/Syna/.github/workflows/attach-release-assets.yml@refs/tags/v0.1.2" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
 ```
 
-Publish:
-
-- `app-release.apk` (the installable artifact),
-- `app-release.apk.sha256` and `app-release.apk.sha256.asc`,
-- the release notes and the version/tag,
-- the mapping file to a private or release-engineering location, not necessarily
-  the public download directory,
-- optionally the AAB for future store use (not directly installable).
-
-For the v1 Community path, this signed APK, `SHA256SUMS`, optional GPG
-signature, and release notes are the publication set. macOS notarization and an
-external audit are not publication gates. See the
-[community release checklist](community-release.md).
-
-Verification instructions for users:
+Local GPG release verification:
 
 ```sh
-shasum -a 256 -c app-release.apk.sha256
-gpg --verify app-release.apk.sha256.asc app-release.apk.sha256
+shasum -a 256 -c SHA256SUMS
+gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
 
 Publish the GPG key fingerprint in a separate, stable channel from the download
 page. Users enabling "install unknown apps" are trusting the APK signature and
 your distribution channel; there is no Play Store review layer.
+
+**Immutable releases.** Enable **Settings → General → Releases → Enable release
+immutability** (GitHub feature) so published assets and tags cannot be replaced.
+This is a repository setting only the owner can change. The attach workflow is
+defensive even when the setting is off: it only creates drafts, never uses
+`--clobber`, and refuses to touch a published release.
 
 ## 8. Rollback
 
@@ -469,46 +627,65 @@ your distribution channel; there is no Play Store review layer.
 
 ## 9. CI workflows
 
-- `.github/workflows/ci.yml` runs on pushes and pull requests. Its Android job
-  builds debug, unit tests, lint, the unsigned release APK/AAB, and
-  `verifyReleaseConfig` with JDK 17 and Gradle caching.
-- `.github/workflows/android-release.yml` runs on `v*` tags and manual dispatch.
-  It builds an unsigned release and, only when all signing secrets are present,
-  a signed APK/AAB. Signing material is decoded into `$RUNNER_TEMP`, used, and
-  deleted. Artifacts are uploaded without secrets. A signed job requires the
-  four secrets listed in [CI signing secrets](#33-ci-signing-secrets).
-- `.github/workflows/server-gui-release.yml` builds the desktop DMG/MSI/DEB on
-  native macOS/Windows/Linux runners, runs `verifyReleaseArtifacts`, and uploads
-  the installer plus SHA-256 checksums. It does not sign or notarize the desktop
-  packages.
+- `.github/workflows/ci.yml` runs on pushes and pull requests. It installs the
+  exact Rust toolchain and NDK, uses `cargo --locked`, builds debug, unit tests,
+  lint, the unsigned release APK/AAB, and `verifyReleaseConfig`, and runs the
+  release metadata/site-policy checks. It does not have signing secrets.
+- `.github/workflows/android-release.yml` runs only from a `v*` tag (push or
+  workflow dispatch with that tag selected). It verifies the tag commit and
+  version, builds an unsigned check, then builds and verifies a signed APK/AAB in
+  a job behind the protected `release` environment. Signing secrets are
+  environment secrets; the keystore is decoded into `$RUNNER_TEMP`, used, and
+  deleted. The job uploads APK/AAB, `build-info.json`, native-library hashes,
+  certificate evidence, and checksums. It never uploads the R8 mapping.
+- `.github/workflows/server-gui-release.yml` runs only from a `v*` tag. It runs
+  `cargo test --locked` and Gradle tests before packaging, builds the relay with
+  `cargo build --release --locked`, opens the final DMG/MSI/DEB, scans the
+  payload, and uploads per-platform checksums and build info.
+- `.github/workflows/attach-release-assets.yml` is a tag-only dispatch that
+  takes the two successful run IDs, verifies their `head_sha` equals the tag
+  commit and their workflow path/name is expected, downloads the artifacts,
+  re-verifies checksums/APK/build info, stages tag-derived names, signs the
+  combined `SHA256SUMS` with Sigstore, and attaches to a **draft** only. It
+  refuses to modify a published release and never clobbers an existing asset.
+- Actions are pinned to full commit SHAs in `.github/workflows/`;
+  `scripts/check-release-workflows.sh` fails CI on a floating action tag,
+  `--clobber`, a public mapping upload, or a missing wrapper checksum.
 
-A v1 Community release does not depend on CI signing secrets:
+A v1 Community release does not depend on CI signing secrets for a local build:
 `android/scripts/release-local.sh` signs locally with the operator's own
-keystore. The signed CI job is optional, and the unsigned CI job is enough to
-validate the build.
+keystore. The CI workflow is the release path that produces Sigstore provenance.
 
 ## 10. Release checklist
 
 - [ ] `ffi/`/`core/` unchanged since native libraries were built, or
-      `./android/scripts/build-rust.sh` rerun.
+      `./android/scripts/build-rust.sh` rerun with the pinned NDK.
 - [ ] Community path confirmed: no Apple Developer ID, Play Console,
       notarization, hosted package repository, or paid audit is required;
       unsigned desktop artifacts are published with checksums.
 - [ ] `syna.versionCode` incremented and `syna.versionName` updated.
+- [ ] `docs/release-notes/v<version>.md` exists and matches the tag.
+- [ ] `./scripts/verify-release-tag.sh v<version> --require-head --require-version --require-clean --require-notes`
+      passes.
 - [ ] `./gradlew :app:testDebugUnitTest :app:lintDebug` passes.
 - [ ] Optional: `./gradlew :app:connectedDebugAndroidTest` passes on an API 35 emulator.
 - [ ] `./gradlew :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig`
       passes.
-- [ ] Signed APK verifies with `apksigner` and the expected certificate.
+- [ ] Signed APK verifies with `apksigner` and the expected certificate
+      (`./scripts/verify-apk-release.sh ...`).
 - [ ] Manifest check shows applicationId, SDK levels, version, no cleartext,
       no debuggable, `allowBackup=false`.
-- [ ] Native `.so` present for arm64-v8a.
+- [ ] Native `.so` present for arm64-v8a and x86_64 in the APK.
 - [ ] Physical-device smoke test passed.
-- [ ] SHA-256 and detached signature produced and published.
-- [ ] SBOM/dependency inventory generated and published, if supported.
-- [ ] Release build metadata (JDK, NDK, Gradle, Cargo.lock hash) recorded.
-- [ ] Mapping file archived with the release.
+- [ ] Combined SHA-256 produced, Sigstore/GPG signed, and verification material
+      published.
+- [ ] `build-info.json` records the tag commit, toolchain versions, action SHAs,
+      and `Cargo.lock` hash.
+- [ ] Final DMG/MSI/DEB opened and checked for the bundled relay, version, and
+      forbidden files.
+- [ ] Mapping file archived privately; no public mapping artifact.
 - [ ] Previous APK/mapping retained for rollback.
+- [ ] Release attached to a draft and reviewed; published only after approval.
 
 ## 11. SBOM, provenance, and reproducible builds
 
@@ -541,12 +718,18 @@ Syna does not currently claim bit-for-bit reproducible Android APKs. The
 following reduce drift and make a rebuild comparable:
 
 - build from a clean checkout at the release tag, not a dirty working tree;
-- use the locked Rust toolchain (`rust-toolchain.toml`) and the pinned JDK 17;
-- run `./android/scripts/build-rust.sh` from the same NDK version;
+- use the locked Rust toolchain (`rust-toolchain.toml`, currently `1.91.0`) and
+  the pinned JDK 17;
+- run `./android/scripts/build-rust.sh` with NDK `27.0.12077973`;
 - use `--no-build-cache --rerun-tasks` for the release build;
 - record `syna.versionCode`, `syna.versionName`, NDK version, JDK vendor/version,
-  Gradle wrapper version, and the `Cargo.lock` hash;
-- archive the R8 mapping file with the release.
+  Gradle wrapper version and checksum, `Cargo.lock` hash, and action commit pins
+  in `build-info.json`;
+- archive the R8 mapping file privately with the release.
+
+`scripts/generate-build-info.sh` emits that metadata. It is included in the
+combined checksums and verified again by the attach workflow (tag, version,
+commit, and `Cargo.lock` hash must all match).
 
 Compare a rebuild by installing both APKs and checking `apksigner verify
 --print-certs`, the manifest from `aapt dump badging`, and a functional smoke
@@ -557,8 +740,9 @@ can differ.
 
 At minimum publish:
 
-- `app-release.apk` and its SHA-256;
-- a detached signature over the checksum file (see §7);
+- `syna-community-<version>.apk` and its SHA-256;
+- a signature over the combined checksum file (see §7);
+- `build-info-*.json`;
 - the version/tag, supported Android SDK range, and release notes;
 - the SBOM or dependency inventory, if generated;
 - the previous release and mapping for rollback.
@@ -567,3 +751,103 @@ A signed update **manifest** is not consumed by an in-app updater in v1. If one
 is published for self-hosters, it should include the application ID,
 `versionCode`, `versionName`, artifact SHA-256, signing-certificate SHA-256, and
 a detached signature; verify it independently of the download transport.
+
+## 12. Server GUI release version and installers
+
+The Server GUI reads `syna.versionName` from `android/gradle.properties`; there
+is no second version constant. The numeric package version is the version
+without a prerelease suffix. jpackage rejects macOS package versions with major
+zero, so the macOS short version is mapped monotonically:
+
+| Project version | macOS package version | DMG build version |
+| --- | --- | --- |
+| `0.1.2` | `1.1.2` | `4` (`syna.versionCode`) |
+| `1.0.0` | `2.0.0` | versionCode |
+
+Artifacts are renamed by the attach workflow to
+`syna-server-macos-<version>.dmg`, `syna-server-windows-<version>.msi`, and
+`syna-server-linux-<version>.deb`, so the original jpackage filename is not the
+published name. The packaging table in `docs/server-gui.md` still shows older
+`1.0.0`/`0.1.0` examples; this section and `android/gradle.properties` are
+authoritative for the prepared v0.1.2 release.
+
+`scripts/verify-installer.sh` opens a DMG or DEB, checks the bundled relay and
+launcher, verifies the embedded version, and scans for forbidden files.
+`scripts/verify-installer-msi.ps1` performs the same checks for an MSI. The
+scanner rejects databases by extension (`.db`, `.sqlite`, `.sqlite3`), keystores
+and keys (`.jks`, `.keystore`, `.p12`, `.pfx`, `.pem`, `.key`), token/env files,
+`server-gui.json`, backup metadata, `mapping.txt`, and R8 `configuration.txt`,
+`seeds.txt`, and `usage.txt`, regardless of path.
+
+## 13. Repository settings only the owner can change
+
+These cannot be committed to the repository; the release process depends on
+them:
+
+- **Protected `release` environment:** required reviewers, prevent self-review,
+  tag-only deployment rule `v*`, and the four signing secrets stored as
+  environment secrets.
+- **Tag protection/ruleset:** restrict creation, update, and deletion of `v*`
+  tags to release managers. Signed tags are strongly recommended.
+- **Private vulnerability reporting:** **Settings → Code security → Private
+  vulnerability reporting → Enable**. The public link is
+  <https://github.com/Verlintas/Syna/security/advisories/new>.
+- **Release immutability:** **Settings → General → Releases → Enable release
+  immutability**.
+- **v0.1.1 release status:** because the repository cannot rewrite the published
+  release, the owner should edit the existing v0.1.1 GitHub release and mark it
+  **pre-release**, or unpublish/delete it, until the security reporting channel
+  and provenance process are live. Do not silently replace its assets; the
+  advisory explains that the published binaries are not from the tag.
+- **Website deployment:** the current live site was uploaded manually through the
+  Cloudflare dashboard (2026-12-02) and is not reproducible from the repository.
+  `site/wrangler.toml` and `site/deploy.sh` define the intended Wrangler path;
+  the owner must configure Cloudflare credentials and deploy it. Until then, the
+  dashboard upload remains a documented manual limitation. HSTS `preload` also
+  requires submitting `syna.software` at <https://hstspreload.org/> after the
+  header is live.
+
+## 14. Third-party action pins
+
+Workflows use full commit SHAs so a moved tag cannot change release code. The
+mapping at the time of this change is:
+
+| Action | Pin |
+| --- | --- |
+| `actions/checkout` | `11bd71901bbe5b1630ceea73d27597364c9af683` (v4.2.2) |
+| `actions/setup-java` | `c5195efecf7bdfc987ee8bae7a71cb8b11521c00` (v4.7.1) |
+| `actions/upload-artifact` | `ea165f8d65b6e75b540449e92b4886f43607fa02` (v4.6.2) |
+
+Update a pin in a dedicated reviewed change, confirm the new SHA from the
+action's repository, and run `scripts/check-release-workflows.sh`. The release
+build info records every pin found in the workflows.
+
+## 15. v0.1.1 provenance advisory
+
+The tag `v0.1.1` (commit `f7c7522`) records `versionCode` 2. The published APK
+is `versionCode` 3 built from post-tag commit `e186a5f`; the published MSI/DEB
+were built from post-tag commit `8935737`. The published assets therefore do not
+correspond to the tag and must not be presented as reproducible or as provenance
+for that source tree. v0.1.1 is withdrawn for security-sensitive use and is not
+recommended for groups with untrusted members. This cannot be fixed by rewriting
+the published release; the repository advisory and the v0.1.2 process are the
+remediation. See [`release-notes/v0.1.1.md`](release-notes/v0.1.1.md).
+
+## 16. Compatibility and upgrade (v0.1.2)
+
+- **Upgrade the Android client and relay together.** v0.1.2 relays require
+  signed prekey/profile updates; older clients fail to refresh prekeys/profile.
+- **SPK-only sessions now use responder identity DH5.** Old/new endpoints cannot
+  complete SPK-only sessions; OPK sessions are unchanged.
+- **Ownership transfer needs consent.** The target accepts in
+  **Group Info → Accept ownership transfer**.
+- **Group WebSocket events use `type=group`.** Older clients may miss wakeups
+  until their next poll.
+- **Relays enforce aggregate storage budgets.** Expect `429` with
+  `Retry-After`, or `507`; clients should update.
+- **Backup manifests changed.** They gained `schema`, `complete`, `server_id`,
+  and per-file hashes; use the v0.1.2 Server GUI for v0.1.2 backups.
+- **Prekey-update signature domain was corrected.** Out-of-tree clients must use
+  `DS("Syna/v0.1/prekey-update")`.
+- **Old admin-signed group caches are not a trust anchor.** Use a full invite
+  link if owner trust cannot be established.

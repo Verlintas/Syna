@@ -89,7 +89,7 @@ impl TestGroup {
         for (index, member) in self.members.iter_mut().enumerate() {
             let processed = member
                 .client
-                .process_message(&add.commit)
+                .process_message_unverified(&add.commit)
                 .unwrap_or_else(|error| {
                     panic!(
                         "existing member {index} failed to process Add commit at epoch {epoch_before}: {error}"
@@ -133,7 +133,7 @@ impl TestGroup {
             let id = member.id();
             let processed = member
                 .client
-                .process_message(&removal.commit)
+                .process_message_unverified(&removal.commit)
                 .unwrap_or_else(|error| {
                     panic!(
                         "member {index} failed to process Remove commit at epoch {epoch_before}: {error}"
@@ -202,7 +202,7 @@ impl TestGroup {
         for (index, member) in self.members.iter_mut().enumerate() {
             let processed = member
                 .client
-                .process_message(&message)
+                .process_message_unverified(&message)
                 .unwrap_or_else(|error| {
                     panic!("{context}: member {index} failed to decrypt: {error}")
                 });
@@ -235,7 +235,7 @@ fn assert_remaining_ok_and_removed_blocked(
     for (index, member) in group.members.iter_mut().enumerate() {
         let processed = member
             .client
-            .process_message(&message)
+            .process_message_unverified(&message)
             .unwrap_or_else(|error| panic!("{context}: member {index} failed to decrypt: {error}"));
         assert_eq!(
             processed.application.as_deref(),
@@ -245,7 +245,10 @@ fn assert_remaining_ok_and_removed_blocked(
     }
     for (index, participant) in removed.iter_mut().enumerate() {
         assert!(
-            participant.client.process_message(&message).is_err(),
+            participant
+                .client
+                .process_message_unverified(&message)
+                .is_err(),
             "{context}: removed member {index} decrypted a post-removal message"
         );
     }
@@ -326,7 +329,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
     for message in sent.iter().filter(|message| message.author.is_some()) {
         let processed = group
             .owner
-            .process_message(&message.ciphertext)
+            .process_message_unverified(&message.ciphertext)
             .expect("owner decrypts member message");
         assert_eq!(
             processed.application.as_deref(),
@@ -348,7 +351,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
             }
             let processed = member
                 .client
-                .process_message(&message.ciphertext)
+                .process_message_unverified(&message.ciphertext)
                 .unwrap_or_else(|error| {
                     panic!("member {index} failed to decrypt initial traffic: {error}")
                 });
@@ -466,7 +469,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
             };
             let processed = group
                 .owner
-                .process_message(&reply)
+                .process_message_unverified(&reply)
                 .expect("owner decrypts restored member reply");
             assert_eq!(
                 processed.application.as_deref(),
@@ -475,7 +478,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
             assert_eq!(processed.sender.as_deref(), Some(restored_id.as_slice()));
             let processed = group.members[4]
                 .client
-                .process_message(&reply)
+                .process_message_unverified(&reply)
                 .expect("member decrypts restored member reply");
             assert_eq!(
                 processed.application.as_deref(),
@@ -509,7 +512,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
         }
         let processed = member
             .client
-            .process_message(&proposal)
+            .process_message_unverified(&proposal)
             .unwrap_or_else(|error| panic!("member {index} failed to process proposal: {error}"));
         assert!(!processed.epoch_advanced);
         assert!(processed.application.is_none());
@@ -517,7 +520,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
     }
     let processed = group
         .owner
-        .process_message(&proposal)
+        .process_message_unverified(&proposal)
         .expect("owner processes self-remove proposal");
     assert!(!processed.epoch_advanced);
     assert!(processed.application.is_none());
@@ -534,7 +537,7 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
     for (index, mut member) in group.members.drain(..).enumerate() {
         let processed = member
             .client
-            .process_message(&epoch_commit.commit)
+            .process_message_unverified(&epoch_commit.commit)
             .unwrap_or_else(|error| {
                 panic!("member {index} failed to process self-remove commit: {error}")
             });
@@ -570,7 +573,10 @@ fn fifty_member_group_churn_and_snapshots_stay_usable() {
         .expect("owner encrypts final broadcast");
     for (index, participant) in all_removed.iter_mut().enumerate() {
         assert!(
-            participant.client.process_message(&final_message).is_err(),
+            participant
+                .client
+                .process_message_unverified(&final_message)
+                .is_err(),
             "removed participant {index} decrypted the final message"
         );
     }

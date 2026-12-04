@@ -43,6 +43,40 @@ pub(crate) const AUDIT_IDENTITY_DELETE: &str = "identity.delete";
 /// Maximum bytes a single identity may hold in reserved and committed blobs.
 pub(crate) const BLOB_OWNER_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// Aggregate durable-storage budget for one identity across envelopes, group
+/// log ciphertext, blobs, avatars, and KeyPackages.
+pub(crate) const IDENTITY_STORAGE_QUOTA_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Minimum number of bytes charged for one live blob reservation. Tiny
+/// reservations still consume a SQLite row, chunk metadata, and potentially an
+/// inode, so they must not be effectively free.
+pub(crate) const BLOB_MIN_ACCOUNTING_BYTES: u64 = 4 * 1024;
+
+/// Maximum number of uncommitted blob reservations one identity may hold.
+pub(crate) const MAX_LIVE_BLOB_RESERVATIONS_PER_IDENTITY: i64 = 1024;
+
+/// Maximum expired rows removed by one bounded blob sweep.
+pub(crate) const BLOB_SWEEP_LIMIT: usize = 256;
+
+/// Maximum expired envelope rows removed by one bounded sweep.
+pub(crate) const ENVELOPE_SWEEP_LIMIT: usize = 512;
+
+/// Default free-space floor below which the relay refuses durable writes.
+pub(crate) const MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Maximum expired invite rows removed by one bounded sweep.
+pub(crate) const INVITE_SWEEP_LIMIT: usize = 256;
+
+/// Expired or revoked invites are retained for owner visibility for this long
+/// before bounded background pruning removes them.
+pub(crate) const INVITE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+/// Maximum expired/decided group join requests removed by one bounded sweep.
+pub(crate) const GROUP_JOIN_SWEEP_LIMIT: usize = 256;
+
+/// How long a target's consent to receive group ownership remains valid.
+pub(crate) const GROUP_TRANSFER_CONSENT_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
+
 /// Default queued-envelope retention (30 days, per `docs/server.md`).
 pub(crate) const ENVELOPE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
@@ -52,6 +86,9 @@ pub(crate) const TOMBSTONE_RETENTION_MS: u64 = 180 * 24 * 60 * 60 * 1_000;
 
 /// Hard ceiling for one decoded envelope (1 MiB, per `docs/server.md`).
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 1024 * 1024;
+
+/// Total ciphertext-byte budget for one mailbox or group message page.
+pub(crate) const MAX_FETCH_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Bound for one client-visible envelope idempotency key.
 pub(crate) const MAX_ENVELOPE_ID_BYTES: usize = 64;
@@ -480,7 +517,7 @@ pub(crate) struct DeletedIdentity {
 #[derive(Debug, Error)]
 pub(crate) enum StoreError {
     #[error("database error: {0}")]
-    Db(#[from] rusqlite::Error),
+    Db(rusqlite::Error),
     #[error("database file error: {0}")]
     Io(#[from] std::io::Error),
     #[error("recipient mailbox not found")]
@@ -493,6 +530,14 @@ pub(crate) enum StoreError {
     BlobNotFound,
     #[error("blob quota exceeded")]
     BlobQuotaExceeded,
+    #[error("identity storage quota exceeded")]
+    StorageQuotaExceeded,
+    #[error("relay storage is below the free-space watermark")]
+    RelayStorageFull,
+    #[error("replay cache is full")]
+    ReplayCacheFull,
+    #[error("too many live blob reservations")]
+    BlobReservationQuota,
     #[error("blob is not committed")]
     BlobNotCommitted,
     #[error("caller does not own the blob")]
@@ -569,6 +614,19 @@ pub(crate) enum StoreError {
     BanReasonTooLong,
     #[error("code hashing failed")]
     CodeHash,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        // Storage triggers RAISE these stable messages. Map them back to typed
+        // errors so the HTTP layer returns 507/409 instead of a generic 500.
+        let text = error.to_string();
+        if text.contains("identity_storage_quota") {
+            Self::StorageQuotaExceeded
+        } else {
+            Self::Db(error)
+        }
+    }
 }
 
 /// Opens the SQLite database and applies the M1 schema.
@@ -733,6 +791,16 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             ON group_join_requests (group_id, syna_id)
             WHERE status = 'pending';
 
+        -- Target consent for a group-ownership transfer. A transfer is refused
+        -- unless the named target authenticated and accepted it recently.
+        CREATE TABLE IF NOT EXISTS group_owner_consents (
+            group_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            PRIMARY KEY (group_id, target)
+        ) STRICT;
+
         CREATE TABLE IF NOT EXISTS opk_state (
             syna_id TEXT PRIMARY KEY
         ) STRICT;
@@ -745,6 +813,7 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             owner TEXT NOT NULL,
             hash BLOB NOT NULL,
             mime TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             committed_at INTEGER
         ) STRICT;
@@ -843,6 +912,9 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         -- group on each bounded pass.
         CREATE INDEX IF NOT EXISTS group_messages_created_at
             ON group_messages (created_at);
+        -- Per-sender quota accounting without scanning every group row.
+        CREATE INDEX IF NOT EXISTS group_messages_group_sender
+            ON group_messages (group_id, sender_id);
 
         -- One-time MLS KeyPackages. A fetch marks the row used so a package is
         -- handed out at most once; expired rows are swept in bounded batches.
@@ -865,6 +937,7 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             uploader TEXT NOT NULL,
             hash BLOB NOT NULL,
             mime TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             committed_at INTEGER
         ) STRICT;
@@ -874,9 +947,116 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             uploader TEXT NOT NULL,
             hash BLOB NOT NULL,
             mime TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             committed_at INTEGER
         ) STRICT;
+
+        -- Aggregate durable-storage ledger. Rows are maintained by the
+        -- triggers below; startup rebuilds the cache once after an upgrade.
+        CREATE TABLE IF NOT EXISTS storage_ledger (
+            syna_id TEXT PRIMARY KEY,
+            used_bytes INTEGER NOT NULL DEFAULT 0 CHECK (used_bytes >= 0),
+            updated_at INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS storage_config (
+            key TEXT PRIMARY KEY,
+            value INTEGER NOT NULL
+        ) STRICT;
+
+        -- Client-generated owner-transfer nonces are persisted so a restart
+        -- cannot reopen a five-minute replay window.
+        CREATE TABLE IF NOT EXISTS consumed_owner_transfer_nonces (
+            nonce BLOB PRIMARY KEY CHECK (length(nonce) = 32),
+            expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS consumed_owner_transfer_nonces_expires
+            ON consumed_owner_transfer_nonces (expires_at);
+
+        INSERT OR IGNORE INTO storage_config (key, value)
+        VALUES ('identity_storage_bytes', 4294967296);
+
+        CREATE TRIGGER IF NOT EXISTS storage_envelopes_insert
+        AFTER INSERT ON envelopes
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.mailbox_id, length(NEW.envelope) + length(NEW.envelope_id))
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.mailbox_id)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_envelopes_delete
+        AFTER DELETE ON envelopes
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - (length(OLD.envelope) + length(OLD.envelope_id)))
+            WHERE syna_id = OLD.mailbox_id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_messages_insert
+        AFTER INSERT ON group_messages
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.sender_id, length(NEW.ciphertext))
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.sender_id)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_messages_delete
+        AFTER DELETE ON group_messages
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - length(OLD.ciphertext))
+            WHERE syna_id = OLD.sender_id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_blobs_insert
+        AFTER INSERT ON blobs
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.owner, max(NEW.ciphertext_size, 4096))
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.owner)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_blobs_delete
+        AFTER DELETE ON blobs
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - max(OLD.ciphertext_size, 4096))
+            WHERE syna_id = OLD.owner;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_key_packages_insert
+        AFTER INSERT ON mls_key_packages
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.syna_id, length(NEW.package))
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.syna_id)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_key_packages_delete
+        AFTER DELETE ON mls_key_packages
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - length(OLD.package))
+            WHERE syna_id = OLD.syna_id;
+        END;
+
 
         CREATE INDEX IF NOT EXISTS group_avatars_group_id
             ON group_avatars (group_id);
@@ -939,7 +1119,25 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         }
     }
     ensure_column(&connection, "push_endpoints", "first_failure_at", "INTEGER")?;
+    ensure_column(&connection, "avatars", "size", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(
+        &connection,
+        "group_avatars",
+        "size",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        &connection,
+        "server_avatars",
+        "size",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    create_avatar_storage_triggers(&connection)?;
     ensure_column(&connection, "groups", "avatar_id", "TEXT")?;
+    // Relay-owner recovery: archived groups are invisible to members and do
+    // not keep a banned owner behind the group-owner ban shield.
+    ensure_column(&connection, "groups", "archived_at", "INTEGER")?;
+    rebuild_storage_ledger_if_needed(&connection)?;
     ensure_column(&connection, "groups", "avatar_hash", "BLOB")?;
     // Existing group rows keep a NULL event and actor after the upgrade.
     ensure_column(&connection, "groups", "event", "BLOB")?;
@@ -1001,10 +1199,11 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     // leaves ordinary sends without a retry ID unconstrained.
     connection.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS group_messages_client_message_id
-         ON group_messages (group_id, client_message_id)
+         ON group_messages (group_id, sender_id, client_message_id)
          WHERE client_message_id IS NOT NULL",
         [],
     )?;
+    migrate_group_message_idempotency(&connection)?;
     ensure_column(
         &connection,
         "envelopes",
@@ -1103,6 +1302,163 @@ fn restrict_sidecar_permissions(path: &str) {
 #[cfg(not(unix))]
 fn restrict_sidecar_permissions(_path: &str) {}
 
+/// Re-applies owner-only permissions to the database and its WAL/SHM/journal
+/// sidecars. SQLite may recreate these files later, so maintenance rechecks.
+pub(crate) fn harden_database_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            let _ = std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Creates avatar ledger triggers after the legacy avatar table migration and
+/// `size` column are in place. SQLite resolves `NEW.size` when the trigger is
+/// created, so these must not run against a pre-migration table.
+fn create_avatar_storage_triggers(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(
+        r#"
+        CREATE TRIGGER IF NOT EXISTS storage_avatars_insert
+        AFTER INSERT ON avatars
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.owner, NEW.size)
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.owner)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_avatars_delete
+        AFTER DELETE ON avatars
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - OLD.size)
+            WHERE syna_id = OLD.owner;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_avatars_size
+        AFTER UPDATE OF size ON avatars
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes + NEW.size - OLD.size)
+            WHERE syna_id = NEW.owner;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_avatars_insert
+        AFTER INSERT ON group_avatars
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.uploader, NEW.size)
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.uploader)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_avatars_delete
+        AFTER DELETE ON group_avatars
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - OLD.size)
+            WHERE syna_id = OLD.uploader;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_avatars_size
+        AFTER UPDATE OF size ON group_avatars
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes + NEW.size - OLD.size)
+            WHERE syna_id = NEW.uploader;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_server_avatars_insert
+        AFTER INSERT ON server_avatars
+        BEGIN
+            INSERT INTO storage_ledger (syna_id, used_bytes)
+            VALUES (NEW.uploader, NEW.size)
+            ON CONFLICT(syna_id) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.uploader)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_server_avatars_delete
+        AFTER DELETE ON server_avatars
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes - OLD.size)
+            WHERE syna_id = OLD.uploader;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_server_avatars_size
+        AFTER UPDATE OF size ON server_avatars
+        BEGIN
+            UPDATE storage_ledger
+            SET used_bytes = max(0, used_bytes + NEW.size - OLD.size)
+            WHERE syna_id = NEW.uploader;
+        END;
+        "#,
+    )?;
+    Ok(())
+}
+
+/// Rebuilds the aggregate storage ledger once when the schema is upgraded.
+///
+/// Triggers keep the ledger current after this point. Existing avatar rows may
+/// have an unknown file size and are charged zero until re-uploaded; the ledger
+/// is an accounting cap, not a byte-exact filesystem measurement.
+fn rebuild_storage_ledger_if_needed(connection: &Connection) -> Result<(), StoreError> {
+    let version: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = 'storage_ledger_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if version.as_deref() == Some(b"1") {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DELETE FROM storage_ledger", [])?;
+    transaction.execute(
+        "INSERT INTO storage_ledger (syna_id, used_bytes)
+         SELECT syna_id, SUM(used_bytes) FROM (
+             SELECT mailbox_id AS syna_id,
+                    SUM(length(envelope) + length(envelope_id)) AS used_bytes
+             FROM envelopes GROUP BY mailbox_id
+             UNION ALL
+             SELECT sender_id, SUM(length(ciphertext)) FROM group_messages GROUP BY sender_id
+             UNION ALL
+             SELECT owner, SUM(max(ciphertext_size, 4096)) FROM blobs GROUP BY owner
+             UNION ALL
+             SELECT syna_id, SUM(length(package)) FROM mls_key_packages GROUP BY syna_id
+             UNION ALL
+             SELECT owner, SUM(size) FROM avatars GROUP BY owner
+             UNION ALL
+             SELECT uploader, SUM(size) FROM group_avatars GROUP BY uploader
+             UNION ALL
+             SELECT uploader, SUM(size) FROM server_avatars GROUP BY uploader
+         )
+         GROUP BY syna_id",
+        [],
+    )?;
+    write_server_meta(&transaction, "storage_ledger_version", b"1")?;
+    transaction.commit()?;
+    Ok(())
+}
+
 fn has_column(connection: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {
     let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
     let names: Vec<String> = statement
@@ -1134,11 +1490,12 @@ fn migrate_avatars_to_pending_schema(connection: &Connection) -> Result<(), Stor
             owner TEXT NOT NULL,
             hash BLOB NOT NULL,
             mime TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             committed_at INTEGER
         ) STRICT;
-        INSERT INTO avatars (avatar_id, owner, hash, mime, created_at, committed_at)
-        SELECT avatar_id, owner, hash, mime, created_at, created_at FROM avatars_legacy;
+        INSERT INTO avatars (avatar_id, owner, hash, mime, size, created_at, committed_at)
+        SELECT avatar_id, owner, hash, mime, 0, created_at, created_at FROM avatars_legacy;
         DROP TABLE avatars_legacy;
         "#,
     )?;
@@ -1186,7 +1543,9 @@ fn migrate_envelopes_to_sender_scoped_ids(connection: &Connection) -> Result<(),
         ) STRICT;
         "#,
     )?;
-    let rows = {
+    {
+        // Stream row-by-row instead of collecting the whole legacy mailbox
+        // table into memory. The transaction keeps the migration atomic.
         let mut statement = transaction.prepare(
             "SELECT mailbox_id, seq, envelope_id, envelope, received_at, expires_at
              FROM envelopes_legacy",
@@ -1201,28 +1560,53 @@ fn migrate_envelopes_to_sender_scoped_ids(connection: &Connection) -> Result<(),
                 row.get::<_, i64>(5)?,
             ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    for (mailbox_id, seq, envelope_id, envelope, received_at, expires_at) in rows {
-        let sender = Envelope::from_bytes(&envelope)
-            .map(|parsed| parsed.header.sender.to_hex())
-            .unwrap_or_default();
-        transaction.execute(
-            "INSERT INTO envelopes
-                (mailbox_id, seq, envelope_id, sender, envelope, received_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                mailbox_id,
-                seq,
-                envelope_id,
-                sender,
-                envelope,
-                received_at,
-                expires_at
-            ],
-        )?;
+        for row in rows {
+            let (mailbox_id, seq, envelope_id, envelope, received_at, expires_at) = row?;
+            let sender = Envelope::from_bytes(&envelope)
+                .map(|parsed| parsed.header.sender.to_hex())
+                .unwrap_or_default();
+            transaction.execute(
+                "INSERT INTO envelopes
+                    (mailbox_id, seq, envelope_id, sender, envelope, received_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    mailbox_id,
+                    seq,
+                    envelope_id,
+                    sender,
+                    envelope,
+                    received_at,
+                    expires_at
+                ],
+            )?;
+        }
     }
     transaction.execute_batch("DROP TABLE envelopes_legacy;")?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Rebuilds the group retry index so idempotency is scoped to the sender.
+fn migrate_group_message_idempotency(connection: &Connection) -> Result<(), StoreError> {
+    let version: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = 'group_idempotency_sender_scoped'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if version.as_deref() == Some(b"1") {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DROP INDEX IF EXISTS group_messages_client_message_id", [])?;
+    transaction.execute(
+        "CREATE UNIQUE INDEX group_messages_client_message_id
+         ON group_messages (group_id, sender_id, client_message_id)
+         WHERE client_message_id IS NOT NULL",
+        [],
+    )?;
+    write_server_meta(&transaction, "group_idempotency_sender_scoped", b"1")?;
     transaction.commit()?;
     Ok(())
 }
@@ -1699,7 +2083,8 @@ pub(crate) fn list_invites(connection: &Connection) -> Result<Vec<StoredInvite>,
     let mut statement = connection.prepare(
         "SELECT invite_id, created_at, expires_at, max_uses, uses, revoked_at
          FROM invites
-         ORDER BY created_at DESC, invite_id ASC",
+         ORDER BY created_at DESC, invite_id ASC
+         LIMIT 1000",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -1961,7 +2346,8 @@ pub(crate) fn list_group_invites(
         "SELECT invite_id, created_at, expires_at, max_uses, uses, revoked_at
          FROM group_invites
          WHERE group_id = ?1
-         ORDER BY created_at DESC, invite_id ASC",
+         ORDER BY created_at DESC, invite_id ASC
+         LIMIT 1000",
     )?;
     let rows = statement.query_map(params![group_id.to_hex()], |row| {
         Ok((
@@ -2194,7 +2580,7 @@ pub(crate) fn group_name_and_owner(
     let group_id_hex = group_id.to_hex();
     let name: Option<String> = connection
         .query_row(
-            "SELECT name FROM groups WHERE group_id = ?1",
+            "SELECT name FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
             params![group_id_hex],
             |row| row.get(0),
         )
@@ -2549,15 +2935,23 @@ pub(crate) fn insert_avatar_upload(
     avatar_id: &str,
     hash: &[u8],
     mime: &str,
+    size: u64,
     now_ms: u64,
 ) -> Result<Vec<String>, StoreError> {
     let transaction = connection.unchecked_transaction()?;
     let removed = prune_pending_avatars(&transaction, "avatars", "owner", &owner.to_hex(), now_ms)?;
     transaction.execute(
         "INSERT INTO avatars
-            (avatar_id, owner, hash, mime, created_at, committed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
-        params![avatar_id, owner.to_hex(), hash, mime, now_ms as i64],
+            (avatar_id, owner, hash, mime, size, created_at, committed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+        params![
+            avatar_id,
+            owner.to_hex(),
+            hash,
+            mime,
+            i64::try_from(size).unwrap_or(i64::MAX),
+            now_ms as i64
+        ],
     )?;
     transaction.commit()?;
     Ok(removed)
@@ -2584,6 +2978,26 @@ pub(crate) fn replace_bundle_and_avatar(
         return Err(StoreError::NotFound);
     }
     let mut removed = Vec::new();
+    if avatar_id.is_none() {
+        // A signed document with `avatar = None` is an explicit clear. Remove
+        // the committed row so the old image stops being served immediately.
+        let previous = {
+            let mut statement = transaction.prepare(
+                "SELECT avatar_id FROM avatars
+                 WHERE owner = ?1 AND committed_at IS NOT NULL",
+            )?;
+            let rows =
+                statement.query_map(params![syna_id.to_hex()], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for previous_id in previous {
+            transaction.execute(
+                "DELETE FROM avatars WHERE avatar_id = ?1",
+                params![previous_id],
+            )?;
+            removed.push(previous_id);
+        }
+    }
     if let Some(avatar_id) = avatar_id {
         let row: Option<Vec<u8>> = transaction
             .query_row(
@@ -2748,25 +3162,38 @@ pub(crate) fn delete_identity(
         let rows = statement.query_map(params![id], |row| row.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    // Blobs uploaded by the deleted identity that other recipients still hold
+    // grants for remain until their normal TTL. Only ungranted blobs are
+    // removed immediately, matching `docs/server.md`.
     let blob_ids = {
-        let mut statement = transaction.prepare("SELECT id FROM blobs WHERE owner = ?1")?;
+        let mut statement = transaction.prepare(
+            "SELECT id FROM blobs
+             WHERE owner = ?1
+               AND NOT EXISTS (SELECT 1 FROM blob_grants g WHERE g.blob_id = blobs.id)",
+        )?;
         let rows = statement.query_map(params![id], |row| row.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
     transaction.execute("DELETE FROM avatars WHERE owner = ?1", params![id])?;
-    transaction.execute(
-        "DELETE FROM blob_grants
-         WHERE syna_id = ?1
-            OR blob_id IN (SELECT id FROM blobs WHERE owner = ?1)",
-        params![id],
-    )?;
-    transaction.execute(
-        "DELETE FROM blob_chunks
-         WHERE blob_id IN (SELECT id FROM blobs WHERE owner = ?1)",
-        params![id],
-    )?;
-    transaction.execute("DELETE FROM blobs WHERE owner = ?1", params![id])?;
+    // Revoke grants held by the deleted identity, but keep grants held by other
+    // recipients on blobs the deleted identity uploaded.
+    transaction.execute("DELETE FROM blob_grants WHERE syna_id = ?1", params![id])?;
+    let placeholders = std::iter::repeat_n("?", blob_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    if !blob_ids.is_empty() {
+        let parameters = rusqlite::params_from_iter(blob_ids.iter());
+        transaction.execute(
+            &format!("DELETE FROM blob_chunks WHERE blob_id IN ({placeholders})"),
+            parameters,
+        )?;
+        let parameters = rusqlite::params_from_iter(blob_ids.iter());
+        transaction.execute(
+            &format!("DELETE FROM blobs WHERE id IN ({placeholders})"),
+            parameters,
+        )?;
+    }
     transaction.execute("DELETE FROM envelopes WHERE mailbox_id = ?1", params![id])?;
     transaction.execute("DELETE FROM mailboxes WHERE syna_id = ?1", params![id])?;
     transaction.execute("DELETE FROM tokens WHERE syna_id = ?1", params![id])?;
@@ -2787,6 +3214,10 @@ pub(crate) fn delete_identity(
     )?;
     transaction.execute(
         "DELETE FROM group_join_requests WHERE syna_id = ?1",
+        params![id],
+    )?;
+    transaction.execute(
+        "DELETE FROM group_owner_consents WHERE target = ?1",
         params![id],
     )?;
     // Record the tombstone in the same transaction that removes the identity,
@@ -2899,6 +3330,39 @@ pub(crate) fn lookup_token(
         return Ok(None);
     }
     Ok(SynaId::from_hex(&syna_id).ok())
+}
+
+/// Atomically consumes one persisted owner-transfer nonce.
+///
+/// The cache is bounded; a full cache fails closed rather than evicting an
+/// unexpired nonce. Expired rows are removed on every call.
+pub(crate) fn consume_owner_transfer_nonce(
+    connection: &mut Connection,
+    nonce: &[u8; 32],
+    expires_at: u64,
+    now_ms: u64,
+    max_entries: usize,
+) -> Result<bool, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "DELETE FROM consumed_owner_transfer_nonces WHERE expires_at <= ?1",
+        params![now_ms as i64],
+    )?;
+    let count: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM consumed_owner_transfer_nonces",
+        [],
+        |row| row.get(0),
+    )?;
+    if count >= i64::try_from(max_entries).unwrap_or(i64::MAX) {
+        return Err(StoreError::ReplayCacheFull);
+    }
+    let inserted = transaction.execute(
+        "INSERT OR IGNORE INTO consumed_owner_transfer_nonces (nonce, expires_at)
+         VALUES (?1, ?2)",
+        params![nonce.as_slice(), expires_at as i64],
+    )?;
+    transaction.commit()?;
+    Ok(inserted > 0)
 }
 
 /// Stores or replaces one identity's active UnifiedPush wake endpoint.
@@ -3084,8 +3548,15 @@ pub(crate) fn ban_identity(
     if owner_count > 0 {
         return Err(StoreError::OwnerCannotBeBanned);
     }
+    // A group with other members cannot be left without an owner, so it blocks
+    // a ban until the relay owner archives it. A self-created solo group is not
+    // a shield: the owner is not denying anyone else service.
     let owned_groups: i64 = transaction.query_row(
-        "SELECT COUNT(*) FROM group_members WHERE syna_id = ?1 AND role = 1",
+        "SELECT COUNT(*)
+         FROM group_members m
+         JOIN groups g ON g.group_id = m.group_id
+         WHERE m.syna_id = ?1 AND m.role = 1 AND g.archived_at IS NULL
+           AND (SELECT COUNT(*) FROM group_members x WHERE x.group_id = g.group_id) > 1",
         params![syna_id.to_hex()],
         |row| row.get(0),
     )?;
@@ -3167,7 +3638,8 @@ pub(crate) fn list_bans(connection: &Connection) -> Result<Vec<StoredBan>, Store
     let mut statement = connection.prepare(
         "SELECT syna_id, banned_by, created_at, reason
          FROM bans
-         ORDER BY created_at DESC, syna_id ASC",
+         ORDER BY created_at DESC, syna_id ASC
+         LIMIT 1000",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -3357,7 +3829,8 @@ pub(crate) fn envelope_seq(
     Ok(seq.map(|seq| seq as u64))
 }
 
-/// Fetches unexpired queued envelopes after a sequence cursor.
+/// Fetches unexpired queued envelopes after a sequence cursor with the default
+/// 4 MiB page budget.
 pub(crate) fn fetch(
     connection: &Connection,
     mailbox_id: SynaId,
@@ -3365,10 +3838,36 @@ pub(crate) fn fetch(
     limit: u32,
     now_ms: u64,
 ) -> Result<Vec<StoredEnvelope>, StoreError> {
+    fetch_bounded(
+        connection,
+        mailbox_id,
+        after_seq,
+        limit,
+        MAX_FETCH_PAGE_BYTES,
+        now_ms,
+    )
+}
+
+/// Fetches unexpired queued envelopes after a sequence cursor, stopping before
+/// the accumulated ciphertext bytes would exceed `max_bytes`.
+pub(crate) fn fetch_bounded(
+    connection: &Connection,
+    mailbox_id: SynaId,
+    after_seq: u64,
+    limit: u32,
+    max_bytes: u64,
+    now_ms: u64,
+) -> Result<Vec<StoredEnvelope>, StoreError> {
     sweep_expired_envelopes(connection, now_ms)?;
     let mut statement = connection.prepare(
-        "SELECT seq, envelope, received_at FROM envelopes
-         WHERE mailbox_id = ?1 AND seq > ?2 AND expires_at > ?4
+        "SELECT seq, envelope, received_at FROM (
+             SELECT seq, envelope, received_at,
+                    SUM(length(envelope) + length(envelope_id))
+                        OVER (ORDER BY seq ASC) AS running_bytes
+             FROM envelopes
+             WHERE mailbox_id = ?1 AND seq > ?2 AND expires_at > ?4
+         )
+         WHERE running_bytes <= ?5
          ORDER BY seq ASC LIMIT ?3",
     )?;
     let rows = statement.query_map(
@@ -3376,7 +3875,8 @@ pub(crate) fn fetch(
             mailbox_id.to_hex(),
             after_seq as i64,
             i64::from(limit),
-            now_ms as i64
+            now_ms as i64,
+            i64::try_from(max_bytes).unwrap_or(i64::MAX)
         ],
         |row| {
             Ok(StoredEnvelope {
@@ -3393,14 +3893,67 @@ pub(crate) fn fetch(
     Ok(output)
 }
 
-/// Deletes expired queued envelopes, returning how many rows were removed.
+/// Deletes at most [`ENVELOPE_SWEEP_LIMIT`] expired queued envelopes.
 pub(crate) fn sweep_expired_envelopes(
     connection: &Connection,
     now_ms: u64,
 ) -> Result<usize, StoreError> {
     Ok(connection.execute(
-        "DELETE FROM envelopes WHERE expires_at <= ?1",
-        params![now_ms as i64],
+        "DELETE FROM envelopes WHERE rowid IN (
+             SELECT rowid FROM envelopes WHERE expires_at <= ?1
+             ORDER BY expires_at ASC, rowid ASC LIMIT ?2
+         )",
+        params![now_ms as i64, ENVELOPE_SWEEP_LIMIT as i64],
+    )?)
+}
+
+/// Prunes old revoked/expired member invites in one bounded batch.
+pub(crate) fn sweep_expired_invites(
+    connection: &Connection,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
+    let cutoff = now_ms.saturating_sub(INVITE_RETENTION_MS);
+    Ok(connection.execute(
+        "DELETE FROM invites WHERE invite_id IN (
+             SELECT invite_id FROM invites
+             WHERE (revoked_at IS NOT NULL OR expires_at <= ?1)
+               AND created_at <= ?2
+             ORDER BY created_at ASC, invite_id ASC LIMIT ?3
+         )",
+        params![now_ms as i64, cutoff as i64, INVITE_SWEEP_LIMIT as i64],
+    )?)
+}
+
+/// Prunes old revoked/expired group invites in one bounded batch.
+pub(crate) fn sweep_expired_group_invites(
+    connection: &Connection,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
+    let cutoff = now_ms.saturating_sub(INVITE_RETENTION_MS);
+    Ok(connection.execute(
+        "DELETE FROM group_invites WHERE invite_id IN (
+             SELECT invite_id FROM group_invites
+             WHERE (revoked_at IS NOT NULL OR expires_at <= ?1)
+               AND created_at <= ?2
+             ORDER BY created_at ASC, invite_id ASC LIMIT ?3
+         )",
+        params![now_ms as i64, cutoff as i64, INVITE_SWEEP_LIMIT as i64],
+    )?)
+}
+
+/// Prunes old decided/expired group join requests in one bounded batch.
+pub(crate) fn sweep_group_join_requests(
+    connection: &Connection,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
+    let cutoff = now_ms.saturating_sub(INVITE_RETENTION_MS);
+    Ok(connection.execute(
+        "DELETE FROM group_join_requests WHERE request_id IN (
+             SELECT request_id FROM group_join_requests
+             WHERE status != 'pending' AND created_at <= ?1
+             ORDER BY created_at ASC, request_id ASC LIMIT ?2
+         )",
+        params![cutoff as i64, GROUP_JOIN_SWEEP_LIMIT as i64],
     )?)
 }
 
@@ -3416,51 +3969,99 @@ pub(crate) fn ack(
     )?)
 }
 
-/// Deletes expired blob rows and grants, returning blob IDs whose backing
-/// files should be removed best-effort by the caller.
+/// Configures the aggregate per-identity storage trigger limit for this
+/// database. The value is stored in SQLite so the triggers enforce it
+/// atomically with each insert.
+pub(crate) fn configure_identity_storage_limit(
+    connection: &Connection,
+    bytes: u64,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO storage_config (key, value) VALUES ('identity_storage_bytes', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![i64::try_from(bytes).unwrap_or(i64::MAX)],
+    )?;
+    Ok(())
+}
+
+/// Returns the current aggregate ledger value for one identity.
+pub(crate) fn identity_storage_used(
+    connection: &Connection,
+    syna_id: SynaId,
+) -> Result<u64, StoreError> {
+    let used: i64 = connection
+        .query_row(
+            "SELECT COALESCE(used_bytes, 0) FROM storage_ledger WHERE syna_id = ?1",
+            params![syna_id.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    Ok(u64::try_from(used).unwrap_or(u64::MAX))
+}
+
+/// Deletes at most [`BLOB_SWEEP_LIMIT`] expired blob rows and grants, returning
+/// blob IDs whose backing files should be removed best-effort by the caller.
 pub(crate) fn sweep_expired_blobs(
     connection: &Connection,
     now_ms: u64,
 ) -> Result<Vec<String>, StoreError> {
     let transaction = connection.unchecked_transaction()?;
     let expired = {
-        let mut statement = transaction.prepare("SELECT id FROM blobs WHERE expires_at <= ?1")?;
-        let rows = statement.query_map(params![now_ms as i64], |row| row.get::<_, String>(0))?;
+        let mut statement = transaction.prepare(
+            "SELECT id FROM blobs WHERE expires_at <= ?1
+             ORDER BY expires_at ASC, id ASC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![now_ms as i64, BLOB_SWEEP_LIMIT as i64], |row| {
+            row.get::<_, String>(0)
+        })?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    transaction.execute(
-        "DELETE FROM blob_chunks
-         WHERE blob_id IN (SELECT id FROM blobs WHERE expires_at <= ?1)",
-        params![now_ms as i64],
-    )?;
-    transaction.execute(
-        "DELETE FROM blob_grants
-         WHERE blob_id IN (SELECT id FROM blobs WHERE expires_at <= ?1)",
-        params![now_ms as i64],
-    )?;
-    transaction.execute(
-        "DELETE FROM blobs WHERE expires_at <= ?1",
-        params![now_ms as i64],
-    )?;
+    if !expired.is_empty() {
+        let placeholders = std::iter::repeat_n("?", expired.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = |table: &str| format!("DELETE FROM {table} WHERE blob_id IN ({placeholders})");
+        let parameters = rusqlite::params_from_iter(expired.iter());
+        transaction.execute(&sql("blob_chunks"), parameters)?;
+        let parameters = rusqlite::params_from_iter(expired.iter());
+        transaction.execute(&sql("blob_grants"), parameters)?;
+        let parameters = rusqlite::params_from_iter(expired.iter());
+        transaction.execute(
+            &format!("DELETE FROM blobs WHERE id IN ({placeholders})"),
+            parameters,
+        )?;
+    }
     transaction.commit()?;
     Ok(expired)
 }
 
-/// Reserves blob metadata after checking the owner's reserved+committed quota.
+/// Reserves blob metadata after checking the owner's reserved+committed quota
+/// and live reservation count.
 pub(crate) fn reserve_blob(
     connection: &mut Connection,
     reservation: &BlobReservation<'_>,
 ) -> Result<(), StoreError> {
-    let transaction = connection.transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let owner = reservation.owner.to_hex();
     let used: i64 = transaction.query_row(
-        "SELECT COALESCE(SUM(ciphertext_size), 0) FROM blobs WHERE owner = ?1",
+        "SELECT COALESCE(SUM(max(ciphertext_size, 4096)), 0) FROM blobs WHERE owner = ?1",
         params![owner],
         |row| row.get(0),
     )?;
     let used = u64::try_from(used).unwrap_or(u64::MAX);
-    if used.saturating_add(reservation.ciphertext_size) > BLOB_OWNER_QUOTA_BYTES {
+    let charged = reservation.ciphertext_size.max(BLOB_MIN_ACCOUNTING_BYTES);
+    if used.saturating_add(charged) > BLOB_OWNER_QUOTA_BYTES {
         return Err(StoreError::BlobQuotaExceeded);
+    }
+    let live: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM blobs
+         WHERE owner = ?1 AND state = 'reserved' AND expires_at > ?2",
+        params![owner, reservation.created_at as i64],
+        |row| row.get(0),
+    )?;
+    if live >= MAX_LIVE_BLOB_RESERVATIONS_PER_IDENTITY {
+        return Err(StoreError::BlobReservationQuota);
     }
     transaction.execute(
         "INSERT INTO blobs
@@ -3803,6 +4404,119 @@ pub(crate) fn grant_blob(
     Ok(())
 }
 
+/// Records a group member's consent to receive ownership of this group.
+pub(crate) fn accept_group_transfer_consent(
+    connection: &mut Connection,
+    group_id: GroupId,
+    target: SynaId,
+    now_ms: u64,
+) -> Result<(), StoreError> {
+    let transaction = connection.transaction()?;
+    let group_id_hex = group_id.to_hex();
+    let exists: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
+        params![group_id_hex],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        return Err(StoreError::GroupNotFound);
+    }
+    let member: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND syna_id = ?2",
+        params![group_id_hex, target.to_hex()],
+        |row| row.get(0),
+    )?;
+    if member == 0 {
+        return Err(StoreError::GroupNotFound);
+    }
+    transaction.execute(
+        "INSERT INTO group_owner_consents (group_id, target, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(group_id, target) DO UPDATE SET
+             created_at = excluded.created_at,
+             expires_at = excluded.expires_at",
+        params![
+            group_id_hex,
+            target.to_hex(),
+            now_ms as i64,
+            now_ms.saturating_add(GROUP_TRANSFER_CONSENT_TTL_MS) as i64
+        ],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Consumes an unexpired ownership-transfer consent for `target`.
+pub(crate) fn consume_group_transfer_consent(
+    connection: &Connection,
+    group_id: GroupId,
+    target: SynaId,
+    now_ms: u64,
+) -> Result<bool, StoreError> {
+    let removed = connection.execute(
+        "DELETE FROM group_owner_consents
+         WHERE group_id = ?1 AND target = ?2 AND expires_at > ?3",
+        params![group_id.to_hex(), target.to_hex(), now_ms as i64],
+    )?;
+    Ok(removed > 0)
+}
+
+/// Archives a group after relay-owner recovery. Archived groups are invisible
+/// to members, cannot accept new messages, and do not keep an owner behind the
+/// group-owner ban shield. Ciphertext, invites, and pending join requests are
+/// deleted; the membership rows and signed state remain as recovery evidence.
+pub(crate) fn archive_group(
+    connection: &mut Connection,
+    group_id: GroupId,
+    now_ms: u64,
+) -> Result<GroupLeaveOutcome, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let group_id_hex = group_id.to_hex();
+    let exists: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
+        params![group_id_hex],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        return Err(StoreError::GroupNotFound);
+    }
+    let avatar_ids = {
+        let mut statement =
+            transaction.prepare("SELECT avatar_id FROM group_avatars WHERE group_id = ?1")?;
+        let rows = statement.query_map(params![group_id_hex], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    transaction.execute(
+        "DELETE FROM group_avatars WHERE group_id = ?1",
+        params![group_id_hex],
+    )?;
+    transaction.execute(
+        "DELETE FROM group_messages WHERE group_id = ?1",
+        params![group_id_hex],
+    )?;
+    transaction.execute(
+        "DELETE FROM group_invites WHERE group_id = ?1",
+        params![group_id_hex],
+    )?;
+    transaction.execute(
+        "DELETE FROM group_join_requests WHERE group_id = ?1",
+        params![group_id_hex],
+    )?;
+    transaction.execute(
+        "DELETE FROM group_owner_consents WHERE group_id = ?1",
+        params![group_id_hex],
+    )?;
+    transaction.execute(
+        "UPDATE groups SET archived_at = ?2 WHERE group_id = ?1 AND archived_at IS NULL",
+        params![group_id_hex, now_ms as i64],
+    )?;
+    transaction.commit()?;
+    Ok(GroupLeaveOutcome {
+        group_deleted: false,
+        avatar_ids,
+    })
+}
+
 /// Inserts a signed group state and its member routing rows atomically.
 pub(crate) fn insert_group(
     connection: &mut Connection,
@@ -3830,7 +4544,7 @@ pub(crate) fn insert_group(
         "SELECT COUNT(*)
          FROM group_members m
          JOIN groups g ON g.group_id = m.group_id
-         WHERE m.syna_id = ?1 AND m.role = ?2",
+         WHERE m.syna_id = ?1 AND m.role = ?2 AND g.archived_at IS NULL",
         params![
             owner.syna_id.to_hex(),
             i64::try_from(GroupRole::Owner.as_u64()).unwrap_or(i64::MAX)
@@ -3883,7 +4597,7 @@ pub(crate) fn update_group(
     event_actor: Option<&str>,
     event_actor_public: Option<&[u8]>,
     updated_at: u64,
-) -> Result<(), StoreError> {
+) -> Result<Vec<String>, StoreError> {
     let transaction = connection.transaction()?;
     let group_id = membership.group_id.to_hex();
     let membership_hash = membership
@@ -3926,8 +4640,56 @@ pub(crate) fn update_group(
         params![group_id],
     )?;
     insert_group_members(&transaction, &group_id, membership)?;
+    // Commit the new avatar row in the same transaction as the signed state,
+    // then remove previous committed rows and return their file IDs.
+    let removed_avatars = match membership.avatar {
+        Some(avatar) => {
+            let avatar_id = hex(&avatar.id);
+            let committed = transaction.execute(
+                "UPDATE group_avatars SET committed_at = ?1
+                 WHERE avatar_id = ?2 AND group_id = ?3",
+                params![updated_at as i64, avatar_id, group_id],
+            )?;
+            if committed == 0 {
+                return Err(StoreError::AvatarInvalid);
+            }
+            let previous = {
+                let mut statement = transaction.prepare(
+                    "SELECT avatar_id FROM group_avatars
+                     WHERE group_id = ?1 AND committed_at IS NOT NULL AND avatar_id != ?2",
+                )?;
+                let rows = statement
+                    .query_map(params![group_id, avatar_id], |row| row.get::<_, String>(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for previous_id in &previous {
+                transaction.execute(
+                    "DELETE FROM group_avatars WHERE avatar_id = ?1",
+                    params![previous_id],
+                )?;
+            }
+            previous
+        }
+        None => {
+            let previous = {
+                let mut statement = transaction.prepare(
+                    "SELECT avatar_id FROM group_avatars
+                     WHERE group_id = ?1 AND committed_at IS NOT NULL",
+                )?;
+                let rows = statement.query_map(params![group_id], |row| row.get::<_, String>(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for previous_id in &previous {
+                transaction.execute(
+                    "DELETE FROM group_avatars WHERE avatar_id = ?1",
+                    params![previous_id],
+                )?;
+            }
+            previous
+        }
+    };
     transaction.commit()?;
-    Ok(())
+    Ok(removed_avatars)
 }
 
 /// The result of committing a self-leave to the group mirror.
@@ -3995,6 +4757,10 @@ pub(crate) fn leave_group(
         )?;
         transaction.execute(
             "DELETE FROM group_join_requests WHERE group_id = ?1",
+            params![group_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM group_owner_consents WHERE group_id = ?1",
             params![group_id],
         )?;
         transaction.execute("DELETE FROM groups WHERE group_id = ?1", params![group_id])?;
@@ -4110,6 +4876,10 @@ pub(crate) fn delete_solo_owner_group(
         params![group_id_hex],
     )?;
     transaction.execute(
+        "DELETE FROM group_owner_consents WHERE group_id = ?1",
+        params![group_id_hex],
+    )?;
+    transaction.execute(
         "DELETE FROM groups WHERE group_id = ?1",
         params![group_id_hex],
     )?;
@@ -4121,6 +4891,7 @@ pub(crate) fn delete_solo_owner_group(
 }
 
 /// Inserts a pending group avatar upload and returns pruned avatar IDs.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_group_avatar(
     connection: &Connection,
     avatar_id: &str,
@@ -4128,6 +4899,7 @@ pub(crate) fn insert_group_avatar(
     uploader: SynaId,
     hash: &[u8],
     mime: &str,
+    size: u64,
     now_ms: u64,
 ) -> Result<Vec<String>, StoreError> {
     let transaction = connection.unchecked_transaction()?;
@@ -4140,14 +4912,15 @@ pub(crate) fn insert_group_avatar(
     )?;
     transaction.execute(
         "INSERT INTO group_avatars
-            (avatar_id, group_id, uploader, hash, mime, created_at, committed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            (avatar_id, group_id, uploader, hash, mime, size, created_at, committed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
         params![
             avatar_id,
             group_id.to_hex(),
             uploader.to_hex(),
             hash,
             mime,
+            i64::try_from(size).unwrap_or(i64::MAX),
             now_ms as i64
         ],
     )?;
@@ -4157,6 +4930,7 @@ pub(crate) fn insert_group_avatar(
 
 /// Marks a group avatar as referenced by the committed signed group state.
 /// Returns previously committed avatar IDs whose rows were removed.
+#[cfg(test)]
 pub(crate) fn commit_group_avatar(
     connection: &Connection,
     group_id: GroupId,
@@ -4234,15 +5008,23 @@ pub(crate) fn insert_server_avatar(
     uploader: SynaId,
     hash: &[u8],
     mime: &str,
+    size: u64,
     now_ms: u64,
 ) -> Result<Vec<String>, StoreError> {
     let transaction = connection.unchecked_transaction()?;
     let removed = prune_all_pending_avatars(&transaction, "server_avatars", now_ms)?;
     transaction.execute(
         "INSERT INTO server_avatars
-            (avatar_id, uploader, hash, mime, created_at, committed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
-        params![avatar_id, uploader.to_hex(), hash, mime, now_ms as i64],
+            (avatar_id, uploader, hash, mime, size, created_at, committed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+        params![
+            avatar_id,
+            uploader.to_hex(),
+            hash,
+            mime,
+            i64::try_from(size).unwrap_or(i64::MAX),
+            now_ms as i64
+        ],
     )?;
     transaction.commit()?;
     Ok(removed)
@@ -4459,7 +5241,7 @@ pub(crate) fn stored_group(
         .query_row(
             "SELECT name, epoch, revision, membership_hash, state, updated_at,
                     avatar_id, avatar_hash, event, event_actor, event_actor_public
-             FROM groups WHERE group_id = ?1",
+             FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
             params![group_id.to_hex()],
             |row| {
                 Ok((
@@ -4570,7 +5352,9 @@ pub(crate) fn group_member_role(
 ) -> Result<Option<GroupRole>, StoreError> {
     let role: Option<i64> = connection
         .query_row(
-            "SELECT role FROM group_members WHERE group_id = ?1 AND syna_id = ?2",
+            "SELECT m.role FROM group_members m
+             JOIN groups g ON g.group_id = m.group_id
+             WHERE m.group_id = ?1 AND m.syna_id = ?2 AND g.archived_at IS NULL",
             params![group_id.to_hex(), syna_id.to_hex()],
             |row| row.get(0),
         )
@@ -4610,8 +5394,9 @@ pub(crate) fn list_groups(
         "SELECT g.group_id, g.name, g.epoch, g.revision, g.updated_at
          FROM groups g
          JOIN group_members m ON m.group_id = g.group_id
-         WHERE m.syna_id = ?1
-         ORDER BY g.updated_at DESC, g.group_id ASC",
+         WHERE m.syna_id = ?1 AND g.archived_at IS NULL
+         ORDER BY g.updated_at DESC, g.group_id ASC
+         LIMIT 1000",
     )?;
     let rows = statement.query_map(params![syna_id.to_hex()], |row| {
         Ok((
@@ -4639,7 +5424,7 @@ pub(crate) fn list_groups(
 /// Returns whether a group exists without loading its signed state.
 pub(crate) fn group_exists(connection: &Connection, group_id: GroupId) -> Result<bool, StoreError> {
     let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM groups WHERE group_id = ?1",
+        "SELECT COUNT(*) FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
         params![group_id.to_hex()],
         |row| row.get(0),
     )?;
@@ -4687,7 +5472,8 @@ pub(crate) fn append_group_message(
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let next: Option<i64> = transaction
         .query_row(
-            "SELECT next_group_seq FROM groups WHERE group_id = ?1",
+            "SELECT next_group_seq FROM groups
+             WHERE group_id = ?1 AND archived_at IS NULL",
             params![group_id],
             |row| row.get(0),
         )
@@ -4700,8 +5486,8 @@ pub(crate) fn append_group_message(
             .query_row(
                 "SELECT seq, epoch, kind, recipient_id, ciphertext
                  FROM group_messages
-                 WHERE group_id = ?1 AND client_message_id = ?2",
-                params![group_id, client_message_id],
+                 WHERE group_id = ?1 AND sender_id = ?2 AND client_message_id = ?3",
+                params![group_id, message.sender.to_hex(), client_message_id],
                 |row| {
                     Ok(ExistingGroupMessage {
                         seq: row.get(0)?,
@@ -4871,6 +5657,7 @@ pub(crate) fn purge_group_messages(
 /// member, plus their own Welcome rows. A non-member Welcome recipient sees only
 /// Welcome rows addressed to them; callers must already have authorized that
 /// case. Rows addressed to other users are never returned.
+#[cfg(test)]
 pub(crate) fn group_messages(
     connection: &Connection,
     group_id: GroupId,
@@ -4879,27 +5666,53 @@ pub(crate) fn group_messages(
     after_seq: u64,
     limit: u32,
 ) -> Result<Vec<StoredGroupMessage>, StoreError> {
-    let sql = if is_member {
-        "SELECT seq, sender_id, epoch, ciphertext, created_at, kind, recipient_id
-         FROM group_messages
-         WHERE group_id = ?1 AND seq > ?2
-           AND (kind <> 'welcome' OR recipient_id = ?4)
-           AND (recipient_id IS NULL OR recipient_id = ?4)
-         ORDER BY seq ASC LIMIT ?3"
+    group_messages_bounded(
+        connection,
+        group_id,
+        caller,
+        is_member,
+        after_seq,
+        limit,
+        MAX_FETCH_PAGE_BYTES,
+    )
+}
+
+/// Returns group log rows after `after_seq`, bounded by both the row limit and
+/// the accumulated ciphertext byte budget.
+pub(crate) fn group_messages_bounded(
+    connection: &Connection,
+    group_id: GroupId,
+    caller: SynaId,
+    is_member: bool,
+    after_seq: u64,
+    limit: u32,
+    max_bytes: u64,
+) -> Result<Vec<StoredGroupMessage>, StoreError> {
+    let filter = if is_member {
+        "AND (kind <> 'welcome' OR recipient_id = ?4)
+         AND (recipient_id IS NULL OR recipient_id = ?4)"
     } else {
-        "SELECT seq, sender_id, epoch, ciphertext, created_at, kind, recipient_id
-         FROM group_messages
-         WHERE group_id = ?1 AND seq > ?2
-           AND kind = 'welcome' AND recipient_id = ?4
-         ORDER BY seq ASC LIMIT ?3"
+        "AND kind = 'welcome' AND recipient_id = ?4"
     };
-    let mut statement = connection.prepare(sql)?;
+    let sql = format!(
+        "SELECT seq, sender_id, epoch, ciphertext, created_at, kind, recipient_id
+         FROM (
+             SELECT seq, sender_id, epoch, ciphertext, created_at, kind, recipient_id,
+                    SUM(length(ciphertext)) OVER (ORDER BY seq ASC) AS running_bytes
+             FROM group_messages
+             WHERE group_id = ?1 AND seq > ?2 {filter}
+         )
+         WHERE running_bytes <= ?5
+         ORDER BY seq ASC LIMIT ?3"
+    );
+    let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map(
         params![
             group_id.to_hex(),
             i64::try_from(after_seq).unwrap_or(i64::MAX),
             i64::from(limit),
-            caller.to_hex()
+            caller.to_hex(),
+            i64::try_from(max_bytes).unwrap_or(i64::MAX)
         ],
         |row| {
             Ok(StoredGroupMessage {
@@ -5007,7 +5820,10 @@ pub(crate) fn take_key_package(
 }
 
 /// Deletes at most `KEY_PACKAGE_SWEEP_LIMIT` expired KeyPackage rows.
-fn sweep_expired_key_packages(connection: &Connection, now_ms: u64) -> Result<usize, StoreError> {
+pub(crate) fn sweep_expired_key_packages(
+    connection: &Connection,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
     Ok(connection.execute(
         "DELETE FROM mls_key_packages
          WHERE rowid IN (
@@ -6768,7 +7584,8 @@ mod tests {
         for index in 0..(MAX_PENDING_AVATARS + 2) {
             let avatar_id = format!("{index:032x}");
             let hash = [u8::try_from(index).unwrap(); 32];
-            insert_avatar_upload(&connection, owner, &avatar_id, &hash, "image/png", now).unwrap();
+            insert_avatar_upload(&connection, owner, &avatar_id, &hash, "image/png", 0, now)
+                .unwrap();
             user_ids.push(avatar_id);
         }
         let pending_users: i64 = connection
@@ -6808,6 +7625,7 @@ mod tests {
                 owner,
                 &hash,
                 "image/png",
+                0,
                 now,
             )
             .unwrap();
@@ -6828,7 +7646,8 @@ mod tests {
         for index in 0..(MAX_PENDING_AVATARS + 2) {
             let avatar_id = format!("{:032x}", 0x200 + index);
             let hash = [u8::try_from(index).unwrap(); 32];
-            insert_server_avatar(&connection, &avatar_id, owner, &hash, "image/png", now).unwrap();
+            insert_server_avatar(&connection, &avatar_id, owner, &hash, "image/png", 0, now)
+                .unwrap();
             server_ids.push(avatar_id);
         }
         let pending_servers: i64 = connection
@@ -6949,6 +7768,7 @@ mod tests {
             new_id,
             &[0xCD_u8; 32],
             "image/jpeg",
+            0,
             200,
         )
         .unwrap();
@@ -6985,5 +7805,142 @@ mod tests {
             )
             .unwrap();
         assert_eq!(owners, 1);
+    }
+
+    #[test]
+    fn solo_groups_do_not_shield_bans_and_relay_owner_can_archive() {
+        let mut connection = open(":memory:").unwrap();
+        let server_owner = SynaId::from_bytes([0xE1; 16]);
+        let solo = SynaId::from_bytes([0xE2; 16]);
+        let multi = SynaId::from_bytes([0xE3; 16]);
+        let other = SynaId::from_bytes([0xE4; 16]);
+        for (id, role) in [
+            (server_owner, "owner"),
+            (solo, "member"),
+            (multi, "member"),
+            (other, "member"),
+        ] {
+            register(&mut connection, id, b"bundle", role, 1).unwrap();
+        }
+        let now = 10_000;
+        let solo_group = GroupId::from_bytes([0xF1; 16]);
+        let solo_membership = GroupMembership::new(
+            solo_group,
+            "Solo",
+            0,
+            vec![GroupMember::new(solo, GroupRole::Owner, now)],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group(
+            &mut connection,
+            &solo_membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(
+            ban_identity(&mut connection, solo, server_owner, None, now + 1).unwrap(),
+            "a self-created solo group must not prevent a ban"
+        );
+
+        let multi_group = GroupId::from_bytes([0xF2; 16]);
+        let multi_membership = GroupMembership::new(
+            multi_group,
+            "Multi",
+            0,
+            vec![
+                GroupMember::new(multi, GroupRole::Owner, now),
+                GroupMember::new(other, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group(
+            &mut connection,
+            &multi_membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(matches!(
+            ban_identity(&mut connection, multi, server_owner, None, now + 2),
+            Err(StoreError::GroupOwnerCannotBeBanned)
+        ));
+        accept_group_transfer_consent(&mut connection, multi_group, other, now + 3).unwrap();
+        assert!(
+            consume_group_transfer_consent(&connection, multi_group, other, now + 3).unwrap(),
+            "target consent must be consumable once"
+        );
+        assert!(
+            !consume_group_transfer_consent(&connection, multi_group, other, now + 3).unwrap(),
+            "consent must be single-use"
+        );
+        archive_group(&mut connection, multi_group, now + 4).unwrap();
+        assert!(
+            ban_identity(&mut connection, multi, server_owner, None, now + 5).is_ok(),
+            "archiving the group must clear the ban shield"
+        );
+    }
+
+    #[test]
+    fn group_retry_ids_are_sender_scoped() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xA7; 16]);
+        let member = SynaId::from_bytes([0xB8; 16]);
+        let group_id = GroupId::from_bytes([0xC9; 16]);
+        let now = 1_000;
+        let membership = GroupMembership::new(
+            group_id,
+            "Retry",
+            0,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group(
+            &mut connection,
+            &membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        for (seq, sender) in [(1_u64, owner), (2_u64, member)] {
+            let appended = append_group_message(
+                &mut connection,
+                NewGroupMessage {
+                    group_id,
+                    sender,
+                    epoch: 0,
+                    ciphertext: b"ciphertext",
+                    kind: "application",
+                    recipient_id: None,
+                    client_message_id: Some("0011223344556677"),
+                    now_ms: now + seq,
+                },
+                180,
+            )
+            .unwrap();
+            assert_eq!(appended.seq, seq);
+            assert!(!appended.duplicate);
+        }
     }
 }

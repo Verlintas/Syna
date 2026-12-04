@@ -18,8 +18,8 @@ use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
 use syna_core::group::{
-    GroupEvent, GroupId, GroupMember, GroupMembership, GroupRole, SignedGroupState, leave_group,
-    repair_owned_group_state, set_group_member_role, transfer_group_owner,
+    GroupEvent, GroupId, GroupMember, GroupMembership, GroupRole, GroupUpdate, SignedGroupState,
+    leave_group, repair_owned_group_state_verified, set_group_member_role, transfer_group_owner,
 };
 use syna_core::identity::{AvatarRef, Identity};
 use syna_core::prekey::{
@@ -1213,7 +1213,23 @@ async fn group_owner_transfer_flow() {
     );
 
     // The outgoing owner signs the event and successor state; the server
-    // accepts exactly that transition and swaps member roles atomically.
+    // accepts exactly that transition and swaps member roles atomically after
+    // the target member records consent.
+    let (status, response) = call(
+        &state,
+        request(
+            "POST",
+            format!("/v1/groups/{}/ownership/accept", group_id.to_hex()),
+            Some(member.token()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "target consent failed: {response}"
+    );
     let (status, response) = call(
         &state,
         request(
@@ -1286,9 +1302,13 @@ async fn group_owner_transfer_flow() {
 
     // The new owner re-signs the transfer successor (as the Android sync does)
     // and can then rename the group.
-    let repaired = repair_owned_group_state(
+    let repaired = repair_owned_group_state_verified(
         &member.identity,
+        &added.to_bytes().expect("predecessor state bytes"),
         &transfer.state.to_bytes().expect("transfer state bytes"),
+        &transfer.event.to_bytes().expect("transfer event bytes"),
+        &owner.identity.signing_public(),
+        &owner.identity.signing_public(),
         created_at + 4,
     )
     .expect("new owner repairs state");
@@ -1348,6 +1368,21 @@ async fn group_owner_transfer_flow() {
         created_at + 6,
     )
     .expect("transfer back");
+    let (status, response) = call(
+        &state,
+        request(
+            "POST",
+            format!("/v1/groups/{}/ownership/accept", group_id.to_hex()),
+            Some(owner.token()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "back-transfer consent failed: {response}"
+    );
     let (status, response) = call(
         &state,
         request(
@@ -1427,12 +1462,15 @@ async fn group_admin_delegation_flow() {
     let mut owner = Party::new("Admin Flow Owner", server_id);
     let mut admin = Party::new("Admin Flow Admin", server_id);
     let mut member = Party::new("Admin Flow Member", server_id);
-    let extra = Party::new("Admin Flow Extra", server_id);
+    let mut extra = Party::new("Admin Flow Extra", server_id);
 
     admit(&state, "/v1/setup", &owner, state.setup_code()).await;
     let owner_nonce = challenge(&state).await;
     owner.token = Some(authenticate(&state, &owner, owner_nonce, OWNER_CLIENT_NONCE).await);
-    for (index, party) in [&mut admin, &mut member].into_iter().enumerate() {
+    for (index, party) in [&mut admin, &mut member, &mut extra]
+        .into_iter()
+        .enumerate()
+    {
         let invite = create_invite(&state, owner.token()).await;
         admit(
             &state,
@@ -1868,10 +1906,37 @@ async fn group_admin_delegation_flow() {
         "member rename allowed: {response}"
     );
 
-    // The owner re-signs the admin-signed successor and promotes the member.
-    let admin_state_bytes = with_avatar.to_bytes().expect("admin state bytes");
-    let repaired = repair_owned_group_state(&owner.identity, &admin_state_bytes, created_at + 8)
-        .expect("owner repairs state");
+    // The owner has already verified the admin-signed successor locally. It
+    // re-signs that trusted membership with a no-op owner update so the next
+    // role change is an ordinary owner-signed state. (The verified core repair
+    // helper intentionally supports only leave/transfer transitions, not
+    // chained admin updates.)
+    let mut owner_update = GroupEvent::update_name(
+        group_id,
+        with_avatar.membership.epoch,
+        with_avatar.membership.revision + 1,
+        owner.id(),
+        "Delegated Team Re-signed",
+        with_avatar
+            .membership
+            .membership_hash()
+            .expect("membership hash"),
+        created_at + 8,
+    )
+    .expect("owner no-op update");
+    owner_update
+        .sign(&owner.identity)
+        .expect("signed owner no-op update");
+    let owner_membership = with_avatar
+        .membership
+        .apply_event(&owner_update)
+        .expect("apply owner no-op update");
+    let repaired = GroupUpdate {
+        state: owner_membership
+            .sign(&owner.identity)
+            .expect("owner-signed state"),
+        event: owner_update,
+    };
     let (status, response) = call(
         &state,
         request(

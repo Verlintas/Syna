@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,9 @@ data class ServerSnapshot(
 class ServerSupervisor(
     private val resolver: ServerBinaryResolver = ServerBinaryResolver(),
     private val clock: Clock = Clock.systemUTC(),
+    private val startupTimeout: Duration = Duration.ofSeconds(20),
+    private val bindProbe: (String) -> Boolean = ::probeRelayListening,
+    private val getenv: () -> Map<String, String> = { System.getenv() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operationMutex = Mutex()
@@ -77,8 +81,19 @@ class ServerSupervisor(
     private val sessionCounter = AtomicLong(0)
     private val backupRunner = BackupRunner(resolver, clock)
     private val restoreRunner = RestoreRunner(
-        safetyBackup = SafetyBackup { config, parent -> backupRunner.backup(config, parent) },
+        safetyBackup = SafetyBackup { config, parent ->
+            SafetySnapshot.create(config, parent, clock).copy(kind = BackupKind.SAFETY)
+        },
     )
+    private val recoveryCoordinator = RecoveryCoordinator { config ->
+        restoreRunner.recoverInterrupted(config)
+    }
+    val recoveryState: StateFlow<RecoveryState> = recoveryCoordinator.state
+    internal val recoveryRunCount: Int
+        get() = recoveryCoordinator.runCount
+
+    private val dataLockGuard = Any()
+    private val dataLocks = mutableMapOf<Path, DataDirectoryLock>()
 
     private val _snapshot = MutableStateFlow(ServerSnapshot())
     val snapshot: StateFlow<ServerSnapshot> = _snapshot.asStateFlow()
@@ -107,6 +122,10 @@ class ServerSupervisor(
     @Volatile
     private var stopRequested: Boolean = false
 
+    /** Set before the UI stops the relay, covering the pre-swap close window. */
+    @Volatile
+    private var restoreIntent: Boolean = false
+
     /** Guards process assignment against a window closing mid-start. */
     private val lifecycleLock = Any()
     private var shuttingDown = false
@@ -126,8 +145,113 @@ class ServerSupervisor(
         }
     }
 
+    /** Starts recovery once, before path edits or the first operation. */
+    fun beginRecovery(config: AppConfig) {
+        scope.launch {
+            val normalized = config.normalized()
+            val ownershipProblem = ensureDataOwnership(normalized.databasePath)
+            if (ownershipProblem != null) {
+                recoveryCoordinator.markFailed(ownershipProblem)
+                _snapshot.value = ServerSnapshot(
+                    phase = ServerPhase.FAULT,
+                    error = ownershipProblem,
+                    databasePath = normalized.databasePath,
+                    bindAddress = normalized.bindAddress,
+                )
+                appendLog(ownershipProblem, LogLevel.ERROR)
+                return@launch
+            }
+            detectForeignRelay(normalized.databasePath, normalized.bindAddress)?.let { problem ->
+                recoveryCoordinator.markFailed(problem)
+                _snapshot.value = ServerSnapshot(
+                    phase = ServerPhase.FAULT,
+                    error = problem,
+                    databasePath = normalized.databasePath,
+                    bindAddress = normalized.bindAddress,
+                )
+                appendLog(problem, LogLevel.ERROR)
+                return@launch
+            }
+            val recovery = recoveryCoordinator.await(normalized)
+            recovery.message?.let { appendLog(it, if (recovery.problems.isEmpty()) LogLevel.WARN else LogLevel.ERROR) }
+            recovery.problems.forEach { appendLog("Restore recovery: $it", LogLevel.ERROR) }
+        }
+    }
+
+    /** Allows path edits after an unrecoverable journal was explicitly set aside. */
+    fun abandonRecovery() {
+        recoveryCoordinator.abandon()
+        appendLog("Interrupted-restore recovery was explicitly abandoned for this session.", LogLevel.WARN)
+    }
+
+    /** Marks the pre-stop window so window close cannot interrupt a restore. */
+    fun beginRestore() {
+        restoreIntent = true
+    }
+
+    fun abandonRestore() {
+        if (!_restoreRunning.value) restoreIntent = false
+    }
+
     fun clearLogs() {
         _logs.value = emptyList()
+    }
+
+    /**
+     * Acquires and keeps the per-data-directory lock. A second GUI process (or
+     * a second supervisor in tests) gets a diagnostic instead of racing the
+     * same journal and live trees.
+     */
+    private fun ensureDataOwnership(database: String): String? {
+        val path = runCatching { PlatformPaths.resolveUserPath(database) }.getOrNull()
+            ?: return "The database path is not valid: $database"
+        val directory = path.parent ?: return "The live database path has no parent directory."
+        synchronized(dataLockGuard) {
+            if (dataLocks.containsKey(directory)) return null
+            val lock = try {
+                DataDirectoryLock.acquire(directory)
+            } catch (error: Exception) {
+                return "Could not lock the data directory $directory: " +
+                    (error.message ?: "I/O error")
+            }
+            if (lock == null) {
+                val pid = DataDirectoryLock.recordedOwnerPid(directory)
+                return "Another Syna Server GUI process" +
+                    (pid?.let { " (pid $it)" } ?: "") +
+                    " is already using the data directory $directory."
+            }
+            dataLocks[directory] = lock
+            return null
+        }
+    }
+
+    /**
+     * Detects a relay that is still running outside this supervisor, before a
+     * restore would replace files under it.
+     */
+    private fun detectForeignRelay(database: String, bindAddress: String): String? {
+        val directory = runCatching { PlatformPaths.resolveUserPath(database) }
+            .getOrNull()?.parent ?: return null
+        val ownProcess = process
+        val relayPid = DataDirectoryLock.readRelayPid(directory)
+        if (relayPid != null && foreignProcessAlive(relayPid) &&
+            ownProcess?.pid() != relayPid
+        ) {
+            return "Another relay process (pid $relayPid) is still using $directory. " +
+                "Stop it before restoring."
+        }
+        if (ownProcess?.isAlive != true && bindProbe(bindAddress)) {
+            return "Another process is already listening on $bindAddress. " +
+                "Stop the relay or change the bind address before restoring."
+        }
+        return null
+    }
+
+    private fun releaseDataOwnership() {
+        synchronized(dataLockGuard) {
+            dataLocks.values.forEach { runCatching { it.close() } }
+            dataLocks.clear()
+        }
     }
 
     /**
@@ -136,12 +260,21 @@ class ServerSupervisor(
      * the supervised relay is running. The blocking process run happens on
      * [Dispatchers.IO]; callers may invoke it from the UI coroutine scope.
      */
-    suspend fun backup(config: AppConfig, destinationParent: Path): BackupResult = withContext(Dispatchers.IO) {
+    suspend fun backup(
+        config: AppConfig,
+        destinationParent: Path,
+        kind: BackupKind = BackupKind.MANUAL,
+    ): BackupResult = withContext(Dispatchers.IO) {
         if (synchronized(lifecycleLock) { shuttingDown }) {
             return@withContext BackupResult(
                 success = false,
+                kind = kind,
                 message = "The GUI is shutting down; the backup was not started.",
             )
+        }
+        val normalized = config.normalized()
+        ensureDataOwnership(normalized.databasePath)?.let { problem ->
+            return@withContext BackupResult(success = false, kind = kind, message = problem)
         }
 
         // Serialize manual, automatic, and restore safety backups. The safety
@@ -157,38 +290,41 @@ class ServerSupervisor(
         _backupRunning.value = true
         _operationRunning.value = true
         try {
-            val recovery = restoreRunner.recoverInterrupted(config.normalized())
+            val recovery = recoveryCoordinator.await(normalized)
             if (recovery.recovered && recovery.message != null) {
                 appendLog(recovery.message, LogLevel.WARN)
             }
             if (recovery.problems.isNotEmpty()) {
                 val result = BackupResult(
                     success = false,
+                    kind = kind,
                     message = "A previous restore must be recovered before backing up. " +
                         recovery.problems.joinToString(" "),
                 )
                 recordBackup(result)
                 return@withContext result
             }
-            val result = backupRunner.backup(config, destinationParent)
+            val result = backupRunner.backup(normalized, destinationParent, kind)
             // A zero exit status is not enough: an old binary or wrapper can
-            // exit successfully without writing a restorable backup.
+            // exit successfully without writing a restorable backup. Record
+            // the GUI-owned kind/source and tree hashes, then verify with the
+            // same inspector restores use.
             val verified = if (result.success && result.destination != null) {
                 val inspection = runCatching {
+                    BackupInspector.enrich(
+                        result.destination,
+                        kind.manifestValue,
+                        kind.source,
+                    )
                     BackupInspector.inspect(result.destination)
                 }.getOrElse { error ->
-                    recordBackup(
-                        result.copy(
-                            success = false,
-                            message = "The backup could not be verified: " +
-                                (error.message ?: "I/O error"),
-                        ),
-                    )
-                    return@withContext result.copy(
+                    val failed = result.copy(
                         success = false,
                         message = "The backup could not be verified: " +
                             (error.message ?: "I/O error"),
                     )
+                    recordBackup(failed)
+                    return@withContext failed
                 }
                 if (!inspection.verified) {
                     result.copy(
@@ -203,6 +339,7 @@ class ServerSupervisor(
             } else {
                 result
             }
+            verified.warnings.forEach { warning -> appendLog("Backup: $warning", LogLevel.WARN) }
             recordBackup(verified)
             verified
         } finally {
@@ -241,10 +378,12 @@ class ServerSupervisor(
     suspend fun stopAndAwait(timeout: Duration = Duration.ofSeconds(15)): Boolean =
         withContext(Dispatchers.IO) {
             stopInternal()
-            if (!_snapshot.value.phase.isActive) return@withContext true
+            if (!_snapshot.value.phase.isActive && process?.isAlive != true) {
+                return@withContext true
+            }
             withTimeoutOrNull(timeout.toMillis().coerceAtLeast(1)) {
                 _snapshot.first { !it.phase.isActive }
-                true
+                process?.isAlive != true
             } ?: false
         }
 
@@ -261,11 +400,34 @@ class ServerSupervisor(
         restartAfter: Boolean = false,
         onProgress: (RestoreProgress) -> Unit = {},
     ): RestoreResult = withContext(Dispatchers.IO) {
+        restoreIntent = true
+        try {
+            restoreLocked(config, backupDirectory, safetyParent, restartAfter, onProgress)
+        } finally {
+            restoreIntent = false
+        }
+    }
+
+    private suspend fun restoreLocked(
+        config: AppConfig,
+        backupDirectory: Path,
+        safetyParent: Path,
+        restartAfter: Boolean,
+        onProgress: (RestoreProgress) -> Unit,
+    ): RestoreResult = withContext(Dispatchers.IO) {
         if (synchronized(lifecycleLock) { shuttingDown }) {
             return@withContext RestoreResult(
                 success = false,
                 source = backupDirectory,
                 message = "The GUI is shutting down; the restore was not started.",
+            )
+        }
+        val normalized = config.normalized()
+        ensureDataOwnership(normalized.databasePath)?.let { problem ->
+            return@withContext RestoreResult(
+                success = false,
+                source = backupDirectory,
+                message = problem,
             )
         }
 
@@ -297,17 +459,40 @@ class ServerSupervisor(
         try {
             var shouldRestart = false
             val result = operationMutex.withLock {
-                if (_snapshot.value.phase.isActive) {
+                if (_snapshot.value.phase.isActive || process?.isAlive == true) {
                     return@withLock RestoreResult(
                         success = false,
                         source = backupDirectory,
                         message = "Stop the supervised server before restoring a backup.",
                     )
                 }
-
                 shouldRestart = restartAfter
+                detectForeignRelay(normalized.databasePath, normalized.bindAddress)?.let { problem ->
+                    return@withLock RestoreResult(
+                        success = false,
+                        source = backupDirectory,
+                        message = problem,
+                    )
+                }
+
+                val recovery = recoveryCoordinator.await(normalized)
+                if (recovery.problems.isNotEmpty()) {
+                    return@withLock RestoreResult(
+                        success = false,
+                        source = backupDirectory,
+                        message = "An interrupted restore must be recovered first. " +
+                            recovery.problems.joinToString(" "),
+                    )
+                }
+
                 val restored = try {
-                    restoreRunner.restore(config, backupDirectory, safetyParent, onProgress)
+                    restoreRunner.restore(
+                        normalized,
+                        backupDirectory,
+                        safetyParent,
+                        onProgress,
+                        recovery,
+                    )
                 } catch (error: Exception) {
                     RestoreResult(
                         success = false,
@@ -345,15 +530,33 @@ class ServerSupervisor(
         )
         startInternal(config)
         appendLog("Restart requested after restore.")
-        val restartError = _snapshot.value.error
-        val restarted = result.copy(serverWasRunning = true, serverRestarted = true)
-        return if (_snapshot.value.phase == ServerPhase.FAULT && restartError != null) {
-            restarted.copy(
-                warnings = result.warnings + "The server did not restart: $restartError",
+        // Observe the result instead of assuming that a request is a restart.
+        val observed = withTimeoutOrNull(startupTimeout.toMillis().coerceAtLeast(1)) {
+            _snapshot.first { it.phase != ServerPhase.STARTING }
+        } ?: _snapshot.value
+        val restartError = observed.error
+        val restarted = when (observed.phase) {
+            ServerPhase.RUNNING -> result.copy(serverWasRunning = true, serverRestarted = true)
+            ServerPhase.STARTING -> result.copy(
+                serverWasRunning = true,
+                serverRestarted = observed.pid != null,
+                warnings = result.warnings +
+                    "The relay is still starting; check Overview before using it.",
             )
-        } else {
-            restarted
+            else -> result.copy(
+                serverWasRunning = true,
+                serverRestarted = false,
+                warnings = result.warnings +
+                    ("The server did not restart" +
+                        (restartError?.let { ": $it" } ?: " (exit code ${observed.exitCode ?: "unknown"}).")),
+            )
         }
+        if (restarted.serverRestarted) {
+            appendLog("Relay restarted after restore (pid ${observed.pid}).")
+        } else {
+            appendLog("Relay did not restart after restore.", LogLevel.ERROR)
+        }
+        return restarted
     }
 
     private fun recordRestore(result: RestoreResult) {
@@ -385,7 +588,7 @@ class ServerSupervisor(
      * it would interrupt the journaled rollback. A backup is still cancellable.
      */
     fun canClose(): Boolean {
-        if (!_restoreRunning.value) return true
+        if (!_restoreRunning.value && !restoreIntent) return true
         appendLog(
             "Window close blocked while a restore is running. Wait for it to finish.",
             LogLevel.WARN,
@@ -413,15 +616,51 @@ class ServerSupervisor(
                     }
                 }
             }
+            if (!current.isAlive) {
+                runCatching {
+                    val directory = PlatformPaths.resolveUserPath(
+                        _snapshot.value.databasePath.orEmpty(),
+                    ).parent
+                    if (directory != null) {
+                        DataDirectoryLock.clearRelayPid(directory, current.pid())
+                    }
+                }
+            }
         }
+        releaseDataOwnership()
         scope.cancel()
     }
 
     private suspend fun startInternal(config: AppConfig) = operationMutex.withLock {
         if (_snapshot.value.phase.isActive) return@withLock
         if (synchronized(lifecycleLock) { shuttingDown }) return@withLock
+        if (process?.isAlive == true) {
+            val message = "A server process is still alive; stop it before starting another."
+            _snapshot.update { it.copy(phase = ServerPhase.FAULT, error = message, pid = process?.pid()) }
+            appendLog(message, LogLevel.ERROR)
+            return@withLock
+        }
 
         val normalized = config.normalized()
+        try {
+            startLocked(normalized)
+        } catch (error: Exception) {
+            // Unexpected failures (blank TLS dirs, unreadable paths, process
+            // builder surprises) must surface as a fault instead of vanishing
+            // inside the coroutine.
+            val message = "The server could not be started: " +
+                (error.message ?: error::class.simpleName.orEmpty())
+            _snapshot.value = ServerSnapshot(
+                phase = ServerPhase.FAULT,
+                error = message,
+                databasePath = normalized.databasePath,
+                bindAddress = normalized.bindAddress,
+            )
+            appendLog(message, LogLevel.ERROR)
+        }
+    }
+
+    private suspend fun startLocked(normalized: AppConfig) {
         val validationError = normalized.validate()
         if (validationError != null) {
             _snapshot.value = ServerSnapshot(
@@ -431,10 +670,21 @@ class ServerSupervisor(
                 bindAddress = normalized.bindAddress,
             )
             appendLog("Cannot start the server: $validationError", LogLevel.ERROR)
-            return@withLock
+            return
         }
 
-        val recovery = restoreRunner.recoverInterrupted(normalized)
+        ensureDataOwnership(normalized.databasePath)?.let { problem ->
+            _snapshot.value = ServerSnapshot(
+                phase = ServerPhase.FAULT,
+                error = problem,
+                databasePath = normalized.databasePath,
+                bindAddress = normalized.bindAddress,
+            )
+            appendLog(problem, LogLevel.ERROR)
+            return
+        }
+
+        val recovery = recoveryCoordinator.await(normalized)
         if (recovery.recovered && recovery.message != null) {
             appendLog(recovery.message, LogLevel.WARN)
         }
@@ -448,10 +698,21 @@ class ServerSupervisor(
                 bindAddress = normalized.bindAddress,
             )
             appendLog(message, LogLevel.ERROR)
-            return@withLock
+            return
         }
 
         val effectiveDatabasePath = PlatformPaths.resolveUserPath(normalized.databasePath)
+        detectForeignRelay(normalized.databasePath, normalized.bindAddress)?.let { problem ->
+            _snapshot.value = ServerSnapshot(
+                phase = ServerPhase.FAULT,
+                error = problem,
+                databasePath = effectiveDatabasePath.toString(),
+                bindAddress = normalized.bindAddress,
+            )
+            appendLog(problem, LogLevel.ERROR)
+            return
+        }
+
         val resolution = resolver.resolve(normalized.serverBinaryPath)
         val binary = resolution.found
         if (binary?.path == null) {
@@ -467,13 +728,36 @@ class ServerSupervisor(
             resolution.candidates.forEach { candidate ->
                 appendLog("Looked for ${candidate.source.label}: ${candidate.displayPath} (${candidate.status.label})")
             }
-            return@withLock
+            return
         }
 
+        val effectiveLive = normalized.resolveLivePaths()
         try {
-            effectiveDatabasePath.parent?.let(Files::createDirectories)
+            effectiveLive.database.parent?.let(Files::createDirectories)
+            Files.createDirectories(effectiveLive.blobDirectory)
+            Files.createDirectories(effectiveLive.avatarDirectory)
+            effectiveLive.tlsDirectory?.let(Files::createDirectories)
         } catch (error: Exception) {
-            val message = "Could not create the database directory: ${error.message ?: "unknown error"}"
+            val message = "Could not create a live data directory: ${error.message ?: "unknown error"}"
+            _snapshot.value = ServerSnapshot(
+                phase = ServerPhase.FAULT,
+                error = message,
+                databasePath = effectiveDatabasePath.toString(),
+                bindAddress = normalized.bindAddress,
+                blobDirectory = effectiveLive.blobDirectory.toString(),
+                avatarDirectory = effectiveLive.avatarDirectory.toString(),
+            )
+            appendLog(message, LogLevel.ERROR)
+            return
+        }
+
+        // Directories created just now can expose a symlinked overlap that did
+        // not exist during validation.
+        try {
+            RestorePlanner.validateLiveLayout(normalized)
+        } catch (error: Exception) {
+            val message = "The live data layout is unsafe: " +
+                (error.message ?: error::class.simpleName.orEmpty())
             _snapshot.value = ServerSnapshot(
                 phase = ServerPhase.FAULT,
                 error = message,
@@ -481,61 +765,10 @@ class ServerSupervisor(
                 bindAddress = normalized.bindAddress,
             )
             appendLog(message, LogLevel.ERROR)
-            return@withLock
+            return
         }
 
-        val effectiveBlobDirectory = PlatformPaths.resolveUserPath(normalized.blobDirectory)
-        try {
-            Files.createDirectories(effectiveBlobDirectory)
-        } catch (error: Exception) {
-            val message = "Could not create the blob directory: ${error.message ?: "unknown error"}"
-            _snapshot.value = ServerSnapshot(
-                phase = ServerPhase.FAULT,
-                error = message,
-                databasePath = effectiveDatabasePath.toString(),
-                bindAddress = normalized.bindAddress,
-                blobDirectory = effectiveBlobDirectory.toString(),
-            )
-            appendLog(message, LogLevel.ERROR)
-            return@withLock
-        }
-
-        val effectiveAvatarDirectory = PlatformPaths.resolveUserPath(normalized.avatarDirectory)
-        try {
-            Files.createDirectories(effectiveAvatarDirectory)
-        } catch (error: Exception) {
-            val message = "Could not create the avatar directory: ${error.message ?: "unknown error"}"
-            _snapshot.value = ServerSnapshot(
-                phase = ServerPhase.FAULT,
-                error = message,
-                databasePath = effectiveDatabasePath.toString(),
-                bindAddress = normalized.bindAddress,
-                blobDirectory = effectiveBlobDirectory.toString(),
-                avatarDirectory = effectiveAvatarDirectory.toString(),
-            )
-            appendLog(message, LogLevel.ERROR)
-            return@withLock
-        }
-
-        val effectiveTlsDirectory = PlatformPaths.resolveUserPath(normalized.tlsDirectory)
-        if (normalized.tlsEnabled) {
-            try {
-                Files.createDirectories(effectiveTlsDirectory)
-            } catch (error: Exception) {
-                val message = "Could not create the TLS directory: ${error.message ?: "unknown error"}"
-                _snapshot.value = ServerSnapshot(
-                    phase = ServerPhase.FAULT,
-                    error = message,
-                    databasePath = effectiveDatabasePath.toString(),
-                    bindAddress = normalized.bindAddress,
-                    tlsEnabled = true,
-                    tlsDirectory = effectiveTlsDirectory.toString(),
-                )
-                appendLog(message, LogLevel.ERROR)
-                return@withLock
-            }
-        }
-
+        val effectiveTlsDirectory = effectiveLive.tlsDirectory?.toString()
         val session = sessionCounter.incrementAndGet()
         stopRequested = false
         _snapshot.value = ServerSnapshot(
@@ -547,9 +780,9 @@ class ServerSupervisor(
             databasePath = effectiveDatabasePath.toString(),
             bindAddress = normalized.bindAddress,
             tlsEnabled = normalized.tlsEnabled,
-            tlsDirectory = effectiveTlsDirectory.toString(),
-            blobDirectory = effectiveBlobDirectory.toString(),
-            avatarDirectory = effectiveAvatarDirectory.toString(),
+            tlsDirectory = effectiveTlsDirectory,
+            blobDirectory = effectiveLive.blobDirectory.toString(),
+            avatarDirectory = effectiveLive.avatarDirectory.toString(),
         )
         appendLog("Starting ${binary.displayPath} (${binary.source.label}).")
         appendLog(
@@ -557,15 +790,26 @@ class ServerSupervisor(
                 "SYNA_TLS=${if (normalized.tlsEnabled) "1" else "0"}",
         )
 
+        val overrides = linkedMapOf(
+            "SYNA_DB" to effectiveDatabasePath.toString(),
+            "SYNA_BIND" to normalized.bindAddress,
+            "SYNA_BLOBS" to effectiveLive.blobDirectory.toString(),
+            "SYNA_AVATARS" to effectiveLive.avatarDirectory.toString(),
+            "SYNA_TLS" to if (normalized.tlsEnabled) "1" else "0",
+        )
+        if (normalized.tlsEnabled && effectiveTlsDirectory != null) {
+            overrides["SYNA_TLS_DIR"] = effectiveTlsDirectory
+        }
+        val environment = ChildEnvironment.sanitize(getenv(), overrides)
+        environment.ignoredOverrides.forEach {
+            appendLog("Ignored inherited $it for the server process.", LogLevel.WARN)
+        }
+
         val builder = ProcessBuilder(binary.path.toString())
             .redirectErrorStream(true)
-        builder.environment()["SYNA_DB"] = effectiveDatabasePath.toString()
-        builder.environment()["SYNA_BIND"] = normalized.bindAddress
-        builder.environment()["SYNA_BLOBS"] = effectiveBlobDirectory.toString()
-        builder.environment()["SYNA_AVATARS"] = effectiveAvatarDirectory.toString()
-        builder.environment()["SYNA_TLS"] = if (normalized.tlsEnabled) "1" else "0"
-        if (normalized.tlsEnabled) {
-            builder.environment()["SYNA_TLS_DIR"] = effectiveTlsDirectory.toString()
+        builder.environment().apply {
+            clear()
+            putAll(environment.values)
         }
 
         val started = try {
@@ -582,7 +826,7 @@ class ServerSupervisor(
                 )
             }
             appendLog(message, LogLevel.ERROR)
-            return@withLock
+            return
         }
 
         val accepted = synchronized(lifecycleLock) {
@@ -595,9 +839,13 @@ class ServerSupervisor(
         }
         if (!accepted) {
             runCatching { started.destroyForcibly() }
-            return@withLock
+            return
         }
 
+        val dataDirectory = effectiveDatabasePath.parent
+        if (dataDirectory != null) {
+            DataDirectoryLock.writeRelayPid(dataDirectory, started.pid())
+        }
         _snapshot.update { snapshot ->
             if (snapshot.sessionId == session) snapshot.copy(pid = started.pid()) else snapshot
         }
@@ -605,6 +853,35 @@ class ServerSupervisor(
 
         val reader = scope.launch(Dispatchers.IO) { pumpOutput(started, session) }
         scope.launch(Dispatchers.IO) { awaitExit(started, session, reader) }
+        scope.launch(Dispatchers.IO) {
+            delay(startupTimeout.toMillis().coerceAtLeast(1))
+            val current = _snapshot.value
+            if (current.sessionId == session && current.phase == ServerPhase.STARTING) {
+                val message = "The server did not finish starting within " +
+                    "${startupTimeout.seconds} seconds."
+                // Record the specific failure before killing the process; the
+                // await-exit coroutine preserves an existing fault message.
+                _snapshot.update { snapshot ->
+                    if (snapshot.sessionId != session || snapshot.phase != ServerPhase.STARTING) {
+                        snapshot
+                    } else {
+                        snapshot.copy(
+                            phase = ServerPhase.FAULT,
+                            pid = null,
+                            startedAt = null,
+                            stoppedAt = clock.instant(),
+                            error = message,
+                        )
+                    }
+                }
+                appendLog(message, LogLevel.ERROR)
+                runCatching { started.destroy() }
+                if (!runCatching { started.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)) {
+                    runCatching { started.destroyForcibly() }
+                }
+                dataDirectory?.let { DataDirectoryLock.clearRelayPid(it, started.pid()) }
+            }
+        }
     }
 
     private suspend fun stopInternal() = operationMutex.withLock {
@@ -627,6 +904,27 @@ class ServerSupervisor(
             appendLog("Interrupted while stopping the server.", LogLevel.WARN)
         }
 
+        // A force-kill request is not proof of death. Keep the process
+        // reference and fail closed if it is still alive.
+        if (current.isAlive) {
+            val message = "The server process (pid ${current.pid()}) is still alive after a forced stop."
+            appendLog(message, LogLevel.ERROR)
+            _snapshot.update { snapshot ->
+                snapshot.copy(
+                    phase = ServerPhase.FAULT,
+                    pid = current.pid(),
+                    error = message,
+                )
+            }
+            return@withLock
+        }
+
+        val dataDirectory = runCatching {
+            PlatformPaths.resolveUserPath(_snapshot.value.databasePath.orEmpty()).parent
+        }.getOrNull()
+        if (dataDirectory != null) {
+            DataDirectoryLock.clearRelayPid(dataDirectory, current.pid())
+        }
         synchronized(lifecycleLock) { process = null }
         _snapshot.update { snapshot ->
             if (snapshot.phase != ServerPhase.STOPPING) {
@@ -705,7 +1003,13 @@ class ServerSupervisor(
                     startedAt = null,
                     stoppedAt = stoppedAt,
                     exitCode = exitCode,
-                    error = if (wasRequested) null else unexpectedExitMessage(exitCode, snapshot.startup),
+                    error = if (wasRequested) {
+                        null
+                    } else {
+                        // Keep a more specific failure (startup timeout) that
+                        // was recorded before the killed process reaped.
+                        snapshot.error ?: unexpectedExitMessage(exitCode, snapshot.startup)
+                    },
                     startup = snapshot.startup.withoutSecrets(),
                 )
             }

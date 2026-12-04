@@ -480,10 +480,11 @@ Android admin does not upload a server avatar in v1.
   scrolls to the original. The quote is not a second bubble.
 - Media: 16dp radius, 4dp inner padding, caption below. File rows 64dp high, 40dp icon
   tile, name one line, size/status, 2dp progress bar.
-- States: `Sending`/queued is part of the single bottom status line while the last outgoing
-  run is unsent; failed messages keep a `danger` icon + **Retry** on the row. Deleting
-  locally removes the bubble; "Message deleted" only appears if a remote delete event
-  exists (post-v1 protocol question).
+- States: `Sending…` only while a network send is in flight; `Queued — sends when connected`
+  is a distinct state for a message durably in the retry outbox. Both are part of the single
+  bottom status line while the last outgoing run is unsent; failed messages keep a `danger`
+  icon + **Retry** on the row. Deleting locally removes the bubble; "Message deleted" only
+  appears if a remote delete event exists (post-v1 protocol question).
 - System events: centered 12/16 `text-tertiary`, no bubble, e.g. "Lina created the group."
 - Date separators and gap timestamps: centered caption; no horizontal rules through the
   message list.
@@ -630,11 +631,14 @@ colour and the accessible label distinguish them:
 Three levels, deliberately quiet:
 
 1. **Server identity.** Join shows the fingerprint; Server Home and Server profile show it
-   persistently, and every Chat Info repeats it in the Server section. States: **Pinned**
-   (invite fingerprint matches), **First use** (manual address; neutral warning),
-   **Changed** (blocking full-screen; signed rotation proof required). Fingerprint
-   is Crockford base32 in groups of five, same checksum encoding as Syna ID, set in JetBrains
-   Mono 13/20.
+   persistently, and every Chat Info repeats it in the Server section. States:
+   **Fingerprint recorded** (the device stores the certificate it saw; the same
+   fingerprint is shown for a scanned link and a first-use connection because the UI cannot
+   distinguish pin provenance yet), **First use** (manual address; neutral warning), and
+   **Changed** (blocking full-screen; signed rotation proof required). Never label a
+   recorded fingerprint as verified, pinned, or “TLS 1.3” unless the connection actually
+   measured that. Fingerprint is Crockford base32 in groups of five, same checksum encoding
+   as Syna ID, set in JetBrains Mono 13/20.
 2. **Contact verification.** Safety numbers are 12 groups of five decimal digits (60 digits).
    States: **Not verified** (neutral text, not red), **Verified on <date>** (12dp circular
    check + text), **New identity** (contact reinstalled; old identity unreachable; add and verify
@@ -902,8 +906,11 @@ Composer timer sheet
 
 ## 10. Localization
 
-- v1 ships English and Simplified Chinese. Use ICU MessageFormat, plurals, and named
-  placeholders; no string concatenation; no hardcoded "1 message".
+- This pre-release ships English UI copy only. Simplified Chinese is planned but not
+  claimed: most security and destructive copy is still hardcoded in the Compose screens,
+  and a partial migration would break formatting and plural handling. Correct this claim
+  before advertising Chinese support. When it lands: use ICU MessageFormat, plurals, and
+  named placeholders; no string concatenation; no hardcoded "1 message".
 - Allow 30% expansion for buttons and labels; Chinese is often shorter but taller.
 - Chinese typography: Noto Sans SC, +2 line height, no letter spacing, no uppercase,
   full-width punctuation, no hyphenation, no justified text. Test mixed strings:

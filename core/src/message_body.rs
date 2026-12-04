@@ -4,6 +4,7 @@
 //! module adds a canonical message body with text, image, file, voice, profile,
 //! reaction, and edit variants while keeping the envelope opaque to the server.
 
+use crate::SynaId;
 use crate::blob::{BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES, MAX_BLOB_BYTES, ciphertext_size};
 use crate::cbor::{self, CborError};
 use crate::identity::IdentityDoc;
@@ -336,6 +337,9 @@ pub enum MessageBodyError {
     /// A profile document was invalid.
     #[error("invalid profile update")]
     InvalidProfile,
+    /// A profile document is authentic but belongs to a different sender.
+    #[error("profile update does not belong to the authenticated sender")]
+    ProfileSenderMismatch,
     /// A reply reference was invalid or attached to a profile update.
     #[error("invalid reply reference")]
     InvalidReply,
@@ -598,6 +602,33 @@ impl MessageBody {
     /// Decodes a canonical message body.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MessageBodyError> {
         Self::from_value(&cbor::decode(bytes)?)
+    }
+
+    /// Decodes a message body and binds profile updates to the authenticated
+    /// envelope sender.
+    ///
+    /// A `profile` body carries a self-signed identity document. Without this
+    /// binding, any sender could forward another user's valid document as its
+    /// own profile update. When the body is a profile update, the embedded
+    /// document's Syna ID must equal `expected_sender`; other body kinds are
+    /// returned unchanged.
+    pub fn from_bytes_for_sender(
+        bytes: &[u8],
+        expected_sender: SynaId,
+    ) -> Result<Self, MessageBodyError> {
+        let body = Self::from_bytes(bytes)?;
+        if body.kind == MessageKind::Profile {
+            let document = body
+                .profile
+                .as_ref()
+                .ok_or(MessageBodyError::InvalidProfile)?;
+            let document =
+                IdentityDoc::from_bytes(document).map_err(|_| MessageBodyError::InvalidProfile)?;
+            if document.syna_id() != expected_sender {
+                return Err(MessageBodyError::ProfileSenderMismatch);
+            }
+        }
+        Ok(body)
     }
 
     /// Decodes a message body from a CBOR value.
@@ -983,6 +1014,31 @@ mod tests {
         let decoded = MessageBody::from_bytes(&body.to_bytes().unwrap()).unwrap();
         assert_eq!(decoded.kind, MessageKind::Profile);
         assert_eq!(decoded.profile.as_deref(), Some(document.as_slice()));
+    }
+
+    #[test]
+    fn profile_update_is_bound_to_the_authenticated_sender() {
+        use crate::identity::Identity;
+
+        let alice = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        let document = alice
+            .document("Alice", None, 1, 1_700_000_000_000)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let body = MessageBody::profile(document).unwrap().to_bytes().unwrap();
+
+        MessageBody::from_bytes_for_sender(&body, alice.syna_id())
+            .expect("the author's own profile update verifies");
+        assert!(matches!(
+            MessageBody::from_bytes_for_sender(&body, bob.syna_id()),
+            Err(MessageBodyError::ProfileSenderMismatch)
+        ));
+
+        let text = MessageBody::text("hello").unwrap().to_bytes().unwrap();
+        MessageBody::from_bytes_for_sender(&text, bob.syna_id())
+            .expect("non-profile bodies do not carry a sender-bound document");
     }
 
     #[test]

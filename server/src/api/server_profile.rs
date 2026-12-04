@@ -36,6 +36,10 @@ pub(super) struct UpdateServerProfileRequest {
     avatar_id: Option<String>,
     #[serde(default)]
     avatar_hash: Option<String>,
+    /// Optimistic concurrency token. When present it must equal the currently
+    /// stored profile version, so a stale client cannot overwrite a newer one.
+    #[serde(default)]
+    expected_version: Option<u64>,
 }
 
 /// Builds the default signed profile bytes stored on first startup.
@@ -101,6 +105,15 @@ pub(super) async fn update_server_profile(
     previous
         .verify(&state.server_public)
         .map_err(|_| ApiError::internal("stored server profile signature is invalid"))?;
+    if let Some(expected) = body.expected_version
+        && expected != previous.profile_version
+    {
+        return Err(ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            "profile_version_conflict",
+            "server profile changed; refresh before retrying",
+        ));
+    }
     let next_version = previous
         .profile_version
         .checked_add(1)

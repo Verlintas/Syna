@@ -81,6 +81,23 @@ class StartupOutputParserTest {
     }
 
     @Test
+    fun `does not treat a quoted listening phrase as readiness`() {
+        val parser = StartupOutputParser()
+
+        val quoted = parser.feed(
+            "2026-11-29T19:46:56Z ERROR syna_server: failed before Syna server listening bind=127.0.0.1:8443",
+        )
+        assertFalse(quoted.listening)
+
+        val prefixed = parser.feed("note: Syna server listening bind=127.0.0.1:8443")
+        assertFalse(prefixed.listening)
+
+        val actual = parser.feed("Syna server listening with TLS 1.3")
+        assertTrue(actual.listening)
+        assertEquals(null, actual.listenBind)
+    }
+
+    @Test
     fun `ignores unrelated or malformed lines`() {
         val parser = StartupOutputParser()
 

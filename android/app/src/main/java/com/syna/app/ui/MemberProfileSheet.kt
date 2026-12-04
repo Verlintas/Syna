@@ -41,6 +41,7 @@ fun MemberProfileSheet(
     avatarPath: String,
     contact: Contact?,
     groupOwnerIdHex: String,
+    isSelf: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -92,11 +93,15 @@ fun MemberProfileSheet(
             MemberInfoLine(
                 "Safety number",
                 when {
+                    isSelf -> "This is you · your own identity on this device"
                     contact?.verified == true -> "Verified on this device"
                     contact == null -> "Not a local contact"
                     else -> "Not verified"
                 },
             )
+            if (isSelf) {
+                MemberInfoLine("Profile", "Managed in Profile")
+            }
             if (member.synaIdHex.equals(groupOwnerIdHex, ignoreCase = true)) {
                 MemberInfoLine("Group role", "Owner")
             }

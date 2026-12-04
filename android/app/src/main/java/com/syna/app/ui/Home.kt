@@ -121,7 +121,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings as AndroidSettings
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.text.KeyboardOptions
@@ -216,6 +215,7 @@ fun HomeScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showWallpaperSheet by remember { mutableStateOf(false) }
     var showSecuritySheet by remember { mutableStateOf(false) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showJoinGroupSheet by remember { mutableStateOf(false) }
@@ -226,6 +226,7 @@ fun HomeScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
+    val reducedMotion = isReducedMotion()
 
     BackHandler(enabled = searchOpen) { searchOpen = false }
 
@@ -277,6 +278,7 @@ fun HomeScreen(
                     onAdd = { showAddSheet = true },
                     onNewGroup = { showCreateGroupSheet = true },
                 )
+                val reducedMotion = isReducedMotion()
                 AnimatedContent(
                     targetState = when {
                         searchOpen -> "search"
@@ -285,33 +287,38 @@ fun HomeScreen(
                         else -> "profile"
                     },
                     transitionSpec = {
-                        (
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = SynaMotion.STANDARD_MS,
-                                    easing = SynaMotion.Standard,
-                                ),
-                            ) + slideInHorizontally(
-                                animationSpec = tween(
-                                    durationMillis = SynaMotion.STANDARD_MS,
-                                    easing = SynaMotion.Decelerate,
-                                ),
-                                initialOffsetX = { it / 14 },
-                            )
-                            ) togetherWith (
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = SynaMotion.QUICK_MS,
-                                    easing = SynaMotion.Standard,
-                                ),
-                            ) + slideOutHorizontally(
-                                animationSpec = tween(
-                                    durationMillis = SynaMotion.STANDARD_MS,
-                                    easing = SynaMotion.Standard,
-                                ),
-                                targetOffsetX = { -it / 20 },
-                            )
-                            )
+                        if (reducedMotion) {
+                            fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
+                                fadeOut(tween(SynaMotion.QUICK_MS))
+                        } else {
+                            (
+                                fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = SynaMotion.STANDARD_MS,
+                                        easing = SynaMotion.Standard,
+                                    ),
+                                ) + slideInHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = SynaMotion.STANDARD_MS,
+                                        easing = SynaMotion.Decelerate,
+                                    ),
+                                    initialOffsetX = { it / 14 },
+                                )
+                                ) togetherWith (
+                                fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = SynaMotion.QUICK_MS,
+                                        easing = SynaMotion.Standard,
+                                    ),
+                                ) + slideOutHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = SynaMotion.STANDARD_MS,
+                                        easing = SynaMotion.Standard,
+                                    ),
+                                    targetOffsetX = { -it / 20 },
+                                )
+                                )
+                        }
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "home-tab",
@@ -355,6 +362,7 @@ fun HomeScreen(
                             onShowSettings = { showSettingsSheet = true },
                             onShowWallpaper = { showWallpaperSheet = true },
                             onShowSecurity = { showSecuritySheet = true },
+                            onShowNotifications = { showNotificationsSheet = true },
                             onShowAbout = { showAboutSheet = true },
                             onReset = { showResetDialog = true },
                         )
@@ -395,12 +403,20 @@ fun HomeScreen(
     }
     AnimatedVisibility(
         visible = showServerSheet,
-        enter = slideInHorizontally(
-            animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
-        ) { it } + fadeIn(tween(SynaMotion.STANDARD_MS)),
-        exit = slideOutHorizontally(
-            animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
-        ) { it } + fadeOut(tween(SynaMotion.QUICK_MS)),
+        enter = if (reducedMotion) {
+            fadeIn(tween(SynaMotion.QUICK_MS))
+        } else {
+            slideInHorizontally(
+                animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
+            ) { it } + fadeIn(tween(SynaMotion.STANDARD_MS))
+        },
+        exit = if (reducedMotion) {
+            fadeOut(tween(SynaMotion.QUICK_MS))
+        } else {
+            slideOutHorizontally(
+                animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+            ) { it } + fadeOut(tween(SynaMotion.QUICK_MS))
+        },
     ) {
         ServerDetailsSheet(
             snapshot = snapshot,
@@ -447,6 +463,13 @@ fun HomeScreen(
             SecurityContent(snapshot = snapshot)
         }
     }
+    if (showNotificationsSheet) {
+        NotificationPrivacySheet(
+            settings = state.settings,
+            onSettingsChange = onUpdateSettings,
+            onDismiss = { showNotificationsSheet = false },
+        )
+    }
     if (showAboutSheet) {
         InfoSheet(
             title = "About Syna",
@@ -468,6 +491,8 @@ fun HomeScreen(
     }
     if (showAddSheet) {
         AddContactSheet(
+            serverName = state.serverName,
+            serverIdHex = state.serverIdHex,
             onDismiss = { showAddSheet = false },
             onPreview = onPreviewContact,
             onAdd = { input ->
@@ -578,17 +603,21 @@ private fun BottomNavItem(
             )
             if (badgeCount > 0) {
                 Surface(
-                    shape = CircleShape,
-                    color = visuals.danger,
+                    shape = RoundedCornerShape(50),
+                    color = visuals.accent,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(15.dp),
+                        .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                        .a11yLabel(unreadContentDescription(badgeCount)),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
                         Text(
-                            if (badgeCount > 99) "99" else badgeCount.toString(),
+                            unreadBadgeLabel(badgeCount),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
+                            color = visuals.onAccent,
                         )
                     }
                 }
@@ -659,6 +688,13 @@ private fun HomeHeader(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
+                            text = formatShortServerId(state.serverIdHex),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = visuals.mutedText,
+                        )
+                        Text(
                             text = when {
                                 !snapshot.connected -> "Offline"
                                 state.serverRole == "owner" -> "Owner · connected"
@@ -681,11 +717,14 @@ private fun HomeHeader(
                     serverSummaries.forEach { server ->
                         ServerMenuItem(
                             icon = if (server.active) Icons.Outlined.Check else Icons.Outlined.Public,
-                            text = buildString {
-                                append(server.name.ifBlank { server.url })
+                            text = server.name.ifBlank { server.url },
+                            secondary = buildString {
+                                append(formatShortServerId(server.id))
                                 if (server.active) append(" · active")
-                                if (server.unread > 0) append(" · ${server.unread} new")
+                                if (server.unread > 0) append(" · ${server.unread} unread")
                             },
+                            highlight = server.unread > 0,
+                            badgeCount = server.unread,
                             onClick = {
                                 onServerMenuChange(false)
                                 if (!server.active) onSwitchServer(server.id)
@@ -779,7 +818,15 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun ServerMenuItem(icon: ImageVector, text: String, onClick: () -> Unit) {
+private fun ServerMenuItem(
+    icon: ImageVector,
+    text: String,
+    secondary: String? = null,
+    highlight: Boolean = false,
+    badgeCount: Int = 0,
+    onClick: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -790,11 +837,50 @@ private fun ServerMenuItem(icon: ImageVector, text: String, onClick: () -> Unit)
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = LocalSynaVisuals.current.mutedText,
+            tint = if (highlight) visuals.accent else visuals.mutedText,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(12.dp))
-        Text(text = text, style = MaterialTheme.typography.bodyMedium)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!secondary.isNullOrBlank()) {
+                Text(
+                    text = secondary,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = if (highlight) visuals.accent else visuals.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (badgeCount > 0) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = visuals.accent,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                    .a11yLabel(unreadContentDescription(badgeCount)),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        unreadBadgeLabel(badgeCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = visuals.onAccent,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1298,6 +1384,8 @@ private fun ConversationRow(
                             val prefix = if (it.outgoing) "You: " else ""
                             when {
                                 it.status == MessageStatus.FAILED -> "Not sent"
+                                it.status == MessageStatus.QUEUED && it.outgoing ->
+                                    "Queued — sends when connected"
                                 it.kind == "image" -> prefix + "Photo"
                                 it.kind == "voice" -> prefix + "Voice message"
                                 it.attachment != null -> prefix + (it.attachment.fileName ?: "File")
@@ -1308,6 +1396,8 @@ private fun ConversationRow(
                         color = when {
                             draftPreview != null -> visuals.accent
                             lastMessage?.status == MessageStatus.FAILED -> visuals.danger
+                            lastMessage?.status == MessageStatus.QUEUED &&
+                                lastMessage.outgoing -> visuals.accent
                             else -> visuals.mutedText
                         },
                         maxLines = 1,
@@ -1332,15 +1422,17 @@ private fun ConversationRow(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(20.dp)
-                                .background(visuals.accent, CircleShape),
+                                .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                .background(visuals.accent, RoundedCornerShape(50))
+                                .a11yLabel(unreadContentDescription(unread)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (unread > 99) "99+" else unread.toString(),
+                                text = unreadBadgeLabel(unread),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = visuals.onAccent,
+                                modifier = Modifier.padding(horizontal = 5.dp),
                             )
                         }
                     }
@@ -1938,6 +2030,7 @@ private fun ProfileTab(
     onShowSettings: () -> Unit,
     onShowWallpaper: () -> Unit,
     onShowSecurity: () -> Unit,
+    onShowNotifications: () -> Unit,
     onShowAbout: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -2017,13 +2110,13 @@ private fun ProfileTab(
                     SettingRow(
                         title = "Notifications",
                         value = if (notificationsEnabled) "On" else "Off",
-                        icon = Icons.Outlined.NotificationsNone,
-                        onClick = {
-                            val intent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
-                            }
-                            runCatching { context.startActivity(intent) }
+                        subtitle = if (state.settings.hideNotificationDetails) {
+                            "Details hidden · privacy settings"
+                        } else {
+                            "Lock-screen previews and details"
                         },
+                        icon = Icons.Outlined.NotificationsNone,
+                        onClick = onShowNotifications,
                         trailing = { Chevron() },
                     )
                     RowDivider()
@@ -2397,6 +2490,13 @@ private fun ServerCard(snapshot: UiSnapshot, onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = LocalSynaVisuals.current.mutedText,
                     modifier = Modifier.politeLiveRegion(),
+                )
+                Text(
+                    text = formatShortServerId(state.serverIdHex),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = LocalSynaVisuals.current.mutedText,
                 )
             }
             Chevron()
@@ -2877,7 +2977,6 @@ private fun ServersSheet(
                             buildString {
                                 append(server.name.ifBlank { server.url })
                                 if (server.active) append(" · active")
-                                if (server.unread > 0) append(" · ${server.unread} new")
                             },
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
@@ -2885,15 +2984,47 @@ private fun ServersSheet(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            listOfNotNull(
-                                server.role.takeIf { it.isNotBlank() },
-                                server.url.removePrefix("https://").removePrefix("http://"),
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
+                            formatShortServerId(server.id),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
                             color = visuals.mutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Text(
+                            listOfNotNull(
+                                server.role.takeIf { it.isNotBlank() },
+                                server.url.removePrefix("https://").removePrefix("http://"),
+                                server.unread.takeIf { it > 0 }?.let {
+                                    unreadContentDescription(it)
+                                },
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (server.unread > 0) visuals.accent else visuals.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (server.unread > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = visuals.accent,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                .a11yLabel(unreadContentDescription(server.unread)),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    unreadBadgeLabel(server.unread),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = visuals.onAccent,
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.width(6.dp))
                     IconButton(
@@ -3008,6 +3139,7 @@ private fun AddServerSheet(
     var fingerprint by rememberSaveable { mutableStateOf<String?>(null) }
     var inviteId by rememberSaveable { mutableStateOf<String?>(null) }
     var acceptUnknownTls by rememberSaveable { mutableStateOf(false) }
+    var acceptPlainHttp by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var previewBusy by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<com.syna.app.data.ServerJoinPreview?>(null) }
@@ -3028,9 +3160,11 @@ private fun AddServerSheet(
         acceptPastedSetupLink(raw)
     }
     val https = url.trim().lowercase().startsWith("https://")
+    val plainHttp = url.trim().lowercase().startsWith("http://")
     val needsFirstUseConfirmation = https && fingerprint == null && url.isNotBlank()
     val canConnect = url.isNotBlank() && code.trim().length >= 6 && !busy &&
-        (!needsFirstUseConfirmation || acceptUnknownTls)
+        (!needsFirstUseConfirmation || acceptUnknownTls) &&
+        (!plainHttp || acceptPlainHttp)
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
@@ -3164,6 +3298,29 @@ private fun AddServerSheet(
                     )
                 }
             }
+            if (plainHttp) {
+                Spacer(Modifier.height(10.dp))
+                InlineNotice(
+                    text = "This development server uses plain HTTP. TLS, the signed server hello, " +
+                        "and certificate fingerprint checks are not active on this connection. " +
+                        "Use it only on a network you trust.",
+                    tone = NoticeTone.WARNING,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = acceptPlainHttp,
+                        onCheckedChange = { acceptPlainHttp = it },
+                        modifier = Modifier.a11yLabel(
+                            "Acknowledge plain HTTP has no transport encryption",
+                        ),
+                    )
+                    Text(
+                        "I understand this connection has no transport encryption",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.danger,
+                    )
+                }
+            }
             if (error != null) {
                 Spacer(Modifier.height(10.dp))
                 InlineNotice(text = error.orEmpty(), tone = NoticeTone.ERROR)
@@ -3224,6 +3381,8 @@ private fun AddServerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddContactSheet(
+    serverName: String,
+    serverIdHex: String,
     onDismiss: () -> Unit,
     onPreview: suspend (String) -> com.syna.app.data.ContactPreview,
     onAdd: suspend (String) -> Unit,
@@ -3267,6 +3426,12 @@ private fun AddContactSheet(
                 text = "Paste the Syna ID they shared with you. IDs start with syna:.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Added only on ${serverContextLabel(serverName, serverIdHex)}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.accent,
             )
             Spacer(Modifier.height(18.dp))
             Row(
@@ -3388,6 +3553,13 @@ private fun AddContactSheet(
                         contact.synaIdHuman,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = visuals.mutedText,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Server: ${serverContextLabel(serverName, serverIdHex)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.accent,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(10.dp))
@@ -3683,9 +3855,9 @@ private fun SecurityContent(snapshot: UiSnapshot) {
         else -> "On · after ${state.settings.appLockTimeoutMs / 1000}s"
     }
     val tls = when {
-        state.serverUrl.startsWith("http://") -> "Plain HTTP · not pinned"
-        state.tlsFingerprintHex.isBlank() -> "Not pinned"
-        else -> "Pinned · ${state.tlsFingerprintHex.take(16)}…"
+        state.serverUrl.startsWith("http://") -> "Plain HTTP · no transport encryption"
+        state.tlsFingerprintHex.isBlank() -> "HTTPS · no certificate fingerprint recorded"
+        else -> "HTTPS · certificate fingerprint recorded (${state.tlsFingerprintHex.take(16)}…)"
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SecurityLine(
@@ -3693,10 +3865,18 @@ private fun SecurityContent(snapshot: UiSnapshot) {
             if (deviceLock) {
                 "Android can require the device credential before Syna opens."
             } else {
-                "Set a device screen lock. Syna cannot protect an unlocked device."
+                "Set a device screen lock. Syna cannot protect an unlocked device, and App lock " +
+                    "cannot be enabled until one exists."
             },
         )
-        SecurityLine("App lock · $appLock", "Configure this in Profile → App lock.")
+        SecurityLine(
+            if (state.settings.appLockEnabled && !deviceLock) {
+                "App lock · unavailable without a device screen lock"
+            } else {
+                "App lock · $appLock"
+            },
+            "Configure this in Profile → App lock.",
+        )
         SecurityLine(
             "Verified contacts · $verifiedContacts",
             if (unknownContacts > 0) {
@@ -3707,7 +3887,30 @@ private fun SecurityContent(snapshot: UiSnapshot) {
         )
         SecurityLine(
             "Server identity",
-            "${state.serverName.ifBlank { state.serverUrl }} · ${tls}",
+            "${state.serverName.ifBlank { state.serverUrl }} · ${formatShortServerId(state.serverIdHex)} · $tls",
+        )
+        SecurityLine(
+            "Certificate fingerprint",
+            when {
+                state.serverUrl.startsWith("http://") ->
+                    "Not used: this connection has no TLS."
+                state.tlsFingerprintHex.isBlank() ->
+                    "No certificate fingerprint is recorded for this server."
+                else ->
+                    "Recorded on this device and blocked if it changes until you review it. " +
+                        "A recorded fingerprint is not proof the server was verified through " +
+                        "another channel."
+            },
+        )
+        SecurityLine(
+            "Notifications",
+            if (state.settings.appLockEnabled) {
+                "App lock hides notification details and reply actions while Syna is locked. " +
+                    "Confirm the system lock-screen preview setting in Profile → Notifications."
+            } else {
+                "Lock-screen previews are controlled by Android. Set “Hide notification " +
+                    "details” in Profile → Notifications."
+            },
         )
         SecurityLine("No recovery", "The identity key never leaves this device and cannot be restored.")
         SecurityLine("No backup", "Android backup and device transfer are disabled for Syna state.")
@@ -3716,7 +3919,8 @@ private fun SecurityContent(snapshot: UiSnapshot) {
         if (state.serverUrl.startsWith("http://")) {
             SecurityLine(
                 "Development transport",
-                "This server uses plain HTTP. TLS and certificate pinning are not active on this connection.",
+                "This server uses plain HTTP. TLS, the signed server hello, and certificate " +
+                    "fingerprint checks are not active on this connection.",
             )
         }
     }

@@ -57,13 +57,18 @@ import kotlinx.coroutines.delay
 @Composable
 fun VoiceContent(
     message: ChatMessage,
+    serverId: String,
     onDownload: (String) -> Unit,
 ) {
     val attachment = message.attachment ?: return
     val visuals = LocalSynaVisuals.current
     val textColor = if (message.outgoing) visuals.outgoingText else visuals.incomingText
     val muted = textColor.copy(alpha = 0.62f)
-    val materialized = rememberMaterializedAttachment(attachment.blobId, attachment.localPath)
+    val materialized = rememberMaterializedAttachment(
+        blobId = attachment.blobId,
+        localPath = attachment.localPath,
+        serverId = serverId,
+    )
     val local = materialized.file
     val opening = materialized.loading && attachment.downloadState == "ready"
     val attachmentDurationMs = attachment.durationMs?.coerceAtLeast(0L) ?: 0L

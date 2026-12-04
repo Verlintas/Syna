@@ -38,7 +38,8 @@ class AutoBackupSchedulerTest {
         val scheduler = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { candidate, destination ->
+            runBackup = { candidate, destination, kind ->
+                assertTrue(kind == BackupKind.AUTOMATIC)
                 calls += candidate to destination
                 BackupResult(
                     success = true,
@@ -76,7 +77,7 @@ class AutoBackupSchedulerTest {
         val scheduler = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 calls += 1
                 BackupResult(success = true, message = "unexpected")
             },
@@ -100,7 +101,7 @@ class AutoBackupSchedulerTest {
             configProvider = { config },
             onConfigChanged = { config = it },
             backupRunning = { true },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 calls += 1
                 BackupResult(success = true, message = "unexpected")
             },
@@ -130,7 +131,7 @@ class AutoBackupSchedulerTest {
             configProvider = { config },
             onConfigChanged = { config = it },
             relayRunning = { false },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 calls += 1
                 BackupResult(success = true, message = "unexpected")
             },
@@ -151,7 +152,7 @@ class AutoBackupSchedulerTest {
         val waiting = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 calls += 1
                 BackupResult(success = true, message = "unexpected")
             },
@@ -171,7 +172,7 @@ class AutoBackupSchedulerTest {
         val scheduler = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 calls += 1
                 BackupResult(success = true, message = "unexpected")
             },
@@ -196,7 +197,7 @@ class AutoBackupSchedulerTest {
         val scheduler = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 started.complete(Unit)
                 release.await()
                 BackupResult(success = true, message = "Backup written.")
@@ -229,7 +230,7 @@ class AutoBackupSchedulerTest {
         val scheduler = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 BackupResult(success = false, message = "The backup command failed (exit code 7).")
             },
             prune = { _, _ ->
@@ -268,7 +269,7 @@ class AutoBackupSchedulerTest {
         val scheduler = scheduler(
             configProvider = { config },
             onConfigChanged = { config = it },
-            runBackup = { _, _ ->
+            runBackup = { _, _, _ ->
                 calls += 1
                 BackupResult(success = true, message = "Backup written.")
             },
@@ -292,7 +293,7 @@ class AutoBackupSchedulerTest {
     private fun scheduler(
         configProvider: () -> AppConfig,
         onConfigChanged: (AppConfig) -> Unit,
-        runBackup: suspend (AppConfig, Path) -> BackupResult,
+        runBackup: suspend (AppConfig, Path, BackupKind) -> BackupResult,
         relayRunning: () -> Boolean = { true },
         backupRunning: () -> Boolean = { false },
         prune: (Path, Int) -> RetentionResult = { destination, keep ->
@@ -324,7 +325,19 @@ class AutoBackupSchedulerTest {
     private fun createManagedBackup(name: String): Path {
         val backup = parent.resolve(name)
         Files.createDirectories(backup)
-        Files.writeString(backup.resolve("backup.json"), "{}\n")
+        Files.writeString(
+            backup.resolve("backup.json"),
+            """
+            {
+              "database": "syna.db",
+              "database_sha256": "${"0".repeat(64)}",
+              "blobs": 0,
+              "avatars": 0,
+              "tls": false,
+              "kind": "automatic"
+            }
+            """.trimIndent() + "\n",
+        )
         return backup
     }
 }

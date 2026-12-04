@@ -36,6 +36,9 @@ pub enum OwnerTransferError {
     /// CBOR failed.
     #[error("owner-transfer CBOR error: {0}")]
     Cbor(#[from] CborError),
+    /// The signing key does not derive the transcript's outgoing owner ID.
+    #[error("owner-transfer signing key does not match the outgoing owner")]
+    IdentityMismatch,
     /// Signature verification failed.
     #[error("owner-transfer signature verification failed")]
     InvalidSignature,
@@ -74,11 +77,17 @@ impl OwnerTransferTranscript<'_> {
     }
 
     /// Verifies a transfer signature with the owner identity's Ed25519 key.
+    ///
+    /// The key must derive the transcript's `from` Syna ID, binding the
+    /// authorizing owner identity to the verifying key.
     pub fn verify(
         &self,
         identity_public: &[u8; 32],
         signature: &[u8; ED25519_SIGNATURE_LEN],
     ) -> Result<(), OwnerTransferError> {
+        if SynaId::from_public_key(identity_public) != *self.from {
+            return Err(OwnerTransferError::IdentityMismatch);
+        }
         let bytes = self.signing_bytes()?;
         let key = VerifyingKey::from_bytes(identity_public)
             .map_err(|_| OwnerTransferError::InvalidSignature)?;
@@ -208,5 +217,22 @@ mod tests {
                 .verify(&identity.signing_public(), &signature)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn transfer_verifier_binds_the_from_id_to_the_signing_key() {
+        let signer = Identity::generate().unwrap();
+        let claimed = Identity::generate().unwrap();
+        let server = [1_u8; 16];
+        let target = SynaId::from_bytes([2_u8; 16]);
+        let nonce = [3_u8; 32];
+        let claimed_id = claimed.syna_id();
+        let transcript = fixed_transcript(&server, &claimed_id, &target, 42, &nonce);
+        let signature =
+            signer.sign_domain(OWNER_TRANSFER_DOMAIN, &transcript.payload_bytes().unwrap());
+        assert!(matches!(
+            transcript.verify(&signer.signing_public(), &signature),
+            Err(OwnerTransferError::IdentityMismatch)
+        ));
     }
 }

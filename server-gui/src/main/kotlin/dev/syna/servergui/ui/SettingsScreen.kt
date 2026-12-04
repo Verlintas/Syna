@@ -32,6 +32,8 @@ fun SettingsScreen(
     config: AppConfig,
     configFile: String,
     locked: Boolean,
+    recoveryFailed: Boolean,
+    onAbandonRecovery: () -> Unit,
     resolver: ServerBinaryResolver,
     onSave: (AppConfig) -> Boolean,
     modifier: Modifier = Modifier,
@@ -49,7 +51,7 @@ fun SettingsScreen(
         resolver.resolve(draft.serverBinaryPath)
     }
     val validation = draft.validate()
-    val dirty = draft.normalized() != config
+    val dirty = !draft.normalized().editableEquals(config)
 
     Column(
         modifier = modifier
@@ -62,6 +64,13 @@ fun SettingsScreen(
                 color = SynaColors.Gold,
                 title = strings[StringKey.SETTINGS_ACTIVE_TITLE],
             )
+            if (recoveryFailed) {
+                Spacer(Modifier.height(8.dp))
+                GhostButton(
+                    text = strings[StringKey.BUTTON_ABANDON_RECOVERY],
+                    onClick = onAbandonRecovery,
+                )
+            }
             Spacer(Modifier.height(18.dp))
         }
 
@@ -95,12 +104,13 @@ fun SettingsScreen(
                         onClick = {
                             if (draft.language != preference) {
                                 // Persist only the language preference; unrelated unsaved
-                                // connection edits must not be written by this selector.
+                                // connection edits must not be written or discarded by
+                                // this selector.
                                 val candidate = config.copy(language = preference)
                                 val saved = onSave(candidate)
                                 languageSaveResult = saved
                                 if (saved) {
-                                    draft = candidate.normalized()
+                                    draft = draft.copy(language = preference)
                                     saveMessage = null
                                     saveFailed = false
                                 }

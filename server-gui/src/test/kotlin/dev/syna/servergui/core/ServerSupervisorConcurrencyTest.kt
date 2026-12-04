@@ -85,14 +85,22 @@ class ServerSupervisorConcurrencyTest {
             assertEquals(1L, countEntries(backupParent))
 
             Files.deleteIfExists(log)
+            val restoreStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
             val restore = async {
                 supervisor.restore(
                     config = config,
                     backupDirectory = backupSource,
                     safetyParent = directory.resolve("safety"),
+                    onProgress = { progress ->
+                        if (progress.stage == RestoreStage.SAFETY_BACKUP ||
+                            progress.stage == RestoreStage.COPYING_DATABASE
+                        ) {
+                            restoreStarted.complete(Unit)
+                        }
+                    },
                 )
             }
-            waitFor(busy)
+            restoreStarted.await()
             val rejectedBackup = supervisor.backup(config, backupParent)
             assertFalse(rejectedBackup.success)
             assertTrue(rejectedBackup.message.contains("restore", ignoreCase = true), rejectedBackup.message)

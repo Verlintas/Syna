@@ -169,6 +169,13 @@ future features MUST NOT inherit these claims without review.
   cannot detect a compromised endpoint.
 - **Spam/abuse.** E2EE prevents content scanning; invite-only registration, rate limits,
   blocks, and bans reduce abuse but do not eliminate it.
+- **Resource exhaustion.** The relay enforces per-mailbox, per-group, per-blob, and
+  per-avatar caps plus an aggregate per-identity storage ledger, a 4 KiB minimum blob
+  reservation charge, bounded background GC, per-IP and global unauthenticated buckets,
+  4 MiB message-fetch pages, and a free-disk watermark. These bound accidental and
+  single-identity exhaustion but cannot stop a Sybil with many identities, a hostile
+  host operator, or a network flood from consuming resources; those remain residual
+  availability risks.
 - **Post-quantum and supply chain.** v1 is vulnerable to harvest-now-decrypt-later.
   Power/timing/traffic side channels are not fully mitigated, and a compromised
   dependency, CI system, or release key defeats the design.
@@ -201,7 +208,7 @@ group metadata described in section 7.
 | At-rest database key | Random 32 bytes wrapped by Android Keystore; rotate only on reinstall; never export; destroy on wipe. |
 | Server identity and admin keys | Server Ed25519 generated at setup, 0600, included in backup; rotation is an explicit signed old-to-new proof and requires client confirmation. Admin Ed25519 keys are registered at setup or by the owner; local GUI token is random and 0600. Revoke by removing the key; rotate on suspicion; audit. |
 | Server profile and badge issuer keys | The server key signs its profile (name, avatar, description, admins, version). Developer/verification badge issuers are pinned keys shipped in the app; a badge is accepted only if the attestation signature verifies. Issuer key rotation requires an app update or signed key-rotation chain. A server cannot self-issue a badge. |
-| Backup/setup/invite material | Server backups are plaintext file trees with owner-only permissions and include the server identity/TLS keys; there is no built-in backup passphrase or Argon2id archive in v1, so operators must encrypt them before off-host storage. Setup/invite tokens are random and hashed; setup has a 15-minute TTL with an attempt lock, invites default to 7 days and are revocable. Live bearer/session/setup tokens should be revoked on restore. |
+| Backup/setup/invite material | Server backups are plaintext file trees with owner-only permissions and include the server identity/TLS keys; there is no built-in backup passphrase or Argon2id archive in v1, so operators must encrypt them before off-host storage. Setup/invite tokens are random and hashed; setup has a 15-minute TTL with global and per-source-IP rate buckets (malformed input cannot permanently lock claiming), invites default to 7 days and are revocable. Live bearer/session/setup tokens should be revoked on restore. |
 
 ## 9. Recovery and loss model
 
@@ -267,13 +274,20 @@ to the server and are stored encrypted at rest. Keystore keys are non-exportable
 supported, but root can copy the encrypted database and attack it offline. Server backups
 are plaintext file trees (database, blobs, avatars, TLS key/certificate) with owner-only
 permissions; they contain the server identity seed, TLS private key, admin
-configuration, and audit log. Operators MUST encrypt the backup directory before
-moving it off the host; the relay itself does not add an Argon2id/AEAD archive layer in
-this version. Live bearer, session, and setup tokens should be revoked on restore.
-Backups contain sensitive metadata and server-visible avatar/profile images even though
-message content is ciphertext. Restore can resurrect deleted ciphertext/metadata from an
-older snapshot; document this. Theft of a backup exposes metadata and the server key.
-Restore/rollback are documented and tested; old backups remain sensitive forever.
+configuration, and audit log. The backup process fails closed when the database says
+TLS was enabled but TLS material is omitted, when referenced blob/avatar trees are
+missing, or when a partial destination would otherwise look complete; `backup.json`
+records the schema, server ID, database hash, and per-file SHA-256/size. Operators MUST
+encrypt the backup directory before moving it off the host; the relay itself does not add
+an Argon2id/AEAD archive layer in this version. Restoring reuses bearer-token digests
+until their stored expiry, so revoke all live bearer/session tokens after restore; setup
+codes do not survive (a fresh code is generated only for an unclaimed server), and
+nonces issued before restore are invalid because the nonce key is bound to a per-process
+boot epoch. Backups contain sensitive metadata and server-visible avatar/profile images
+even though message content is ciphertext. Restore can resurrect deleted
+ciphertext/metadata from an older snapshot; document this. Theft of a backup exposes
+metadata and the server key. Restore/rollback are documented and tested; old backups
+remain sensitive forever.
 
 ## 13. Server administrator trust
 

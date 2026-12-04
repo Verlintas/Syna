@@ -63,6 +63,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun ConversationMediaSections(
     messages: List<ChatMessage>,
+    serverId: String,
     onDownloadAttachment: (String) -> Unit,
 ) {
     val images = remember(messages) { imageAttachments(messages) }
@@ -84,6 +85,7 @@ internal fun ConversationMediaSections(
                 items(images, key = { it.id }) { message ->
                     MediaTile(
                         message = message,
+                        serverId = serverId,
                         onOpen = { viewer = it },
                         onDownload = onDownloadAttachment,
                     )
@@ -104,7 +106,11 @@ internal fun ConversationMediaSections(
                         modifier = Modifier.padding(start = 62.dp),
                     )
                 }
-                FileAttachmentRow(message = message, onDownload = onDownloadAttachment)
+                FileAttachmentRow(
+                    message = message,
+                    serverId = serverId,
+                    onDownload = onDownloadAttachment,
+                )
             }
         }
         Spacer(Modifier.height(22.dp))
@@ -138,12 +144,17 @@ internal fun ConversationMediaSections(
 @Composable
 private fun MediaTile(
     message: ChatMessage,
+    serverId: String,
     onOpen: (ViewerImage) -> Unit,
     onDownload: (String) -> Unit,
 ) {
     val attachment = message.attachment ?: return
     val visuals = LocalSynaVisuals.current
-    val materialized = rememberMaterializedAttachment(attachment.blobId, attachment.localPath)
+    val materialized = rememberMaterializedAttachment(
+        blobId = attachment.blobId,
+        localPath = attachment.localPath,
+        serverId = serverId,
+    )
     val local = materialized.file
     val opening = materialized.loading && attachment.downloadState == "ready"
     val bitmap by produceState<ImageBitmap?>(initialValue = null, local?.absolutePath) {
@@ -230,6 +241,7 @@ private fun MediaTile(
 @Composable
 private fun FileAttachmentRow(
     message: ChatMessage,
+    serverId: String,
     onDownload: (String) -> Unit,
 ) {
     val attachment = message.attachment ?: return
@@ -265,7 +277,7 @@ private fun FileAttachmentRow(
                         openError = false
                         val local = withContext(Dispatchers.IO) {
                             LocalAttachmentStore.forContext(context)
-                                .materialize(attachment.blobId)
+                                .materialize(attachment.blobId, serverId)
                         }
                         opening = false
                         if (local != null) {
