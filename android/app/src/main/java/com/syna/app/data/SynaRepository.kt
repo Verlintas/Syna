@@ -1662,6 +1662,51 @@ class SynaRepository(context: Context) {
         }
     }
 
+    /**
+     * Fetches and verifies a contact's signed prekey bundle without adding them.
+     * The UI must show this preview and call [addContact] only after confirmation.
+     */
+    suspend fun previewContact(input: String): ContactPreview = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        val client = api ?: throw IllegalStateException("Connect to a server first.")
+        val peerId = normalizeSynaId(input)
+        if (peerId == id.synaIdHex()) {
+            throw IllegalArgumentException("That is your own Syna ID.")
+        }
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, id)
+                val existing = current.contactFor(peerId)
+                val bundle = client.fetchBundle(peerId, current.token)
+                try {
+                    val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+                    val avatar = resolveAvatarLocked(
+                        client,
+                        peer.synaIdHex,
+                        peer.avatarId,
+                        peer.avatarHash,
+                        existing,
+                    )
+                    ContactPreview(
+                        synaIdHex = peer.synaIdHex,
+                        synaIdHuman = peer.synaIdHuman,
+                        displayName = peer.displayName,
+                        avatarPath = avatar.path,
+                        signingPublic = peer.signingPublic.toBase64Url(),
+                        profileVersion = peer.profileVersion.toLong(),
+                        alreadyContact = existing != null && !existing.hidden,
+                    )
+                } finally {
+                    bundle.wipe()
+                }
+            } catch (failure: Exception) {
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
     suspend fun addContact(input: String): String = mutex.withLock {
         val id = identity ?: throw IllegalStateException("Create your identity first.")
         val client = api ?: throw IllegalStateException("Connect to a server first.")

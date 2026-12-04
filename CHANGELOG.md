@@ -49,6 +49,9 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   message content or contact lists.
 - Android: Server details is now a full-screen page with its own back action and
   background tap shielding, instead of a modal bottom sheet.
+- Android: adding a contact now fetches and verifies the signed prekey bundle
+  first, then shows name, avatar, Syna ID, and existing-contact state for
+  confirmation before writing anything local.
 - Android: Server details explains what the relay can see (account/routing
   metadata, IP, encrypted envelope retention) and what remains unreadable.
 - Android: shared motion tokens now drive tab changes, bottom navigation

@@ -121,6 +121,7 @@ import android.provider.Settings as AndroidSettings
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -130,6 +131,7 @@ import androidx.compose.ui.unit.dp
 import com.syna.app.BuildConfig
 import com.syna.app.data.ChatMessage
 import com.syna.app.data.Contact
+import com.syna.app.data.ContactPreview
 import com.syna.app.data.CreatedInvite
 import com.syna.app.data.GroupInviteEntry
 import com.syna.app.data.GroupInviteRedemption
@@ -172,6 +174,7 @@ fun HomeScreen(
     onRemoveServer: suspend (String) -> Unit,
     onSetArchived: suspend (String, Boolean) -> Unit,
     onAddContact: suspend (String) -> String,
+    onPreviewContact: suspend (String) -> com.syna.app.data.ContactPreview,
     onCreateGroup: suspend (String, List<String>) -> String,
     onJoinGroup: suspend (String, String?) -> GroupInviteRedemption,
     onDeleteContact: suspend (String) -> Unit,
@@ -460,6 +463,7 @@ fun HomeScreen(
     if (showAddSheet) {
         AddContactSheet(
             onDismiss = { showAddSheet = false },
+            onPreview = onPreviewContact,
             onAdd = { input ->
                 val peerId = onAddContact(input)
                 showAddSheet = false
@@ -3169,6 +3173,7 @@ private fun AddServerSheet(
 @Composable
 private fun AddContactSheet(
     onDismiss: () -> Unit,
+    onPreview: suspend (String) -> com.syna.app.data.ContactPreview,
     onAdd: suspend (String) -> Unit,
     onJoinGroup: () -> Unit,
 ) {
@@ -3176,6 +3181,8 @@ private fun AddContactSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var input by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<com.syna.app.data.ContactPreview?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val scanner = rememberSynaQrScanner { raw ->
@@ -3267,19 +3274,19 @@ private fun AddContactSheet(
             }
             Spacer(Modifier.height(20.dp))
             SynaPrimaryButton(
-                text = "Add contact",
-                busy = busy,
+                text = "Review contact",
+                busy = busy || previewBusy,
                 enabled = input.isNotBlank(),
                 onClick = {
                     scope.launch {
-                        busy = true
+                        previewBusy = true
                         localError = null
                         try {
-                            onAdd(input.trim())
+                            preview = onPreview(input.trim())
                         } catch (failure: Exception) {
-                            localError = failure.message ?: "That Syna ID could not be added."
+                            localError = failure.message ?: "That Syna ID could not be verified."
                         } finally {
-                            busy = false
+                            previewBusy = false
                         }
                     }
                 },
@@ -3287,7 +3294,7 @@ private fun AddContactSheet(
             Spacer(Modifier.height(4.dp))
             TextButton(
                 onClick = onJoinGroup,
-                enabled = !busy,
+                enabled = !busy && !previewBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
@@ -3295,6 +3302,70 @@ private fun AddContactSheet(
                 Text("Join a group instead")
             }
         }
+    }
+    preview?.let { contact ->
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = {
+                Text(if (contact.alreadyContact) "Refresh this contact?" else "Add this contact?")
+            },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    InitialAvatar(
+                        name = contact.displayName.ifBlank { "Syna user" },
+                        seed = contact.synaIdHex,
+                        size = 72.dp,
+                        avatarPath = contact.avatarPath.takeIf { it.isNotBlank() },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        contact.displayName.ifBlank { "Syna user" },
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        contact.synaIdHuman,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = visuals.mutedText,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Check the name and Syna ID with the person who shared them. " +
+                            "The safety number can be compared after adding.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.mutedText,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        preview = null
+                        scope.launch {
+                            busy = true
+                            localError = null
+                            try {
+                                onAdd(contact.synaIdHex)
+                            } catch (failure: Exception) {
+                                localError = failure.message ?: "That Syna ID could not be added."
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (contact.alreadyContact) "Refresh" else "Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { preview = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 

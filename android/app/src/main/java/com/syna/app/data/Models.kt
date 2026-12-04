@@ -849,6 +849,17 @@ data class ServerSummary(
     val unread: Int,
 )
 
+/** Verified public contact facts shown before a contact is added. */
+data class ContactPreview(
+    val synaIdHex: String,
+    val synaIdHuman: String,
+    val displayName: String,
+    val avatarPath: String,
+    val signingPublic: String,
+    val profileVersion: Long,
+    val alreadyContact: Boolean,
+)
+
 /** Verified public server facts shown before an admission is committed. */
 data class ServerJoinPreview(
     val serverUrl: String,

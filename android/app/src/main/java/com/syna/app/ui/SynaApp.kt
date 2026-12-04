@@ -373,6 +373,7 @@ fun SynaApp(repository: SynaRepository) {
                             onRemoveServer = { serverId -> repository.removeServer(serverId) },
                             onSetArchived = { peer, archived -> repository.setArchived(peer, archived) },
                             onAddContact = { input -> repository.addContact(input) },
+                            onPreviewContact = { input -> repository.previewContact(input) },
                             onCreateGroup = { name, members -> repository.createGroup(name, members) },
                             onJoinGroup = { input, groupIdHint ->
                                 repository.redeemGroupInvite(input, groupIdHint)
