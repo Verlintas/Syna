@@ -105,7 +105,9 @@ fun SynaApp(repository: SynaRepository) {
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var appLocked by remember { mutableStateOf(false) }
+    var appLocked by remember {
+        mutableStateOf(snapshot.state.settings.appLockEnabled && !AppLockSession.unlocked)
+    }
     var appLeftAt by remember { mutableLongStateOf(0L) }
     var appUnlockedAt by remember { mutableLongStateOf(0L) }
     var chatPeer by rememberSaveable { mutableStateOf<String?>(null) }
@@ -125,10 +127,14 @@ fun SynaApp(repository: SynaRepository) {
     LaunchedEffect(Unit) { repository.start() }
     LaunchedEffect(snapshot.phase, snapshot.state.settings.appLockEnabled) {
         if (snapshot.phase != Phase.READY) return@LaunchedEffect
-        appLocked = snapshot.state.settings.appLockEnabled
+        appLocked = snapshot.state.settings.appLockEnabled && !AppLockSession.unlocked
     }
-    LaunchedEffect(snapshot.phase, snapshot.state.serverIdHex, shortcutKey) {
-        LauncherShortcutPublisher.update(context, snapshot)
+    LaunchedEffect(snapshot.phase, snapshot.state.serverIdHex, shortcutKey, appLocked) {
+        if (snapshot.phase == Phase.READY && appLocked) {
+            LauncherShortcutPublisher.removeDynamic(context)
+        } else {
+            LauncherShortcutPublisher.update(context, snapshot)
+        }
     }
     LaunchedEffect(snapshot.phase) {
         if (snapshot.phase != Phase.READY) {
@@ -227,6 +233,7 @@ fun SynaApp(repository: SynaRepository) {
                         (timeout == 0L || SystemClock.elapsedRealtime() - appLeftAt >= timeout) &&
                         SystemClock.elapsedRealtime() - appUnlockedAt > 1_500
                     ) {
+                        AppLockSession.unlocked = false
                         appLocked = true
                     }
                     appLeftAt = 0
@@ -251,11 +258,13 @@ fun SynaApp(repository: SynaRepository) {
             if (appLocked && snapshot.phase == Phase.READY) {
                 AppLockScreen(
                     onUnlocked = {
+                        AppLockSession.unlocked = true
                         appUnlockedAt = SystemClock.elapsedRealtime()
                         appLeftAt = 0
                         appLocked = false
                     },
                     onDisableLock = {
+                        AppLockSession.unlocked = false
                         appLocked = false
                         repository.updateSettings(
                             snapshot.state.settings.copy(appLockEnabled = false),
@@ -292,7 +301,7 @@ fun SynaApp(repository: SynaRepository) {
                             acceptUnknownTls = acceptUnknownTls,
                         )
                     },
-                    onConnectServer = { url, code, setupMode, fingerprint, inviteId, acceptUnknownTls ->
+                    onConnectServer = { url, code, setupMode, fingerprint, inviteId, acceptUnknownTls, expectedServerId ->
                         scope.launch {
                             runCatching {
                                 repository.connectServer(
@@ -302,6 +311,7 @@ fun SynaApp(repository: SynaRepository) {
                                     fingerprint,
                                     acceptUnknownTls,
                                     inviteId,
+                                    expectedServerId,
                                 )
                             }
                         }
@@ -395,7 +405,7 @@ fun SynaApp(repository: SynaRepository) {
                                     acceptUnknownTls = acceptUnknownTls,
                                 )
                             },
-                            onAddServer = { url, code, setupMode, fingerprint, inviteId, acceptUnknownTls ->
+                            onAddServer = { url, code, setupMode, fingerprint, inviteId, acceptUnknownTls, expectedServerId ->
                                 repository.connectServer(
                                     url,
                                     code,
@@ -403,6 +413,7 @@ fun SynaApp(repository: SynaRepository) {
                                     fingerprint,
                                     acceptUnknownTls,
                                     inviteId,
+                                    expectedServerId,
                                 )
                             },
                             onSetServerBackgroundSync = { serverId, enabled ->
@@ -753,6 +764,7 @@ fun SynaApp(repository: SynaRepository) {
             }
             }
         }
+        if (!appLocked) {
         pendingShare?.let { shared ->
             ShareTargetSheet(
                 snapshot = snapshot,
@@ -784,7 +796,13 @@ fun SynaApp(repository: SynaRepository) {
                 onRemoveServer = { repository.removeServerAfterIdentityChange() },
             )
         }
+        }
     }
+}
+
+/** Process-local unlock marker survives activity recreation but not process death. */
+internal object AppLockSession {
+    var unlocked: Boolean = false
 }
 
 /**

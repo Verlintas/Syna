@@ -2910,7 +2910,7 @@ mod tests {
     #[test]
     fn server_hello_bridge_verifies() {
         let server = crypto::Ed25519KeyPair::generate().unwrap();
-        let server_id = [4_u8; 16];
+        let server_id = syna_core::server_identity::server_id_from_public(&server.public_bytes());
         let nonce = [5_u8; 32];
         let fingerprint = [6_u8; 32];
         let hello = ServerHello {
@@ -2939,6 +2939,27 @@ mod tests {
             )
             .is_err()
         );
+        let other = crypto::Ed25519KeyPair::generate().unwrap();
+        let other_id = syna_core::server_identity::server_id_from_public(&other.public_bytes());
+        let forged = ServerHello {
+            server_id: &server_id,
+            server_pub: &other.public_bytes(),
+            nonce: &nonce,
+            tls_fingerprint: Some(&fingerprint),
+        };
+        let forged_payload = forged.signing_bytes().unwrap();
+        let forged_signature = other.sign(&crypto::domain_separator("server-hello", &forged_payload));
+        assert!(
+            verify_server_hello(
+                other.public_bytes().to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&fingerprint),
+                forged_signature.to_vec(),
+            )
+            .is_err()
+        );
+        assert_ne!(other_id, server_id);
     }
 
     #[test]

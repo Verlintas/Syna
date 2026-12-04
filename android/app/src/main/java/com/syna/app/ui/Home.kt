@@ -192,7 +192,7 @@ fun HomeScreen(
     onReconnect: () -> Unit,
     onSwitchServer: suspend (String) -> Unit,
     onPreviewServer: suspend (String, String?, Boolean) -> com.syna.app.data.ServerJoinPreview,
-    onAddServer: suspend (String, String, Boolean, String?, String?, Boolean) -> Unit,
+    onAddServer: suspend (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
     onSetServerBackgroundSync: suspend (String, Boolean) -> Unit,
     onCreateInvite: suspend () -> CreatedInvite,
     onListInvites: suspend () -> List<InviteSummary>,
@@ -2996,7 +2996,7 @@ private fun AddServerSheet(
     snapshot: UiSnapshot,
     onDismiss: () -> Unit,
     onPreview: suspend (String, String?, Boolean) -> com.syna.app.data.ServerJoinPreview,
-    onConnect: suspend (String, String, Boolean, String?, String?, Boolean) -> Unit,
+    onConnect: suspend (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -3190,6 +3190,7 @@ private fun AddServerSheet(
     preview?.let { verified ->
         ServerJoinPreviewDialog(
             preview = verified,
+            setupMode = setupMode,
             onDismiss = { preview = null },
             onConfirm = {
                 preview = null
@@ -3197,7 +3198,15 @@ private fun AddServerSheet(
                     busy = true
                     error = null
                     try {
-                        onConnect(url, code, setupMode, fingerprint, inviteId, acceptUnknownTls)
+                        onConnect(
+                            url,
+                            code,
+                            setupMode,
+                            verified.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                            inviteId,
+                            acceptUnknownTls,
+                            verified.serverIdHex,
+                        )
                         onDismiss()
                     } catch (failure: Exception) {
                         error = failure.message ?: "The server could not be added."

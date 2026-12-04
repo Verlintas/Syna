@@ -841,6 +841,7 @@ class SynaRepository(context: Context) {
         expectedTlsFingerprint: String? = null,
         acceptUnknownTls: Boolean = false,
         inviteId: String? = null,
+        expectedServerId: String? = null,
     ) = mutex.withLock {
         val id = identity ?: throw IllegalStateException("Create your identity first.")
         val baseUrl = normalizeServerUrl(rawUrl)
@@ -895,6 +896,13 @@ class SynaRepository(context: Context) {
                     allowUnknownCertificate = allowTrustOnFirstUse,
                 )
                 val info = client.serverInfo()
+                if (expectedServerId != null &&
+                    !info.serverId.equals(expectedServerId, ignoreCase = true)
+                ) {
+                    throw IllegalStateException(
+                        "The server identity changed after the preview. Review it again.",
+                    )
+                }
                 // connectServer is an explicit claim/add flow. A fresh install or
                 // the first server after removing the last one has no stored
                 // identity yet; the TLS pin and signed hello are still verified,
@@ -1012,7 +1020,9 @@ class SynaRepository(context: Context) {
                 }
                 val authInfo = client.serverInfo()
                 require(authInfo.serverId.equals(info.serverId, ignoreCase = true) &&
-                    authInfo.fingerprint.equals(info.fingerprint, ignoreCase = true)
+                    authInfo.fingerprint.equals(info.fingerprint, ignoreCase = true) &&
+                    (expectedServerId == null ||
+                        authInfo.serverId.equals(expectedServerId, ignoreCase = true))
                 ) {
                     "The server identity changed during admission."
                 }

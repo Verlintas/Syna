@@ -29,6 +29,7 @@ import com.syna.app.data.NotificationSummaryContent
 import com.syna.app.data.PersistedState
 import com.syna.app.data.Phase
 import com.syna.app.data.SynaRepository
+import com.syna.app.ui.AppLockSession
 import com.syna.app.data.activeConversationIdsFor
 import com.syna.app.data.contactFor
 import com.syna.app.data.displayNameFor
@@ -194,6 +195,11 @@ class SynaDeliveryService : Service() {
     }
 
     private fun handleReplyIntent(intent: Intent) {
+        if (repository.snapshot.value.state.settings.appLockEnabled &&
+            !AppLockSession.unlocked
+        ) {
+            return
+        }
         val validation = NotificationReplyPolicy.validate(
             serverId = intent.getStringExtra(NotificationReplyContract.EXTRA_SERVER_ID),
             conversationId = intent.getStringExtra(NotificationReplyContract.EXTRA_CONVERSATION_ID),
@@ -296,6 +302,11 @@ class SynaDeliveryService : Service() {
     }
 
     private fun handleActionIntent(intent: Intent) {
+        if (repository.snapshot.value.state.settings.appLockEnabled &&
+            !AppLockSession.unlocked
+        ) {
+            return
+        }
         val validation = NotificationActionPolicy.validate(
             action = intent.action,
             serverId = intent.getStringExtra(NotificationActionContract.EXTRA_SERVER_ID),
@@ -677,7 +688,8 @@ class SynaDeliveryService : Service() {
         replyEligible: Boolean,
         actionsEligible: Boolean,
     ) {
-        val hideDetails = state.settings.hideNotificationDetails
+        val appLocked = state.settings.appLockEnabled
+        val hideDetails = state.settings.hideNotificationDetails || appLocked
         val name = if (hideDetails) "Syna" else state.displayNameFor(peerIdHex)
         val serverName = state.serverName.ifBlank { "Syna" }
         val text = if (hideDetails) {
@@ -705,7 +717,7 @@ class SynaDeliveryService : Service() {
             .setGroup(notificationGroupKeyFor(serverIdHex))
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setDeleteIntent(dismissIntent(serverIdHex, peerIdHex, notificationId))
-        if (replyEligible) {
+        if (replyEligible && !appLocked) {
             builder.addAction(
                 replyAction(
                     serverIdHex = serverIdHex,
@@ -713,7 +725,7 @@ class SynaDeliveryService : Service() {
                 ),
             )
         }
-        if (actionsEligible) {
+        if (actionsEligible && !appLocked) {
             builder.addAction(
                 markReadAction(
                     serverIdHex = serverIdHex,

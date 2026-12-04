@@ -79,7 +79,7 @@ fun OnboardingScreen(
     snapshot: UiSnapshot,
     onCreateIdentity: (String) -> Unit,
     onPreviewServer: suspend (String, String?, Boolean) -> ServerJoinPreview,
-    onConnectServer: (String, String, Boolean, String?, String?, Boolean) -> Unit,
+    onConnectServer: (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
 ) {
     val state = snapshot.state
     var step by rememberSaveable {
@@ -179,14 +179,16 @@ fun OnboardingScreen(
                         busy = snapshot.busy,
                         error = snapshot.error,
                         onPreview = onPreviewServer,
-                        onConnect = { acceptUnknownTls ->
+                        onConnect = { acceptUnknownTls, verified ->
                             onConnectServer(
                                 serverUrl,
                                 code,
                                 setupMode,
-                                scannedFingerprint,
+                                verified?.tlsFingerprintHex?.takeIf { it.isNotBlank() }
+                                    ?: scannedFingerprint,
                                 scannedInviteId,
                                 acceptUnknownTls,
+                                verified?.serverIdHex,
                             )
                         },
                     )
@@ -444,7 +446,7 @@ private fun ServerStep(
     busy: Boolean,
     error: String?,
     onPreview: suspend (String, String?, Boolean) -> ServerJoinPreview,
-    onConnect: (Boolean) -> Unit,
+    onConnect: (Boolean, ServerJoinPreview?) -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -688,10 +690,11 @@ private fun ServerStep(
     preview?.let { verified ->
         ServerJoinPreviewDialog(
             preview = verified,
+            setupMode = setupMode,
             onDismiss = { preview = null },
             onConfirm = {
                 preview = null
-                onConnect(acceptUnknownTls)
+                onConnect(acceptUnknownTls, verified)
             },
         )
     }

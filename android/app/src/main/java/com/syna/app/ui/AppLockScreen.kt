@@ -49,6 +49,7 @@ fun AppLockScreen(
     val visuals = LocalSynaVisuals.current
     var error by remember { mutableStateOf<String?>(null) }
     var prompted by remember { mutableStateOf(false) }
+    var promptUnavailable by remember { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -70,6 +71,7 @@ fun AppLockScreen(
                 "Confirm your device screen lock",
             )
             if (activity == null || intent == null) {
+                promptUnavailable = true
                 error = "The device screen lock could not be opened."
             } else {
                 error = null
@@ -116,7 +118,7 @@ fun AppLockScreen(
             onClick = prompt,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (!secure) {
+        if (!secure || promptUnavailable) {
             Spacer(Modifier.height(12.dp))
             TextButton(
                 onClick = {

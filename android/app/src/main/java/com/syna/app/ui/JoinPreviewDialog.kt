@@ -28,15 +28,15 @@ import com.syna.core.synaIdHuman
 @Composable
 fun ServerJoinPreviewDialog(
     preview: ServerJoinPreview,
+    setupMode: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val identity = runCatching { synaIdHuman(preview.serverIdHex) }
         .getOrDefault(preview.serverIdHex)
-    val mode = when {
-        preview.claimed -> "Join server"
-        else -> "Claim server"
-    }
+    // A claimed server needs an invite; an unclaimed server needs owner setup.
+    val modeMismatch = preview.claimed == setupMode
+    val mode = if (setupMode) "Claim server" else "Join server"
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${preview.name.ifBlank { "Syna server" }} · $mode") },
@@ -59,6 +59,17 @@ fun ServerJoinPreviewDialog(
                     preview.tlsFingerprintHex.ifBlank { "Not used (plain HTTP)" },
                     monospace = preview.tlsFingerprintHex.isNotBlank(),
                 )
+                if (modeMismatch) {
+                    Text(
+                        if (preview.claimed) {
+                            "This server already has an owner. Switch to Invite mode before confirming."
+                        } else {
+                            "This server is unclaimed. Switch to Owner setup before confirming."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Text(
                     if (preview.claimed) {
                         "This server already has an owner. Your invite code determines the " +
@@ -74,7 +85,7 @@ fun ServerJoinPreviewDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(mode) }
+            TextButton(onClick = onConfirm, enabled = !modeMismatch) { Text(mode) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
