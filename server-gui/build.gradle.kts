@@ -1,4 +1,9 @@
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.Properties
@@ -291,6 +296,7 @@ kotlin {
 val hostOs = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
 val isWindowsHost = hostOs.contains("win")
 val isMacHost = hostOs.contains("mac")
+val isLinuxHost = hostOs.contains("linux")
 
 val hostTargetFormat = when {
     isMacHost -> TargetFormat.Dmg
@@ -330,6 +336,7 @@ val bundledServerResourcesDir = layout.buildDirectory.dir("generated/bundled-app
 // createReleaseDistributable (and every packageRelease* task) uses main-release/.
 val debugAppImageRoot = layout.buildDirectory.dir("compose/binaries/main/app")
 val releaseAppImageRoot = layout.buildDirectory.dir("compose/binaries/main-release/app")
+val releaseDebRoot = layout.buildDirectory.dir("compose/binaries/main-release/deb")
 val packagedAppImageRoots = listOf(debugAppImageRoot, releaseAppImageRoot)
 val repositoryRoot = layout.projectDirectory.dir("..")
 val defaultServerBinary = repositoryRoot.file("target/release/$bundledServerBinaryName")
@@ -386,6 +393,117 @@ fun fixBundledServerExecutable(appImageRoot: File, binaryName: String): File {
         )
     }
     return binary
+}
+
+/** Returns the first executable named [name] on PATH, or null when it is not installed. */
+fun findExecutableOnPath(name: String): File? = System.getenv("PATH")
+    .orEmpty()
+    .split(File.pathSeparator)
+    .asSequence()
+    .filter { it.isNotBlank() }
+    .map { File(it, name) }
+    .firstOrNull { it.isFile && it.canExecute() }
+
+/** Runs dpkg-deb, failing with the command output when it exits non-zero. */
+fun runDpkgDeb(dpkgDeb: File, vararg arguments: String) {
+    val command = listOf(dpkgDeb.absolutePath) + arguments
+    val process = try {
+        ProcessBuilder(command).redirectErrorStream(true).start()
+    } catch (error: IOException) {
+        throw GradleException(
+            "Could not run '${command.joinToString(" ")}': ${error.message}",
+            error,
+        )
+    }
+    val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+    val exitCode = process.waitFor()
+    if (exitCode != 0) {
+        throw GradleException(
+            "Command failed with exit code $exitCode: ${command.joinToString(" ")}" +
+                if (output.isEmpty()) "" else "\n$output",
+        )
+    }
+}
+
+/**
+ * Restores the executable bit on the bundled relay inside a finished DEB.
+ *
+ * jpackage drops Unix file modes when it copies app resources into the package
+ * payload: the relay is executable in the app image after
+ * [fixBundledServerExecutable], but the DEB stores it as a non-executable file.
+ * The installer is already archived at this point, so the app-image fix cannot
+ * repair it; the final .deb has to be unpacked, chmodded, and rebuilt.
+ *
+ * The DEBIAN control directory from `dpkg-deb -R` is reused as-is, preserving
+ * the package name, version, scripts, and other control metadata. The rebuilt
+ * archive is written to a temporary file and moved over the original so a
+ * failed rebuild never leaves a truncated installer behind.
+ */
+fun repackDebWithExecutableRelay(deb: File, binaryName: String) {
+    val dpkgDeb = findExecutableOnPath("dpkg-deb")
+        ?: throw GradleException(
+            "dpkg-deb was not found on PATH. It is required to restore the executable " +
+                "bit on $binaryName inside ${deb.name}; install dpkg (or dpkg-dev).",
+        )
+
+    val tempRoot = Files.createTempDirectory(deb.parentFile.toPath(), ".deb-repack-").toFile()
+    val extractedRoot = File(tempRoot, "root")
+    val rebuiltDeb = File(tempRoot, "${deb.name}.tmp")
+    try {
+        runDpkgDeb(dpkgDeb, "-R", deb.absolutePath, extractedRoot.absolutePath)
+
+        val expectedRelay = File(
+            extractedRoot,
+            "opt/syna-server-gui/lib/app/resources/$binaryName",
+        )
+        val relay = expectedRelay.takeIf { it.isFile }
+            ?: extractedRoot.walkTopDown()
+                .filter { it.isFile && it.name == binaryName }
+                .firstOrNull { file ->
+                    file.parentFile?.name == "resources" &&
+                        file.parentFile?.parentFile?.name == "app"
+                }
+            ?: throw GradleException(
+                "The extracted DEB ${deb.name} has no app/resources/$binaryName payload, " +
+                    "so its executable bit cannot be restored. Expected $expectedRelay or " +
+                    "any */app/resources/$binaryName under ${extractedRoot.absolutePath}.",
+            )
+
+        val executablePermissions = PosixFilePermissions.fromString("rwxr-xr-x")
+        Files.setPosixFilePermissions(relay.toPath(), executablePermissions)
+        if (Files.getPosixFilePermissions(relay.toPath()) != executablePermissions) {
+            throw GradleException(
+                "Could not set mode 0755 on the bundled server: ${relay.absolutePath}.",
+            )
+        }
+
+        // --root-owner-group keeps the conventional root:root ownership in the
+        // rebuilt data archive even though this build runs as an ordinary user.
+        runDpkgDeb(
+            dpkgDeb,
+            "--root-owner-group",
+            "-b",
+            extractedRoot.absolutePath,
+            rebuiltDeb.absolutePath,
+        )
+
+        try {
+            Files.move(
+                rebuiltDeb.toPath(),
+                deb.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (notAtomic: AtomicMoveNotSupportedException) {
+            Files.move(
+                rebuiltDeb.toPath(),
+                deb.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+    } finally {
+        tempRoot.deleteRecursively()
+    }
 }
 
 val prepareBundledServerBinary = tasks.register<StageBundledServerBinary>("prepareBundledServerBinary") {
@@ -489,6 +607,39 @@ tasks.matching { it.name in installerTaskNames }.configureEach {
     doFirst {
         val binary = fixBundledServerExecutable(appImageRoot.get().asFile, bundledServerBinaryName)
         logger.lifecycle("Bundled server ready for packaging: ${binary.absolutePath}")
+    }
+}
+
+// Fixing the app image is not enough on Linux: jpackage archives the app
+// resources into the DEB without Unix modes, so the relay is executable before
+// jpackage runs but non-executable inside the finished package. The installer
+// is already built at that point, so repack the final .deb after jpackage's own
+// actions. doLast is part of packageReleaseDeb itself, which guarantees it runs
+// before the task completes and therefore before verifyReleaseArtifacts and the
+// release workflow's verify-installer.sh step. Non-Linux hosts never register
+// the repack (and do not build this task at all).
+tasks.matching { it.name == "packageReleaseDeb" }.configureEach {
+    if (isLinuxHost) {
+        doLast {
+            val debDirectory = releaseDebRoot.get().asFile
+            val producedDebs = debDirectory.listFiles { file ->
+                file.isFile && file.extension.equals("deb", ignoreCase = true)
+            }.orEmpty()
+            if (producedDebs.isEmpty()) {
+                throw GradleException(
+                    "packageReleaseDeb did not produce a .deb under " +
+                        "${debDirectory.absolutePath}; cannot restore the bundled " +
+                        "server's executable bit.",
+                )
+            }
+            producedDebs.sortedBy { it.name }.forEach { deb ->
+                logger.lifecycle(
+                    "Repacking ${deb.name} to restore the bundled server executable bit.",
+                )
+                repackDebWithExecutableRelay(deb, bundledServerBinaryName)
+                logger.lifecycle("Linux DEB repacked: ${deb.absolutePath}")
+            }
+        }
     }
 }
 
