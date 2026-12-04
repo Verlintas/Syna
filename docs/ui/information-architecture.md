@@ -7,7 +7,8 @@ Implementation note (2026-12-04): Android now has a verified join/claim preview
 (SRV-02, without inviter/badge data), a device-credential App lock (LOCK-01/SET-09),
 a tap-to-view burn cover (CHT-15 recipient side), message info, group member
 profiles, a full-screen Server details page (including Leave server, member
-directory, and relay-visibility notes), and a Security view that reports
+directory, relay-visibility notes, and a verified Change server address flow),
+and a Security view that reports
 device-lock, app-lock, verified-contact, and server-pin state. The desktop admin
 console remains a supervisor rather than the full admin surface described below;
 the remaining server admin pages are partial.
@@ -143,7 +144,8 @@ and every send names the target server.
   Home** shortcut or a Chat Info Server section: name, avatar, badge, address, state, `srv:`
   ID, fingerprint, your identity, member count, a **Switch server** row that
   opens the same SRV-09 dropdown, View server profile, "What this server can see", and
-  leave. Ordinary users see the member count but no server-wide directory; group members see
+  leave. The Address row also offers **Change address** (SRV-17). Ordinary users see the
+  member count but no server-wide directory; group members see
   their group's member list inside Chat Info. Administration lives on the Server Profile page,
   not on Server Home.
 - **Server profile (SRV-14)** is the signed public identity page: avatar, name, `srv:` ID,
@@ -412,6 +414,22 @@ the full Chat Info page; `GRP-02` is its group variant.
   moderation guarantee). Actions: View server profile, Close. Invalid/removed badges show
   Unverified and a warning; never a silent downgrade. Works offline from the cached
   attestation.
+- **SRV-17 Change server address** — Server Home → Address → **Change address** for the
+  active saved server, used when a relay or its FRP node moves but the server identity stays
+  the same. The new address is normalized; an HTTPS→HTTP downgrade and any address already
+  used by another saved server are refused. HTTP remains allowed only for HTTP→HTTP and is
+  visibly warned. The probe contacts only the new address, sends no admission code or token,
+  and permits an unknown certificate so a changed FRP TLS terminator can be reviewed. The
+  signed hello must derive the saved `srv:` ID and server fingerprint, and the advertised TLS
+  fingerprint must match the certificate actually presented. A changed certificate shows old
+  and new fingerprints and requires an explicit "I verified this certificate change" check;
+  a different server ID is always refused and points to **Add server**. **Use new address**
+  re-runs the probe under the repository lock and compares the reviewed server ID and TLS
+  fingerprint before writing. Apply swaps the transport address and certificate pin in the
+  active state and matching saved snapshot, reconnects, and keeps the identity, token,
+  contacts, groups, messages, sessions, prekeys, drafts, pins, pending sends, unread state,
+  and a non-blank custom server name. The old address need not be reachable. Success is
+  announced; probe, identity, and reconnect errors remain explicit.
 
 **Admin (Android, limited v1.x concept)**
 - **ADM-01 Overview** — health, queue, storage, last backup, alerts. Read-only except
@@ -880,6 +898,12 @@ v1.
   retention still applies to queued ciphertext/metadata.
 - **Server pin changed:** block all network operations for that profile until reviewed;
   local history remains readable.
+- **Changing server address:** probe only the new address and keep local state. If its
+  signed identity differs, refuse and direct the person to **Add server**; if the
+  certificate changed for the same identity, require explicit fingerprint confirmation. A
+  failed apply before commit leaves the old address and connection intact; a failure after
+  commit leaves the new address saved and shows the reconnect error with **Reconnect**
+  available.
 - **Server badge invalid, expired, or removed:** show no row badge; Server profile and the
   badge sheet show an **Unverified** warning and keep the fingerprint. A previously seen badge
   never silently downgrades; do not substitute a gray row badge.

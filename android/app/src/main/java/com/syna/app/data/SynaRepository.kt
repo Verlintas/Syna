@@ -1124,6 +1124,213 @@ class SynaRepository(context: Context) {
         }
     }
 
+    /**
+     * Probes a new transport address for the active saved server without
+     * changing any state.
+     *
+     * The probe trusts an unknown certificate so a relay whose FRP node
+     * changed can be reviewed. The signed hello must still derive the exact
+     * stored server ID and fingerprint, and the advertised TLS fingerprint
+     * must match the certificate actually presented. The old address is never
+     * contacted.
+     */
+    suspend fun previewServerAddress(rawUrl: String): ServerAddressPreview = mutex.withLock {
+        previewServerAddressLocked(rawUrl)
+    }
+
+    private suspend fun previewServerAddressLocked(rawUrl: String): ServerAddressPreview {
+        require(current.serverUrl.isNotBlank() && current.serverIdHex.isNotBlank()) {
+            "Add a server before changing its address."
+        }
+        require(current.serverFingerprintHex.isNotBlank()) {
+            "The saved server identity is incomplete. Remove it and add the server again."
+        }
+        val candidate = serverAddressCandidate(
+            rawUrl = rawUrl,
+            currentUrl = current.serverUrl,
+            currentServerId = current.serverIdHex,
+            savedServerUrls = current.serverStates
+                .filterKeys { !it.equals(current.serverIdHex, ignoreCase = true) }
+                .mapValues { it.value.serverUrl },
+        )
+        requireServerAddressChangeAllowed(candidate)
+        val baseUrl = candidate.normalizedUrl
+        val client = SynaApi(
+            baseUrl = baseUrl,
+            pinnedTlsFingerprint = null,
+            allowUnknownCertificate = baseUrl.startsWith("https://"),
+        )
+        val info = client.serverInfo()
+        val tlsFingerprint = try {
+            val verified = verifyServerInfoLocked(client, baseUrl, info)
+            // verifyServerInfoLocked returns before its key-binding check for
+            // plain HTTP, but the hello still carries the server public key.
+            // Bind the declared ID/fingerprint to that key here as well so an
+            // HTTP-to-HTTP move cannot copy the saved fields onto a new key.
+            // On HTTPS this check already ran and is intentionally repeated.
+            val serverPublicKey = info.serverPub.hexToBytes()
+            try {
+                requireServerIdentityBinding(
+                    serverPublicKey = serverPublicKey,
+                    declaredServerId = info.serverId,
+                    declaredFingerprint = info.fingerprint,
+                    storedServerId = current.serverIdHex,
+                    storedFingerprint = current.serverFingerprintHex,
+                )
+            } finally {
+                serverPublicKey.wipe()
+            }
+            verified
+        } catch (failure: IllegalStateException) {
+            throw mapServerAddressIdentityFailure(info, failure)
+        }
+        val newTlsFingerprint = tlsFingerprint.lowercase()
+        if (!candidate.plainHttp && newTlsFingerprint.isBlank()) {
+            throw IllegalStateException("The TLS handshake did not provide a certificate.")
+        }
+        val storedTlsFingerprint =
+            normalizeTlsFingerprint(current.tlsFingerprintHex).orEmpty()
+        return ServerAddressPreview(
+            serverUrl = baseUrl,
+            serverIdHex = info.serverId.lowercase(),
+            storedServerIdHex = current.serverIdHex.lowercase(),
+            serverFingerprintHex = info.fingerprint.lowercase(),
+            storedServerFingerprintHex = current.serverFingerprintHex.lowercase(),
+            storedTlsFingerprintHex = storedTlsFingerprint,
+            tlsFingerprintHex = newTlsFingerprint,
+            tlsChanged = serverAddressTlsFingerprintChanged(
+                storedTlsFingerprintHex = storedTlsFingerprint,
+                newTlsFingerprintHex = newTlsFingerprint,
+                currentUrlWasHttps = current.serverUrl.startsWith("https://"),
+            ),
+            plainHttp = candidate.plainHttp,
+            serverName = current.serverName.ifBlank { serverDisplayName(baseUrl) },
+        )
+    }
+
+    /**
+     * Changes the transport address of the active saved server to a previously
+     * reviewed address.
+     *
+     * The preview is re-run under the repository mutex and the reviewed server
+     * ID and TLS fingerprint must still match before anything is written. A
+     * changed certificate needs [acceptTlsChange]; a different server identity
+     * is always refused. Local history, identity, token, contacts, groups,
+     * sessions, drafts, pins, pending sends, and unread state are untouched.
+     * The old address is not contacted, so it may already be offline.
+     */
+    suspend fun changeServerAddress(
+        rawUrl: String,
+        expectedServerIdHex: String,
+        expectedTlsFingerprintHex: String,
+        acceptTlsChange: Boolean,
+    ) = mutex.withLock {
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        require(expectedServerIdHex.isNotBlank()) {
+            "Check the new server address before saving it."
+        }
+        require(current.serverIdHex.equals(expectedServerIdHex, ignoreCase = true)) {
+            "The saved server changed. Check the new address again."
+        }
+        withBusyLocked("Checking the new server address…") {
+            var committed = false
+            try {
+                val preview = previewServerAddressLocked(rawUrl)
+                if (!serverAddressReviewMatches(
+                        preview = preview,
+                        expectedServerIdHex = expectedServerIdHex,
+                        expectedTlsFingerprintHex = expectedTlsFingerprintHex,
+                    )
+                ) {
+                    throw IllegalStateException(
+                        "The server identity or certificate changed after you checked it. " +
+                            "Check the new address again before saving.",
+                    )
+                }
+                if (preview.tlsChanged && !acceptTlsChange) {
+                    throw IllegalArgumentException(
+                        "Confirm that you verified the new certificate before using this address.",
+                    )
+                }
+                val newTlsFingerprint = if (preview.plainHttp) "" else preview.tlsFingerprintHex
+                val newServerName = current.serverName.takeIf { it.isNotBlank() }
+                    ?: serverDisplayName(preview.serverUrl)
+                stopPolling()
+                current = current.withServerAddressChange(
+                    newServerUrl = preview.serverUrl,
+                    newServerName = newServerName,
+                    newTlsFingerprintHex = newTlsFingerprint,
+                )
+                val client = SynaApi(
+                    baseUrl = current.serverUrl,
+                    pinnedTlsFingerprint = normalizeTlsFingerprint(newTlsFingerprint),
+                    allowUnknownCertificate = newTlsFingerprint.isBlank(),
+                )
+                api = client
+                identityVerifiedThisProcess = false
+                connected = false
+                pinRotation = null
+                pinRotationDismissed = false
+                error = null
+                syncError = null
+                pushRegistrationMemo.invalidate()
+                persistLocked()
+                committed = true
+                ensureAuthLocked(client, id)
+                connected = true
+                error = null
+                syncError = null
+                lastServerProfileSync = 0
+                notice = "Server address changed. Reconnected to " +
+                    current.serverName.ifBlank { "the server" } + "."
+                persistLocked()
+                publishLocked()
+                startPollingLocked()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (committed) {
+                    val message = "The new address was saved, but reconnecting failed: " +
+                        displayError(failure)
+                    connected = false
+                    error = message
+                    syncError = message
+                    publishLocked()
+                    throw IllegalStateException(message)
+                }
+                error = displayError(failure)
+                publishLocked()
+                throw failure
+            }
+        }
+    }
+
+    /**
+     * A different signed server identity is never accepted by the address
+     * change flow. The message points at Add server because only the explicit
+     * claim flow may bind a new server to this identity.
+     */
+    private fun mapServerAddressIdentityFailure(
+        info: ServerInfoDto,
+        failure: IllegalStateException,
+    ): IllegalStateException {
+        val message = failure.message.orEmpty()
+        val identityMismatch = message.contains("different Syna server") ||
+            message.contains("identity fingerprint changed") ||
+            message.contains("public key does not match the server identity saved") ||
+            message.contains("public key does not match the fingerprint saved") ||
+            !info.serverId.equals(current.serverIdHex, ignoreCase = true) ||
+            !info.fingerprint.equals(current.serverFingerprintHex, ignoreCase = true)
+        return if (identityMismatch) {
+            IllegalStateException(
+                "That address belongs to a different Syna server. Use \"Add server\" to add " +
+                    "it instead. The saved server was not changed.",
+            )
+        } else {
+            failure
+        }
+    }
+
     suspend fun switchServer(serverIdHex: String) = mutex.withLock {
         if (serverIdHex == current.serverIdHex && serverIdHex.isNotBlank()) return@withLock
         val target = current.serverStates[serverIdHex]

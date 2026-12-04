@@ -440,6 +440,17 @@ fun SynaApp(repository: SynaRepository) {
                             onClearServerAvatar = { repository.clearServerAvatar() },
                             onSetBackgroundSync = { enabled -> repository.setBackgroundSync(enabled) },
                             onReconnect = { scope.launch { runCatching { repository.reconnect() } } },
+                            onPreviewServerAddress = { url ->
+                                repository.previewServerAddress(url)
+                            },
+                            onChangeServerAddress = { url, serverId, tlsFingerprint, acceptTlsChange ->
+                                repository.changeServerAddress(
+                                    url,
+                                    serverId,
+                                    tlsFingerprint,
+                                    acceptTlsChange,
+                                )
+                            },
                             onSwitchServer = { serverId -> repository.switchServer(serverId) },
                             onPreviewServer = { url, fingerprint, acceptUnknownTls ->
                                 repository.previewServer(

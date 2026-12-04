@@ -189,6 +189,8 @@ fun HomeScreen(
     onSetBackgroundSync: suspend (Boolean) -> Unit,
     onClearAvatar: suspend () -> Unit,
     onReconnect: () -> Unit,
+    onPreviewServerAddress: suspend (String) -> com.syna.app.data.ServerAddressPreview,
+    onChangeServerAddress: suspend (String, String, String, Boolean) -> Unit,
     onSwitchServer: suspend (String) -> Unit,
     onPreviewServer: suspend (String, String?, Boolean) -> com.syna.app.data.ServerJoinPreview,
     onAddServer: suspend (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
@@ -425,6 +427,8 @@ fun HomeScreen(
                 showServerSheet = false
                 onReconnect()
             },
+            onPreviewServerAddress = onPreviewServerAddress,
+            onChangeServerAddress = onChangeServerAddress,
             onUpdateServerName = onUpdateServerName,
             onUpdateServerAvatar = onUpdateServerAvatar,
             onClearServerAvatar = onClearServerAvatar,

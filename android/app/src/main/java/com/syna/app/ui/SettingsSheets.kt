@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -102,6 +103,7 @@ import com.syna.app.data.CreatedInvite
 import com.syna.app.data.InviteSummary
 import com.syna.app.data.OwnerTransferPolicy
 import com.syna.app.data.PatternStyle
+import com.syna.app.data.ServerAddressPreview
 import com.syna.app.data.ServerMemberSummary
 import com.syna.app.data.Settings
 import java.io.File
@@ -1196,6 +1198,8 @@ fun ServerDetailsSheet(
     snapshot: UiSnapshot,
     onDismiss: () -> Unit,
     onReconnect: () -> Unit,
+    onPreviewServerAddress: suspend (String) -> ServerAddressPreview,
+    onChangeServerAddress: suspend (String, String, String, Boolean) -> Unit,
     onUpdateServerName: suspend (String) -> Unit,
     onUpdateServerAvatar: suspend (Uri) -> Unit,
     onClearServerAvatar: suspend () -> Unit,
@@ -1222,6 +1226,7 @@ fun ServerDetailsSheet(
         return name.takeIf { it.isNotBlank() && !it.equals(normalized, ignoreCase = true) }
     }
     var showEditName by remember { mutableStateOf(false) }
+    var showChangeAddress by remember { mutableStateOf(false) }
     var showRemoveAvatar by remember { mutableStateOf(false) }
     var showInvites by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
@@ -1383,12 +1388,23 @@ fun ServerDetailsSheet(
                 }
             }
             Spacer(Modifier.height(26.dp))
-            DetailRow(
-                label = "Address",
-                value = state.serverUrl,
-                copyable = true,
-                copyLabel = "Server address",
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.weight(1f)) {
+                    DetailRow(
+                        label = "Address",
+                        value = state.serverUrl,
+                        copyable = true,
+                        copyLabel = "Server address",
+                    )
+                }
+                TextButton(
+                    onClick = { showChangeAddress = true },
+                    enabled = !avatarBusy,
+                    modifier = Modifier.a11yLabel("Change server address"),
+                ) {
+                    Text("Change address")
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(
                 label = "Server ID",
@@ -1576,6 +1592,19 @@ fun ServerDetailsSheet(
             )
             }
         }
+    }
+    if (showChangeAddress) {
+        ChangeServerAddressDialog(
+            currentServerUrl = state.serverUrl,
+            serverName = state.serverName,
+            onPreview = onPreviewServerAddress,
+            onChange = onChangeServerAddress,
+            onDismiss = { showChangeAddress = false },
+            onApplied = {
+                showChangeAddress = false
+                onDismiss()
+            },
+        )
     }
     if (showRemoveLocal) {
         AlertDialog(
@@ -1843,6 +1872,305 @@ fun ServerDetailsSheet(
             },
         )
     }
+}
+
+@Composable
+private fun ChangeServerAddressDialog(
+    currentServerUrl: String,
+    serverName: String,
+    onPreview: suspend (String) -> ServerAddressPreview,
+    onChange: suspend (String, String, String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onApplied: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val scope = rememberCoroutineScope()
+    var newUrl by remember { mutableStateOf("") }
+    var preview by remember { mutableStateOf<ServerAddressPreview?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var busyLabel by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var acceptTlsChange by remember { mutableStateOf(false) }
+
+    fun checkAddress() {
+        val input = newUrl.trim()
+        if (input.isBlank()) {
+            error = "Enter the new server address."
+            return
+        }
+        scope.launch {
+            busy = true
+            busyLabel = "Checking the new address…"
+            error = null
+            preview = null
+            acceptTlsChange = false
+            try {
+                preview = onPreview(input)
+            } catch (failure: Exception) {
+                error = failure.message ?: "The new address could not be checked."
+            } finally {
+                busy = false
+                busyLabel = null
+            }
+        }
+    }
+
+    fun applyAddress() {
+        val reviewed = preview ?: return
+        scope.launch {
+            busy = true
+            busyLabel = "Changing the address…"
+            error = null
+            try {
+                onChange(
+                    reviewed.serverUrl,
+                    reviewed.serverIdHex,
+                    reviewed.tlsFingerprintHex,
+                    acceptTlsChange,
+                )
+                busy = false
+                busyLabel = null
+                onApplied()
+            } catch (failure: Exception) {
+                error = failure.message ?: "The server address could not be changed."
+            } finally {
+                busy = false
+                busyLabel = null
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Change server address") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 540.dp)
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+            ) {
+                Text(
+                    "Use this when the same server moved to a new address. Your identity, " +
+                        "token, contacts, groups, messages, sessions, drafts, pins, and " +
+                        "unread state stay on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Server",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    serverName.ifBlank { "Syna server" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Current address",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    currentServerUrl,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = newUrl,
+                    onValueChange = {
+                        newUrl = it.trim()
+                        preview = null
+                        acceptTlsChange = false
+                        error = null
+                    },
+                    label = { Text("New address") },
+                    placeholder = { Text("https://relay.example.test:8443") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = ::checkAddress,
+                    enabled = newUrl.isNotBlank() && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Check address")
+                }
+                preview?.let { checked ->
+                    Spacer(Modifier.height(14.dp))
+                    InlineNotice(
+                        text = "Server identity matches this saved server.",
+                        tone = NoticeTone.NEUTRAL,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "New address",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        checked.serverUrl,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Server ID",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        formatServerIdHuman(checked.serverIdHex),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (checked.plainHttp) {
+                        InlineNotice(
+                            text = "Plain HTTP. Traffic is not encrypted or authenticated by TLS. " +
+                                "This is allowed only because the current address is already HTTP.",
+                            tone = NoticeTone.WARNING,
+                        )
+                    } else if (checked.tlsChanged) {
+                        Text(
+                            "TLS certificate changed",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = visuals.danger,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "The new address presents a different certificate. FRP nodes may " +
+                                "terminate TLS differently. Compare these fingerprints before " +
+                                "trusting the change.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Old certificate",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = visuals.mutedText,
+                        )
+                        Text(
+                            checked.storedTlsFingerprintHex.ifBlank { "No pin was recorded." },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "New certificate",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = visuals.mutedText,
+                        )
+                        Text(
+                            checked.tlsFingerprintHex,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = acceptTlsChange,
+                                onCheckedChange = {
+                                    acceptTlsChange = it
+                                    error = null
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.a11yLabel(
+                                    "I verified this certificate change",
+                                ),
+                            )
+                            Text(
+                                "I verified this certificate change",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = visuals.danger,
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (checked.storedTlsFingerprintHex.isBlank()) {
+                                "HTTPS certificate will be recorded for this server."
+                            } else {
+                                "TLS certificate unchanged."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.accent,
+                        )
+                        if (checked.tlsFingerprintHex.isNotBlank()) {
+                            Text(
+                                checked.tlsFingerprintHex,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = visuals.mutedText,
+                            )
+                        }
+                    }
+                }
+                if (busyLabel != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            busyLabel.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = visuals.mutedText,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                    }
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        error.orEmpty(),
+                        color = visuals.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "The old address does not need to be reachable. The new address must " +
+                        "present this server's signed identity before anything is saved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = ::applyAddress,
+                enabled = preview != null &&
+                    (!(preview?.tlsChanged ?: false) || acceptTlsChange) &&
+                    !busy,
+            ) {
+                Text("Use new address")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
