@@ -90,6 +90,8 @@ data class ServerInfoDto(
     @SerialName("setup_required") val setupRequired: Boolean = false,
     @SerialName("tls_fingerprint") val tlsFingerprint: String? = null,
     @SerialName("hello_sig") val helloSig: String? = null,
+    /** Optional echo of the address-change probe challenge. */
+    val challenge: String? = null,
 )
 
 @Serializable
@@ -285,8 +287,9 @@ internal fun findTlsPinMismatchCause(failure: Throwable?): TlsPinMismatchExcepti
 /**
  * REST client for the M1 relay.
  *
- * HTTPS uses TLS 1.3 with certificate pinning; plain HTTP remains available for
- * local development and is visibly warned in the UI.
+ * HTTPS uses the platform TLS stack with certificate-fingerprint pinning. The
+ * negotiated TLS version is not asserted here; plain HTTP remains available
+ * for local development and is visibly warned in the UI.
  */
 class SynaApi(
     val baseUrl: String,
@@ -318,6 +321,12 @@ class SynaApi(
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS)
+        // A pinned transport must stay bound to the exact reviewed host and
+        // scheme. Redirects could silently downgrade HTTPS or move the request
+        // (and its bearer token) to another host, so every relay request
+        // refuses 3xx responses instead.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .apply {
             val trust = tlsTrustManager ?: return@apply
             val context = SSLContext.getInstance("TLS")
@@ -348,8 +357,8 @@ class SynaApi(
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
 
-    suspend fun serverInfo(): ServerInfoDto =
-        decodeJson(getJson("/v1/server"), ServerInfoDto.serializer())
+    suspend fun serverInfo(challenge: String? = null): ServerInfoDto =
+        decodeJson(getJson(serverInfoPath(challenge)), ServerInfoDto.serializer())
 
     /**
      * Fetches the signed server hello over a short-lived unpinned connection.
@@ -1295,6 +1304,14 @@ class SynaApi(
         try {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.bytes() ?: ByteArray(0)
+                if (response.code in 300..399) {
+                    throw ApiException(
+                        status = response.code,
+                        code = REDIRECT_REFUSED,
+                        serverMessage = "The server replied with a redirect. Syna does not " +
+                            "follow server redirects.",
+                    )
+                }
                 if (!response.isSuccessful) {
                     throw apiError(
                         response.code,
@@ -1332,6 +1349,7 @@ class SynaApi(
         val IMAGE_MEDIA_TYPE = "image/jpeg".toMediaType()
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         val OCTET_STREAM = "application/octet-stream".toMediaType()
+        const val REDIRECT_REFUSED = "redirect_refused"
     }
 }
 
@@ -1459,6 +1477,34 @@ fun serverDisplayName(baseUrl: String): String {
     val host = url.host
     return if (url.port == 80 || url.port == 443) host else "$host:${url.port}"
 }
+
+/**
+ * Builds the `GET /v1/server` path for an optional address-change challenge.
+ *
+ * Ordinary server info calls pass `null` and keep the legacy path and signed
+ * transcript. A provided challenge must be exactly 32 hex-encoded bytes; the
+ * relay rejects any other length or alphabet with `invalid_challenge`.
+ */
+internal fun serverInfoPath(challenge: String?): String {
+    if (challenge == null) return "/v1/server"
+    require(challenge.length == 64 && challenge.all { it.isHexDigit() }) {
+        "A server challenge must be exactly 64 hex characters."
+    }
+    return "/v1/server?challenge=$challenge"
+}
+
+/**
+ * Checks an optional `challenge` echo from `GET /v1/server`.
+ *
+ * The hello signature over the client challenge is authoritative, so a server
+ * that omits the echo is still acceptable. When the field is present it must be
+ * the exact challenge this probe sent; an empty or different echo is rejected.
+ */
+internal fun serverHelloChallengeEchoMatches(requestedHex: String, echoedHex: String?): Boolean =
+    echoedHex == null || echoedHex.equals(requestedHex, ignoreCase = true)
+
+private fun Char.isHexDigit(): Boolean =
+    this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
 @Serializable
 data class BlobReservationDto(

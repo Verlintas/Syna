@@ -767,9 +767,23 @@ zero, so the macOS short version is mapped monotonically:
 Artifacts are renamed by the attach workflow to
 `syna-server-macos-<version>.dmg`, `syna-server-windows-<version>.msi`, and
 `syna-server-linux-<version>.deb`, so the original jpackage filename is not the
-published name. The packaging table in `docs/server-gui.md` still shows older
-`1.0.0`/`0.1.0` examples; this section and `android/gradle.properties` are
-authoritative for the prepared v0.1.2 release.
+published name.
+
+Build and verify the **Release** installers from `server-gui/`:
+
+```sh
+cargo build --release --locked -p syna-server
+cd server-gui
+./gradlew test packageReleaseDmg verifyReleaseArtifacts --no-build-cache
+# Use packageReleaseMsi on Windows or packageReleaseDeb on Linux.
+```
+
+Release packaging writes to
+`build/compose/binaries/main-release/{dmg,msi,deb}` and the verified app image is
+`build/compose/binaries/main-release/app`. The debug `packageDmg`/`packageMsi`/
+`packageDeb` tasks write under `build/compose/binaries/main/` and are for
+development only. `ensureBundledServerExecutable` runs for
+`createReleaseDistributable` and every `packageRelease*` task.
 
 `scripts/verify-installer.sh` opens a DMG or DEB, checks the bundled relay and
 launcher, verifies the embedded version, and scans for forbidden files.

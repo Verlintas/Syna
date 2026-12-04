@@ -69,6 +69,17 @@ grep -q 'cargo build --release --locked' "$DESKTOP" \
     || fail "server-gui-release.yml must build the relay with --locked"
 grep -q 'gradlew test' "$DESKTOP" \
     || fail "server-gui-release.yml must run Gradle tests before packaging"
+grep -q 'packageReleaseDmg' "$DESKTOP" \
+    || fail "server-gui-release.yml must package the Release DMG"
+grep -q 'packageReleaseMsi' "$DESKTOP" \
+    || fail "server-gui-release.yml must package the Release MSI"
+grep -q 'packageReleaseDeb' "$DESKTOP" \
+    || fail "server-gui-release.yml must package the Release DEB"
+grep -q 'main-release' "$DESKTOP" \
+    || fail "server-gui-release.yml must use main-release artifacts"
+if grep -Eq 'gradle_task: package(Dmg|Msi|Deb)$' "$DESKTOP"; then
+    fail "server-gui-release.yml still uses debug packageDmg/packageMsi/packageDeb tasks"
+fi
 
 for wrapper in \
     "$ROOT/android/gradle/wrapper/gradle-wrapper.properties" \

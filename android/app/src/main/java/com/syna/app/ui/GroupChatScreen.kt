@@ -178,6 +178,7 @@ fun GroupChatScreen(
     onBack: () -> Unit,
     onSend: (String, ReplyTo?) -> Unit,
     onRetry: (String) -> Unit,
+    onCancelQueued: (String) -> Unit,
     onMarkRead: () -> Unit,
     onMarkUnread: () -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -611,13 +612,27 @@ fun GroupChatScreen(
                         Text(group.name, style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "${group.members.size} members · end-to-end encrypted",
+                            if (group.isEnded) {
+                                "Group ended"
+                            } else {
+                                "${group.members.size} members · end-to-end encrypted"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalSynaVisuals.current.mutedText,
+                            modifier = if (group.isEnded) {
+                                Modifier.politeLiveRegion()
+                            } else {
+                                Modifier
+                            },
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "Send the first message to this group.",
+                            if (group.isEnded) {
+                                "The last member left. History stays on this device, but this " +
+                                    "group can no longer send or receive messages."
+                            } else {
+                                "Send the first message to this group."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = LocalSynaVisuals.current.mutedText,
                             textAlign = TextAlign.Center,
@@ -667,6 +682,7 @@ fun GroupChatScreen(
                                             }
                                         },
                                         onRetry = onRetry,
+                                        onCancelQueued = onCancelQueued,
                                         onDownload = onDownloadAttachment,
                                         onRevealBurn = { onBurnVisible(setOf(it.id)) },
                                         onLongPress = { actionMessage = it },
@@ -688,7 +704,7 @@ fun GroupChatScreen(
                         trackColor = Color.Transparent,
                     )
                 }
-                if (group.left) {
+                if (group.isReadOnly) {
                     Surface(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         shape = RoundedCornerShape(16.dp),
@@ -696,10 +712,12 @@ fun GroupChatScreen(
                         border = BorderStroke(1.dp, LocalSynaVisuals.current.outline),
                     ) {
                         Text(
-                            "You left this group. History stays on this device, but new messages are no longer sent or received.",
+                            groupReadOnlyBanner(group).orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalSynaVisuals.current.mutedText,
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier
+                                .padding(14.dp)
+                                .politeLiveRegion(),
                         )
                     }
                 } else if (!group.mlsEnabled) {
@@ -825,7 +843,9 @@ fun GroupChatScreen(
                 actionMessage = null
                 infoTarget = message
             },
-            reactionsEnabled = target != null && !message.isExpired(),
+            reactionsEnabled = target != null &&
+                message.status != MessageStatus.CANCELLED &&
+                !message.isExpired(),
             onReact = { emoji ->
                 actionMessage = null
                 if (target != null) onToggleReaction(target, emoji)
@@ -839,6 +859,11 @@ fun GroupChatScreen(
                 snapshot.identityName
             } else {
                 state.displayNameFor(message.senderIdHex.orEmpty())
+            },
+            onCancelQueued = if (message.outgoing && message.status == MessageStatus.QUEUED) {
+                { onCancelQueued(message.id) }
+            } else {
+                null
             },
             onDismiss = { infoTarget = null },
         )
@@ -976,14 +1001,14 @@ private fun GroupHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (connected) {
-                            "${group.members.size} members · " +
+                        when {
+                            group.isEnded -> "Group ended · history only"
+                            connected -> "${group.members.size} members · " +
                                 serverContextLabel(serverName, serverIdHex)
-                        } else {
-                            "Offline · ${formatShortServerId(serverIdHex)}"
+                            else -> "Offline · ${formatShortServerId(serverIdHex)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (connected) visuals.mutedText else visuals.danger,
+                        color = if (connected || group.isEnded) visuals.mutedText else visuals.danger,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.politeLiveRegion(),
@@ -1167,11 +1192,13 @@ private fun GroupBubble(
     reactions: List<ReactionChip>,
     onToggleReaction: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onCancelQueued: (String) -> Unit,
     onDownload: (String) -> Unit,
     onRevealBurn: (ChatMessage) -> Unit,
     onLongPress: (ChatMessage) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
+    var confirmCancelQueued by remember(message.id) { mutableStateOf(false) }
     val awaitingBurnReveal =
         !message.outgoing && message.burnAfterReadMs > 0 && message.expiresAt == 0L
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1320,7 +1347,7 @@ private fun GroupBubble(
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
-                                "Queued — sends when connected",
+                                "Queued — not sent",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = visuals.accent,
                                 modifier = Modifier
@@ -1329,6 +1356,35 @@ private fun GroupBubble(
                                         onClick = { onRetry(message.id) },
                                     )
                                     .politeLiveRegion(),
+                            )
+                            Text(
+                                " · ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.mutedText,
+                            )
+                            Text(
+                                "Cancel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.danger,
+                                modifier = Modifier.clickable(
+                                    onClickLabel = "Cancel queued send",
+                                    onClick = { confirmCancelQueued = true },
+                                ),
+                            )
+                        }
+                        MessageStatus.CANCELLED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (edited != null) {
+                                EditedMarker()
+                                Text(
+                                    " · ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = visuals.mutedText,
+                                )
+                            }
+                            Text(
+                                "Cancelled — not sent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.mutedText,
                             )
                         }
                         else -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1355,6 +1411,30 @@ private fun GroupBubble(
                 }
             }
         }
+    }
+    if (confirmCancelQueued) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelQueued = false },
+            title = { Text("Cancel queued send?") },
+            text = {
+                Text(
+                    "This removes the message from the outbox. It will not be sent when " +
+                        "the connection returns, and the bubble stays in this group as " +
+                        "cancelled history.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancelQueued = false
+                    onCancelQueued(message.id)
+                }) {
+                    Text("Cancel send", color = visuals.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelQueued = false }) { Text("Keep queued") }
+            },
+        )
     }
 }
 
@@ -1521,7 +1601,7 @@ private fun GroupInfoScreen(
     var showLeave by remember { mutableStateOf(false) }
     var showVerifiedRepair by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    val membershipUnverified = isOwner && !group.left && (
+    val membershipUnverified = isOwner && !group.isReadOnly && (
         snapshot.error?.startsWith(MEMBERSHIP_UNVERIFIED_PREFIX) == true ||
             snapshot.syncError?.startsWith(MEMBERSHIP_UNVERIFIED_PREFIX) == true
         )
@@ -1550,8 +1630,8 @@ private fun GroupInfoScreen(
             }
         }
     }
-    LaunchedEffect(group.groupIdHex, canManageInvites, group.left, repo) {
-        if (!canManageInvites || group.left || repo == null) {
+    LaunchedEffect(group.groupIdHex, canManageInvites, group.isReadOnly, repo) {
+        if (!canManageInvites || group.isReadOnly || repo == null) {
             pendingJoinRequests = null
             return@LaunchedEffect
         }
@@ -1607,21 +1687,30 @@ private fun GroupInfoScreen(
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        "${group.members.size} members · ${when {
-                            group.left -> "you left this group"
-                            isOwner -> "you own this group"
-                            actorRole == GroupPermissions.ADMIN -> "you are an admin"
-                            else -> "you are a member"
-                        }}",
+                        if (group.isEnded) {
+                            GROUP_ENDED_INFO_SUMMARY
+                        } else {
+                            "${group.members.size} members · ${when {
+                                group.left -> "you left this group"
+                                isOwner -> "you own this group"
+                                actorRole == GroupPermissions.ADMIN -> "you are an admin"
+                                else -> "you are a member"
+                            }}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = visuals.mutedText,
+                        modifier = if (group.isEnded) {
+                            Modifier.politeLiveRegion()
+                        } else {
+                            Modifier
+                        },
                     )
                     Spacer(Modifier.height(14.dp))
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (canManage && !group.left) {
+                        if (canManage && !group.isReadOnly) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 InfoPill(if (group.avatarPath.isBlank()) "Add photo" else "Change photo") {
                                     avatarPicker.launch(
@@ -1636,7 +1725,7 @@ private fun GroupInfoScreen(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (canManage && !group.left) {
+                            if (canManage && !group.isReadOnly) {
                                 InfoPill("Add member") { showAdd = true }
                                 if (canManageInvites) {
                                     InfoPill("Invite link") { showInvites = true }
@@ -1673,7 +1762,11 @@ private fun GroupInfoScreen(
                 SectionCard {
                     if (visibleMembers.isEmpty()) {
                         Text(
-                            "No matching members.",
+                            if (group.isEnded) {
+                                "Group ended. No owner or members remain."
+                            } else {
+                                "No matching members."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = visuals.mutedText,
                             modifier = Modifier.padding(14.dp),
@@ -1717,7 +1810,7 @@ private fun GroupInfoScreen(
                                     color = visuals.mutedText,
                                 )
                             }
-                            if (!group.left &&
+                            if (!group.isReadOnly &&
                                 member.synaIdHex != snapshot.identityHex &&
                                 canChangeRoles
                             ) {
@@ -1737,7 +1830,7 @@ private fun GroupInfoScreen(
                                     ) { Text("Demote") }
                                 }
                             }
-                            if (!group.left &&
+                            if (!group.isReadOnly &&
                                 member.synaIdHex != snapshot.identityHex &&
                                 GroupPermissions.canRemoveMember(actorRole, member.role)
                             ) {
@@ -1759,7 +1852,7 @@ private fun GroupInfoScreen(
                         }
                     }
                 }
-                if (canManageInvites && !group.left) {
+                if (canManageInvites && !group.isReadOnly) {
                     Spacer(Modifier.height(22.dp))
                     SectionLabel("Invites")
                     Spacer(Modifier.height(7.dp))
@@ -1884,7 +1977,7 @@ private fun GroupInfoScreen(
                 SectionLabel("Membership")
                 Spacer(Modifier.height(7.dp))
                 SectionCard {
-                    if (isOwner && !group.left && group.members.size > 1) {
+                    if (isOwner && !group.isReadOnly && group.members.size > 1) {
                         SettingRow(
                             title = "Transfer ownership",
                             subtitle = "Choose a member to become owner. You become an admin; " +
@@ -1897,7 +1990,7 @@ private fun GroupInfoScreen(
                             modifier = Modifier.padding(start = 48.dp),
                         )
                     }
-                    if (!isOwner && !group.left) {
+                    if (!isOwner && !group.isReadOnly) {
                         SettingRow(
                             title = "Accept ownership transfer",
                             subtitle = "Allow the current owner to make you the group owner. " +
@@ -1915,13 +2008,16 @@ private fun GroupInfoScreen(
                     }
                     SettingRow(
                         title = when {
+                            group.isEnded -> "Group ended"
                             group.left -> "Left group"
                             isOwner && group.members.size == 1 -> "Leave and delete group"
-                            isOwner -> "Leave group"
                             else -> "Leave group"
                         },
                         subtitle = when {
-                            group.left -> "Your local history remains; the server no longer routes this group to you."
+                            group.isEnded ->
+                                "No owner or members remain. This conversation is read-only history."
+                            group.left ->
+                                "Your local history remains; the server no longer routes this group to you."
                             isOwner && group.members.size > 1 ->
                                 "Transfer ownership or remove the other members before leaving."
                             isOwner && group.members.size == 1 ->
@@ -1929,12 +2025,12 @@ private fun GroupInfoScreen(
                             else -> "Leave without deleting local message history."
                         },
                         icon = Icons.Outlined.Logout,
-                        onClick = if (!group.left && (!isOwner || group.members.size == 1)) {
+                        onClick = if (!group.isReadOnly && (!isOwner || group.members.size == 1)) {
                             { showLeave = true }
                         } else {
                             null
                         },
-                        destructive = !group.left,
+                        destructive = !group.isReadOnly,
                     )
                 }
                 Spacer(Modifier.height(22.dp))
@@ -2013,7 +2109,7 @@ private fun GroupInfoScreen(
         }
     }
 
-    if (showInvites && canManageInvites && !group.left) {
+    if (showInvites && canManageInvites && !group.isReadOnly) {
         GroupInvitesSheet(
             snapshot = snapshot,
             group = group,

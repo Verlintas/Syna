@@ -2,6 +2,7 @@
 
 use crate::store::{self, StoreError};
 use axum::body::Bytes;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
@@ -710,9 +711,15 @@ impl AppState {
     /// needs async filesystem work.
     pub async fn maintenance(&self) {
         self.sweep_group_log();
-        if let Err(error) = blobs::sweep_expired(self, now_ms()).await {
+        let now = now_ms();
+        if let Err(error) = blobs::sweep_expired(self, now).await {
             tracing::warn!(code = error.code, "blob sweep failed");
         }
+        // Bounded crash-orphan cleanup runs after row/file expiry sweeps, so a
+        // file whose row was just removed is caught in the same pass once it is
+        // older than the safety age.
+        blobs::sweep_orphan_files(self, now).await;
+        avatars::sweep_orphan_files(self, now).await;
     }
 
     fn subscribe_events(
@@ -761,9 +768,12 @@ impl AppState {
         }
         let now = now_ms();
         let mut seen = HashSet::new();
+        // Bound the work even if a legacy or future caller supplies a larger
+        // list: a normal group update is at most old + new membership.
         let candidates: Vec<SynaId> = recipients
             .into_iter()
             .filter(|identity| seen.insert(*identity))
+            .take(MAX_PUSH_FANOUT)
             .collect();
         if candidates.is_empty() {
             return;
@@ -1944,6 +1954,22 @@ impl ApiError {
                 "group_not_empty",
                 "only the sole owner can delete this group",
             ),
+            StoreError::NotAuthorized => {
+                Self::forbidden("caller is not authorized for this operation")
+            }
+            StoreError::GroupChanged => Self::new(
+                StatusCode::CONFLICT,
+                "membership_changed",
+                "group state changed concurrently; reload and retry",
+            ),
+            StoreError::UnknownGroupMember => Self::bad_request(
+                "unknown_group_member",
+                "every new group member must be registered on this relay",
+            ),
+            StoreError::GroupTooLarge => Self::bad_request(
+                "group_too_large",
+                "group membership exceeds the 256-member limit",
+            ),
             StoreError::OwnerCannotDelete => Self::new(
                 StatusCode::CONFLICT,
                 "owner_transfer_required",
@@ -2080,6 +2106,16 @@ struct ServerResponse {
     tls_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hello_sig: Option<String>,
+    /// Echo of a client-chosen address-change probe challenge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    challenge: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct ServerInfoQuery {
+    /// Optional 64-hex client challenge for an address-change probe.
+    #[serde(default)]
+    challenge: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2565,6 +2601,7 @@ async fn health() -> &'static str {
 
 async fn server_info(
     State(state): State<Arc<AppState>>,
+    query: Result<Query<ServerInfoQuery>, QueryRejection>,
     ip: ClientIp,
 ) -> Result<Json<ServerResponse>, ApiError> {
     let now = now_ms();
@@ -2576,6 +2613,8 @@ async fn server_info(
         SERVER_INFO_IP_REFILL_PER_MS,
         "server info rate limit exceeded; retry later",
     )?;
+    let query = query.map_err(|_| invalid_challenge())?;
+    let client_challenge = parse_client_challenge(query.0.challenge.as_deref())?;
     let nonce = state.issue_nonce(now)?;
     let db = state.db()?;
     let claimed = store::has_identity(&db).map_err(ApiError::from_store)?;
@@ -2586,6 +2625,7 @@ async fn server_info(
             server_pub: &state.server_public,
             nonce: &nonce,
             tls_fingerprint: Some(fingerprint),
+            client_challenge: client_challenge.as_ref(),
         };
         let payload = hello
             .signing_bytes()
@@ -2605,6 +2645,7 @@ async fn server_info(
         setup_required: !claimed,
         tls_fingerprint: tls_fingerprint.map(|value| hex_encode(&value)),
         hello_sig,
+        challenge: client_challenge.map(|value| hex_encode(&value)),
     }))
 }
 
@@ -2883,8 +2924,8 @@ async fn revoke_invite(
     Path(invite_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_owner(&state, &headers)?;
-    let db = state.db()?;
-    if !store::revoke_invite(&db, caller, &invite_id, now_ms()).map_err(ApiError::from_store)? {
+    let mut db = state.db()?;
+    if !store::revoke_invite(&mut db, caller, &invite_id, now_ms()).map_err(ApiError::from_store)? {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -2928,9 +2969,9 @@ async fn create_group_invite(
         authorize_group_manager(&db, group_id, caller)?;
     }
     let code = generate_code().map_err(|_| ApiError::internal("random source failed"))?;
-    let db = state.db()?;
+    let mut db = state.db()?;
     let invite_id = store::create_group_invite(
-        &db, group_id, caller, &code, created_at, expires_at, max_uses,
+        &mut db, group_id, caller, &code, created_at, expires_at, max_uses,
     )
     .map_err(ApiError::from_store)?;
     drop(db);
@@ -2992,9 +3033,9 @@ async fn revoke_group_invite(
     let invite_id = normalize_invite_id(&invite_id)?;
     let now = now_ms();
     state.check_group_manager_rate(caller, now)?;
-    let db = state.db()?;
+    let mut db = state.db()?;
     authorize_group_manager(&db, group_id, caller)?;
-    if !store::revoke_group_invite(&db, group_id, caller, &invite_id, now)
+    if !store::revoke_group_invite(&mut db, group_id, caller, &invite_id, now)
         .map_err(ApiError::from_store)?
     {
         return Err(ApiError::new(
@@ -4434,33 +4475,11 @@ async fn purge_group_messages(
     let group_id = parse_group_id(&group_id)?;
     let now = now_ms();
     state.check_send_rate(caller, now)?;
-    let db = state.db()?;
-    let role = store::group_member_role(&db, group_id, caller)
-        .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "group not found"))?;
-    if role != GroupRole::Owner {
-        return Err(ApiError::forbidden(
-            "only the group owner can purge the group message log",
-        ));
-    }
-    let purged = store::purge_group_messages(&db, group_id, query.up_to_seq)
+    let mut db = state.db()?;
+    // The store rechecks the owner role, deletes rows, and writes the audit row
+    // in one immediate transaction so a concurrent role change cannot slip in.
+    let purged = store::purge_group_messages(&mut db, group_id, caller, query.up_to_seq, now)
         .map_err(ApiError::from_store)?;
-    if purged > 0 {
-        let metadata = json!({
-            "up_to_seq": query.up_to_seq,
-            "purged": purged,
-        })
-        .to_string();
-        store::insert_audit(
-            &db,
-            caller,
-            store::AUDIT_GROUP_MESSAGES_PURGE,
-            Some(&group_id.to_hex()),
-            Some(&metadata),
-            now,
-        )
-        .map_err(ApiError::from_store)?;
-    }
     tracing::debug!(%group_id, purged, up_to_seq = ?query.up_to_seq, "purged group messages");
     Ok(Json(PurgeMessagesResponse { purged }))
 }
@@ -4590,7 +4609,7 @@ async fn create_group(
     let updated_at = now_ms();
     {
         let mut db = state.db()?;
-        store::insert_group(
+        store::insert_group_checked(
             &mut db,
             membership,
             &state_bytes,
@@ -4975,7 +4994,21 @@ async fn update_group(
         .avatar
         .filter(|avatar| Some(*avatar) != stored_avatar)
         .map(|avatar| hex_encode(&avatar.id));
-    let removed_avatar_ids = match store::update_group(
+    // Recheck the same role and revision inside the mutation transaction. The
+    // API-layer verification above covers signatures and event semantics; this
+    // guard closes a race with a concurrent membership change.
+    let guard = store::GroupMutationGuard {
+        expected_epoch: stored.epoch,
+        expected_revision: stored.revision,
+        expected_membership_hash: stored.membership_hash,
+        actor: caller,
+        actor_role: if is_admin_update {
+            GroupRole::Admin
+        } else {
+            GroupRole::Owner
+        },
+    };
+    let removed_avatar_ids = match store::update_group_checked(
         &mut db,
         membership,
         &state_bytes,
@@ -4983,6 +5016,7 @@ async fn update_group(
         event_actor.as_deref(),
         event_actor_public.as_ref().map(|key| key.as_slice()),
         updated_at,
+        &guard,
     ) {
         Ok(removed) => removed,
         Err(error) => {
@@ -5140,7 +5174,14 @@ async fn leave_group(
         })?;
         let updated_at = now_ms();
         let event_actor = caller.to_hex();
-        let outcome = store::leave_group(
+        let guard = store::GroupMutationGuard {
+            expected_epoch: stored.epoch,
+            expected_revision: stored.revision,
+            expected_membership_hash: stored.membership_hash,
+            actor: caller,
+            actor_role: role,
+        };
+        let outcome = store::leave_group_checked(
             &mut db,
             &update.state.membership,
             &state_bytes,
@@ -5148,6 +5189,7 @@ async fn leave_group(
             &event_actor,
             &document.signing_public,
             updated_at,
+            &guard,
         )
         .map_err(ApiError::from_store)?;
         let mut avatar_ids = outcome.avatar_ids.clone();
@@ -5202,11 +5244,11 @@ async fn archive_group_recovery(
     headers: HeaderMap,
     Path(group_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let _caller = authenticate_owner(&state, &headers)?;
+    let caller = authenticate_owner(&state, &headers)?;
     let group_id = parse_group_id(&group_id)?;
     let outcome = {
         let mut db = state.db()?;
-        store::archive_group(&mut db, group_id, now_ms()).map_err(ApiError::from_store)?
+        store::archive_group(&mut db, group_id, caller, now_ms()).map_err(ApiError::from_store)?
     };
     for avatar_id in outcome.avatar_ids {
         if let Ok(path) = avatars::avatar_path(&state.avatar_dir.join("groups"), &avatar_id) {
@@ -5223,11 +5265,13 @@ async fn delete_solo_group(
     Path(group_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate_bearer(&state, &headers)?;
-    state.check_send_rate(caller, now_ms())?;
+    let now = now_ms();
+    state.check_send_rate(caller, now)?;
     let group_id = parse_group_id(&group_id)?;
     let outcome = {
         let mut db = state.db()?;
-        store::delete_solo_owner_group(&mut db, group_id, caller).map_err(ApiError::from_store)?
+        store::delete_solo_owner_group(&mut db, group_id, caller, now)
+            .map_err(ApiError::from_store)?
     };
     for avatar_id in outcome.avatar_ids {
         if let Ok(path) = avatars::avatar_path(&state.avatar_dir.join("groups"), &avatar_id) {
@@ -5739,6 +5783,27 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+/// Parses the optional address-change probe challenge from `GET /v1/server`.
+///
+/// A missing query parameter keeps the legacy signature and response unchanged.
+/// A present value must be exactly 32 hex-encoded bytes; anything else is a
+/// caller error rather than a silently unsigned hello.
+fn parse_client_challenge(value: Option<&str>) -> Result<Option<[u8; 32]>, ApiError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let bytes = hex_decode(value).map_err(|_| invalid_challenge())?;
+    let challenge: [u8; 32] = bytes.try_into().map_err(|_| invalid_challenge())?;
+    Ok(Some(challenge))
+}
+
+fn invalid_challenge() -> ApiError {
+    ApiError::bad_request(
+        "invalid_challenge",
+        "challenge must be exactly 64 hex characters",
+    )
+}
+
 async fn events_socket(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5971,6 +6036,8 @@ const PUSH_RATE_REFILL_PER_MS: f64 = PUSH_RATE_PER_MINUTE / 60_000.0;
 const PUSH_GATE_IDLE_MS: u64 = 10 * 60 * 1_000;
 /// Bound on tracked identities so a flood of sends cannot grow the map forever.
 const MAX_PUSH_GATE_ENTRIES: usize = 16_384;
+/// Hard bound on one push fan-out (current + previous group membership).
+const MAX_PUSH_FANOUT: usize = store::MAX_GROUP_MEMBERS * 2;
 /// Concurrent outbound wake requests across the whole relay.
 const MAX_CONCURRENT_PUSHES: usize = 32;
 /// Outbound wake request deadline, including DNS and connect.
@@ -6062,6 +6129,22 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         difference |= left ^ right;
     }
     difference == 0
+}
+
+/// Returns whether an entry has been untouched for the orphan-sweep safety age.
+///
+/// A future timestamp or an unreadable mtime is treated as fresh so a live
+/// upload is never collected on a clock or filesystem anomaly.
+fn file_is_old_enough_for_orphan_sweep(metadata: &std::fs::Metadata, now_ms: u64) -> bool {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| {
+            let age_ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+            now_ms.saturating_sub(age_ms) >= store::ORPHAN_FILE_SAFETY_AGE_MS
+        })
+        .unwrap_or(false)
 }
 
 fn now_ms() -> u64 {
@@ -7222,6 +7305,39 @@ mod tests {
                 group_id: "ab".repeat(16),
                 seq: 42
             }
+        );
+    }
+
+    #[test]
+    fn push_gate_bounds_tracked_identities() {
+        let mut gate = PushGate::default();
+        let now = 1_000_u64;
+        for index in 0..MAX_PUSH_GATE_ENTRIES {
+            let mut bytes = [0_u8; 16];
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            assert!(
+                gate.begin(SynaId::from_bytes(bytes), now),
+                "unique identity {index} must enter the gate"
+            );
+        }
+        let mut extra = [0_u8; 16];
+        extra[..8].copy_from_slice(&(MAX_PUSH_GATE_ENTRIES as u64).to_be_bytes());
+        assert!(
+            !gate.begin(SynaId::from_bytes(extra), now),
+            "a full gate must fail closed instead of growing without bound"
+        );
+    }
+
+    #[tokio::test]
+    async fn push_queue_ignores_identities_without_an_endpoint() {
+        let (_blobs, _avatars, state) = nonce_test_state();
+        let state = Arc::new(state);
+        let unregistered = SynaId::from_bytes([0xAB_u8; 16]);
+        state.queue_push([unregistered]);
+        let gate = state.push_gate.lock().unwrap();
+        assert!(
+            gate.entries.is_empty(),
+            "a group mirror row without a registered push endpoint must not create gate work"
         );
     }
 }

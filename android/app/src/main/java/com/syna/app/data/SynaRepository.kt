@@ -30,6 +30,7 @@ import com.syna.core.updateGroupAvatar
 import com.syna.core.verifyGroupAdminUpdate
 import com.syna.core.verifyGroupTransferUpdate
 import com.syna.core.verifyGroupBootstrapChain
+import com.syna.core.verifyGroupEventChain
 import com.syna.core.repairOwnedGroupState
 import com.syna.core.createLocalIdentity
 import com.syna.core.decodeMessageBodyForSender
@@ -55,6 +56,7 @@ import com.syna.core.verifyGroupState
 import com.syna.core.verifyGroupLeaveUpdate
 import com.syna.core.verifyIdentityDoc
 import com.syna.core.verifyServerHello
+import com.syna.core.verifyServerHelloWithChallenge
 import com.syna.core.verifyServerProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -901,6 +903,11 @@ class SynaRepository(context: Context) {
                 if (scannedFingerprint != null && !baseUrl.startsWith("https://")) {
                     throw IllegalArgumentException("A TLS fingerprint requires an https server URL.")
                 }
+                val recordedPinSource = tlsPinSourceAfterConnect(
+                    scannedFingerprint = scannedFingerprint != null,
+                    trustingFirstUse = allowTrustOnFirstUse,
+                    previousSource = current.tlsPinSource,
+                )
                 val client = SynaApi(
                     baseUrl,
                     pinnedTlsFingerprint = pinnedFingerprint,
@@ -1067,6 +1074,11 @@ class SynaRepository(context: Context) {
                     serverIdHex = authInfo.serverId,
                     serverFingerprintHex = authInfo.fingerprint,
                     tlsFingerprintHex = tlsFingerprint,
+                    tlsPinSource = if (tlsFingerprint.isBlank()) {
+                        TlsPinSource.NONE
+                    } else {
+                        recordedPinSource
+                    },
                     serverRole = admitted.role,
                     serverProfileVersion = 0,
                     serverAvatarId = "",
@@ -1149,20 +1161,28 @@ class SynaRepository(context: Context) {
             rawUrl = rawUrl,
             currentUrl = current.serverUrl,
             currentServerId = current.serverIdHex,
-            savedServerUrls = current.serverStates
-                .filterKeys { !it.equals(current.serverIdHex, ignoreCase = true) }
-                .mapValues { it.value.serverUrl },
+            savedServers = current.serverStates,
         )
         requireServerAddressChangeAllowed(candidate)
         val baseUrl = candidate.normalizedUrl
         val client = SynaApi(
             baseUrl = baseUrl,
             pinnedTlsFingerprint = null,
-            allowUnknownCertificate = baseUrl.startsWith("https://"),
+            allowUnknownCertificate = isHttpsServerUrl(baseUrl),
         )
-        val info = client.serverInfo()
+        // Bind this probe to fresh randomness. A recorded hello from an earlier
+        // preview or apply cannot be replayed for this address check, and the
+        // apply path re-probes with a new challenge instead of reusing a
+        // reviewed one.
+        val clientChallengeHex = secureRandomBytes(32).toHex()
+        val info = client.serverInfo(clientChallengeHex)
         val tlsFingerprint = try {
-            val verified = verifyServerInfoLocked(client, baseUrl, info)
+            val verified = verifyServerInfoLocked(
+                client,
+                baseUrl,
+                info,
+                clientChallengeHex = clientChallengeHex,
+            )
             // verifyServerInfoLocked returns before its key-binding check for
             // plain HTTP, but the hello still carries the server public key.
             // Bind the declared ID/fingerprint to that key here as well so an
@@ -1201,7 +1221,8 @@ class SynaRepository(context: Context) {
             tlsChanged = serverAddressTlsFingerprintChanged(
                 storedTlsFingerprintHex = storedTlsFingerprint,
                 newTlsFingerprintHex = newTlsFingerprint,
-                currentUrlWasHttps = current.serverUrl.startsWith("https://"),
+                currentServerUrl = current.serverUrl,
+                newServerUrl = baseUrl,
             ),
             plainHttp = candidate.plainHttp,
             serverName = current.serverName.ifBlank { serverDisplayName(baseUrl) },
@@ -1212,15 +1233,23 @@ class SynaRepository(context: Context) {
      * Changes the transport address of the active saved server to a previously
      * reviewed address.
      *
-     * The preview is re-run under the repository mutex and the reviewed server
-     * ID and TLS fingerprint must still match before anything is written. A
-     * changed certificate needs [acceptTlsChange]; a different server identity
-     * is always refused. Local history, identity, token, contacts, groups,
-     * sessions, drafts, pins, pending sends, and unread state are untouched.
-     * The old address is not contacted, so it may already be offline.
+     * The preview is re-run under the repository mutex and the reviewed URL,
+     * server ID, and TLS fingerprint must still match before anything is
+     * written. A changed certificate needs [acceptTlsChange]; a different
+     * server identity is always refused. The new state is persisted before the
+     * old API client or active state is replaced and before polling stops, so a
+     * persist failure leaves the old connection intact. After commit, an
+     * authentication failure keeps the new address and restarts polling; the
+     * person sees that reconnecting will retry.
+     *
+     * Local history, identity, token, contacts, groups, sessions, drafts, pins,
+     * pending sends, and unread state are untouched. The old address is not
+     * required for the change, but its UnifiedPush endpoint is unregistered on
+     * a best-effort basis after commit.
      */
     suspend fun changeServerAddress(
         rawUrl: String,
+        expectedServerUrl: String,
         expectedServerIdHex: String,
         expectedTlsFingerprintHex: String,
         acceptTlsChange: Boolean,
@@ -1229,15 +1258,39 @@ class SynaRepository(context: Context) {
         require(expectedServerIdHex.isNotBlank()) {
             "Check the new server address before saving it."
         }
+        require(expectedServerUrl.isNotBlank()) {
+            "Check the new server address before saving it."
+        }
         require(current.serverIdHex.equals(expectedServerIdHex, ignoreCase = true)) {
             "The saved server changed. Check the new address again."
         }
+        // A repeated apply for the address, identity, and pin already saved is
+        // success, not the preview's same-address error.
+        if (serverAddressChangeIsNoOp(
+                currentServerUrl = current.serverUrl,
+                currentServerIdHex = current.serverIdHex,
+                currentTlsFingerprintHex = current.tlsFingerprintHex,
+                expectedServerUrl = expectedServerUrl,
+                expectedServerIdHex = expectedServerIdHex,
+                expectedTlsFingerprintHex = expectedTlsFingerprintHex,
+            )
+        ) {
+            error = null
+            notice = "This server already uses that address. Nothing changed."
+            publishLocked()
+            startPollingLocked()
+            return@withLock
+        }
+        val previousServerUrl = current.serverUrl
+        val previousServerIdHex = current.serverIdHex
+        val previousTlsFingerprintHex = current.tlsFingerprintHex
+        val previousToken = current.token
         withBusyLocked("Checking the new server address…") {
-            var committed = false
             try {
                 val preview = previewServerAddressLocked(rawUrl)
                 if (!serverAddressReviewMatches(
                         preview = preview,
+                        expectedServerUrl = expectedServerUrl,
                         expectedServerIdHex = expectedServerIdHex,
                         expectedTlsFingerprintHex = expectedTlsFingerprintHex,
                     )
@@ -1247,62 +1300,113 @@ class SynaRepository(context: Context) {
                             "Check the new address again before saving.",
                     )
                 }
-                if (preview.tlsChanged && !acceptTlsChange) {
-                    throw IllegalArgumentException(
-                        "Confirm that you verified the new certificate before using this address.",
-                    )
-                }
                 val newTlsFingerprint = if (preview.plainHttp) "" else preview.tlsFingerprintHex
                 val newServerName = current.serverName.takeIf { it.isNotBlank() }
                     ?: serverDisplayName(preview.serverUrl)
-                stopPolling()
-                current = current.withServerAddressChange(
-                    newServerUrl = preview.serverUrl,
-                    newServerName = newServerName,
-                    newTlsFingerprintHex = newTlsFingerprint,
-                )
                 val client = SynaApi(
-                    baseUrl = current.serverUrl,
+                    baseUrl = preview.serverUrl,
                     pinnedTlsFingerprint = normalizeTlsFingerprint(newTlsFingerprint),
                     allowUnknownCertificate = newTlsFingerprint.isBlank(),
                 )
-                api = client
-                identityVerifiedThisProcess = false
-                connected = false
-                pinRotation = null
-                pinRotationDismissed = false
-                error = null
-                syncError = null
-                pushRegistrationMemo.invalidate()
-                persistLocked()
-                committed = true
-                ensureAuthLocked(client, id)
-                connected = true
-                error = null
-                syncError = null
-                lastServerProfileSync = 0
-                notice = "Server address changed. Reconnected to " +
-                    current.serverName.ifBlank { "the server" } + "."
-                persistLocked()
+                val result = applyServerAddressChange(
+                    state = current,
+                    preview = preview,
+                    expectedServerUrl = expectedServerUrl,
+                    expectedServerIdHex = expectedServerIdHex,
+                    expectedTlsFingerprintHex = expectedTlsFingerprintHex,
+                    acceptTlsChange = acceptTlsChange,
+                    persist = { next -> saveStateLocked(next) },
+                    install = { next ->
+                        stopPolling()
+                        current = next
+                        api = client
+                        identityVerifiedThisProcess = false
+                        connected = false
+                        pinRotation = null
+                        pinRotationDismissed = false
+                        error = null
+                        syncError = null
+                        pushRegistrationMemo.invalidate()
+                    },
+                    onCommitted = {
+                        scheduleLegacyPushUnregister(
+                            serverUrl = previousServerUrl,
+                            serverIdHex = previousServerIdHex,
+                            tlsFingerprintHex = previousTlsFingerprintHex,
+                            token = previousToken,
+                        )
+                    },
+                    restartPolling = { startPollingLocked() },
+                    reconnect = {
+                        ensureAuthLocked(client, id)
+                        connected = true
+                        error = null
+                        syncError = null
+                        lastServerProfileSync = 0
+                        persistLocked()
+                    },
+                    describeError = ::displayError,
+                )
+                if (result == ServerAddressApplyResult.NoOp) {
+                    error = null
+                    notice = "This server already uses that address. Nothing changed."
+                } else {
+                    notice = "Server address changed. Reconnected to " +
+                        newServerName + ". Previously shared setup and group invite links still " +
+                        "use the old address; generate new links before sharing."
+                }
                 publishLocked()
                 startPollingLocked()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (failure: ServerAddressReconnectFailure) {
+                val message = (failure.message
+                    ?: "The new address was saved, but reconnecting failed. " +
+                        "Reconnecting will retry.") +
+                    " Previously shared setup and group invite links still use the old " +
+                    "address; generate new links before sharing."
+                connected = false
+                error = message
+                syncError = message
+                publishLocked()
+                throw IllegalStateException(message, failure.cause)
             } catch (failure: Exception) {
-                if (committed) {
-                    val message = "The new address was saved, but reconnecting failed: " +
-                        displayError(failure)
-                    connected = false
-                    error = message
-                    syncError = message
-                    publishLocked()
-                    throw IllegalStateException(message)
-                }
                 error = displayError(failure)
                 publishLocked()
                 throw failure
             }
         }
+    }
+
+    /**
+     * Acknowledges the one-time warning that setup and group invite links
+     * created before the address change still use the old address.
+     *
+     * Existing invites are kept on the relay; the app never revokes them
+     * silently.
+     */
+    suspend fun dismissInviteLinksMayBeStale() = mutex.withLock {
+        if (!current.inviteLinksMayBeStale) return@withLock
+        val activeId = current.activeServerId.trim()
+        val activeServerIdHex = current.serverIdHex.trim()
+        current = current.copy(
+            inviteLinksMayBeStale = false,
+            serverStates = current.serverStates.mapValues { (key, snapshot) ->
+                val belongsToActive = activeId.isNotBlank() &&
+                    (key.trim().equals(activeId, ignoreCase = true) ||
+                        snapshot.serverIdHex.trim().equals(activeId, ignoreCase = true)) ||
+                    activeServerIdHex.isNotBlank() &&
+                    (key.trim().equals(activeServerIdHex, ignoreCase = true) ||
+                        snapshot.serverIdHex.trim().equals(activeServerIdHex, ignoreCase = true))
+                if (belongsToActive && snapshot.inviteLinksMayBeStale) {
+                    snapshot.copy(inviteLinksMayBeStale = false)
+                } else {
+                    snapshot
+                }
+            },
+        )
+        persistLocked()
+        publishLocked()
     }
 
     /**
@@ -1328,6 +1432,42 @@ class SynaRepository(context: Context) {
             )
         } else {
             failure
+        }
+    }
+
+    /**
+     * Best-effort removal of this app's UnifiedPush endpoint from the relay
+     * address that was just replaced.
+     *
+     * Runs off the address-change path and ignores failure, so an old relay
+     * that is offline or already gone cannot delay or undo the change. The old
+     * token is used only for this cleanup request.
+     */
+    private fun scheduleLegacyPushUnregister(
+        serverUrl: String,
+        serverIdHex: String,
+        tlsFingerprintHex: String,
+        token: String,
+    ) {
+        val target = pushRegistrationCleanupTarget(
+            serverUrl = serverUrl,
+            tlsFingerprintHex = tlsFingerprintHex,
+            token = token,
+        ) ?: return
+        val sessionKey = serverIdHex.takeIf { it.isNotBlank() }?.let { id ->
+            pushRegistrationServerSessionKey(target.serverUrl, id)
+        }
+        scope.launch(Dispatchers.IO) {
+            val removed = runCatching {
+                SynaApi(
+                    baseUrl = target.serverUrl,
+                    pinnedTlsFingerprint = target.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                    allowUnknownCertificate = target.tlsFingerprintHex.isBlank(),
+                ).unregisterPush(target.token)
+            }.isSuccess
+            if (removed && sessionKey != null) {
+                pushRegistrationMemo.invalidateServer(sessionKey)
+            }
         }
     }
 
@@ -4537,6 +4677,12 @@ class SynaRepository(context: Context) {
         val client = api ?: throw IllegalStateException("Connect to a server first.")
         val group = current.groupFor(groupIdHex)
             ?: throw IllegalStateException("Unknown group.")
+        if (group.isEnded) {
+            throw IllegalStateException(
+                "This group ended because no members remain. Its history is read-only.",
+            )
+        }
+        if (group.left) throw IllegalStateException("You left this group.")
         if (!group.mlsEnabled) {
             throw IllegalStateException(
                 "This group is still setting up encryption. Try again in a moment.",
@@ -4824,6 +4970,38 @@ class SynaRepository(context: Context) {
         if (changed) {
             persistLocked()
             publishLocked()
+        }
+    }
+
+    /**
+     * Cancels one queued direct or group message before it reaches the relay.
+     *
+     * Only a message still in [MessageStatus.QUEUED] can be cancelled. The
+     * exact encrypted outbox entry is removed under the repository mutex, the
+     * bubble becomes [MessageStatus.CANCELLED], and the ratchet/MLS state is
+     * kept unchanged. A [MessageStatus.SENDING] message is already in flight
+     * and is refused. Any staging file for a pending attachment upload that
+     * belongs to this queued message is removed; its blob stays because the
+     * cancelled message still references it.
+     */
+    suspend fun cancelQueuedMessage(
+        messageId: String,
+        expectedServerId: String? = null,
+    ) = mutex.withLock {
+        when (val result = current.cancelQueuedSend(messageId, expectedServerId)) {
+            is QueuedSendCancelResult.Rejected -> {
+                throw IllegalStateException(queuedSendCancelMessage(result.reason))
+            }
+            is QueuedSendCancelResult.Cancelled -> {
+                current = result.state
+                error = null
+                notice = "Queued message cancelled. It will not be sent."
+                persistLocked()
+                publishLocked()
+                result.discardedUploads.forEach { upload ->
+                    discardPendingUploadLocallyLocked(upload)
+                }
+            }
         }
     }
 
@@ -5625,7 +5803,10 @@ class SynaRepository(context: Context) {
                             "the new certificate was not trusted.",
                     )
                 }
-                current = current.copy(tlsFingerprintHex = probed.newTlsFingerprint)
+                current = current.copy(
+                    tlsFingerprintHex = probed.newTlsFingerprint,
+                    tlsPinSource = TlsPinSource.ROTATION,
+                )
                 pinRotation = null
                 pinRotationDismissed = false
                 persistLocked()
@@ -7505,12 +7686,20 @@ class SynaRepository(context: Context) {
             info,
             exporterFor(current.serverUrl, tlsFingerprint.ifBlank { current.tlsFingerprintHex }),
         )
+        val previousTlsPin = current.tlsFingerprintHex
+        val recordedTlsPin = tlsFingerprint.ifBlank { current.tlsFingerprintHex }
         current = current.copy(
             token = auth.token,
             tokenExpiresAt = auth.expiresAt,
             serverIdHex = info.serverId,
             serverFingerprintHex = info.fingerprint,
-            tlsFingerprintHex = tlsFingerprint.ifBlank { current.tlsFingerprintHex },
+            tlsFingerprintHex = recordedTlsPin,
+            tlsPinSource = tlsPinSourceAfterRecording(
+                previousFingerprint = previousTlsPin,
+                newFingerprint = recordedTlsPin,
+                previousSource = current.tlsPinSource,
+                recordedSource = TlsPinSource.FIRST_USE,
+            ),
         )
         identityVerifiedThisProcess = true
         verifiedServerIds += info.serverId
@@ -7541,6 +7730,7 @@ class SynaRepository(context: Context) {
         baseUrl: String,
         info: ServerInfoDto,
         allowServerChange: Boolean = false,
+        clientChallengeHex: String? = null,
     ): String {
         if (!allowServerChange &&
             current.serverIdHex.isNotBlank() &&
@@ -7566,14 +7756,35 @@ class SynaRepository(context: Context) {
         }
         val signature = info.helloSig
             ?: throw IllegalStateException("The server did not sign its hello.")
+        if (clientChallengeHex != null &&
+            !serverHelloChallengeEchoMatches(clientChallengeHex, info.challenge)
+        ) {
+            throw IllegalStateException(
+                "The server's signed challenge does not match this address check.",
+            )
+        }
         val serverPublicKey = info.serverPub.hexToBytes()
-        verifyServerHello(
-            serverPublicKey,
-            info.serverId.hexToBytes(),
-            info.nonce.hexToBytes(),
-            actual,
-            signature.hexToBytes(),
-        )
+        if (clientChallengeHex == null) {
+            verifyServerHello(
+                serverPublicKey,
+                info.serverId.hexToBytes(),
+                info.nonce.hexToBytes(),
+                actual,
+                signature.hexToBytes(),
+            )
+        } else {
+            // A challenge-bound verifier rejects a hello that was signed
+            // without this exact client challenge, including a replayed
+            // legacy hello or a response signed for another probe.
+            verifyServerHelloWithChallenge(
+                serverPublicKey,
+                info.serverId.hexToBytes(),
+                info.nonce.hexToBytes(),
+                actual,
+                clientChallengeHex,
+                signature.hexToBytes(),
+            )
+        }
         // The signature only proves that whoever holds this Ed25519 key signed
         // the fields. Derive the identity from the key as well, so a new key
         // cannot impersonate a pinned server by copying its stored IDs.
@@ -8720,7 +8931,7 @@ class SynaRepository(context: Context) {
                     current.groupFor(effectiveInfo.groupIdHex),
                 )
                 upsertGroupLocked(effectiveInfo, effectiveState, avatarPath)
-                if (effectiveInfo.ownerIdHex == id.synaIdHex()) {
+                if (effectiveInfo.ownerIdHex.equals(id.synaIdHex())) {
                     runCatching { reconcileMlsMembershipLocked(client, id, effectiveInfo.groupIdHex) }
                         .onFailure {
                             if (BuildConfig.DEBUG) {
@@ -8916,13 +9127,15 @@ class SynaRepository(context: Context) {
         }
 
     /**
-     * Fetches the signed membership-event history after the highest retained
-     * sequence, verifies every event through the core, and persists only the
-     * verified metadata.
+     * Fetches the complete signed membership-event history from the
+     * owner-signed `create` event and verifies the whole chain against the
+     * locally trusted current signed state before storing any metadata.
      *
-     * The history is display-only. A relay failure, a malformed page, or one
-     * bad event never prevents group messages from syncing; unverified events
-     * are skipped and reported only when the same sequence keeps failing.
+     * Per-event decoding remains a fast path for building the display model,
+     * but no event is persisted or rendered unless the create-to-current chain
+     * passed the core verifier. History that fails chain verification is
+     * removed instead of being shown. A relay/network failure never breaks
+     * group messages or clears an already verified history.
      */
     private suspend fun syncGroupEventHistoryLocked(
         client: SynaApi,
@@ -8930,98 +9143,166 @@ class SynaRepository(context: Context) {
     ) {
         val group = current.groupFor(groupIdHex) ?: return
         if (group.left) return
-        var after = current.groupEventCursorFor(groupIdHex)
-        val verified = mutableListOf<GroupSystemEvent>()
+        val chain = mutableListOf<GroupChainEventFfi>()
+        val records = mutableListOf<GroupEventDto>()
+        var after = 0L
+        var latest = 0L
         var pages = 0
-        while (pages < MAX_GROUP_EVENT_PAGES_PER_SYNC) {
-            val page = client.fetchGroupEventHistory(
-                groupIdHex = groupIdHex,
-                afterSeq = after,
-                limit = GROUP_EVENT_PAGE_LIMIT,
-                token = current.token,
-            )
-            if (page.events.isEmpty()) break
-            var pageMax = after
-            for (dto in page.events.sortedBy { it.eventSeq }) {
-                if (dto.eventSeq <= 0) {
-                    recordGroupEventFailure(
-                        groupIdHex,
-                        dto.eventSeq,
-                        IllegalStateException("non-positive event sequence"),
+        try {
+            while (pages < MAX_GROUP_EVENT_PAGES_PER_SYNC) {
+                val page = client.fetchGroupEventHistory(
+                    groupIdHex = groupIdHex,
+                    afterSeq = after,
+                    limit = GROUP_EVENT_PAGE_LIMIT,
+                    token = current.token,
+                )
+                latest = maxOf(latest, page.latestEventSeq)
+                if (page.events.isEmpty()) break
+                var advanced = false
+                for (dto in page.events.sortedBy { it.eventSeq }) {
+                    if (dto.eventSeq <= after) continue
+                    if (dto.eventSeq <= 0 || dto.eventSeq != after + 1) {
+                        recordGroupEventFailure(
+                            groupIdHex,
+                            dto.eventSeq,
+                            IllegalStateException("group event history is not contiguous"),
+                        )
+                        return
+                    }
+                    val eventBytes = try {
+                        dto.event.base64UrlBytes()
+                    } catch (failure: Exception) {
+                        recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
+                        return
+                    }
+                    val publicBytes = try {
+                        dto.eventActorPublic.base64UrlBytes()
+                    } catch (failure: Exception) {
+                        eventBytes.wipe()
+                        recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
+                        return
+                    }
+                    chain += GroupChainEventFfi(
+                        eventSeq = dto.eventSeq.toULong(),
+                        event = eventBytes,
+                        actorPublic = publicBytes,
                     )
-                    continue
+                    records += dto
+                    after = dto.eventSeq
+                    advanced = true
                 }
-                if (dto.eventSeq <= after) continue
-                if (dto.eventSeq > pageMax) pageMax = dto.eventSeq
-                val eventBytes = try {
-                    dto.event.base64UrlBytes()
-                } catch (failure: Exception) {
-                    recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
-                    continue
+                pages += 1
+                // A short page can still be followed by more events because
+                // the relay enforces a byte budget per page.
+                if (!groupEventPageHasMore(
+                        fetched = page.events.size,
+                        cursorAdvanced = advanced,
+                        latestEventSeq = page.latestEventSeq,
+                        afterSeq = after,
+                    )
+                ) {
+                    break
                 }
-                val publicBytes = try {
-                    dto.eventActorPublic.base64UrlBytes()
-                } catch (failure: Exception) {
-                    eventBytes.wipe()
-                    recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
-                    continue
-                }
+            }
+            if (chain.isEmpty() || latest <= 0 || after < latest) {
+                recordGroupEventFailure(
+                    groupIdHex,
+                    latest.coerceAtLeast(1),
+                    IllegalStateException("group event history is incomplete"),
+                )
+                return
+            }
+            val stateBytes = group.state.base64UrlBytes()
+            val chainInfo = try {
+                verifyGroupEventChain(groupIdHex, chain, stateBytes)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                recordGroupEventFailure(groupIdHex, latest, failure)
+                clearUnverifiedGroupEventHistoryLocked(groupIdHex)
+                return
+            } finally {
+                stateBytes.wipe()
+            }
+            if (chainInfo.groupIdHex != groupIdHex ||
+                chainInfo.epoch.toLong() != group.epoch ||
+                chainInfo.revision.toLong() != group.revision ||
+                chainInfo.membershipHashHex != group.membershipHashHex
+            ) {
+                recordGroupEventFailure(
+                    groupIdHex,
+                    latest,
+                    IllegalStateException("event chain does not match the trusted group state"),
+                )
+                clearUnverifiedGroupEventHistoryLocked(groupIdHex)
+                return
+            }
+            val verified = mutableListOf<GroupSystemEvent>()
+            for ((index, dto) in records.withIndex()) {
+                val entry = chain[index]
                 try {
                     val info = decodeGroupEventInfo(
                         eventSeq = dto.eventSeq.toULong(),
                         createdAt = dto.createdAt.coerceAtLeast(0).toULong(),
-                        event = eventBytes,
+                        event = entry.event,
                         groupIdHex = groupIdHex,
                         eventActor = dto.eventActor,
-                        eventActorPublic = publicBytes,
+                        eventActorPublic = entry.actorPublic,
                     )
                     val mapped = groupSystemEventFromInfo(info)
-                    if (mapped == null || info.groupIdHex != groupIdHex) {
+                    if (mapped == null ||
+                        info.groupIdHex != groupIdHex ||
+                        info.eventSeq != dto.eventSeq.toULong()
+                    ) {
                         recordGroupEventFailure(
                             groupIdHex,
                             dto.eventSeq,
                             IllegalStateException("event group or sequence mismatch"),
                         )
-                        continue
+                        return
                     }
                     verified += mapped
                     groupEventFailures.remove("$groupIdHex:${dto.eventSeq}")
                 } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
                     recordGroupEventFailure(groupIdHex, dto.eventSeq, failure)
-                } finally {
-                    eventBytes.wipe()
-                    publicBytes.wipe()
+                    return
                 }
             }
-            val advanced = pageMax > after
-            after = pageMax
-            pages += 1
-            // A short page can still be followed by more events because the
-            // relay enforces a 4 MiB byte budget per page.
-            if (!groupEventPageHasMore(
-                    fetched = page.events.size,
-                    cursorAdvanced = advanced,
-                    latestEventSeq = page.latestEventSeq,
-                    afterSeq = after,
+            if (verified.isEmpty()) return
+            // The full chain was verified from `create`, so replace the retained
+            // list instead of merging with events stored by an older, weaker
+            // verifier. This also removes a replayed event that an earlier build
+            // may have accepted at a new sequence.
+            val existing = current.groupEventsByGroup[groupIdHex].orEmpty()
+            val chainVerified = mergeGroupSystemEvents(emptyList(), verified)
+            if (chainVerified == existing) return
+            current = current.copy(
+                groupEventsByGroup = current.groupEventsByGroup + (groupIdHex to chainVerified),
+            )
+            persistLocked()
+            publishLocked()
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    TAG,
+                    "Stored ${chainVerified.size} chain-verified group events for $groupIdHex",
                 )
-            ) {
-                break
+            }
+        } finally {
+            for (entry in chain) {
+                entry.event.wipe()
+                entry.actorPublic.wipe()
             }
         }
-        if (verified.isEmpty()) return
-        val existing = current.groupEventsByGroup[groupIdHex].orEmpty()
-        val merged = mergeGroupSystemEvents(existing, verified)
-        if (merged == existing) return
-        current = current.copy(
-            groupEventsByGroup = current.groupEventsByGroup + (groupIdHex to merged),
-        )
+    }
+
+    private fun clearUnverifiedGroupEventHistoryLocked(groupIdHex: String) {
+        if (!current.groupEventsByGroup.containsKey(groupIdHex)) return
+        current = current.copy(groupEventsByGroup = current.groupEventsByGroup - groupIdHex)
+        groupEventFailures.keys.removeAll { key -> key.substringBefore(':') == groupIdHex }
         persistLocked()
         publishLocked()
         if (BuildConfig.DEBUG) {
-            Log.d(
-                TAG,
-                "Stored ${merged.size} verified group events for $groupIdHex",
-            )
+            Log.w(TAG, "Cleared chain-unverified group event history for $groupIdHex")
         }
     }
 
@@ -9487,6 +9768,29 @@ class SynaRepository(context: Context) {
             return
         }
         val selfId = identity?.synaIdHex()
+        if (members.isEmpty()) {
+            // A sole owner's self-leave produces the terminal zero-member state.
+            // Keep the conversation as read-only history with no owner/members.
+            current = current.copy(
+                groups = current.groups.map {
+                    if (it.groupIdHex == info.groupIdHex) {
+                        it.copy(
+                            epoch = info.epoch.toLong(),
+                            revision = info.revision.toLong(),
+                            membershipHashHex = info.membershipHashHex,
+                            ownerIdHex = "",
+                            members = emptyList(),
+                            state = encodedState,
+                            updatedAt = info.updatedAt.toLong(),
+                            left = true,
+                        )
+                    } else {
+                        it
+                    }
+                },
+            )
+            return
+        }
         if (selfId != null && members.none { it.synaIdHex == selfId }) {
             // Keep the conversation as read-only history instead of silently
             // deleting it when the owner removes this identity.
@@ -9517,7 +9821,7 @@ class SynaRepository(context: Context) {
             epoch = info.epoch.toLong(),
             revision = info.revision.toLong(),
             membershipHashHex = info.membershipHashHex,
-            ownerIdHex = info.ownerIdHex,
+            ownerIdHex = info.ownerIdHex.orEmpty(),
             members = members,
             state = encodedState,
             updatedAt = info.updatedAt.toLong(),
@@ -9673,7 +9977,8 @@ class SynaRepository(context: Context) {
                     if (message.outgoing &&
                         message.peerIdHex == info.senderIdHex &&
                         message.protocolId in ids &&
-                        message.status != MessageStatus.FAILED
+                        message.status != MessageStatus.FAILED &&
+                        message.status != MessageStatus.CANCELLED
                     ) {
                         message.copy(
                             status = MessageStatus.SEEN,
@@ -9942,17 +10247,31 @@ class SynaRepository(context: Context) {
         if (activeMutes.size != current.mutedUntilByPeer.size) {
             current = current.copy(mutedUntilByPeer = activeMutes)
         }
-        val serverId = current.serverIdHex
+        saveStateLocked(current)
+    }
+
+    /**
+     * Persists [state] without touching the in-memory active state first.
+     *
+     * Address changes use this to stage the new address before swapping
+     * `current`, `api`, or the polling loop. A failure leaves the old
+     * connection and state untouched.
+     */
+    private fun saveStateLocked(state: PersistedState) {
+        val serverId = state.serverIdHex
         val snapshots = when {
-            serverId.isBlank() -> current.serverStates
-            backgroundSyncing && serverId != current.activeServerId ->
-                current.serverStates + (serverId to current.toServerState())
-            serverId == current.activeServerId ->
-                current.serverStates - current.activeServerId
-            else -> current.serverStates
+            serverId.isBlank() -> state.serverStates
+            backgroundSyncing && !serverId.equals(state.activeServerId, ignoreCase = true) ->
+                state.serverStates + (serverId to state.toServerState())
+            serverId.equals(state.activeServerId, ignoreCase = true) ->
+                state.serverStates.filterKeys {
+                    !it.equals(state.activeServerId, ignoreCase = true) &&
+                        !it.equals(serverId, ignoreCase = true)
+                }
+            else -> state.serverStates
         }
         try {
-            store.save(if (snapshots === current.serverStates) current else current.copy(serverStates = snapshots))
+            store.save(if (snapshots === state.serverStates) state else state.copy(serverStates = snapshots))
             storeHealthy = true
         } catch (failure: Exception) {
             storeHealthy = false

@@ -34,6 +34,8 @@ pub(crate) const AUDIT_GROUP_INVITE_REVOKE: &str = "group.invite.revoke";
 pub(crate) const AUDIT_GROUP_JOIN_APPROVE: &str = "group.join.approve";
 pub(crate) const AUDIT_GROUP_JOIN_REJECT: &str = "group.join.reject";
 pub(crate) const AUDIT_GROUP_MESSAGES_PURGE: &str = "group.messages.purge";
+pub(crate) const AUDIT_GROUP_DELETE: &str = "group.delete";
+pub(crate) const AUDIT_GROUP_ARCHIVE: &str = "group.archive";
 pub(crate) const AUDIT_BAN_CREATE: &str = "ban.create";
 pub(crate) const AUDIT_BAN_REMOVE: &str = "ban.remove";
 pub(crate) const AUDIT_OWNER_TRANSFER: &str = "owner.transfer";
@@ -122,8 +124,15 @@ pub(crate) const MAX_GROUP_LOG_BYTES_PER_SENDER: i64 = MAX_GROUP_LOG_BYTES / 2;
 pub(crate) const DEFAULT_GROUP_LOG_RETENTION_DAYS: u64 = 180;
 /// Hard cap on live groups owned by one identity.
 pub(crate) const MAX_GROUPS_OWNED_PER_IDENTITY: i64 = 100;
+/// Maximum members in one group mirror, matching `syna_core::group::MAX_GROUP_MEMBERS`.
+pub(crate) const MAX_GROUP_MEMBERS: usize = 256;
 /// Maximum group log rows removed by one retention sweep.
 pub(crate) const GROUP_LOG_SWEEP_LIMIT: usize = 256;
+/// Maximum old, unreferenced filesystem entries examined by one orphan sweep.
+pub(crate) const ORPHAN_SWEEP_LIMIT: usize = 4_096;
+/// An unreferenced file must be at least this old before an orphan sweep removes
+/// it, so an in-progress upload or a just-created avatar is never collected.
+pub(crate) const ORPHAN_FILE_SAFETY_AGE_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// Maximum uncommitted avatar uploads retained for one user, group, or server.
 pub(crate) const MAX_PENDING_AVATARS: usize = 4;
@@ -550,6 +559,14 @@ pub(crate) enum StoreError {
     GroupNotFound,
     #[error("group still has other members")]
     GroupNotEmpty,
+    #[error("caller is not authorized for this group operation")]
+    NotAuthorized,
+    #[error("group state changed concurrently")]
+    GroupChanged,
+    #[error("group member is not registered on this relay")]
+    UnknownGroupMember,
+    #[error("group membership exceeds the member limit")]
+    GroupTooLarge,
     #[error("envelope exceeds the size limit")]
     EnvelopeTooLarge,
     #[error("envelope id is empty or exceeds the length limit")]
@@ -784,6 +801,10 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         CREATE INDEX IF NOT EXISTS group_join_requests_group_status
             ON group_join_requests (group_id, status, created_at);
 
+        -- Bounded pruning of decided requests without scanning the whole table.
+        CREATE INDEX IF NOT EXISTS group_join_requests_decided
+            ON group_join_requests (status, decided_at, request_id);
+
         -- At most one pending request per group and identity. A decided
         -- request leaves the partial index, so the identity may request again
         -- after a rejection.
@@ -915,6 +936,56 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         -- Per-sender quota accounting without scanning every group row.
         CREATE INDEX IF NOT EXISTS group_messages_group_sender
             ON group_messages (group_id, sender_id);
+
+        -- Maintained group-log accounting. Append, retention, and owner purge
+        -- update these counters through the triggers below, so quota checks are
+        -- O(1) instead of COUNT/SUM scans over every live message.
+        CREATE TABLE IF NOT EXISTS group_log_usage (
+            group_id TEXT PRIMARY KEY,
+            rows INTEGER NOT NULL DEFAULT 0 CHECK (rows >= 0),
+            bytes INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0)
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS group_log_sender_usage (
+            group_id TEXT NOT NULL,
+            sender_id TEXT NOT NULL,
+            rows INTEGER NOT NULL DEFAULT 0 CHECK (rows >= 0),
+            bytes INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+            PRIMARY KEY (group_id, sender_id)
+        ) STRICT;
+
+        CREATE TRIGGER IF NOT EXISTS group_log_usage_insert
+        AFTER INSERT ON group_messages
+        BEGIN
+            INSERT INTO group_log_usage (group_id, rows, bytes)
+            VALUES (NEW.group_id, 1, length(NEW.ciphertext))
+            ON CONFLICT(group_id) DO UPDATE SET
+                rows = rows + 1,
+                bytes = bytes + excluded.bytes;
+            INSERT INTO group_log_sender_usage (group_id, sender_id, rows, bytes)
+            VALUES (NEW.group_id, NEW.sender_id, 1, length(NEW.ciphertext))
+            ON CONFLICT(group_id, sender_id) DO UPDATE SET
+                rows = rows + 1,
+                bytes = bytes + excluded.bytes;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS group_log_usage_delete
+        AFTER DELETE ON group_messages
+        BEGIN
+            UPDATE group_log_usage
+            SET rows = max(0, rows - 1),
+                bytes = max(0, bytes - length(OLD.ciphertext))
+            WHERE group_id = OLD.group_id;
+            UPDATE group_log_sender_usage
+            SET rows = max(0, rows - 1),
+                bytes = max(0, bytes - length(OLD.ciphertext))
+            WHERE group_id = OLD.group_id AND sender_id = OLD.sender_id;
+            DELETE FROM group_log_sender_usage
+            WHERE group_id = OLD.group_id AND sender_id = OLD.sender_id
+              AND rows = 0 AND bytes = 0;
+            DELETE FROM group_log_usage
+            WHERE group_id = OLD.group_id AND rows = 0 AND bytes = 0;
+        END;
 
         -- One-time MLS KeyPackages. A fetch marks the row used so a package is
         -- handed out at most once; expired rows are swept in bounded batches.
@@ -1204,6 +1275,7 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         [],
     )?;
     migrate_group_message_idempotency(&connection)?;
+    rebuild_group_log_counters_if_needed(&connection)?;
     ensure_column(
         &connection,
         "envelopes",
@@ -1455,6 +1527,42 @@ fn rebuild_storage_ledger_if_needed(connection: &Connection) -> Result<(), Store
         [],
     )?;
     write_server_meta(&transaction, "storage_ledger_version", b"1")?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Rebuilds the maintained group-log counters once when the schema is upgraded.
+///
+/// Existing group messages are aggregated in one pass. From then on, the
+/// insert/delete triggers keep both the per-group and per-sender counters
+/// current, including retention sweeps and owner purges.
+fn rebuild_group_log_counters_if_needed(connection: &Connection) -> Result<(), StoreError> {
+    let version: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = 'group_log_counters_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if version.as_deref() == Some(b"1") {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DELETE FROM group_log_usage", [])?;
+    transaction.execute("DELETE FROM group_log_sender_usage", [])?;
+    transaction.execute(
+        "INSERT INTO group_log_usage (group_id, rows, bytes)
+         SELECT group_id, COUNT(*), COALESCE(SUM(length(ciphertext)), 0)
+         FROM group_messages GROUP BY group_id",
+        [],
+    )?;
+    transaction.execute(
+        "INSERT INTO group_log_sender_usage (group_id, sender_id, rows, bytes)
+         SELECT group_id, sender_id, COUNT(*), COALESCE(SUM(length(ciphertext)), 0)
+         FROM group_messages GROUP BY group_id, sender_id",
+        [],
+    )?;
+    write_server_meta(&transaction, "group_log_counters_version", b"1")?;
     transaction.commit()?;
     Ok(())
 }
@@ -2113,14 +2221,54 @@ pub(crate) fn list_invites(connection: &Connection) -> Result<Vec<StoredInvite>,
     Ok(invites)
 }
 
+/// Requires the actor to be the server owner, inside the caller's transaction.
+fn require_server_owner(connection: &Connection, actor: SynaId) -> Result<(), StoreError> {
+    let role: Option<String> = connection
+        .query_row(
+            "SELECT role FROM identities WHERE syna_id = ?1",
+            params![actor.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if role.as_deref() != Some("owner") {
+        return Err(StoreError::NotAuthorized);
+    }
+    Ok(())
+}
+
+/// Requires the actor to be a live group owner or admin, inside the caller's
+/// transaction.
+fn require_group_manager(
+    connection: &Connection,
+    group_id: &str,
+    actor: SynaId,
+) -> Result<(), StoreError> {
+    let role: Option<i64> = connection
+        .query_row(
+            "SELECT m.role FROM group_members m
+             JOIN groups g ON g.group_id = m.group_id
+             WHERE m.group_id = ?1 AND m.syna_id = ?2 AND g.archived_at IS NULL",
+            params![group_id, actor.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let manager_min = i64::try_from(GroupRole::Owner.as_u64()).map_err(|_| StoreError::Conflict)?;
+    let manager_max = i64::try_from(GroupRole::Admin.as_u64()).map_err(|_| StoreError::Conflict)?;
+    if !role.is_some_and(|role| role >= manager_min && role <= manager_max) {
+        return Err(StoreError::NotAuthorized);
+    }
+    Ok(())
+}
+
 /// Revokes an invite. Returns false when the identifier is unknown.
 pub(crate) fn revoke_invite(
-    connection: &Connection,
+    connection: &mut Connection,
     actor: SynaId,
     invite_id: &str,
     now_ms: u64,
 ) -> Result<bool, StoreError> {
-    let transaction = connection.unchecked_transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_server_owner(&transaction, actor)?;
     let exists: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM invites WHERE invite_id = ?1",
         params![invite_id],
@@ -2287,7 +2435,7 @@ fn invite_code_matches(code: &str, salt: &[u8], hash: &[u8]) -> bool {
 /// Only the Argon2id digest and per-invite salt are stored. The caller keeps
 /// the raw code in memory just long enough to return it once.
 pub(crate) fn create_group_invite(
-    connection: &Connection,
+    connection: &mut Connection,
     group_id: GroupId,
     created_by: SynaId,
     code: &str,
@@ -2299,7 +2447,7 @@ pub(crate) fn create_group_invite(
     let salt = random_bytes::<CODE_SALT_BYTES>()?;
     let hash = invite_code_hash(code, &salt)?;
     let group_id_hex = group_id.to_hex();
-    let transaction = connection.unchecked_transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let exists: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM groups WHERE group_id = ?1",
         params![group_id_hex],
@@ -2308,6 +2456,7 @@ pub(crate) fn create_group_invite(
     if exists == 0 {
         return Err(StoreError::GroupNotFound);
     }
+    require_group_manager(&transaction, &group_id_hex, created_by)?;
     transaction.execute(
         "INSERT INTO group_invites
             (invite_id, group_id, code_salt, code_hash, created_by, created_at,
@@ -2380,14 +2529,15 @@ pub(crate) fn list_group_invites(
 ///
 /// Returns false when the identifier is unknown for this group.
 pub(crate) fn revoke_group_invite(
-    connection: &Connection,
+    connection: &mut Connection,
     group_id: GroupId,
     actor: SynaId,
     invite_id: &str,
     now_ms: u64,
 ) -> Result<bool, StoreError> {
     let group_id_hex = group_id.to_hex();
-    let transaction = connection.unchecked_transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_group_manager(&transaction, &group_id_hex, actor)?;
     let exists: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM group_invites WHERE group_id = ?1 AND invite_id = ?2",
         params![group_id_hex, invite_id],
@@ -2707,6 +2857,7 @@ pub(crate) fn decide_group_join_request(
         AUDIT_GROUP_JOIN_REJECT
     };
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_group_manager(&transaction, &group_id_hex, actor)?;
     expire_stale_group_join_requests(&transaction, &group_id_hex, now_ms)?;
     let row: Option<(String, String, String)> = transaction
         .query_row(
@@ -3941,7 +4092,10 @@ pub(crate) fn sweep_expired_group_invites(
     )?)
 }
 
-/// Prunes old decided/expired group join requests in one bounded batch.
+/// Prunes old decided group join requests in one bounded batch.
+///
+/// The retention clock starts at the decision time, so a request that sat
+/// pending for a long time is not deleted immediately after it is decided.
 pub(crate) fn sweep_group_join_requests(
     connection: &Connection,
     now_ms: u64,
@@ -3950,8 +4104,9 @@ pub(crate) fn sweep_group_join_requests(
     Ok(connection.execute(
         "DELETE FROM group_join_requests WHERE request_id IN (
              SELECT request_id FROM group_join_requests
-             WHERE status != 'pending' AND created_at <= ?1
-             ORDER BY created_at ASC, request_id ASC LIMIT ?2
+             WHERE status != 'pending'
+               AND COALESCE(decided_at, created_at) <= ?1
+             ORDER BY COALESCE(decided_at, created_at) ASC, request_id ASC LIMIT ?2
          )",
         params![cutoff as i64, GROUP_JOIN_SWEEP_LIMIT as i64],
     )?)
@@ -4083,6 +4238,38 @@ pub(crate) fn reserve_blob(
     )?;
     transaction.commit()?;
     Ok(())
+}
+
+/// Returns whether a blob ID still has a live reservation or committed row.
+///
+/// The orphan-file sweep uses this to avoid removing a file while its database
+/// row exists. The lookup is a primary-key hit and the sweep is bounded.
+pub(crate) fn blob_reference_exists(connection: &Connection, id: &str) -> Result<bool, StoreError> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM blobs WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    Ok(count != 0)
+}
+
+/// Returns whether an avatar ID still has a row in the given scope.
+pub(crate) fn avatar_reference_exists(
+    connection: &Connection,
+    scope: AvatarScope,
+    avatar_id: &str,
+) -> Result<bool, StoreError> {
+    let table = match scope {
+        AvatarScope::User => "avatars",
+        AvatarScope::Group => "group_avatars",
+        AvatarScope::Server => "server_avatars",
+    };
+    let count: i64 = connection.query_row(
+        &format!("SELECT COUNT(*) FROM {table} WHERE avatar_id = ?1"),
+        params![avatar_id],
+        |row| row.get(0),
+    )?;
+    Ok(count != 0)
 }
 
 /// Loads reservation metadata for an upload attempt.
@@ -4468,9 +4655,11 @@ pub(crate) fn consume_group_transfer_consent(
 pub(crate) fn archive_group(
     connection: &mut Connection,
     group_id: GroupId,
+    actor: SynaId,
     now_ms: u64,
 ) -> Result<GroupLeaveOutcome, StoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_server_owner(&transaction, actor)?;
     let group_id_hex = group_id.to_hex();
     let exists: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
@@ -4510,6 +4699,15 @@ pub(crate) fn archive_group(
         "UPDATE groups SET archived_at = ?2 WHERE group_id = ?1 AND archived_at IS NULL",
         params![group_id_hex, now_ms as i64],
     )?;
+    let metadata = format!("{{\"group_id\":\"{group_id_hex}\"}}");
+    insert_audit(
+        &transaction,
+        actor,
+        AUDIT_GROUP_ARCHIVE,
+        Some(&group_id_hex),
+        Some(&metadata),
+        now_ms,
+    )?;
     transaction.commit()?;
     Ok(GroupLeaveOutcome {
         group_deleted: false,
@@ -4517,7 +4715,121 @@ pub(crate) fn archive_group(
     })
 }
 
+/// Verifies that a successor membership does not introduce an unregistered
+/// identity and does not exceed the member cap.
+///
+/// `allow_existing` keeps compatibility with mirror rows created before relay
+/// registration was enforced: an identity already in `group_members` may remain
+/// even if its `identities` row is gone. A genuinely new member must exist.
+fn verify_group_membership(
+    transaction: &rusqlite::Transaction<'_>,
+    group_id: &str,
+    membership: &GroupMembership,
+    allow_existing: bool,
+    enforce_registered: bool,
+) -> Result<(), StoreError> {
+    if membership.members.len() > MAX_GROUP_MEMBERS {
+        return Err(StoreError::GroupTooLarge);
+    }
+    if !enforce_registered {
+        return Ok(());
+    }
+    for member in &membership.members {
+        let syna_id = member.syna_id.to_hex();
+        if allow_existing {
+            let existing: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM group_members
+                 WHERE group_id = ?1 AND syna_id = ?2",
+                params![group_id, syna_id],
+                |row| row.get(0),
+            )?;
+            if existing != 0 {
+                continue;
+            }
+        }
+        let registered: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM identities WHERE syna_id = ?1",
+            params![syna_id],
+            |row| row.get(0),
+        )?;
+        if registered == 0 {
+            return Err(StoreError::UnknownGroupMember);
+        }
+    }
+    Ok(())
+}
+
+/// Rechecks the caller's mirror role and the stored group revision inside the
+/// same immediate transaction as a destructive group mutation.
+fn verify_group_mutation_guard(
+    transaction: &rusqlite::Transaction<'_>,
+    group_id: &str,
+    guard: &GroupMutationGuard,
+) -> Result<(), StoreError> {
+    let row: Option<(i64, i64, Vec<u8>)> = transaction
+        .query_row(
+            "SELECT epoch, revision, membership_hash FROM groups
+             WHERE group_id = ?1 AND archived_at IS NULL",
+            params![group_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((epoch, revision, membership_hash)) = row else {
+        return Err(StoreError::GroupNotFound);
+    };
+    let expected_epoch = i64::try_from(guard.expected_epoch).map_err(|_| StoreError::Conflict)?;
+    let expected_revision =
+        i64::try_from(guard.expected_revision).map_err(|_| StoreError::Conflict)?;
+    if epoch != expected_epoch
+        || revision != expected_revision
+        || membership_hash.as_slice() != guard.expected_membership_hash.as_slice()
+    {
+        return Err(StoreError::GroupChanged);
+    }
+    let role: Option<i64> = transaction
+        .query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND syna_id = ?2",
+            params![group_id, guard.actor.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let expected_role =
+        i64::try_from(guard.actor_role.as_u64()).map_err(|_| StoreError::Conflict)?;
+    if role != Some(expected_role) {
+        return Err(StoreError::NotAuthorized);
+    }
+    Ok(())
+}
+
 /// Inserts a signed group state and its member routing rows atomically.
+///
+/// New members must already be registered on this relay. Existing mirror rows
+/// are intentionally not revalidated by [`insert_group_checked`]; only a new
+/// group is created through this path.
+pub(crate) fn insert_group_checked(
+    connection: &mut Connection,
+    membership: &GroupMembership,
+    state: &[u8],
+    event: Option<&[u8]>,
+    event_actor: Option<&str>,
+    event_actor_public: Option<&[u8]>,
+    updated_at: u64,
+) -> Result<(), StoreError> {
+    insert_group_with_policy(
+        connection,
+        membership,
+        state,
+        event,
+        event_actor,
+        event_actor_public,
+        updated_at,
+        true,
+    )
+}
+
+/// Test-only convenience wrapper that skips relay-registration checks so the
+/// storage layer can be exercised with synthetic identities.
+#[cfg(test)]
 pub(crate) fn insert_group(
     connection: &mut Connection,
     membership: &GroupMembership,
@@ -4526,6 +4838,29 @@ pub(crate) fn insert_group(
     event_actor: Option<&str>,
     event_actor_public: Option<&[u8]>,
     updated_at: u64,
+) -> Result<(), StoreError> {
+    insert_group_with_policy(
+        connection,
+        membership,
+        state,
+        event,
+        event_actor,
+        event_actor_public,
+        updated_at,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_group_with_policy(
+    connection: &mut Connection,
+    membership: &GroupMembership,
+    state: &[u8],
+    event: Option<&[u8]>,
+    event_actor: Option<&str>,
+    event_actor_public: Option<&[u8]>,
+    updated_at: u64,
+    enforce_registered_members: bool,
 ) -> Result<(), StoreError> {
     let owner = membership.owner().ok_or(StoreError::Conflict)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -4554,6 +4889,13 @@ pub(crate) fn insert_group(
     if owned >= MAX_GROUPS_OWNED_PER_IDENTITY {
         return Err(StoreError::GroupQuota);
     }
+    verify_group_membership(
+        &transaction,
+        &group_id,
+        membership,
+        false,
+        enforce_registered_members,
+    )?;
     let membership_hash = membership
         .membership_hash()
         .map_err(|_| StoreError::Conflict)?;
@@ -4588,7 +4930,48 @@ pub(crate) fn insert_group(
     Ok(())
 }
 
-/// Replaces a group's signed state and member rows atomically.
+/// The state a caller verified before a destructive group mutation.
+///
+/// Rechecking these values inside the mutation's immediate transaction closes a
+/// race where the caller's role or the signed group state changes between the
+/// API-layer authorization check and the write.
+#[derive(Clone, Copy)]
+pub(crate) struct GroupMutationGuard {
+    pub expected_epoch: u64,
+    pub expected_revision: u64,
+    pub expected_membership_hash: [u8; 32],
+    pub actor: SynaId,
+    pub actor_role: GroupRole,
+}
+
+/// Replaces a group's signed state and member rows atomically with the caller's
+/// pre-verified role and group revision rechecked inside the transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update_group_checked(
+    connection: &mut Connection,
+    membership: &GroupMembership,
+    state: &[u8],
+    event: Option<&[u8]>,
+    event_actor: Option<&str>,
+    event_actor_public: Option<&[u8]>,
+    updated_at: u64,
+    guard: &GroupMutationGuard,
+) -> Result<Vec<String>, StoreError> {
+    update_group_with_policy(
+        connection,
+        membership,
+        state,
+        event,
+        event_actor,
+        event_actor_public,
+        updated_at,
+        Some(guard),
+    )
+}
+
+/// Test-only wrapper for storage tests with synthetic identities.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_group(
     connection: &mut Connection,
     membership: &GroupMembership,
@@ -4598,8 +4981,44 @@ pub(crate) fn update_group(
     event_actor_public: Option<&[u8]>,
     updated_at: u64,
 ) -> Result<Vec<String>, StoreError> {
-    let transaction = connection.transaction()?;
+    update_group_with_policy(
+        connection,
+        membership,
+        state,
+        event,
+        event_actor,
+        event_actor_public,
+        updated_at,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_group_with_policy(
+    connection: &mut Connection,
+    membership: &GroupMembership,
+    state: &[u8],
+    event: Option<&[u8]>,
+    event_actor: Option<&str>,
+    event_actor_public: Option<&[u8]>,
+    updated_at: u64,
+    guard: Option<&GroupMutationGuard>,
+) -> Result<Vec<String>, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let group_id = membership.group_id.to_hex();
+    if let Some(guard) = guard {
+        verify_group_mutation_guard(&transaction, &group_id, guard)?;
+    }
+    // Existing mirror members remain valid even if their identity row predates
+    // relay registration; only members newly added by this state must exist.
+    let enforce_registered_members = guard.is_some();
+    verify_group_membership(
+        &transaction,
+        &group_id,
+        membership,
+        true,
+        enforce_registered_members,
+    )?;
     let membership_hash = membership
         .membership_hash()
         .map_err(|_| StoreError::Conflict)?;
@@ -4707,6 +5126,31 @@ pub(crate) struct GroupLeaveOutcome {
 /// the group row, member rows, and all pending group avatar rows instead. The
 /// returned avatar IDs let the caller remove backing files best-effort after
 /// the transaction commits.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn leave_group_checked(
+    connection: &mut Connection,
+    membership: &GroupMembership,
+    state: &[u8],
+    event: &[u8],
+    event_actor: &str,
+    event_actor_public: &[u8],
+    updated_at: u64,
+    guard: &GroupMutationGuard,
+) -> Result<GroupLeaveOutcome, StoreError> {
+    leave_group_with_policy(
+        connection,
+        membership,
+        state,
+        event,
+        event_actor,
+        event_actor_public,
+        updated_at,
+        Some(guard),
+    )
+}
+
+/// Test-only wrapper for storage tests with synthetic identities.
+#[cfg(test)]
 pub(crate) fn leave_group(
     connection: &mut Connection,
     membership: &GroupMembership,
@@ -4716,8 +5160,34 @@ pub(crate) fn leave_group(
     event_actor_public: &[u8],
     updated_at: u64,
 ) -> Result<GroupLeaveOutcome, StoreError> {
-    let transaction = connection.transaction()?;
+    leave_group_with_policy(
+        connection,
+        membership,
+        state,
+        event,
+        event_actor,
+        event_actor_public,
+        updated_at,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn leave_group_with_policy(
+    connection: &mut Connection,
+    membership: &GroupMembership,
+    state: &[u8],
+    event: &[u8],
+    event_actor: &str,
+    event_actor_public: &[u8],
+    updated_at: u64,
+    guard: Option<&GroupMutationGuard>,
+) -> Result<GroupLeaveOutcome, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let group_id = membership.group_id.to_hex();
+    if let Some(guard) = guard {
+        verify_group_mutation_guard(&transaction, &group_id, guard)?;
+    }
     let exists: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM groups WHERE group_id = ?1",
         params![group_id],
@@ -4725,6 +5195,9 @@ pub(crate) fn leave_group(
     )?;
     if exists == 0 {
         return Err(StoreError::GroupNotFound);
+    }
+    if !membership.members.is_empty() {
+        verify_group_membership(&transaction, &group_id, membership, true, guard.is_some())?;
     }
 
     if membership.members.is_empty() {
@@ -4827,6 +5300,7 @@ pub(crate) fn delete_solo_owner_group(
     connection: &mut Connection,
     group_id: GroupId,
     caller: SynaId,
+    now_ms: u64,
 ) -> Result<GroupLeaveOutcome, StoreError> {
     let transaction = connection.transaction()?;
     let group_id_hex = group_id.to_hex();
@@ -4883,6 +5357,14 @@ pub(crate) fn delete_solo_owner_group(
         "DELETE FROM groups WHERE group_id = ?1",
         params![group_id_hex],
     )?;
+    insert_audit(
+        &transaction,
+        caller,
+        AUDIT_GROUP_DELETE,
+        Some(&group_id_hex),
+        None,
+        now_ms,
+    )?;
     transaction.commit()?;
     Ok(GroupLeaveOutcome {
         group_deleted: true,
@@ -4893,7 +5375,7 @@ pub(crate) fn delete_solo_owner_group(
 /// Inserts a pending group avatar upload and returns pruned avatar IDs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_group_avatar(
-    connection: &Connection,
+    connection: &mut Connection,
     avatar_id: &str,
     group_id: GroupId,
     uploader: SynaId,
@@ -4902,7 +5384,8 @@ pub(crate) fn insert_group_avatar(
     size: u64,
     now_ms: u64,
 ) -> Result<Vec<String>, StoreError> {
-    let transaction = connection.unchecked_transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_group_manager(&transaction, &group_id.to_hex(), uploader)?;
     let removed = prune_pending_avatars(
         &transaction,
         "group_avatars",
@@ -5518,20 +6001,20 @@ pub(crate) fn append_group_message(
     // the cleanup even when the caps still reject the append. Otherwise a full
     // log could never make progress toward accepting new messages.
     sweep_expired_group_messages(&transaction, message.now_ms, group_log_retention_days)?;
-    let rows: i64 = transaction.query_row(
-        "SELECT COUNT(*) FROM group_messages WHERE group_id = ?1",
-        params![group_id],
-        |row| row.get(0),
-    )?;
+    // The triggers maintain both counters in the same transaction as the
+    // insert/delete, so no quota check scans the live log.
+    let (rows, used_bytes): (i64, i64) = transaction
+        .query_row(
+            "SELECT rows, bytes FROM group_log_usage WHERE group_id = ?1",
+            params![group_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((0, 0));
     if rows >= MAX_GROUP_MESSAGES {
         transaction.commit()?;
         return Err(StoreError::GroupLogFull);
     }
-    let used_bytes: i64 = transaction.query_row(
-        "SELECT COALESCE(SUM(LENGTH(ciphertext)), 0) FROM group_messages WHERE group_id = ?1",
-        params![group_id],
-        |row| row.get(0),
-    )?;
     if used_bytes.saturating_add(i64::try_from(message.ciphertext.len()).unwrap_or(i64::MAX))
         > MAX_GROUP_LOG_BYTES
     {
@@ -5541,21 +6024,19 @@ pub(crate) fn append_group_message(
     // One sender cannot occupy the whole log. The remainder stays available to
     // every other member, and an owner can purge rows to recover a full log.
     let sender_id = message.sender.to_hex();
-    let sender_rows: i64 = transaction.query_row(
-        "SELECT COUNT(*) FROM group_messages WHERE group_id = ?1 AND sender_id = ?2",
-        params![group_id, sender_id],
-        |row| row.get(0),
-    )?;
+    let (sender_rows, sender_bytes): (i64, i64) = transaction
+        .query_row(
+            "SELECT rows, bytes FROM group_log_sender_usage
+             WHERE group_id = ?1 AND sender_id = ?2",
+            params![group_id, sender_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((0, 0));
     if sender_rows >= MAX_GROUP_MESSAGES_PER_SENDER {
         transaction.commit()?;
         return Err(StoreError::GroupSenderQuota);
     }
-    let sender_bytes: i64 = transaction.query_row(
-        "SELECT COALESCE(SUM(LENGTH(ciphertext)), 0)
-         FROM group_messages WHERE group_id = ?1 AND sender_id = ?2",
-        params![group_id, sender_id],
-        |row| row.get(0),
-    )?;
     if sender_bytes.saturating_add(i64::try_from(message.ciphertext.len()).unwrap_or(i64::MAX))
         > MAX_GROUP_LOG_BYTES_PER_SENDER
     {
@@ -5628,26 +6109,67 @@ pub(crate) fn sweep_expired_group_messages(
 }
 
 /// Deletes group log rows up to and including `up_to_seq`, or all rows when
-/// `None`. The group row, membership mirror, and sequence counter are retained,
-/// so the log remains appendable and sequence numbers never go backwards.
+/// `None`, after rechecking the caller's owner role in the same transaction.
+///
+/// The group row, membership mirror, and sequence counter are retained, so the
+/// log remains appendable and sequence numbers never go backwards. The deletion
+/// and its audit row commit atomically with the authorization check.
 pub(crate) fn purge_group_messages(
-    connection: &Connection,
+    connection: &mut Connection,
     group_id: GroupId,
+    caller: SynaId,
     up_to_seq: Option<u64>,
+    now_ms: u64,
 ) -> Result<usize, StoreError> {
+    let group_id_hex = group_id.to_hex();
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let role: Option<i64> = transaction
+        .query_row(
+            "SELECT m.role FROM group_members m
+             JOIN groups g ON g.group_id = m.group_id
+             WHERE m.group_id = ?1 AND m.syna_id = ?2 AND g.archived_at IS NULL",
+            params![group_id_hex, caller.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let owner_role = i64::try_from(GroupRole::Owner.as_u64()).map_err(|_| StoreError::Conflict)?;
+    if role != Some(owner_role) {
+        let exists: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM groups WHERE group_id = ?1 AND archived_at IS NULL",
+            params![group_id_hex],
+            |row| row.get(0),
+        )?;
+        return Err(if exists == 0 {
+            StoreError::GroupNotFound
+        } else {
+            StoreError::NotAuthorized
+        });
+    }
     let deleted = match up_to_seq {
-        Some(up_to_seq) => connection.execute(
+        Some(up_to_seq) => transaction.execute(
             "DELETE FROM group_messages WHERE group_id = ?1 AND seq <= ?2",
-            params![
-                group_id.to_hex(),
-                i64::try_from(up_to_seq).unwrap_or(i64::MAX)
-            ],
+            params![group_id_hex, i64::try_from(up_to_seq).unwrap_or(i64::MAX)],
         )?,
-        None => connection.execute(
+        None => transaction.execute(
             "DELETE FROM group_messages WHERE group_id = ?1",
-            params![group_id.to_hex()],
+            params![group_id_hex],
         )?,
     };
+    if deleted > 0 {
+        let metadata = format!(
+            "{{\"up_to_seq\":{},\"purged\":{deleted}}}",
+            up_to_seq.map_or_else(|| "null".to_owned(), |seq| seq.to_string())
+        );
+        insert_audit(
+            &transaction,
+            caller,
+            AUDIT_GROUP_MESSAGES_PURGE,
+            Some(&group_id_hex),
+            Some(&metadata),
+            now_ms,
+        )?;
+    }
+    transaction.commit()?;
     Ok(deleted)
 }
 
@@ -6123,6 +6645,7 @@ mod tests {
     fn invite_lifecycle_is_persisted() {
         let mut connection = open(":memory:").unwrap();
         let owner = SynaId::from_bytes([3_u8; 16]);
+        register(&mut connection, owner, b"bundle", "owner", 1).unwrap();
         let code = "abcde12345";
         let invite_id = create_invite(&connection, owner, code, 1_000, 2_000, 1).unwrap();
         let invites = list_invites(&connection).unwrap();
@@ -6147,7 +6670,7 @@ mod tests {
             ),
             Err(StoreError::InviteInvalid)
         ));
-        assert!(revoke_invite(&connection, owner, &invite_id, 1_600).unwrap());
+        assert!(revoke_invite(&mut connection, owner, &invite_id, 1_600).unwrap());
     }
 
     #[test]
@@ -6472,6 +6995,20 @@ mod tests {
         // The committed blob expired at 200 and must be reported for file cleanup.
         assert_eq!(removed, vec![committed_id.to_owned()]);
         assert!(blob_upload(&connection, committed_id).unwrap().is_none());
+        assert!(
+            blob_for_download(&connection, committed_id, recipient, 201)
+                .unwrap()
+                .is_none(),
+            "an expired blob and its grant must no longer authorize a download"
+        );
+        let grants: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM blob_grants WHERE blob_id = ?1",
+                params![committed_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(grants, 0, "grant rows expire with the blob row");
         assert!(blob_upload(&connection, reserved_id).unwrap().is_some());
 
         let removed = sweep_expired_blobs(&connection, 301).unwrap();
@@ -6883,7 +7420,7 @@ mod tests {
         assert!(!other_append.duplicate);
 
         // The owner can purge the log to recover space; sequence remains monotonic.
-        let purged = purge_group_messages(&connection, group_id, None).unwrap();
+        let purged = purge_group_messages(&mut connection, group_id, owner, None, now).unwrap();
         assert_eq!(
             purged,
             usize::try_from(MAX_GROUP_MESSAGES_PER_SENDER).unwrap() + 1
@@ -6966,7 +7503,8 @@ mod tests {
             Err(StoreError::GroupLogFull)
         ));
 
-        let purged = purge_group_messages(&connection, group_id, Some(1_000)).unwrap();
+        let purged =
+            purge_group_messages(&mut connection, group_id, owner, Some(1_000), now).unwrap();
         assert_eq!(purged, 1_000);
         let next = append_group_message(
             &mut connection,
@@ -7205,7 +7743,7 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 1);
         assert!(
-            delete_solo_owner_group(&mut connection, group_id, owner)
+            delete_solo_owner_group(&mut connection, group_id, owner, now)
                 .unwrap()
                 .group_deleted
         );
@@ -7297,7 +7835,7 @@ mod tests {
             "rejection must happen before rows exist"
         );
 
-        let deleted = delete_solo_owner_group(&mut connection, groups[0], owner).unwrap();
+        let deleted = delete_solo_owner_group(&mut connection, groups[0], owner, now).unwrap();
         assert!(deleted.group_deleted);
         let replacement = GroupId::from_bytes([0xAA; 16]);
         insert_group(
@@ -7614,12 +8152,13 @@ mod tests {
             "no earlier committed user avatar exists"
         );
 
+        test_group(&mut connection, owner, group_id, now);
         let mut group_ids = Vec::new();
         for index in 0..(MAX_PENDING_AVATARS + 2) {
             let avatar_id = format!("{:032x}", 0x100 + index);
             let hash = [u8::try_from(index).unwrap(); 32];
             insert_group_avatar(
-                &connection,
+                &mut connection,
                 &avatar_id,
                 group_id,
                 owner,
@@ -7886,10 +8425,674 @@ mod tests {
             !consume_group_transfer_consent(&connection, multi_group, other, now + 3).unwrap(),
             "consent must be single-use"
         );
-        archive_group(&mut connection, multi_group, now + 4).unwrap();
+        archive_group(&mut connection, multi_group, server_owner, now + 4).unwrap();
         assert!(
             ban_identity(&mut connection, multi, server_owner, None, now + 5).is_ok(),
             "archiving the group must clear the ban shield"
+        );
+    }
+
+    #[test]
+    fn group_log_counters_track_append_purge_and_retention() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xD1; 16]);
+        let member = SynaId::from_bytes([0xD2; 16]);
+        let group_id = GroupId::from_bytes([0xD3; 16]);
+        let now = 200 * DAY_MS;
+        register(&mut connection, owner, b"owner", "owner", 1).unwrap();
+        register(&mut connection, member, b"member", "member", 1).unwrap();
+        let membership = GroupMembership::new(
+            group_id,
+            "Counters",
+            0,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group_checked(
+            &mut connection,
+            &membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+
+        for (index, (sender, ciphertext)) in [
+            (owner, b"one".as_slice()),
+            (owner, b"two".as_slice()),
+            (member, b"three".as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            append_group_message(
+                &mut connection,
+                NewGroupMessage {
+                    group_id,
+                    sender,
+                    epoch: 0,
+                    ciphertext,
+                    kind: "application",
+                    recipient_id: None,
+                    client_message_id: None,
+                    now_ms: now + index as u64,
+                },
+                180,
+            )
+            .unwrap();
+        }
+        let counters: (i64, i64) = connection
+            .query_row(
+                "SELECT rows, bytes FROM group_log_usage WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counters, (3, 11));
+        let owner_counters: (i64, i64) = connection
+            .query_row(
+                "SELECT rows, bytes FROM group_log_sender_usage
+                 WHERE group_id = ?1 AND sender_id = ?2",
+                params![group_id.to_hex(), owner.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(owner_counters, (2, 6));
+
+        // A non-owner cannot purge, and the failed authorization leaves both
+        // rows and counters untouched.
+        assert!(matches!(
+            purge_group_messages(&mut connection, group_id, member, None, now + 10),
+            Err(StoreError::NotAuthorized)
+        ));
+        let rows: i64 = connection
+            .query_row(
+                "SELECT rows FROM group_log_usage WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 3);
+
+        let purged =
+            purge_group_messages(&mut connection, group_id, owner, Some(2), now + 11).unwrap();
+        assert_eq!(purged, 2);
+        let counters: (i64, i64) = connection
+            .query_row(
+                "SELECT rows, bytes FROM group_log_usage WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counters, (1, 5));
+        let sender_rows: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM group_log_sender_usage
+                 WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sender_rows, 1, "a drained sender counter is pruned");
+
+        // Retention deletes go through the same triggers.
+        connection
+            .execute(
+                "UPDATE group_messages SET created_at = ?1 WHERE group_id = ?2",
+                params![
+                    i64::try_from(now.saturating_sub(181 * DAY_MS)).unwrap(),
+                    group_id.to_hex()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            sweep_expired_group_messages(&connection, now, 180).unwrap(),
+            1
+        );
+        let counters: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM group_log_usage WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(counters, 0);
+
+        // Deleting a solo group removes its rows through the same delete
+        // trigger, so no counter rows survive the group.
+        let deleted_group = GroupId::from_bytes([0xD9; 16]);
+        test_group(&mut connection, member, deleted_group, now);
+        append_group_message(
+            &mut connection,
+            NewGroupMessage {
+                group_id: deleted_group,
+                sender: member,
+                epoch: 0,
+                ciphertext: b"deleted",
+                kind: "application",
+                recipient_id: None,
+                client_message_id: None,
+                now_ms: now,
+            },
+            180,
+        )
+        .unwrap();
+        delete_solo_owner_group(&mut connection, deleted_group, member, now + 1).unwrap();
+        let counters: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM group_log_usage WHERE group_id = ?1",
+                params![deleted_group.to_hex()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(counters, 0);
+    }
+
+    #[test]
+    fn group_log_counters_rebuild_from_legacy_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy-counters.db");
+        let path = path.to_str().unwrap();
+        let group_id = GroupId::from_bytes([0xD4; 16]);
+        let sender = SynaId::from_bytes([0xD5; 16]);
+        {
+            let connection = Connection::open(path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE group_messages (
+                        group_id TEXT NOT NULL,
+                        seq INTEGER NOT NULL,
+                        sender_id TEXT NOT NULL,
+                        epoch INTEGER NOT NULL,
+                        ciphertext BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        PRIMARY KEY (group_id, seq)
+                    ) STRICT;",
+                )
+                .unwrap();
+            for seq in 1..=3 {
+                connection
+                    .execute(
+                        "INSERT INTO group_messages
+                            (group_id, seq, sender_id, epoch, ciphertext, created_at)
+                         VALUES (?1, ?2, ?3, 0, ?4, 1)",
+                        params![
+                            group_id.to_hex(),
+                            seq,
+                            sender.to_hex(),
+                            format!("legacy-{seq}").into_bytes()
+                        ],
+                    )
+                    .unwrap();
+            }
+        }
+        let connection = open(path).unwrap();
+        let counters: (i64, i64) = connection
+            .query_row(
+                "SELECT rows, bytes FROM group_log_usage WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counters, (3, 24));
+        let sender_counters: (i64, i64) = connection
+            .query_row(
+                "SELECT rows, bytes FROM group_log_sender_usage
+                 WHERE group_id = ?1 AND sender_id = ?2",
+                params![group_id.to_hex(), sender.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sender_counters, (3, 24));
+    }
+
+    #[test]
+    fn new_group_members_must_be_registered_but_existing_rows_are_kept() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xE1; 16]);
+        let member = SynaId::from_bytes([0xE2; 16]);
+        let stranger = SynaId::from_bytes([0xE3; 16]);
+        let group_id = GroupId::from_bytes([0xE4; 16]);
+        let now = 1_000_u64;
+        register(&mut connection, owner, b"owner", "owner", now).unwrap();
+        register(&mut connection, member, b"member", "member", now).unwrap();
+
+        let unknown_create = GroupMembership::new(
+            group_id,
+            "Unknown",
+            0,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(stranger, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        assert!(matches!(
+            insert_group_checked(
+                &mut connection,
+                &unknown_create,
+                b"state",
+                None,
+                None,
+                None,
+                now,
+            ),
+            Err(StoreError::UnknownGroupMember)
+        ));
+        assert!(!group_exists(&connection, group_id).unwrap());
+
+        let created = GroupMembership::new(
+            group_id,
+            "Registered",
+            0,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group_checked(
+            &mut connection,
+            &created,
+            b"state-created",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+
+        // Adding an unregistered identity through an update is rejected.
+        let unknown_update = GroupMembership::new(
+            group_id,
+            "Registered",
+            1,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+                GroupMember::new(stranger, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            1,
+        )
+        .unwrap();
+        let guard = GroupMutationGuard {
+            expected_epoch: created.epoch,
+            expected_revision: created.revision,
+            expected_membership_hash: created.membership_hash().unwrap(),
+            actor: owner,
+            actor_role: GroupRole::Owner,
+        };
+        assert!(matches!(
+            update_group_checked(
+                &mut connection,
+                &unknown_update,
+                b"state-unknown",
+                None,
+                None,
+                None,
+                now + 1,
+                &guard,
+            ),
+            Err(StoreError::UnknownGroupMember)
+        ));
+
+        // A mirror row created before enforcement may remain in a later state.
+        connection
+            .execute(
+                "INSERT INTO group_members (group_id, syna_id, role) VALUES (?1, ?2, 3)",
+                params![group_id.to_hex(), stranger.to_hex()],
+            )
+            .unwrap();
+        let legacy_update = GroupMembership::new(
+            group_id,
+            "Registered",
+            1,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+                GroupMember::new(stranger, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            1,
+        )
+        .unwrap();
+        update_group_checked(
+            &mut connection,
+            &legacy_update,
+            b"state-legacy",
+            None,
+            None,
+            None,
+            now + 2,
+            &guard,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn destructive_group_mutations_recheck_role_and_revision_inside_transaction() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xD6; 16]);
+        let member = SynaId::from_bytes([0xD7; 16]);
+        let group_id = GroupId::from_bytes([0xD8; 16]);
+        let now = 1_000_u64;
+        register(&mut connection, owner, b"owner", "owner", now).unwrap();
+        register(&mut connection, member, b"member", "member", now).unwrap();
+        let membership = GroupMembership::new(
+            group_id,
+            "Guarded",
+            0,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group_checked(
+            &mut connection,
+            &membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        let mut successor = membership.clone();
+        successor.name = "Guarded Rename".to_owned();
+        successor.revision = 1;
+        successor.epoch = 1;
+
+        // A caller whose stored mirror role does not match the role verified
+        // outside the transaction is rejected.
+        let wrong_role = GroupMutationGuard {
+            expected_epoch: membership.epoch,
+            expected_revision: membership.revision,
+            expected_membership_hash: membership.membership_hash().unwrap(),
+            actor: member,
+            actor_role: GroupRole::Admin,
+        };
+        assert!(matches!(
+            update_group_checked(
+                &mut connection,
+                &successor,
+                b"state-rename",
+                None,
+                None,
+                None,
+                now + 1,
+                &wrong_role,
+            ),
+            Err(StoreError::NotAuthorized)
+        ));
+
+        // A stale revision (another update committed after the caller read the
+        // state) is rejected instead of overwriting the newer group state.
+        let stale = GroupMutationGuard {
+            expected_epoch: membership.epoch,
+            expected_revision: membership.revision + 10,
+            expected_membership_hash: membership.membership_hash().unwrap(),
+            actor: owner,
+            actor_role: GroupRole::Owner,
+        };
+        assert!(matches!(
+            update_group_checked(
+                &mut connection,
+                &successor,
+                b"state-rename",
+                None,
+                None,
+                None,
+                now + 2,
+                &stale,
+            ),
+            Err(StoreError::GroupChanged)
+        ));
+        let stored: (Vec<u8>, i64) = connection
+            .query_row(
+                "SELECT state, revision FROM groups WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (b"state".to_vec(), 0));
+    }
+
+    #[test]
+    fn group_avatar_commit_is_atomic_with_group_state() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xE5; 16]);
+        let group_id = GroupId::from_bytes([0xE6; 16]);
+        let now = 1_000_u64;
+        register(&mut connection, owner, b"owner", "owner", now).unwrap();
+        let membership = GroupMembership::new(
+            group_id,
+            "Avatar",
+            0,
+            vec![GroupMember::new(owner, GroupRole::Owner, now)],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group_checked(
+            &mut connection,
+            &membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        let guard = GroupMutationGuard {
+            expected_epoch: membership.epoch,
+            expected_revision: membership.revision,
+            expected_membership_hash: membership.membership_hash().unwrap(),
+            actor: owner,
+            actor_role: GroupRole::Owner,
+        };
+
+        let avatar_id = "0123456789abcdef0123456789abcdef";
+        let avatar_hash = [0xA5_u8; 32];
+        let mut with_avatar = membership.clone();
+        with_avatar.epoch = 1;
+        with_avatar.revision = 1;
+        with_avatar.avatar = Some(syna_core::identity::AvatarRef {
+            id: *GroupId::from_hex(avatar_id).unwrap().as_bytes(),
+            hash: avatar_hash,
+        });
+        assert!(matches!(
+            update_group_checked(
+                &mut connection,
+                &with_avatar,
+                b"state-avatar",
+                None,
+                None,
+                None,
+                now + 1,
+                &guard,
+            ),
+            Err(StoreError::AvatarInvalid)
+        ));
+        let (stored_state, stored_avatar): (Vec<u8>, Option<String>) = connection
+            .query_row(
+                "SELECT state, avatar_id FROM groups WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_state, b"state", "failed commit must roll back state");
+        assert_eq!(stored_avatar, None);
+
+        insert_group_avatar(
+            &mut connection,
+            avatar_id,
+            group_id,
+            owner,
+            &avatar_hash,
+            "image/png",
+            1,
+            now,
+        )
+        .unwrap();
+        update_group_checked(
+            &mut connection,
+            &with_avatar,
+            b"state-avatar",
+            None,
+            None,
+            None,
+            now + 2,
+            &guard,
+        )
+        .unwrap();
+        let (stored_state, stored_avatar, committed_at): (Vec<u8>, Option<String>, Option<i64>) =
+            connection
+                .query_row(
+                    "SELECT g.state, g.avatar_id, a.committed_at
+                     FROM groups g JOIN group_avatars a ON a.group_id = g.group_id
+                     WHERE g.group_id = ?1 AND a.avatar_id = ?2",
+                    params![group_id.to_hex(), avatar_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+        assert_eq!(stored_state, b"state-avatar");
+        assert_eq!(stored_avatar.as_deref(), Some(avatar_id));
+        assert!(committed_at.is_some());
+    }
+
+    #[test]
+    fn decided_join_requests_prune_from_decision_time() {
+        let connection = open(":memory:").unwrap();
+        let now = 100 * DAY_MS;
+        let group_id = GroupId::from_bytes([0xF1; 16]);
+        let old = i64::try_from(now.saturating_sub(40 * DAY_MS)).unwrap();
+        let recent = i64::try_from(now.saturating_sub(DAY_MS)).unwrap();
+        let group = group_id.to_hex();
+        for (request_id, status, created_at, decided_at) in [
+            ("00000000000000000000000000000001", "pending", old, None),
+            (
+                "00000000000000000000000000000002",
+                "approved",
+                old,
+                Some(old),
+            ),
+            (
+                "00000000000000000000000000000003",
+                "rejected",
+                old,
+                Some(recent),
+            ),
+            (
+                "00000000000000000000000000000004",
+                "approved",
+                recent,
+                Some(recent),
+            ),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO group_join_requests
+                        (request_id, group_id, syna_id, invite_id, created_at, status,
+                         decided_by, decided_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+                    params![
+                        request_id,
+                        group,
+                        "000000000000000000000000000000ff",
+                        "000000000000000000000000000000aa",
+                        created_at,
+                        status,
+                        decided_at
+                    ],
+                )
+                .unwrap();
+        }
+        assert_eq!(sweep_group_join_requests(&connection, now).unwrap(), 1);
+        let remaining: Vec<(String, String)> = {
+            let mut statement = connection
+                .prepare("SELECT request_id, status FROM group_join_requests ORDER BY request_id")
+                .unwrap();
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(remaining.len(), 3);
+        assert!(!remaining.iter().any(|(id, status)| {
+            id == "00000000000000000000000000000002" && status == "approved"
+        }));
+        assert!(
+            remaining.iter().any(
+                |(id, status)| id == "00000000000000000000000000000003" && status == "rejected"
+            )
+        );
+        assert!(remaining
+            .iter()
+            .any(|(id, status)| id == "00000000000000000000000000000001"
+                && status == "pending"));
+    }
+
+    #[test]
+    fn invite_sweeps_are_bounded() {
+        let connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xF2; 16]);
+        let now = 100 * DAY_MS;
+        let old = i64::try_from(now.saturating_sub(40 * DAY_MS)).unwrap();
+        let insert = |index: usize| {
+            connection
+                .execute(
+                    "INSERT INTO invites
+                        (invite_id, code_salt, code_hash, created_by, created_at,
+                         expires_at, max_uses, uses, revoked_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 0, ?7)",
+                    params![
+                        format!("{index:032x}"),
+                        vec![0_u8; CODE_SALT_BYTES],
+                        vec![0_u8; CODE_HASH_BYTES],
+                        owner.to_hex(),
+                        old,
+                        old,
+                        old
+                    ],
+                )
+                .unwrap();
+        };
+        for index in 0..(INVITE_SWEEP_LIMIT + 3) {
+            insert(index);
+        }
+        assert_eq!(
+            sweep_expired_invites(&connection, now).unwrap(),
+            INVITE_SWEEP_LIMIT
+        );
+        let remaining: i64 = connection
+            .query_row("SELECT COUNT(*) FROM invites", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            usize::try_from(remaining).unwrap(),
+            INVITE_SWEEP_LIMIT + 3 - INVITE_SWEEP_LIMIT
         );
     }
 

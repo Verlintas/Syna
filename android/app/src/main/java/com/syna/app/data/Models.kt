@@ -30,6 +30,14 @@ enum class MessageStatus {
     FAILED,
     RECEIVED,
     SEEN,
+
+    /**
+     * An outgoing message that was removed from the durable outbox before it
+     * reached the relay. The local bubble and any attachment stay as history,
+     * but the message will never be sent. Encryptor/session state is kept
+     * because rolling a ratchet back would reuse chain steps and nonces.
+     */
+    CANCELLED,
 }
 
 @Serializable
@@ -260,6 +268,20 @@ data class StoredGroup(
     /** True when [synaIdHex] is in the current signed member list. */
     fun hasMember(synaIdHex: String): Boolean =
         members.any { it.synaIdHex.equals(synaIdHex, ignoreCase = true) }
+
+    /**
+     * True for the terminal zero-member state produced when a sole owner
+     * leaves. There is no owner and no member left, so the conversation is
+     * read-only history and can never receive or send another message.
+     *
+     * A group where this identity was removed by someone else also has no
+     * local members but still names the remote owner; [isEnded] stays false
+     * there so the UI does not claim the group itself ended.
+     */
+    val isEnded: Boolean get() = members.isEmpty() && ownerIdHex.isBlank()
+
+    /** True when no new message or membership change may be sent. */
+    val isReadOnly: Boolean get() = left || isEnded
 }
 
 /**
@@ -584,6 +606,7 @@ fun editMessageTextError(text: String): String? = when {
  */
 fun ChatMessage.isEditableOnThisDevice(now: Long = System.currentTimeMillis()): Boolean =
     outgoing &&
+        status != MessageStatus.CANCELLED &&
         kind == "text" &&
         attachment == null &&
         text.isNotBlank() &&
@@ -807,6 +830,8 @@ data class PersistedServerState(
     val serverIdHex: String = "",
     val serverFingerprintHex: String = "",
     val tlsFingerprintHex: String = "",
+    /** How [tlsFingerprintHex] was first trusted; see [TlsPinSource]. */
+    val tlsPinSource: TlsPinSource = TlsPinSource.NONE,
     val serverRole: String = "",
     val serverProfileVersion: Long = 0,
     val serverAvatarId: String = "",
@@ -865,6 +890,12 @@ data class PersistedServerState(
     val nextPrekeyId: Long = 1,
     val profileSyncPending: Boolean = false,
     val backgroundSync: Boolean = false,
+    /**
+     * True after a reviewed address change until the person acknowledges that
+     * setup and group invite links created before the move still point at the
+     * old address. Invite links are never revoked automatically.
+     */
+    val inviteLinksMayBeStale: Boolean = false,
 )
 
 data class ServerSummary(
@@ -985,6 +1016,8 @@ data class PersistedState(
     val serverIdHex: String = "",
     val serverFingerprintHex: String = "",
     val tlsFingerprintHex: String = "",
+    /** How [tlsFingerprintHex] was first trusted; see [TlsPinSource]. */
+    val tlsPinSource: TlsPinSource = TlsPinSource.NONE,
     val serverRole: String = "",
     val serverProfileVersion: Long = 0,
     val serverAvatarId: String = "",
@@ -1035,6 +1068,12 @@ data class PersistedState(
     val onboardingComplete: Boolean = false,
     val profileSyncPending: Boolean = false,
     val backgroundSync: Boolean = false,
+    /**
+     * True after a reviewed address change until the person acknowledges that
+     * setup and group invite links created before the move still point at the
+     * old address. Invite links are never revoked automatically.
+     */
+    val inviteLinksMayBeStale: Boolean = false,
 )
 
 enum class Phase { LOADING, ONBOARDING, READY, FATAL }
@@ -1098,6 +1137,70 @@ private fun serverIdentityDigest(label: String, publicKey: ByteArray): ByteArray
     digest.update(0)
     digest.update(publicKey)
     return digest.digest()
+}
+
+/**
+ * How the currently stored TLS certificate fingerprint was first trusted.
+ *
+ * The provenance is deliberately local-only and survives restarts. A pin is
+ * not proof that the server operator was verified: only comparing the
+ * fingerprint out of band makes that strong claim. [NONE] is the
+ * backward-compatible value for older state and for connections without a
+ * recorded certificate.
+ */
+@Serializable
+enum class TlsPinSource {
+    /** No pin is recorded, or the state predates provenance tracking. */
+    NONE,
+
+    /** The fingerprint came from a setup or invite QR/link scanned by the user. */
+    SCANNED,
+
+    /** HTTPS trust-on-first-use: the certificate was accepted without a scan. */
+    FIRST_USE,
+
+    /** A changed certificate was reviewed and explicitly accepted in the app. */
+    ROTATION,
+
+    /** The pin was first recorded while changing the server address. */
+    ADDRESS_CHANGE,
+}
+
+/**
+ * Chooses the provenance for a pin recorded by the connect flow.
+ *
+ * A scanned fingerprint always wins because it came from an out-of-band link.
+ * A connection that trusts an unknown certificate for the first time is
+ * [TlsPinSource.FIRST_USE]. Reconnecting to an existing pin keeps its history.
+ */
+fun tlsPinSourceAfterConnect(
+    scannedFingerprint: Boolean,
+    trustingFirstUse: Boolean,
+    previousSource: TlsPinSource,
+): TlsPinSource = when {
+    scannedFingerprint -> TlsPinSource.SCANNED
+    trustingFirstUse -> TlsPinSource.FIRST_USE
+    else -> previousSource
+}
+
+/**
+ * Chooses provenance when a flow writes a pin. A blank new pin clears the
+ * source, the same certificate keeps its provenance, and a previously
+ * unpinned or changed certificate records [recordedSource].
+ */
+fun tlsPinSourceAfterRecording(
+    previousFingerprint: String?,
+    newFingerprint: String?,
+    previousSource: TlsPinSource,
+    recordedSource: TlsPinSource,
+): TlsPinSource {
+    if (newFingerprint.isNullOrBlank()) return TlsPinSource.NONE
+    if (previousFingerprint.isNullOrBlank()) return recordedSource
+    return if (tlsFingerprintsMatch(previousFingerprint, newFingerprint)) {
+        previousSource
+    } else {
+        recordedSource
+    }
 }
 
 /** How a certificate change should be handled after a signed hello probe. */
@@ -1218,6 +1321,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     serverIdHex = serverIdHex,
     serverFingerprintHex = serverFingerprintHex,
     tlsFingerprintHex = tlsFingerprintHex,
+    tlsPinSource = tlsPinSource,
     serverRole = serverRole,
     serverProfileVersion = serverProfileVersion,
     serverAvatarId = serverAvatarId,
@@ -1253,6 +1357,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     nextPrekeyId = nextPrekeyId,
     profileSyncPending = profileSyncPending,
     backgroundSync = backgroundSync,
+    inviteLinksMayBeStale = inviteLinksMayBeStale,
 )
 
 fun PersistedState.withServerState(state: PersistedServerState): PersistedState = copy(
@@ -1262,6 +1367,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     serverIdHex = state.serverIdHex,
     serverFingerprintHex = state.serverFingerprintHex,
     tlsFingerprintHex = state.tlsFingerprintHex,
+    tlsPinSource = state.tlsPinSource,
     serverRole = state.serverRole,
     serverProfileVersion = state.serverProfileVersion,
     serverAvatarId = state.serverAvatarId,
@@ -1297,6 +1403,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     nextPrekeyId = state.nextPrekeyId,
     profileSyncPending = state.profileSyncPending,
     backgroundSync = state.backgroundSync,
+    inviteLinksMayBeStale = state.inviteLinksMayBeStale,
 )
 
 /**

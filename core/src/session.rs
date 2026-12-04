@@ -21,7 +21,7 @@ use crate::{MessageId, SynaId};
 use ciborium::value::Value;
 use std::collections::{BTreeMap, VecDeque};
 use thiserror::Error;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Maximum skipped message keys in one chain.
 pub const MAX_SKIP: u32 = 1_000;
@@ -114,12 +114,13 @@ pub struct Initiation {
 ///   `envelope`.
 ///
 /// This ordering prevents reusing a `(message_key, nonce)` pair after a crash.
-/// `next_state` contains secret key material; callers must zeroize it after use.
+/// `next_state` contains secret key material and is zeroized when this value is
+/// dropped; callers that copy it must zeroize the copy after use.
 pub struct PendingEncryption {
     /// Envelope to send.
     pub envelope: Envelope,
     /// Self-contained serialized session state after this encryption.
-    pub next_state: Vec<u8>,
+    pub next_state: Zeroizing<Vec<u8>>,
 }
 
 impl PendingEncryption {
@@ -491,10 +492,10 @@ impl Session {
             ciphertext,
             signature: None,
         };
-        let next_state = self.state_bytes_with(
+        let next_state = Zeroizing::new(self.state_bytes_with(
             &state,
             new_ratchet.as_ref().or(self.send_ratchet_priv.as_ref()),
-        )?;
+        )?);
 
         self.state = state;
         if let Some(ratchet) = new_ratchet {
@@ -651,8 +652,8 @@ impl Session {
             (
                 11,
                 send_ratchet_priv.map_or(Value::Null, |key| {
-                    let mut secret = key.secret_bytes();
-                    let value = cbor::bytes(&secret);
+                    let mut secret = Zeroizing::new(key.secret_bytes());
+                    let value = cbor::bytes(&*secret);
                     secret.zeroize();
                     value
                 }),
@@ -685,15 +686,19 @@ impl Session {
                 ])?,
             ));
         }
-        let value = cbor::map(entries)?;
-        Ok(cbor::encode(&value)?)
+        let mut value = cbor::map(entries)?;
+        let encoded = cbor::encode(&value);
+        // The canonical value holds copies of the root, chain, skipped, and
+        // ratchet secrets. Wipe them even if encoding failed.
+        cbor::zeroize_value(&mut value);
+        Ok(encoded?)
     }
 
     /// Restores a session from [`Session::to_state_bytes`].
     ///
     /// The input is secret material and should be zeroized after use.
     pub fn from_state_bytes(bytes: &[u8]) -> Result<Self, SessionError> {
-        let state = cbor::decode(bytes)?;
+        let state = SecretValue(cbor::decode(bytes)?);
         if cbor::require_uint(&state, 1)? != 1 {
             return Err(SessionError::InvalidHandshake);
         }
@@ -928,6 +933,26 @@ fn fixed_bytes<const N: usize>(bytes: &[u8]) -> Result<[u8; N], SessionError> {
     bytes.try_into().map_err(|_| SessionError::InvalidHandshake)
 }
 
+/// A decoded CBOR value that owns secret byte strings.
+///
+/// The guard wipes every byte-string copy when it leaves scope, including on
+/// error paths in [`Session::from_state_bytes`].
+struct SecretValue(Value);
+
+impl std::ops::Deref for SecretValue {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        cbor::zeroize_value(&mut self.0);
+    }
+}
+
 fn optional_fixed_bytes<const N: usize>(
     value: &Value,
     key: u64,
@@ -956,7 +981,7 @@ pub fn initiate(
 
     let ephemeral = X25519KeyPair::generate()?;
     let ratchet = X25519KeyPair::generate()?;
-    let mut ikm = vec![0xff_u8; KEY_LEN];
+    let mut ikm = Zeroizing::new(vec![0xff_u8; KEY_LEN]);
     ikm.extend_from_slice(&ephemeral.diffie_hellman(&bundle.signed_prekey.public)?);
     ikm.extend_from_slice(&identity.identity_dh(&bundle.signed_prekey.public)?);
     if let Some(opk) = &bundle.one_time_prekey {
@@ -985,12 +1010,12 @@ pub fn initiate(
     )?;
     let transcript_hash = crypto::hash_labeled("transcript", &transcript);
     let salt = crypto::hash_labeled("x3dh/salt", &transcript_hash);
-    let sk = hkdf_sha256(
+    let sk = Zeroizing::new(hkdf_sha256(
         Some(&salt),
         &ikm,
         &domain_separator("x3dh/sk", &transcript_hash),
         32,
-    )?;
+    )?);
     let session_id = session_id(&sk, &transcript_hash);
     let init_nonce_bytes = init_nonce_for_aead(&sk, &init_nonce)?;
     let init_payload = cbor::encode(&cbor::map(vec![
@@ -1027,7 +1052,7 @@ pub fn initiate(
     let ciphertext = key
         .seal(&init_nonce_bytes, &aad, &init_payload)
         .map_err(|_| SessionError::Authentication)?;
-    let shared = ratchet.diffie_hellman(&bundle.signed_prekey.public)?;
+    let shared = Zeroizing::new(ratchet.diffie_hellman(&bundle.signed_prekey.public)?);
     let ratchet_public = ratchet.public_bytes();
     let sk_key: [u8; KEY_LEN] = sk
         .as_slice()
@@ -1108,7 +1133,7 @@ pub fn accept(
         _ => return Err(SessionError::InvalidHandshake),
     }
 
-    let mut ikm = vec![0xff_u8; KEY_LEN];
+    let mut ikm = Zeroizing::new(vec![0xff_u8; KEY_LEN]);
     ikm.extend_from_slice(&signed_prekey.diffie_hellman(&handshake.ephemeral_public)?);
     ikm.extend_from_slice(&signed_prekey.diffie_hellman(&peer_doc.dh_public)?);
     if let Some(opk) = one_time_prekey {
@@ -1133,12 +1158,12 @@ pub fn accept(
     )?;
     let transcript_hash = crypto::hash_labeled("transcript", &transcript);
     let salt = crypto::hash_labeled("x3dh/salt", &transcript_hash);
-    let sk = hkdf_sha256(
+    let sk = Zeroizing::new(hkdf_sha256(
         Some(&salt),
         &ikm,
         &domain_separator("x3dh/sk", &transcript_hash),
         32,
-    )?;
+    )?);
     let session_id = session_id(&sk, &transcript_hash);
     if initiation.header.session_id != Some(session_id) {
         return Err(SessionError::InvalidHandshake);
@@ -1149,7 +1174,7 @@ pub fn accept(
     let _payload = key
         .open(&nonce, &aad, &initiation.ciphertext)
         .map_err(|_| SessionError::Authentication)?;
-    let shared = signed_prekey.diffie_hellman(&handshake.ratchet_public)?;
+    let shared = Zeroizing::new(signed_prekey.diffie_hellman(&handshake.ratchet_public)?);
     let sk_key: [u8; KEY_LEN] = sk
         .as_slice()
         .try_into()
@@ -1216,7 +1241,7 @@ pub fn accept_replacing(
 }
 
 fn session_id(sk: &[u8], transcript_hash: &[u8; 32]) -> [u8; 16] {
-    let mut input = Vec::with_capacity(sk.len() + transcript_hash.len());
+    let mut input = Zeroizing::new(Vec::with_capacity(sk.len() + transcript_hash.len()));
     input.extend_from_slice(sk);
     input.extend_from_slice(transcript_hash);
     let digest = crypto::hash_labeled("session-id", &input);
@@ -1226,7 +1251,11 @@ fn session_id(sk: &[u8], transcript_hash: &[u8; 32]) -> [u8; 16] {
 }
 
 fn init_nonce_for_aead(sk: &[u8], init_nonce: &[u8; 32]) -> Result<[u8; NONCE_LEN], SessionError> {
-    let bytes = hkdf_expand(sk, &domain_separator("init-nonce", init_nonce), NONCE_LEN)?;
+    let bytes = Zeroizing::new(hkdf_expand(
+        sk,
+        &domain_separator("init-nonce", init_nonce),
+        NONCE_LEN,
+    )?);
     bytes
         .as_slice()
         .try_into()
@@ -1237,12 +1266,12 @@ fn kdf_root(
     root: &[u8; KEY_LEN],
     shared: &[u8; KEY_LEN],
 ) -> Result<([u8; KEY_LEN], [u8; KEY_LEN]), SessionError> {
-    let output = hkdf_sha256(
+    let output = Zeroizing::new(hkdf_sha256(
         Some(root),
         shared,
         &domain_separator("ratchet/root", &[]),
         64,
-    )?;
+    )?);
     let mut new_root = [0_u8; KEY_LEN];
     let mut chain = [0_u8; KEY_LEN];
     new_root.copy_from_slice(&output[..KEY_LEN]);

@@ -16,7 +16,7 @@ use syna_core::deletion::DeletionTranscript;
 use syna_core::envelope::Envelope;
 use syna_core::group::{
     GroupEvent, GroupEventInfo as CoreGroupEventInfo, GroupId, GroupMembership, GroupRole,
-    SignedGroupState,
+    SignedGroupState, verify_group_event_chain as verify_core_group_event_chain,
 };
 use syna_core::identity::{AvatarRef, IDENTITY_DOC_VERSION, Identity, IdentityDoc};
 use syna_core::message_body::{AttachmentDescriptor, MessageBody, MessageKind, ReplyRef};
@@ -33,7 +33,7 @@ use syna_core::server_profile::ServerProfile;
 use syna_core::session::{self, Session};
 use syna_core::{MessageId, SynaId, crypto};
 use uniffi::{Object, Record, setup_scaffolding};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 setup_scaffolding!();
 
@@ -301,8 +301,9 @@ pub struct GroupInfo {
     pub revision: u64,
     /// Membership hash as hex.
     pub membership_hash_hex: String,
-    /// Owner Syna ID as hex.
-    pub owner_id_hex: String,
+    /// Owner Syna ID as hex, or `None` for the terminal zero-member state
+    /// produced when a sole owner leaves.
+    pub owner_id_hex: Option<String>,
     /// Members.
     pub members: Vec<GroupMemberInfo>,
     /// Creation time.
@@ -701,6 +702,7 @@ pub fn encode_edit_message(target: String, text: String) -> Result<Vec<u8>, FfiE
 /// of displaying its bytes as text.
 #[uniffi::export]
 pub fn message_body_kind(bytes: Vec<u8>) -> Option<String> {
+    let bytes = Zeroizing::new(bytes);
     let value = syna_core::cbor::decode(&bytes).ok()?;
     let kind = syna_core::cbor::require_uint(&value, 2).ok()?;
     Some(
@@ -731,6 +733,7 @@ pub fn encode_attachment_message(
 ) -> Result<Vec<u8>, FfiError> {
     let kind = MessageKind::parse(&kind).map_err(|error| FfiError::input(error.to_string()))?;
     let reply = parse_reply(reply_sender_id_hex, reply_preview)?;
+    let key = Zeroizing::new(key);
     let attachment = AttachmentDescriptor {
         blob_id: fixed_array::<16>(&blob_id, "blob ID")?,
         key: fixed_array::<BLOB_KEY_BYTES>(&key, "blob key")?,
@@ -762,6 +765,7 @@ pub fn encode_attachment_message(
 /// is bound to the authenticated envelope sender.
 #[uniffi::export]
 pub fn decode_message_body(bytes: Vec<u8>) -> Result<MessageBodyInfo, FfiError> {
+    let bytes = Zeroizing::new(bytes);
     let body =
         MessageBody::from_bytes(&bytes).map_err(|error| FfiError::protocol(error.to_string()))?;
     Ok(message_body_info(body))
@@ -779,6 +783,7 @@ pub fn decode_message_body_for_sender(
     expected_sender_id_hex: String,
 ) -> Result<MessageBodyInfo, FfiError> {
     let sender = parse_syna_id(&expected_sender_id_hex)?;
+    let bytes = Zeroizing::new(bytes);
     let body = MessageBody::from_bytes_for_sender(&bytes, sender)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     Ok(message_body_info(body))
@@ -1319,6 +1324,37 @@ pub fn verify_group_bootstrap_chain(
     group_info(&membership)
 }
 
+/// Verifies a group's complete signed membership-event history against the
+/// locally trusted current signed state.
+///
+/// Use this before storing or rendering relay-supplied event history. The
+/// first event must be the signed `create` event, relay sequences must be
+/// contiguous from 1, every event signature must bind to its actor key, every
+/// `previous_hash`/epoch/revision transition must apply cleanly, and `state`
+/// must be the signed current state whose membership exactly matches the chain.
+/// The terminal zero-member state after a sole owner's leave is accepted and
+/// reports no owner. Replayed, reordered, missing, or tampered events and a
+/// forged or stale final state fail closed.
+#[uniffi::export]
+pub fn verify_group_event_chain(
+    group_id_hex: String,
+    events: Vec<GroupChainEventFfi>,
+    state: Vec<u8>,
+) -> Result<GroupInfo, FfiError> {
+    let group_id = parse_group_id(&group_id_hex)?;
+    let mut chain = Vec::with_capacity(events.len());
+    for event in events {
+        chain.push(syna_core::group::GroupChainEvent {
+            event_seq: event.event_seq,
+            event_bytes: event.event,
+            actor_public: fixed_array::<32>(&event.actor_public, "event actor public key")?,
+        });
+    }
+    let membership = verify_core_group_event_chain(group_id, &chain, &state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    group_info(&membership)
+}
+
 /// Verifies a member-initiated leave update against the preceding signed state.
 ///
 /// `actor_public` is the leaving member's Ed25519 signing key. Both the leave
@@ -1379,9 +1415,9 @@ pub fn restore_local_identity(
     dh_secret: Vec<u8>,
     identity_doc: Vec<u8>,
 ) -> Result<Arc<LocalIdentity>, FfiError> {
-    let signing_seed = fixed_secret(&signing_seed, "signing seed")?;
-    let dh_secret = fixed_secret(&dh_secret, "DH secret")?;
-    let identity = Identity::from_secrets(signing_seed, dh_secret);
+    let signing_seed = take_fixed_secret(signing_seed, "signing seed")?;
+    let dh_secret = take_fixed_secret(dh_secret, "DH secret")?;
+    let identity = Identity::from_secrets(*signing_seed, *dh_secret);
     let document = IdentityDoc::from_bytes(&identity_doc)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     document
@@ -1398,8 +1434,8 @@ pub fn restore_local_identity(
     Ok(Arc::new(LocalIdentity {
         identity,
         document,
-        signing_seed,
-        dh_secret,
+        signing_seed: *signing_seed,
+        dh_secret: *dh_secret,
     }))
 }
 
@@ -1494,6 +1530,40 @@ pub fn verify_server_hello(
         server_pub: &server_pub,
         nonce: &nonce,
         tls_fingerprint: Some(&tls_fingerprint),
+        client_challenge: None,
+    }
+    .verify(&signature)
+    .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Verifies a signed server hello that includes a client-chosen challenge.
+///
+/// The challenge is sent as 64 hex characters in the `GET /v1/server`
+/// `challenge` query parameter. It binds the response to this probe so a
+/// recorded hello cannot be replayed for a different address-change check.
+#[uniffi::export]
+pub fn verify_server_hello_with_challenge(
+    server_pub: Vec<u8>,
+    server_id: Vec<u8>,
+    nonce: Vec<u8>,
+    tls_fingerprint_hex: String,
+    challenge_hex: String,
+    signature: Vec<u8>,
+) -> Result<(), FfiError> {
+    let server_pub = fixed_array::<32>(&server_pub, "server public key")?;
+    let server_id = fixed_array::<16>(&server_id, "server ID")?;
+    let nonce = fixed_array::<32>(&nonce, "server nonce")?;
+    let fingerprint_bytes = decode_hex(&tls_fingerprint_hex)?;
+    let tls_fingerprint = fixed_array::<32>(&fingerprint_bytes, "TLS fingerprint")?;
+    let challenge_bytes = decode_hex(&challenge_hex)?;
+    let challenge = fixed_array::<32>(&challenge_bytes, "client challenge")?;
+    let signature = fixed_array::<64>(&signature, "server hello signature")?;
+    ServerHello {
+        server_id: &server_id,
+        server_pub: &server_pub,
+        nonce: &nonce,
+        tls_fingerprint: Some(&tls_fingerprint),
+        client_challenge: Some(&challenge),
     }
     .verify(&signature)
     .map_err(|error| FfiError::protocol(error.to_string()))
@@ -1864,6 +1934,7 @@ impl RatchetSession {
     /// Restores a session from a snapshot produced by `state_bytes`.
     #[uniffi::constructor]
     pub fn from_state_bytes(bytes: Vec<u8>) -> Result<Arc<Self>, FfiError> {
+        let bytes = Zeroizing::new(bytes);
         let session = Session::from_state_bytes(&bytes)
             .map_err(|error| FfiError::protocol(error.to_string()))?;
         Ok(Arc::new(Self {
@@ -1877,6 +1948,7 @@ impl RatchetSession {
     /// send paths MUST use [`Self::prepare_encrypt`] and persist
     /// `next_state` before sending.
     pub fn encrypt(&self, payload: Vec<u8>, now_ms: u64) -> Result<Vec<u8>, FfiError> {
+        let payload = Zeroizing::new(payload);
         let mut session = self
             .inner
             .lock()
@@ -1899,6 +1971,7 @@ impl RatchetSession {
         payload: Vec<u8>,
         now_ms: u64,
     ) -> Result<PreparedEnvelopeFfi, FfiError> {
+        let payload = Zeroizing::new(payload);
         let mut session = self
             .inner
             .lock()
@@ -1912,7 +1985,7 @@ impl RatchetSession {
             .map_err(|error| FfiError::protocol(error.to_string()))?;
         Ok(PreparedEnvelopeFfi {
             envelope,
-            next_state: pending.next_state,
+            next_state: pending.next_state.to_vec(),
         })
     }
 
@@ -1925,6 +1998,7 @@ impl RatchetSession {
         now_ms: u64,
     ) -> Result<PreparedEnvelopeFfi, FfiError> {
         let kind = envelope_type_from_kind(&kind)?;
+        let payload = Zeroizing::new(payload);
         let mut session = self
             .inner
             .lock()
@@ -1938,7 +2012,7 @@ impl RatchetSession {
             .map_err(|error| FfiError::protocol(error.to_string()))?;
         Ok(PreparedEnvelopeFfi {
             envelope,
-            next_state: pending.next_state,
+            next_state: pending.next_state.to_vec(),
         })
     }
 
@@ -1967,6 +2041,7 @@ impl RatchetSession {
         let group_id = parse_group_id(&group_id_hex)?;
         let hash_bytes = decode_hex(&membership_hash_hex)?;
         let membership_hash = fixed_array::<32>(&hash_bytes, "membership hash")?;
+        let payload = Zeroizing::new(payload);
         let mut session = self
             .inner
             .lock()
@@ -2028,9 +2103,11 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
-        let plaintext = session
-            .decrypt(&envelope)
-            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let plaintext = Zeroizing::new(
+            session
+                .decrypt(&envelope)
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+        );
         let receipt = Receipt::from_bytes(&plaintext)
             .map_err(|error| FfiError::protocol(error.to_string()))?;
         Ok(receipt
@@ -2182,11 +2259,13 @@ pub fn accept_session(
     if handshake.signed_prekey_id != bundle.signed_prekey.id {
         return Err(FfiError::protocol("unknown signed prekey"));
     }
-    let mut spk_secret = fixed_secret(&signed_prekey_secret, "signed prekey secret")?;
+    let spk_secret = take_fixed_secret(signed_prekey_secret, "signed prekey secret")?;
     let signed_prekey = SignedPreKeyRecord::restore(bundle.signed_prekey.clone(), &spk_secret)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
-    spk_secret.zeroize();
 
+    let one_time_prekey_secret = one_time_prekey_secret
+        .map(|secret| take_fixed_secret(secret, "one-time prekey secret"))
+        .transpose()?;
     let one_time_prekey = match handshake.one_time_prekey_id {
         None => None,
         Some(id) => {
@@ -2196,20 +2275,19 @@ pub fn accept_session(
                 .filter(|prekey| prekey.id == id)
                 .ok_or_else(|| FfiError::protocol("unknown one-time prekey"))?;
             let secret = one_time_prekey_secret
-                .as_deref()
+                .as_ref()
                 .ok_or_else(|| FfiError::input("one-time prekey secret is required"))?;
-            let mut secret = fixed_secret(secret, "one-time prekey secret")?;
-            let record = OneTimePreKeyRecord::restore(public.clone(), &secret)
+            let record = OneTimePreKeyRecord::restore(public.clone(), secret)
                 .map_err(|error| FfiError::protocol(error.to_string()))?;
-            secret.zeroize();
             Some(record)
         }
     };
     if one_time_prekey.is_none() && one_time_prekey_secret.is_some() {
         return Err(FfiError::input("unexpected one-time prekey secret"));
     }
-    let session = if let Some(existing_bytes) = existing_session {
-        let existing = Session::from_state_bytes(&existing_bytes)
+    let existing_session = existing_session.map(Zeroizing::new);
+    let session = if let Some(existing_bytes) = existing_session.as_ref() {
+        let existing = Session::from_state_bytes(existing_bytes)
             .map_err(|error| FfiError::protocol(error.to_string()))?;
         // A peer that lost its ratchet state may send a genuinely fresh init.
         // Allow replacing an established session only for a recent init; an
@@ -2320,9 +2398,6 @@ fn group_update(state: &SignedGroupState, event: &GroupEvent) -> Result<GroupUpd
 }
 
 fn group_info(membership: &GroupMembership) -> Result<GroupInfo, FfiError> {
-    let owner = membership
-        .owner()
-        .ok_or_else(|| FfiError::protocol("group has no owner"))?;
     Ok(GroupInfo {
         group_id_hex: membership.group_id.to_hex(),
         name: membership.name.clone(),
@@ -2331,7 +2406,7 @@ fn group_info(membership: &GroupMembership) -> Result<GroupInfo, FfiError> {
         membership_hash_hex: hex(&membership
             .membership_hash()
             .map_err(|error| FfiError::protocol(error.to_string()))?),
-        owner_id_hex: owner.syna_id.to_hex(),
+        owner_id_hex: membership.owner().map(|owner| owner.syna_id.to_hex()),
         members: membership
             .members
             .iter()
@@ -2399,6 +2474,13 @@ fn fixed_array<const N: usize>(bytes: &[u8], label: &str) -> Result<[u8; N], Ffi
 
 fn fixed_secret(bytes: &[u8], label: &str) -> Result<[u8; 32], FfiError> {
     fixed_array::<32>(bytes, label)
+}
+
+/// Copies a secret input into a zeroizing array and wipes the input buffer.
+fn take_fixed_secret(mut bytes: Vec<u8>, label: &str) -> Result<Zeroizing<[u8; 32]>, FfiError> {
+    let result = fixed_secret(&bytes, label);
+    bytes.zeroize();
+    result.map(Zeroizing::new)
 }
 
 fn decode_hex(value: &str) -> Result<Vec<u8>, FfiError> {
@@ -2887,6 +2969,7 @@ impl MlsHandle {
 /// Restores an MLS client from a snapshot produced by [`MlsHandle::export_state`].
 #[uniffi::export]
 pub fn mls_import_state(state: Vec<u8>) -> Result<Arc<MlsHandle>, FfiError> {
+    let state = Zeroizing::new(state);
     let client = MlsClient::import_state(&state).map_err(mls_error)?;
     Ok(Arc::new(MlsHandle {
         inner: Mutex::new(client),
@@ -3220,6 +3303,7 @@ mod tests {
             server_pub: &server.public_bytes(),
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
+            client_challenge: None,
         };
         let payload = hello.signing_bytes().unwrap();
         let signature = server.sign(&crypto::domain_separator("server-hello", &payload));
@@ -3248,6 +3332,7 @@ mod tests {
             server_pub: &other.public_bytes(),
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
+            client_challenge: None,
         };
         let forged_payload = forged.signing_bytes().unwrap();
         let forged_signature =
@@ -3263,6 +3348,70 @@ mod tests {
             .is_err()
         );
         assert_ne!(other_id, server_id);
+    }
+
+    #[test]
+    fn server_hello_challenge_bridge_rejects_replay() {
+        let server = crypto::Ed25519KeyPair::generate().unwrap();
+        let server_id = syna_core::server_identity::server_id_from_public(&server.public_bytes());
+        let nonce = [5_u8; 32];
+        let fingerprint = [6_u8; 32];
+        let challenge_a = [0xaa_u8; 32];
+        let challenge_b = [0xbb_u8; 32];
+
+        let legacy = ServerHello {
+            server_id: &server_id,
+            server_pub: &server.public_bytes(),
+            nonce: &nonce,
+            tls_fingerprint: Some(&fingerprint),
+            client_challenge: None,
+        };
+        let legacy_signature = server.sign(&crypto::domain_separator(
+            "server-hello",
+            &legacy.signing_bytes().unwrap(),
+        ));
+        assert!(
+            verify_server_hello_with_challenge(
+                server.public_bytes().to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&fingerprint),
+                hex(&challenge_a),
+                legacy_signature.to_vec(),
+            )
+            .is_err(),
+            "a legacy no-challenge signature must not verify for a challenge"
+        );
+
+        let challenged = ServerHello {
+            client_challenge: Some(&challenge_a),
+            ..legacy
+        };
+        let signature = server.sign(&crypto::domain_separator(
+            "server-hello",
+            &challenged.signing_bytes().unwrap(),
+        ));
+        verify_server_hello_with_challenge(
+            server.public_bytes().to_vec(),
+            server_id.to_vec(),
+            nonce.to_vec(),
+            hex(&fingerprint),
+            hex(&challenge_a),
+            signature.to_vec(),
+        )
+        .unwrap();
+        // Replaying the hello recorded for challenge A fails for challenge B.
+        assert!(
+            verify_server_hello_with_challenge(
+                server.public_bytes().to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&fingerprint),
+                hex(&challenge_b),
+                signature.to_vec(),
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -3515,7 +3664,10 @@ mod tests {
                 .map(|entry| entry.role.as_str()),
             Some("admin")
         );
-        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            verified.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
         assert!(verify_group_state(admin_added.state.clone(), owner.signing_public()).is_err());
         let bootstrapped = verify_group_admin_state(
             admin_added.state.clone(),
@@ -3525,7 +3677,10 @@ mod tests {
             Some(member.syna_id_hex()),
         )
         .unwrap();
-        assert_eq!(bootstrapped.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            bootstrapped.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
         assert_eq!(bootstrapped.members.len(), 4);
         assert!(
             verify_group_admin_state(
@@ -3586,7 +3741,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verified.name, "Admin Renamed");
-        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            verified.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
 
         // An admin cannot remove another admin or the owner.
         assert!(
@@ -3629,7 +3787,10 @@ mod tests {
             NOW + 2,
         )
         .unwrap();
-        assert_eq!(transfer.info.owner_id_hex, member.syna_id_hex());
+        assert_eq!(
+            transfer.info.owner_id_hex.as_deref(),
+            Some(member.syna_id_hex().as_str())
+        );
         assert_eq!(transfer.info.epoch, added.info.epoch + 1);
         assert_eq!(transfer.info.revision, added.info.revision + 1);
         assert_eq!(transfer.info.members.len(), 2);
@@ -3659,7 +3820,10 @@ mod tests {
             owner.signing_public(),
         )
         .unwrap();
-        assert_eq!(verified.owner_id_hex, member.syna_id_hex());
+        assert_eq!(
+            verified.owner_id_hex.as_deref(),
+            Some(member.syna_id_hex().as_str())
+        );
         assert_eq!(
             verified.membership_hash_hex,
             transfer.info.membership_hash_hex
@@ -3728,7 +3892,10 @@ mod tests {
             NOW + 4,
         )
         .unwrap();
-        assert_eq!(repaired.info.owner_id_hex, member.syna_id_hex());
+        assert_eq!(
+            repaired.info.owner_id_hex.as_deref(),
+            Some(member.syna_id_hex().as_str())
+        );
         verify_group_state(repaired.state.clone(), member.signing_public()).unwrap();
         let back = transfer_group_owner(
             member.clone(),
@@ -3744,7 +3911,10 @@ mod tests {
             member.signing_public(),
         )
         .unwrap();
-        assert_eq!(back.info.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            back.info.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
         assert_eq!(
             back.info
                 .members
@@ -3774,7 +3944,10 @@ mod tests {
         assert_eq!(verified.epoch, added.info.epoch + 1);
         assert_eq!(verified.members.len(), 1);
         assert_eq!(verified.members[0].syna_id_hex, owner.syna_id_hex());
-        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            verified.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
         assert_eq!(verified.membership_hash_hex, left.info.membership_hash_hex);
 
         let mut tampered_state = left.state.clone();
@@ -3876,6 +4049,134 @@ mod tests {
     }
 
     #[test]
+    fn group_event_chain_bridge_verifies_history_and_terminal_state() {
+        let owner = identity("Owner");
+        let member = identity("Member");
+        let created = create_group(owner.clone(), "Chain History".to_owned(), NOW).unwrap();
+        let added = add_group_member(
+            owner.clone(),
+            created.state.clone(),
+            member.syna_id_hex(),
+            NOW + 1,
+        )
+        .unwrap();
+        let renamed = rename_group(
+            owner.clone(),
+            added.state.clone(),
+            "Renamed History".to_owned(),
+            NOW + 2,
+        )
+        .unwrap();
+        let owner_public = owner.signing_public();
+        let events = vec![
+            GroupChainEventFfi {
+                event_seq: 1,
+                event: created.event.clone(),
+                actor_public: owner_public.clone(),
+            },
+            GroupChainEventFfi {
+                event_seq: 2,
+                event: added.event.clone(),
+                actor_public: owner_public.clone(),
+            },
+            GroupChainEventFfi {
+                event_seq: 3,
+                event: renamed.event.clone(),
+                actor_public: owner_public.clone(),
+            },
+        ];
+        let info = verify_group_event_chain(
+            created.info.group_id_hex.clone(),
+            events.clone(),
+            renamed.state.clone(),
+        )
+        .unwrap();
+        assert_eq!(info.name, "Renamed History");
+        assert_eq!(info.members.len(), 2);
+        assert_eq!(
+            info.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
+
+        // Replay of an old event at a new sequence fails closed.
+        let mut replayed = events.clone();
+        replayed.push(GroupChainEventFfi {
+            event_seq: 4,
+            event: added.event.clone(),
+            actor_public: owner_public.clone(),
+        });
+        assert!(
+            verify_group_event_chain(
+                created.info.group_id_hex.clone(),
+                replayed,
+                renamed.state.clone(),
+            )
+            .is_err()
+        );
+
+        // A gap, reorder, tampered transition, and forged final state all fail.
+        assert!(
+            verify_group_event_chain(
+                created.info.group_id_hex.clone(),
+                vec![events[0].clone(), events[2].clone()],
+                renamed.state.clone(),
+            )
+            .is_err()
+        );
+        let mut reordered = events.clone();
+        reordered.swap(1, 2);
+        assert!(
+            verify_group_event_chain(
+                created.info.group_id_hex.clone(),
+                reordered,
+                renamed.state.clone(),
+            )
+            .is_err()
+        );
+        let mut tampered = events.clone();
+        let last = tampered[1].event.len() - 1;
+        tampered[1].event[last] ^= 1;
+        assert!(
+            verify_group_event_chain(
+                created.info.group_id_hex.clone(),
+                tampered,
+                renamed.state.clone(),
+            )
+            .is_err()
+        );
+        let mut forged_state = renamed.state.clone();
+        let last = forged_state.len() - 1;
+        forged_state[last] ^= 1;
+        assert!(
+            verify_group_event_chain(created.info.group_id_hex.clone(), events, forged_state,)
+                .is_err()
+        );
+
+        // A sole owner's leave produces the terminal zero-member state and is
+        // representable through FFI with no owner.
+        let solo = create_group(owner.clone(), "Solo".to_owned(), NOW + 10).unwrap();
+        let left = leave_group(owner.clone(), solo.state.clone(), NOW + 11).unwrap();
+        assert!(left.info.members.is_empty());
+        assert!(left.info.owner_id_hex.is_none());
+        let solo_events = vec![
+            GroupChainEventFfi {
+                event_seq: 1,
+                event: solo.event.clone(),
+                actor_public: owner_public.clone(),
+            },
+            GroupChainEventFfi {
+                event_seq: 2,
+                event: left.event.clone(),
+                actor_public: owner_public,
+            },
+        ];
+        let terminal =
+            verify_group_event_chain(solo.info.group_id_hex, solo_events, left.state).unwrap();
+        assert!(terminal.members.is_empty());
+        assert!(terminal.owner_id_hex.is_none());
+    }
+
+    #[test]
     fn group_repair_bridge_recovers_after_member_leave() {
         let owner = identity("Owner");
         let member = identity("Member");
@@ -3911,7 +4212,10 @@ mod tests {
         assert_eq!(verified.revision, left.info.revision + 1);
         assert_eq!(verified.members.len(), 1);
         assert_eq!(verified.members[0].syna_id_hex, owner.syna_id_hex());
-        assert_eq!(verified.owner_id_hex, owner.syna_id_hex());
+        assert_eq!(
+            verified.owner_id_hex.as_deref(),
+            Some(owner.syna_id_hex().as_str())
+        );
         assert_eq!(
             verified.membership_hash_hex,
             repaired.info.membership_hash_hex
@@ -4465,7 +4769,7 @@ mod tests {
             added.state.clone(),
         )
         .unwrap();
-        assert_eq!(info.owner_id_hex, owner_id);
+        assert_eq!(info.owner_id_hex.as_deref(), Some(owner_id.as_str()));
         assert_eq!(info.members.len(), 2);
 
         // Missing create event and missing trailing event both fail closed.

@@ -27,7 +27,16 @@ published.
   `syna.versionName` equals the tag without `v` before any signing or packaging.
 - `scripts/android-release-signing-cert.sha256` commits the public APK signing
   certificate SHA-256; release builds fail if `apksigner --print-certs` differs.
-
+- Android: change a saved server's address without losing local identity, token,
+  contacts, groups, messages, sessions, drafts, pins, or unread state. The new
+  address must prove the same signed server identity; a changed TLS certificate
+  requires explicit review and re-pin. HTTP address changes are refused.
+- Android: a group that loses its owner and all members becomes a read-only
+  "Group ended" history instead of a broken or empty group.
+- Server: `GET /v1/server` accepts an optional client challenge bound into the
+  signed hello. The Android address-change flow uses a fresh challenge for each
+  preview/apply so a replayed old hello fails; the no-challenge path remains
+  legacy-compatible.
 - Android: review a joined or claimed server before admission. The preview shows
   the signed server name, Syna ID, identity fingerprint, and TLS fingerprint.
 - Android: App lock can require the device screen lock after leaving the app.
@@ -86,6 +95,14 @@ published.
   to the new server.
 - Group invite links carry the inviter's trusted owner ID; a new member pins it
   through redemption and uses it for the first admin-signed bootstrap state.
+- Android: TLS certificate pin provenance is shown honestly (scanned from invite
+  / first use — unverified / changed certificate reviewed / address changed
+  reviewed); the old "Pinned" and "TLS 1.3" overclaims are gone.
+- Android: queued messages can be cancelled before they send; cancelling preserves
+  the ratchet state and does not delete referenced attachments.
+- Release tooling: the Server GUI release workflow uses the Release packaging
+  tasks (`packageReleaseDmg`/`Msi`/`Deb`) and `main-release` artifacts; the
+  bundled relay is verified executable in the final DMG/DEB.
 
 ### Security
 
@@ -102,6 +119,10 @@ published.
 - Server GUI restores now stage and journal every component, roll back on
   failure, recover interrupted swaps, reject overlapping live paths, and
   serialize backup with restore.
+- Server aggregate storage counters/ledger, bounded garbage collection including
+  an orphan scan, registered-member enforcement for new group states, and
+  in-transaction role rechecks reduce storage and authorization drift. The
+  documented bearer-only purge/delete residual remains.
 - A non-loopback relay bind without TLS now refuses to start unless
   `SYNA_ALLOW_INSECURE_BIND=1` is set explicitly.
 - Release signing runs behind a protected `release` environment and verifies

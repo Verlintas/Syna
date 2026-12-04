@@ -170,6 +170,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onSend: (String, ReplyTo?) -> Unit,
     onRetry: (String) -> Unit,
+    onCancelQueued: (String) -> Unit,
     onMarkRead: () -> Unit,
     onMarkUnread: () -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -675,6 +676,7 @@ fun ChatScreen(
                                         }
                                     },
                                     onRetry = onRetry,
+                                    onCancelQueued = onCancelQueued,
                                     onDownload = onDownloadAttachment,
                                     onRevealBurn = { onBurnVisible(setOf(it.id)) },
                                     onLongPress = { actionMessage = it },
@@ -884,7 +886,9 @@ fun ChatScreen(
                 actionMessage = null
                 infoTarget = message
             },
-            reactionsEnabled = target != null && !message.isExpired(),
+            reactionsEnabled = target != null &&
+                message.status != MessageStatus.CANCELLED &&
+                !message.isExpired(),
             onReact = { emoji ->
                 actionMessage = null
                 if (target != null) onToggleReaction(target, emoji)
@@ -895,6 +899,11 @@ fun ChatScreen(
         MessageInfoSheet(
             message = message,
             senderName = if (message.outgoing) snapshot.identityName else name,
+            onCancelQueued = if (message.outgoing && message.status == MessageStatus.QUEUED) {
+                { onCancelQueued(message.id) }
+            } else {
+                null
+            },
             onDismiss = { infoTarget = null },
         )
     }
@@ -1230,11 +1239,13 @@ private fun MessageBubble(
     reactions: List<ReactionChip>,
     onToggleReaction: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onCancelQueued: (String) -> Unit,
     onDownload: (String) -> Unit,
     onRevealBurn: (ChatMessage) -> Unit,
     onLongPress: (ChatMessage) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
+    var confirmCancelQueued by remember(message.id) { mutableStateOf(false) }
     val awaitingBurnReveal =
         !message.outgoing && message.burnAfterReadMs > 0 && message.expiresAt == 0L
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1369,7 +1380,7 @@ private fun MessageBubble(
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
-                                text = "Queued — sends when connected",
+                                text = "Queued — not sent",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = visuals.accent,
                                 modifier = Modifier
@@ -1378,6 +1389,35 @@ private fun MessageBubble(
                                         onClick = { onRetry(message.id) },
                                     )
                                     .politeLiveRegion(),
+                            )
+                            Text(
+                                text = " · ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.mutedText,
+                            )
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.danger,
+                                modifier = Modifier.clickable(
+                                    onClickLabel = "Cancel queued send",
+                                    onClick = { confirmCancelQueued = true },
+                                ),
+                            )
+                        }
+                        MessageStatus.CANCELLED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (edited != null) {
+                                EditedMarker()
+                                Text(
+                                    text = " · ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = visuals.mutedText,
+                                )
+                            }
+                            Text(
+                                text = "Cancelled — not sent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.mutedText,
                             )
                         }
                         else -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1409,6 +1449,30 @@ private fun MessageBubble(
                 }
             }
         }
+    }
+    if (confirmCancelQueued) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelQueued = false },
+            title = { Text("Cancel queued send?") },
+            text = {
+                Text(
+                    "This removes the message from the outbox. It will not be sent when " +
+                        "the connection returns, and the bubble stays in this chat as " +
+                        "cancelled history.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancelQueued = false
+                    onCancelQueued(message.id)
+                }) {
+                    Text("Cancel send", color = visuals.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelQueued = false }) { Text("Keep queued") }
+            },
+        )
     }
 }
 

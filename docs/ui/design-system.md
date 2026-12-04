@@ -480,11 +480,15 @@ Android admin does not upload a server avatar in v1.
   scrolls to the original. The quote is not a second bubble.
 - Media: 16dp radius, 4dp inner padding, caption below. File rows 64dp high, 40dp icon
   tile, name one line, size/status, 2dp progress bar.
-- States: `Sending…` only while a network send is in flight; `Queued — sends when connected`
-  is a distinct state for a message durably in the retry outbox. Both are part of the single
-  bottom status line while the last outgoing run is unsent; failed messages keep a `danger`
-  icon + **Retry** on the row. Deleting locally removes the bubble; "Message deleted" only
-  appears if a remote delete event exists (post-v1 protocol question).
+- States: `Sending…` only while a network send is in flight; `Queued — not sent` is a
+  distinct state for a message durably in the retry outbox. A queued row offers **Send now**
+  (tap the status) and **Cancel**; cancellation asks for confirmation, removes the exact
+  encrypted outbox entry, and leaves the bubble as `Cancelled — not sent`. The ratchet/MLS
+  state is never rolled back, and a queued attachment keeps its local blob. `Sending…` is
+  already in flight and cannot be cancelled. Both queued and sending states are part of the
+  single bottom status line while the last outgoing run is unsent; failed messages keep a
+  `danger` icon + **Retry** on the row. Deleting locally removes the bubble; "Message
+  deleted" only appears if a remote delete event exists (post-v1 protocol question).
 - System events: centered 12/16 `text-tertiary`, no bubble, e.g. "Lina created the group."
 - Date separators and gap timestamps: centered caption; no horizontal rules through the
   message list.
@@ -522,7 +526,9 @@ Android admin does not upload a server avatar in v1.
 
 - Chat row 72dp: 48dp avatar, 12dp gap, name 16/24 semibold, preview 14/20 secondary
   (one line), time 12/16 tertiary, unread badge. Pinned section label 12/16 semibold;
-  muted chats use `text-secondary` and a neutral badge.
+  muted chats use `text-secondary` and a neutral badge. A terminal zero-member group row
+  carries a quiet `Ended` label and the preview `Group ended — history only`; the row still
+  opens local history. A group the user merely left keeps its last-message preview.
 - Divider 1dp, inset 72dp; no dividers between cards.
 - Swipe: archive (neutral) and mute (neutral); destructive delete stays in Chat Info with
   confirmation. Long-press opens a context sheet (mark read, pin, mute, info) with a server
@@ -631,11 +637,14 @@ colour and the accessible label distinguish them:
 Three levels, deliberately quiet:
 
 1. **Server identity.** Join shows the fingerprint; Server Home and Server profile show it
-   persistently, and every Chat Info repeats it in the Server section. States:
-   **Fingerprint recorded** (the device stores the certificate it saw; the same
-   fingerprint is shown for a scanned link and a first-use connection because the UI cannot
-   distinguish pin provenance yet), **First use** (manual address; neutral warning), and
-   **Changed** (blocking full-screen; signed rotation proof required). Never label a
+   persistently, and every Chat Info repeats it in the Server section. Pin provenance is
+   stored per server and shown honestly: **Scanned from invite** (setup or invite QR/link),
+   **First use — unverified certificate** (HTTPS trust-on-first-use; neutral warning),
+   **Changed certificate — reviewed** (signed rotation proof plus explicit in-app review),
+   and **Address changed — reviewed** (a new pin recorded by the address-change flow).
+   Older pins show **Certificate recorded — source unknown**. None of these labels means the
+   operator was verified: only comparing the SHA-256 fingerprint out of band is strong
+   verification. A changed certificate is a blocking full-screen state. Never label a
    recorded fingerprint as verified, pinned, or “TLS 1.3” unless the connection actually
    measured that. Fingerprint is Crockford base32 in groups of five, same checksum encoding
    as Syna ID, set in JetBrains Mono 13/20.

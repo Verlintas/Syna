@@ -595,13 +595,22 @@ impl MessageBody {
         if let Some(text) = &self.edit_text {
             entries.push((12, cbor::text(text)));
         }
-        let value = cbor::map(entries)?;
-        Ok(cbor::encode(&value)?)
+        let mut value = cbor::map(entries)?;
+        let encoded = cbor::encode(&value);
+        // The attachment key is secret; wipe the CBOR value's copy even when
+        // encoding fails.
+        cbor::zeroize_value(&mut value);
+        Ok(encoded?)
     }
 
     /// Decodes a canonical message body.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MessageBodyError> {
-        Self::from_value(&cbor::decode(bytes)?)
+        let mut value = cbor::decode(bytes)?;
+        let decoded = Self::from_value(&value);
+        // The decoded value owns a copy of any attachment key. The returned
+        // descriptor owns a separate copy that is zeroized on drop.
+        cbor::zeroize_value(&mut value);
+        decoded
     }
 
     /// Decodes a message body and binds profile updates to the authenticated

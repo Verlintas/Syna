@@ -7,6 +7,7 @@
 
 use ciborium::value::{Integer, Value};
 use thiserror::Error;
+use zeroize::Zeroize;
 
 /// Errors returned while encoding or decoding CBOR.
 #[derive(Debug, Error)]
@@ -55,7 +56,16 @@ pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
     if cursor.position() as usize != bytes.len() {
         return Err(CborError::Decode);
     }
-    if encode(&canonicalize(&value)?)? != bytes {
+    // `canonicalize` clones the value, including any secret byte strings, and
+    // the re-encode produces another secret-prone buffer. Wipe both before
+    // returning the caller-owned value.
+    let mut canonical = canonicalize(&value)?;
+    let encoded = encode(&canonical);
+    zeroize_value(&mut canonical);
+    let mut encoded = encoded?;
+    let matches = encoded == bytes;
+    encoded.zeroize();
+    if !matches {
         return Err(CborError::NonCanonical);
     }
     Ok(value)
@@ -159,6 +169,31 @@ pub fn bytes(data: &[u8]) -> Value {
 #[must_use]
 pub fn text(data: &str) -> Value {
     Value::Text(data.to_owned())
+}
+
+/// Overwrites every byte string and text field in a value with zeroes.
+///
+/// Secret protocol state is serialized through [`Value`], which owns copies of
+/// the underlying byte strings and plaintext. Callers that build or decode
+/// secret material should drop the value through this helper so those copies do
+/// not outlive the operation. Integer fields carry no secret material.
+pub fn zeroize_value(value: &mut Value) {
+    match value {
+        Value::Bytes(bytes) => bytes.zeroize(),
+        Value::Text(text) => text.zeroize(),
+        Value::Array(values) => {
+            for value in values {
+                zeroize_value(value);
+            }
+        }
+        Value::Map(entries) => {
+            for (key, value) in entries {
+                zeroize_value(key);
+                zeroize_value(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Builds an unsigned integer value.
@@ -407,6 +442,35 @@ mod tests {
     #[test]
     fn rejects_trailing_bytes() {
         assert!(matches!(decode(&[0x01, 0x00]), Err(CborError::Decode)));
+    }
+
+    #[test]
+    fn zeroize_value_wipes_nested_secrets() {
+        let mut value = map(vec![
+            (1, bytes(&[7_u8; 32])),
+            (2, array(vec![bytes(&[9_u8; 16])])),
+            (3, text("secret text")),
+        ])
+        .unwrap();
+        zeroize_value(&mut value);
+        let Value::Map(entries) = value else {
+            panic!("expected map");
+        };
+        for (_, value) in entries {
+            match value {
+                Value::Bytes(bytes) => assert!(bytes.iter().all(|byte| *byte == 0)),
+                Value::Array(values) => {
+                    for value in values {
+                        let Value::Bytes(bytes) = value else {
+                            panic!("expected bytes");
+                        };
+                        assert!(bytes.iter().all(|byte| *byte == 0));
+                    }
+                }
+                Value::Text(text) => assert!(text.is_empty()),
+                _ => panic!("unexpected value"),
+            }
+        }
     }
 
     #[test]

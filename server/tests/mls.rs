@@ -1628,6 +1628,20 @@ async fn fifty_member_group_log_pagination_and_owner_commits() {
     let mirror_only: Vec<Party> = (senders.len()..MEMBER_COUNT)
         .map(|index| Party::new(&format!("Mirror Member {index}"), server.state.server_id()))
         .collect();
+    // These parties never authenticate, but the relay still needs an identity
+    // row before a new group mirror may name them. Insert the registration rows
+    // directly so this pagination/load test does not spend 41 Argon2 admissions.
+    {
+        let db = server.open_db();
+        for member in &mirror_only {
+            db.execute(
+                "INSERT INTO identities (syna_id, bundle, role, created_at)
+                 VALUES (?1, ?2, 'member', ?3)",
+                params![member.id().to_hex(), b"mirror-only bundle", now_ms()],
+            )
+            .expect("register mirror-only member");
+        }
+    }
     let mut all_members: Vec<&Party> = senders.iter().collect();
     all_members.extend(mirror_only.iter());
     assert_eq!(all_members.len(), MEMBER_COUNT);

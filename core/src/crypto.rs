@@ -13,7 +13,7 @@ use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Length of a symmetric key, hash, or X25519 public key.
 pub const KEY_LEN: usize = 32;
@@ -119,9 +119,15 @@ pub fn domain_separator(label: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// Domain-separated SHA-256.
+///
+/// The temporary domain-separator buffer is zeroized after hashing because
+/// callers use this for secret inputs such as session IDs and KDF context.
 #[must_use]
 pub fn hash_labeled(label: &str, data: &[u8]) -> [u8; HASH_LEN] {
-    sha256(&domain_separator(label, data))
+    let mut input = Zeroizing::new(domain_separator(label, data));
+    let digest = sha256(&input);
+    input.zeroize();
+    digest
 }
 
 /// A 32-byte AES-256-GCM key that is zeroized on drop.

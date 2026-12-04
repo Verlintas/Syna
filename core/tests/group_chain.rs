@@ -1,8 +1,8 @@
-//! Create-to-current signed group chain verification for new-member bootstrap.
+//! Create-to-current signed group chain verification for bootstrap and history.
 
 use syna_core::group::{
     GroupChainEvent, GroupEvent, GroupId, GroupMember, GroupMembership, GroupRole, GroupUpdate,
-    SignedGroupState, transfer_group_owner, verify_group_state_chain,
+    SignedGroupState, transfer_group_owner, verify_group_event_chain, verify_group_state_chain,
 };
 use syna_core::identity::Identity;
 
@@ -327,5 +327,146 @@ fn verified_owner_transfer_after_create_is_accepted() {
     assert_eq!(
         verified.owner().map(|member| member.syna_id),
         Some(member.syna_id())
+    );
+}
+
+#[test]
+fn complete_history_chain_verifies_against_the_current_signed_state() {
+    let owner = Identity::generate().unwrap();
+    let member = Identity::generate().unwrap();
+    let (events, state) = owner_signed_chain(&owner, &member);
+
+    let verified =
+        verify_group_event_chain(group_id(), &events, &state.to_bytes().unwrap()).unwrap();
+    assert_eq!(verified, state.membership);
+    assert_eq!(verified.name, "Renamed Chain Group");
+    assert!(verified.has_member(member.syna_id()));
+}
+
+#[test]
+fn history_chain_rejects_a_replayed_event_at_a_new_sequence() {
+    let owner = Identity::generate().unwrap();
+    let member = Identity::generate().unwrap();
+    let (mut events, state) = owner_signed_chain(&owner, &member);
+    // Replay the add event (originally seq 2) at a fresh trailing sequence.
+    let mut replay = events[1].clone();
+    replay.event_seq = 4;
+    events.push(replay);
+
+    assert!(
+        verify_group_event_chain(group_id(), &events, &state.to_bytes().unwrap()).is_err(),
+        "an old valid event must not be accepted at a new sequence"
+    );
+}
+
+#[test]
+fn history_chain_rejects_reordered_and_gapped_events() {
+    let owner = Identity::generate().unwrap();
+    let member = Identity::generate().unwrap();
+    let (events, state) = owner_signed_chain(&owner, &member);
+    let state_bytes = state.to_bytes().unwrap();
+
+    let mut reordered = events.clone();
+    reordered.swap(1, 2);
+    assert!(
+        verify_group_event_chain(group_id(), &reordered, &state_bytes).is_err(),
+        "reordered events must fail the previous-hash transition"
+    );
+
+    // Remove the middle event and renumber the remaining events 1..n so the
+    // only remaining defect is the missing transition.
+    let mut gap = events.clone();
+    gap.remove(1);
+    for (index, event) in gap.iter_mut().enumerate() {
+        event.event_seq = u64::try_from(index).unwrap() + 1;
+    }
+    assert!(
+        verify_group_event_chain(group_id(), &gap, &state_bytes).is_err(),
+        "a gap must fail even when relay sequences are renumbered"
+    );
+
+    let mut leading_gap = events.clone();
+    leading_gap[1].event_seq = 3;
+    assert!(
+        verify_group_event_chain(group_id(), &leading_gap, &state_bytes).is_err(),
+        "non-contiguous relay sequences must fail"
+    );
+
+    let mut tampered = events.clone();
+    let last = tampered[1].event_bytes.len() - 1;
+    tampered[1].event_bytes[last] ^= 1;
+    assert!(
+        verify_group_event_chain(group_id(), &tampered, &state_bytes).is_err(),
+        "a tampered transition must fail signature/transition checks"
+    );
+}
+
+#[test]
+fn history_chain_rejects_a_forged_final_state() {
+    let owner = Identity::generate().unwrap();
+    let member = Identity::generate().unwrap();
+    let (events, state) = owner_signed_chain(&owner, &member);
+
+    // Even an owner-signed state that differs from the chain is not accepted.
+    let mut forged_membership = state.membership.clone();
+    forged_membership.members.push(GroupMember::new(
+        Identity::generate().unwrap().syna_id(),
+        GroupRole::Member,
+        CREATED_AT + 9,
+    ));
+    forged_membership
+        .members
+        .sort_by_key(|member| member.syna_id);
+    let forged = forged_membership.sign(&owner).unwrap();
+    assert!(verify_group_event_chain(group_id(), &events, &forged.to_bytes().unwrap()).is_err());
+
+    // A state whose signature is not by the last event actor also fails.
+    let mut wrong_signer = state.clone();
+    wrong_signer.signature[0] ^= 1;
+    assert!(
+        verify_group_event_chain(group_id(), &events, &wrong_signer.to_bytes().unwrap()).is_err()
+    );
+}
+
+#[test]
+fn history_chain_accepts_the_terminal_zero_member_state() {
+    let owner = Identity::generate().unwrap();
+    let gid = group_id();
+    let mut create = GroupEvent::create(gid, "Solo Group", owner.syna_id(), CREATED_AT).unwrap();
+    create.sign(&owner).unwrap();
+    let membership = GroupMembership::from_create(&create).unwrap();
+    let mut leave = GroupEvent::leave(
+        gid,
+        membership.epoch + 1,
+        membership.revision + 1,
+        owner.syna_id(),
+        membership.membership_hash().unwrap(),
+        CREATED_AT + 1,
+    )
+    .unwrap();
+    leave.sign(&owner).unwrap();
+    let terminal = membership.apply_event(&leave).unwrap();
+    assert!(terminal.members.is_empty());
+    assert!(terminal.owner().is_none());
+    let state = SignedGroupState::sign_leave(&terminal, &owner, &leave).unwrap();
+
+    let events = vec![
+        chain_event(1, &create, &owner),
+        chain_event(2, &leave, &owner),
+    ];
+    let verified = verify_group_event_chain(gid, &events, &state.to_bytes().unwrap()).unwrap();
+    assert_eq!(verified, terminal);
+    assert!(verified.owner().is_none());
+
+    // The new-group bootstrap verifier still requires a non-terminal owner.
+    assert!(
+        verify_group_state_chain(
+            gid,
+            owner.syna_id(),
+            &owner.signing_public(),
+            &events,
+            &state.to_bytes().unwrap(),
+        )
+        .is_err()
     );
 }

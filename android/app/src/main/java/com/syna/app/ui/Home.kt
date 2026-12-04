@@ -190,7 +190,8 @@ fun HomeScreen(
     onClearAvatar: suspend () -> Unit,
     onReconnect: () -> Unit,
     onPreviewServerAddress: suspend (String) -> com.syna.app.data.ServerAddressPreview,
-    onChangeServerAddress: suspend (String, String, String, Boolean) -> Unit,
+    onChangeServerAddress: suspend (String, String, String, String, Boolean) -> Unit,
+    onDismissInviteLinksMayBeStale: suspend () -> Unit,
     onSwitchServer: suspend (String) -> Unit,
     onPreviewServer: suspend (String, String?, Boolean) -> com.syna.app.data.ServerJoinPreview,
     onAddServer: suspend (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
@@ -429,6 +430,7 @@ fun HomeScreen(
             },
             onPreviewServerAddress = onPreviewServerAddress,
             onChangeServerAddress = onChangeServerAddress,
+            onDismissInviteLinksMayBeStale = onDismissInviteLinksMayBeStale,
             onUpdateServerName = onUpdateServerName,
             onUpdateServerAvatar = onUpdateServerAvatar,
             onClearServerAvatar = onClearServerAvatar,
@@ -1051,6 +1053,7 @@ private fun ChatsTab(
                             verified = contact?.verified == true,
                             muted = state.isMutedNow(peerId),
                             group = group,
+                            ended = group && state.groupFor(peerId)?.isEnded == true,
                             avatarPath = if (group) {
                                 state.groupFor(peerId)?.avatarPath.orEmpty()
                             } else {
@@ -1261,6 +1264,7 @@ private fun ArchivedChatsSheet(
                         verified = state.contactFor(peerId)?.verified == true,
                         muted = state.isMutedNow(peerId),
                         group = state.isGroupConversation(peerId),
+                        ended = state.groupFor(peerId)?.isEnded == true,
                         avatarPath = if (state.isGroupConversation(peerId)) {
                             state.groupFor(peerId)?.avatarPath.orEmpty()
                         } else {
@@ -1285,6 +1289,8 @@ private fun ConversationRow(
     verified: Boolean,
     muted: Boolean = false,
     group: Boolean = false,
+    /** True for the terminal zero-member state after the sole owner left. */
+    ended: Boolean = false,
     avatarPath: String? = null,
     draft: String? = null,
     pinned: Boolean = false,
@@ -1362,6 +1368,14 @@ private fun ConversationRow(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                    if (ended) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "Ended",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = visuals.mutedText,
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     if (muted) {
                         Spacer(Modifier.width(6.dp))
@@ -1384,20 +1398,27 @@ private fun ConversationRow(
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = draftPreview?.let { "Draft: $it" } ?: lastMessage?.let {
-                            val prefix = if (it.outgoing) "You: " else ""
-                            when {
-                                it.status == MessageStatus.FAILED -> "Not sent"
-                                it.status == MessageStatus.QUEUED && it.outgoing ->
-                                    "Queued — sends when connected"
-                                it.kind == "image" -> prefix + "Photo"
-                                it.kind == "voice" -> prefix + "Voice message"
-                                it.attachment != null -> prefix + (it.attachment.fileName ?: "File")
-                                else -> prefix + it.text
-                            }
-                        } ?: "Start a conversation",
+                        text = if (ended) {
+                            GROUP_ENDED_LIST_PREVIEW
+                        } else {
+                            draftPreview?.let { "Draft: $it" } ?: lastMessage?.let {
+                                val prefix = if (it.outgoing) "You: " else ""
+                                when {
+                                    it.status == MessageStatus.FAILED -> "Not sent"
+                                    it.status == MessageStatus.CANCELLED && it.outgoing ->
+                                        "Cancelled — not sent"
+                                    it.status == MessageStatus.QUEUED && it.outgoing ->
+                                        "Queued — not sent"
+                                    it.kind == "image" -> prefix + "Photo"
+                                    it.kind == "voice" -> prefix + "Voice message"
+                                    it.attachment != null -> prefix + (it.attachment.fileName ?: "File")
+                                    else -> prefix + it.text
+                                }
+                            } ?: "Start a conversation"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = when {
+                            ended -> visuals.mutedText
                             draftPreview != null -> visuals.accent
                             lastMessage?.status == MessageStatus.FAILED -> visuals.danger
                             lastMessage?.status == MessageStatus.QUEUED &&
@@ -2630,6 +2651,7 @@ private fun SearchPage(
                             verified = state.contactFor(peer)?.verified == true,
                             muted = state.isMutedNow(peer),
                             group = state.isGroupConversation(peer),
+                            ended = state.groupFor(peer)?.isEnded == true,
                             avatarPath = if (state.isGroupConversation(peer)) {
                                 state.groupFor(peer)?.avatarPath.orEmpty()
                             } else {
@@ -3858,11 +3880,17 @@ private fun SecurityContent(snapshot: UiSnapshot) {
         state.settings.appLockTimeoutMs == 0L -> "On · locks immediately"
         else -> "On · after ${state.settings.appLockTimeoutMs / 1000}s"
     }
-    val tls = when {
-        state.serverUrl.startsWith("http://") -> "Plain HTTP · no transport encryption"
-        state.tlsFingerprintHex.isBlank() -> "HTTPS · no certificate fingerprint recorded"
-        else -> "HTTPS · certificate fingerprint recorded (${state.tlsFingerprintHex.take(16)}…)"
-    }
+    val https = state.serverUrl.startsWith("https://")
+    val tlsPin = tlsPinTrustLabel(
+        source = state.tlsPinSource,
+        fingerprint = state.tlsFingerprintHex,
+        isHttps = https,
+    )
+    val tls = tlsPinTransportSummary(
+        source = state.tlsPinSource,
+        fingerprint = state.tlsFingerprintHex,
+        isHttps = https,
+    )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SecurityLine(
             if (deviceLock) "Device screen lock · set" else "Device screen lock · missing",
@@ -3894,17 +3922,8 @@ private fun SecurityContent(snapshot: UiSnapshot) {
             "${state.serverName.ifBlank { state.serverUrl }} · ${formatShortServerId(state.serverIdHex)} · $tls",
         )
         SecurityLine(
-            "Certificate fingerprint",
-            when {
-                state.serverUrl.startsWith("http://") ->
-                    "Not used: this connection has no TLS."
-                state.tlsFingerprintHex.isBlank() ->
-                    "No certificate fingerprint is recorded for this server."
-                else ->
-                    "Recorded on this device and blocked if it changes until you review it. " +
-                        "A recorded fingerprint is not proof the server was verified through " +
-                        "another channel."
-            },
+            "Certificate trust · ${tlsPin.title}",
+            tlsPin.detail,
         )
         SecurityLine(
             "Notifications",

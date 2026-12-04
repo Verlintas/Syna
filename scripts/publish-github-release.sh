@@ -40,9 +40,16 @@
 #   android/app/build/outputs/community-release/app-release.aab       optional
 #   android/app/build/outputs/community-release/SHA256SUMS.asc        optional
 #   android/app/build/outputs/community-release/build-info.json       optional
-#   server-gui/build/compose/binaries/main/dmg/*.dmg                  optional
-#   server-gui/build/compose/binaries/main/msi/*.msi                  optional
-#   server-gui/build/compose/binaries/main/deb/*.deb                  optional
+#   server-gui/build/compose/binaries/main-release/dmg/*.dmg          preferred
+#   server-gui/build/compose/binaries/main-release/msi/*.msi          preferred
+#   server-gui/build/compose/binaries/main-release/deb/*.deb          preferred
+#   server-gui/build/compose/binaries/main/dmg/*.dmg                  fallback (debug)
+#   server-gui/build/compose/binaries/main/msi/*.msi                  fallback (debug)
+#   server-gui/build/compose/binaries/main/deb/*.deb                  fallback (debug)
+#
+# Build Release installers with packageReleaseDmg, packageReleaseMsi, or
+# packageReleaseDeb. The old debug packageDmg/packageMsi/packageDeb output under
+# main/ is accepted only as a backward-compatible fallback.
 #
 # The script verifies SHA-256 checksums, the APK version/signing certificate,
 # and the optional GPG signature before constructing the release command. It
@@ -66,7 +73,8 @@ APK="$ANDROID_STAGE/app-release.apk"
 AAB="$ANDROID_STAGE/app-release.aab"
 SUMS="$ANDROID_STAGE/SHA256SUMS"
 SUMS_SIG="$ANDROID_STAGE/SHA256SUMS.asc"
-DESKTOP_ROOT="$REPO_ROOT/server-gui/build/compose/binaries/main"
+RELEASE_DESKTOP_ROOT="$REPO_ROOT/server-gui/build/compose/binaries/main-release"
+DEBUG_DESKTOP_ROOT="$REPO_ROOT/server-gui/build/compose/binaries/main"
 
 TAG=""
 DRAFT=1
@@ -297,19 +305,37 @@ PY
 fi
 
 # Optional desktop artifacts -------------------------------------------------
+# Prefer Release packaging (main-release/); fall back to the old debug output
+# under main/ only when no Release installer exists for that format.
+desktop_format_dir() {
+    local format="$1"
+    if compgen -G "$RELEASE_DESKTOP_ROOT/$format/*.$format" >/dev/null; then
+        printf '%s\n' "$RELEASE_DESKTOP_ROOT/$format"
+        return 0
+    fi
+    if compgen -G "$DEBUG_DESKTOP_ROOT/$format/*.$format" >/dev/null; then
+        printf 'warning: no Release .%s under %s; falling back to the debug artifact under %s\n' \
+            "$format" "$RELEASE_DESKTOP_ROOT/$format" "$DEBUG_DESKTOP_ROOT/$format" >&2
+        printf '%s\n' "$DEBUG_DESKTOP_ROOT/$format"
+        return 0
+    fi
+    printf '%s\n' "$RELEASE_DESKTOP_ROOT/$format"
+}
+
 shopt -s nullglob
 MISSING_DESKTOP=()
 VERSION_BASE="${VERSION_NAME%%-*}"
 IFS=. read -r VERSION_MAJOR VERSION_MINOR VERSION_PATCH <<< "$VERSION_BASE"
 MAC_PACKAGE_VERSION="$((VERSION_MAJOR + 1)).$VERSION_MINOR.$VERSION_PATCH"
 for format in dmg msi deb; do
-    FILES=("$DESKTOP_ROOT/$format"/*."$format")
+    FORMAT_DIR="$(desktop_format_dir "$format")"
+    FILES=("$FORMAT_DIR"/*."$format")
     if [ "${#FILES[@]}" -eq 0 ]; then
         MISSING_DESKTOP+=("$format")
         continue
     fi
     if [ "${#FILES[@]}" -gt 1 ]; then
-        release_fail "multiple .$format files found under $DESKTOP_ROOT/$format; publish one per format"
+        release_fail "multiple .$format files found under $FORMAT_DIR; publish one per format"
     fi
     if [ "$ALLOW_UNVERIFIED_INSTALLERS" -eq 0 ]; then
         case "$format" in
@@ -346,11 +372,21 @@ if [ "${#MISSING_DESKTOP[@]}" -gt 0 ]; then
         "${MISSING_DESKTOP[*]}" >&2
 fi
 
-DESKTOP_SUMS="$DESKTOP_ROOT/SHA256SUMS"
-if [ -f "$DESKTOP_SUMS" ]; then
-    verify_checksums "$DESKTOP_ROOT" "$DESKTOP_SUMS"
+DESKTOP_SUMS=""
+DESKTOP_SUMS_ROOT=""
+if [ -f "$RELEASE_DESKTOP_ROOT/SHA256SUMS" ]; then
+    DESKTOP_SUMS="$RELEASE_DESKTOP_ROOT/SHA256SUMS"
+    DESKTOP_SUMS_ROOT="$RELEASE_DESKTOP_ROOT"
+elif [ -f "$DEBUG_DESKTOP_ROOT/SHA256SUMS" ]; then
+    DESKTOP_SUMS="$DEBUG_DESKTOP_ROOT/SHA256SUMS"
+    DESKTOP_SUMS_ROOT="$DEBUG_DESKTOP_ROOT"
+    printf 'warning: using debug desktop SHA256SUMS from %s; Release packaging writes under %s\n' \
+        "$DEBUG_DESKTOP_ROOT" "$RELEASE_DESKTOP_ROOT" >&2
+fi
+if [ -n "$DESKTOP_SUMS" ]; then
+    verify_checksums "$DESKTOP_SUMS_ROOT" "$DESKTOP_SUMS"
 else
-    release_note "==> No desktop SHA256SUMS at $DESKTOP_SUMS (desktop checksums are not attached from this path)"
+    release_note "==> No desktop SHA256SUMS under $RELEASE_DESKTOP_ROOT or $DEBUG_DESKTOP_ROOT (desktop checksums are not attached from this path)"
 fi
 
 # Stage tag-derived asset names ---------------------------------------------
@@ -364,7 +400,8 @@ else
     printf 'warning: Android AAB not found: %s (optional; the APK is the installable artifact)\n' "$AAB" >&2
 fi
 for format in dmg msi deb; do
-    FILES=("$DESKTOP_ROOT/$format"/*."$format")
+    FORMAT_DIR="$(desktop_format_dir "$format")"
+    FILES=("$FORMAT_DIR"/*."$format")
     [ "${#FILES[@]}" -eq 1 ] || continue
     case "$format" in
         dmg) NAME="syna-server-macos-$VERSION_NAME.dmg" ;;

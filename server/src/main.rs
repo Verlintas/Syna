@@ -68,6 +68,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // bounded batches while the server is up, even when nobody appends.
     let maintenance = Arc::clone(&state);
     tokio::spawn(async move {
+        // Run one bounded pass immediately so crash-orphan and expired rows do
+        // not wait for the first five-minute tick.
+        maintenance.maintenance().await;
         let mut ticker = tokio::time::interval(Duration::from_secs(5 * 60));
         ticker.tick().await;
         loop {

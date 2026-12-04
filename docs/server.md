@@ -122,12 +122,16 @@ ciphertext, and one sender may occupy at most 5,000 rows / 128 MiB of that log.
 The per-sender share prevents a single member from denying the log to everyone
 else; a sender at its share receives `409 group_sender_quota`, while other
 members can still append. A group at the aggregate cap receives
-`409 group_log_full`. The group owner can recover space with
-`DELETE /v1/groups/{gid}/messages[?up_to_seq=N]`; the optional cutoff is
-inclusive and omitting it purges the whole log. The purge is audited, never
-rewinds `next_group_seq`, and leaves the group state, membership mirror, and
-clients' local history intact. The retention sweep still removes expired rows
-automatically.
+`409 group_log_full`. `group_log_usage` and `group_log_sender_usage` are
+maintained by SQLite triggers in the same transaction as every insert/delete,
+so an append checks constant-size counters instead of scanning the live log;
+retention sweeps and purges update the same counters. The counters are rebuilt
+once from existing rows when an older database is upgraded. The group owner can
+recover space with `DELETE /v1/groups/{gid}/messages[?up_to_seq=N]`; the
+optional cutoff is inclusive and omitting it purges the whole log. The purge is
+audited, never rewinds `next_group_seq`, and leaves the group state, membership
+mirror, and clients' local history intact. The retention sweep still removes
+expired rows automatically.
 
 **Aggregate storage ledger and disk watermark.** `storage_ledger` tracks durable bytes
 per identity across queued envelopes (recipient), group-log ciphertext (sender), blobs,
@@ -138,10 +142,14 @@ still apply first. This prevents multiplying the mailbox/group/blob/avatar caps 
 many resources. `SYNA_MIN_FREE_DISK_BYTES` (default 1 GiB) is a live filesystem
 watermark checked before envelope, group-log, blob, avatar, and KeyPackage writes; below
 it the relay returns `507 relay_storage_full`. The executable runs a bounded maintenance
-pass every five minutes (and at startup) that sweeps expired envelopes, group ciphertext,
-blob rows/files, KeyPackages, pending avatars, old invites, and old group join requests.
-Each class is limited per pass, so a large backlog drains gradually. The ledger is
-rebuilt once when an older database is upgraded and then kept current by triggers.
+pass every five minutes (and immediately at startup) that sweeps expired envelopes, group
+ciphertext, blob rows/files, KeyPackages, pending avatars, old invites, and decided group
+join requests. Each class is limited per pass, so a large backlog drains gradually. The
+same pass scans the configured blob and avatar directories for at most 4,096 entries with
+no matching database row and an mtime at least 24 hours old, which collects crash-orphaned
+files without racing an in-progress upload. Symlinks are skipped and a blob candidate is
+rechecked under its per-blob write lock before removal. The ledger is rebuilt once when an
+older database is upgraded and then kept current by triggers.
 
 **Blob reservation accounting.** A live reservation is charged at least 4 KiB even when
 the declared ciphertext is smaller, because each reservation consumes a SQLite row,
@@ -177,6 +185,17 @@ TLS-terminating MITM even with an untrusted certificate, but not a compromised s
 malicious invite. Invite and setup links carry the URL, fingerprint, and code; compare
 fingerprints out of band when trust is uncertain. ACME is optional (TLS-ALPN-01/DNS-01,
 auto-renew); custom certificates are supported.
+
+**Address-change challenge.** The Android server-address preview and apply probe
+`GET /v1/server` with a fresh 32-byte `challenge` query parameter (64 hex characters). The
+relay adds `client_challenge` to the signed hello transcript when it is present, and rejects
+a malformed value with `400 invalid_challenge`. The client verifies the hello with that exact
+challenge in addition to the same-server identity and TLS-binding checks. Each preview and
+apply generates new randomness; a reviewed preview challenge is never reused. Omitting the
+parameter preserves the legacy signed transcript for older clients, but that path remains
+replayable and must not be used for an address change. An older relay that ignores the
+parameter returns a legacy signature, which the new client rejects for an address change, so
+update the relay before moving its address.
 
 **Identity and display.** A 32-byte Ed25519 seed at init, versioned/checksummed, zeroized on
 shutdown. It derives
@@ -618,6 +637,12 @@ server profile, avatar images, badge attestations, and declared voice MIME/durat
 stored as metadata, not message content; they are not indexed or searchable by default.
 Multi-row mutations are transactional; embedded forward-only migrations.
 
+The SQL below is the target data-model sketch; v0.1.2 implements the subset enforced by
+`server/src/store.rs`. In particular, the shipped `blob_grants` table stores only
+`(blob_id, syna_id)` and inherits the blob row's single `expires_at`; it has no
+`downloaded_at` or `confirmed_at` column, and no download-confirmation endpoint exists.
+Where this sketch and the **Retention/TTL** table differ, the table describes v0.1.2.
+
 ```sql
 PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
 
@@ -976,13 +1001,13 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Group log ciphertext | 180 days by default (`SYNA_GROUP_LOG_RETENTION_DAYS`; `0` disables); bounded 256-row sweeps; clients keep local history |
 | Group event history | latest 1,000 signed events per group; oldest pruned on append; deleted with the group |
 | Pending blob | 24 h |
-| Committed blob | until last grant expires/confirms, max 30 days |
-| Blob grant | blob TTL; GC 24 h after that mailbox confirms full download |
+| Committed blob | 7 days from reservation (`BLOB_TTL_MS`); sweep deletes row, grants, and files |
+| Blob grant | inherits the blob `expires_at`; no per-grant `downloaded_at` in v0.1.2 |
 | Setup token | 15 min; row purged 24 h after claim/expiry |
 | One-time/signed prekey | 7 days after use / 30 days |
 | Invite | 7-day TTL; bounded background pruning 30 days after expiry/revocation |
 | Group invite | 7-day default TTL (1..30); uses 1..100; pending requests expire with their link; rows pruned 30 days after expiry/revocation |
-| Group join request | pending expires with its link; decided/expired rows pruned after 30 days in bounded batches |
+| Group join request | pending expires with its link; decided rows pruned 30 days after decision time in bounded batches |
 | Session | 24 h; purge 7 days after revoke |
 | Auth/admin nonce | 15 min; admin replay cache 10 min |
 | Idempotency | 24 h; send dedupe 7 days; admin 7 days |
@@ -993,6 +1018,14 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Voice blob media metadata | with the blob row; purged with the committed/pending blob |
 | Admin audit / report | 180 days |
 | Logs | 14 days |
+
+Deletion in every row above is logical deletion: SQLite `DELETE` removes the row from the
+live database, but freed pages, the WAL, filesystem snapshots, and backups are not
+securely overwritten. File removal is `unlink`, not media sanitization. The relay therefore
+does not claim cryptographic erasure, zeroization of historical pages, or deletion from an
+operator's backups. A bounded orphan sweep removes only old (>= 24 h) blob/avatar files
+with no live database row; it deliberately leaves fresh files alone so an upload in
+progress is not collected.
 
 **Idempotency.** Mutations carry `Idempotency-Key`; store request hash + response for 24 h
 (send dedupe 7 days, admin 7 days). Same key with a different body returns
@@ -1228,10 +1261,13 @@ return `206`, `Content-Range: bytes <start>-<end>/<size>`, and a span-sized
 `Content-Length`; unsatisfiable or malformed ranges return `416` with
 `Content-Range: bytes */<size>` and JSON `{"code":"invalid_range"}`. A `200`
 answer to a ranged request means the relay ignored `Range` and the client must
-restart from zero. Grants survive envelope ACK; they expire at blob TTL or,
-after a confirmed full download, a 24-hour grace period. A blob ID alone is not
-a download capability. The server cannot scan ciphertext; it enforces
-size/hash/quota/rate and the declared voice bounds only. It never sees file
+restart from zero. Grants survive envelope ACK and expire with the blob's
+`expires_at`, which is fixed at reservation (7 days). v0.1.2 does not record a
+per-recipient download timestamp, so it cannot shorten or extend a grant after a
+confirmed full download; the scheduled expiry sweep deletes the blob, its
+grants, and its files together. A blob ID alone is not a download capability.
+The server cannot scan ciphertext; it enforces size/hash/quota/rate and the
+declared voice bounds only. It never sees file
 names or file keys and sees no MIME type for ordinary attachments; the declared
 voice MIME/duration is the documented metadata exception, is not trusted for
 security, and is visible to the server operator. The detailed wire contract and
@@ -1263,11 +1299,24 @@ leave event is mirrored with the actor's signing public key so remaining members
 it after the bundle is gone. Group/server avatars the identity uploaded remain bound to the
 group/server scope and stay referenced by the signed profile until an owner/admin replaces
 them; their uploader reference is cleared when the tombstone is purged.
-Committed blobs uploaded by it expire at TTL; grants held by other recipients continue until
-TTL/confirmed download. The tombstone keeps the Syna ID and public key for audit and signed
+Committed blobs uploaded by it expire at the reservation TTL; grants held by other
+recipients remain valid only until that same blob expiry, because v0.1.2 has no separate
+per-grant or downloaded-at expiry. The tombstone keeps the Syna ID and public key for audit and signed
 group history, is retained while referenced, and gets a purge review after 180 days. The UI
 must say this is permanent, that contacts see an unavailable/new identity, and that group
 history is not recalled.
+
+**Bearer-only destructive group actions.** Identity deletion requires a signed deletion
+transcript, but `DELETE /v1/groups/{gid}/messages` (log purge) and
+`DELETE /v1/groups/{gid}` (solo-owner delete) are authenticated by the ordinary 24-hour
+bearer token only in v0.1.2. A stolen token could therefore purge a group log before it
+expires. Both endpoints charge the shared send bucket, recheck the caller's live owner role
+inside the same immediate SQLite transaction as the delete, and write an audit row; the
+solo-owner delete additionally requires that the caller is the only member. Adding a signed
+action or recent-reauthentication proof is deferred because the shipped Android client does
+not send one for these calls. This is a documented residual, not a claim of two-factor
+confirmation. Group update, leave, invite revoke/decision, and avatar upload also recheck
+the manager role inside their mutation transaction.
 
 **Limits/backpressure.**
 
@@ -1347,6 +1396,16 @@ server-side invite link and pending join-request queue (see **Group invites and
 the join queue** above); approval only records the owner's decision, and the
 signed `add` event remains the only membership transition. New members do not
 automatically receive past messages.
+
+**Group mirror membership.** A group create or update may add an identity to the relay's
+`group_members` routing mirror only when that Syna ID is currently registered on the same
+relay. A new unregistered ID is rejected with `400 unknown_group_member`; the signed state
+is not stored. Existing mirror rows are not revalidated on upgrade, so a group created by an
+older relay keeps working even if one historical member has since been deleted or was never
+registered. The mirror is also capped at 256 members, matching the core limit, to bound
+fan-out and per-recipient wake work. All current members are expected to be relay
+identities: a group message is appended once to this relay's log, so a member who cannot
+authenticate here cannot fetch it.
 
 **Ownership transfer consent and relay-owner recovery.** A group ownership transfer is
 refused with `409 transfer_consent_required` unless the named target first authenticated

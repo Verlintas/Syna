@@ -20,7 +20,7 @@ class ServerAddressPolicyTest {
             rawUrl = "https://relay.example.test/",
             currentUrl = currentUrl,
             currentServerId = serverId,
-            savedServerUrls = emptyMap(),
+            savedServers = emptyMap(),
         )
 
         assertTrue(candidate.sameAsCurrent)
@@ -37,7 +37,7 @@ class ServerAddressPolicyTest {
             rawUrl = "http://relay.example.test",
             currentUrl = currentUrl,
             currentServerId = serverId,
-            savedServerUrls = emptyMap(),
+            savedServers = emptyMap(),
         )
 
         assertTrue(candidate.httpsDowngrade)
@@ -45,36 +45,75 @@ class ServerAddressPolicyTest {
         val failure = assertThrows(IllegalArgumentException::class.java) {
             requireServerAddressChangeAllowed(candidate)
         }
+        assertTrue(failure.message.orEmpty().contains("plain HTTP"))
         assertTrue(failure.message.orEmpty().contains("HTTPS"))
     }
 
     @Test
-    fun httpToHttpIsAllowedAndMarkedPlaintext() {
+    fun plainHttpTargetIsRejectedEvenWhenCurrentServerIsHttps() {
         val candidate = serverAddressCandidate(
-            rawUrl = "http://relay.example.test:9443/",
-            currentUrl = "http://relay.example.test:8443",
+            rawUrl = "http://relay.example.test:9443",
+            currentUrl = currentUrl,
             currentServerId = serverId,
-            savedServerUrls = emptyMap(),
+            savedServers = emptyMap(),
         )
 
         assertTrue(candidate.plainHttp)
-        assertFalse(candidate.httpsDowngrade)
-        assertEquals("http://relay.example.test:9443", candidate.normalizedUrl)
-        requireServerAddressChangeAllowed(candidate)
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            requireServerAddressChangeAllowed(candidate)
+        }
+        assertTrue(failure.message.orEmpty().contains("unsupported"))
+        assertTrue(failure.message.orEmpty().contains("HTTPS"))
     }
 
     @Test
-    fun httpToHttpsIsAnAllowedUpgrade() {
+    fun plainHttpCurrentServerCannotChangeAddressInPlace() {
         val candidate = serverAddressCandidate(
             rawUrl = "https://relay.example.test",
             currentUrl = "http://relay.example.test:8443",
             currentServerId = serverId,
-            savedServerUrls = emptyMap(),
+            savedServers = emptyMap(),
+        )
+
+        assertTrue(candidate.currentPlainHttp)
+        assertFalse(candidate.httpsDowngrade)
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            requireServerAddressChangeAllowed(candidate)
+        }
+        assertTrue(failure.message.orEmpty().contains("cannot be changed in place"))
+        assertTrue(failure.message.orEmpty().contains("debug build"))
+    }
+
+    @Test
+    fun plainHttpToPlainHttpIsRejectedAsUnsupported() {
+        val candidate = serverAddressCandidate(
+            rawUrl = "http://relay.example.test:9443/",
+            currentUrl = "http://relay.example.test:8443",
+            currentServerId = serverId,
+            savedServers = emptyMap(),
+        )
+
+        assertTrue(candidate.plainHttp)
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            requireServerAddressChangeAllowed(candidate)
+        }
+        assertTrue(failure.message.orEmpty().contains("cannot be changed in place"))
+    }
+
+    @Test
+    fun httpToHttpsIsRejectedForALegacyHttpServer() {
+        val candidate = serverAddressCandidate(
+            rawUrl = "https://relay.example.test",
+            currentUrl = "http://relay.example.test:8443",
+            currentServerId = serverId,
+            savedServers = emptyMap(),
         )
 
         assertFalse(candidate.plainHttp)
         assertFalse(candidate.httpsDowngrade)
-        requireServerAddressChangeAllowed(candidate)
+        assertThrows(IllegalArgumentException::class.java) {
+            requireServerAddressChangeAllowed(candidate)
+        }
     }
 
     @Test
@@ -83,7 +122,12 @@ class ServerAddressPolicyTest {
             rawUrl = "https://other.example.test",
             currentUrl = currentUrl,
             currentServerId = serverId,
-            savedServerUrls = mapOf(otherServerId to "https://other.example.test/"),
+            savedServers = mapOf(
+                otherServerId to PersistedServerState(
+                    serverIdHex = otherServerId,
+                    serverUrl = "https://other.example.test/",
+                ),
+            ),
         )
 
         assertEquals(otherServerId, candidate.duplicateOfServerId)
@@ -99,13 +143,75 @@ class ServerAddressPolicyTest {
             rawUrl = "https://other.example.test",
             currentUrl = currentUrl,
             currentServerId = serverId,
-            savedServerUrls = mapOf(
-                serverId.uppercase() to "https://other.example.test",
+            savedServers = mapOf(
+                serverId.uppercase() to PersistedServerState(
+                    serverIdHex = serverId,
+                    serverUrl = "https://other.example.test",
+                ),
             ),
         )
 
         assertNull(candidate.duplicateOfServerId)
+        assertNull(candidate.duplicateActiveIdKey)
         requireServerAddressChangeAllowed(candidate)
+    }
+
+    @Test
+    fun sameServerIdUnderASecondNamedKeyIsRejected() {
+        val candidate = serverAddressCandidate(
+            rawUrl = "https://new.example.test",
+            currentUrl = currentUrl,
+            currentServerId = serverId,
+            savedServers = mapOf(
+                "legacy-active-key" to PersistedServerState(
+                    serverIdHex = serverId.uppercase(),
+                    serverUrl = "https://new.example.test",
+                ),
+            ),
+        )
+
+        assertEquals("legacy-active-key", candidate.duplicateActiveIdKey)
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            requireServerAddressChangeAllowed(candidate)
+        }
+        assertTrue(failure.message.orEmpty().contains("Another saved server"))
+        assertTrue(failure.message.orEmpty().contains("different key"))
+    }
+
+    @Test
+    fun blankSnapshotKeyWithTheActiveIdIsNotADuplicate() {
+        val candidate = serverAddressCandidate(
+            rawUrl = "https://new.example.test",
+            currentUrl = currentUrl,
+            currentServerId = serverId,
+            savedServers = mapOf(
+                "" to PersistedServerState(
+                    serverIdHex = serverId,
+                    serverUrl = "https://new.example.test",
+                ),
+            ),
+        )
+
+        assertNull(candidate.duplicateOfServerId)
+        assertNull(candidate.duplicateActiveIdKey)
+        requireServerAddressChangeAllowed(candidate)
+    }
+
+    @Test
+    fun blankSnapshotKeyWithoutAnIdIsTreatedAsAnotherServer() {
+        val candidate = serverAddressCandidate(
+            rawUrl = "https://new.example.test",
+            currentUrl = currentUrl,
+            currentServerId = serverId,
+            savedServers = mapOf(
+                "" to PersistedServerState(serverUrl = "https://new.example.test"),
+            ),
+        )
+
+        assertEquals("", candidate.duplicateOfServerId)
+        assertThrows(IllegalArgumentException::class.java) {
+            requireServerAddressChangeAllowed(candidate)
+        }
     }
 
     @Test
@@ -120,7 +226,7 @@ class ServerAddressPolicyTest {
                     rawUrl = input,
                     currentUrl = currentUrl,
                     currentServerId = serverId,
-                    savedServerUrls = emptyMap(),
+                    savedServers = emptyMap(),
                 )
             }
         }
@@ -128,43 +234,161 @@ class ServerAddressPolicyTest {
 
     @Test
     fun tlsChangeIsDetectedOnlyForAnHttpsServerAndADifferentPin() {
-        assertFalse(serverAddressTlsFingerprintChanged(pinA, pinA, currentUrlWasHttps = true))
-        assertTrue(serverAddressTlsFingerprintChanged(pinA, pinB, currentUrlWasHttps = true))
-        assertFalse(serverAddressTlsFingerprintChanged(pinA, pinB, currentUrlWasHttps = false))
+        assertFalse(
+            serverAddressTlsFingerprintChanged(
+                storedTlsFingerprintHex = pinA,
+                newTlsFingerprintHex = pinA,
+                currentServerUrl = "https://old.example.test",
+                newServerUrl = "https://new.example.test",
+            ),
+        )
         assertTrue(
             serverAddressTlsFingerprintChanged(
-                storedTlsFingerprintHex = "",
+                storedTlsFingerprintHex = pinA,
                 newTlsFingerprintHex = pinB,
-                currentUrlWasHttps = true,
+                currentServerUrl = "https://old.example.test",
+                newServerUrl = "https://new.example.test",
             ),
         )
         assertFalse(
             serverAddressTlsFingerprintChanged(
-                storedTlsFingerprintHex = pinA,
-                newTlsFingerprintHex = "",
-                currentUrlWasHttps = true,
+                storedTlsFingerprintHex = "",
+                newTlsFingerprintHex = pinB,
+                currentServerUrl = "http://old.example.test",
+                newServerUrl = "https://new.example.test",
+            ),
+        )
+        assertTrue(
+            serverAddressTlsFingerprintChanged(
+                storedTlsFingerprintHex = "",
+                newTlsFingerprintHex = pinB,
+                currentServerUrl = "https://old.example.test",
+                newServerUrl = "https://new.example.test",
             ),
         )
     }
 
     @Test
-    fun previewMustMatchTheReviewedServerIdAndTlsFingerprint() {
-        val preview = preview(pin = pinA)
-
-        assertTrue(serverAddressReviewMatches(preview, serverId.uppercase(), pinA))
-        assertTrue(serverAddressReviewMatches(preview, serverId, pinA.uppercase()))
-
-        assertFalse(serverAddressReviewMatches(preview, otherServerId, pinA))
-        assertFalse(serverAddressReviewMatches(preview, serverId, pinB))
-        assertFalse(serverAddressReviewMatches(preview, serverId, ""))
+    fun tlsChangeFailsClosedForMalformedPinsAndLegacyHttpState() {
+        // Blank or malformed new fingerprints for an HTTPS target are changes.
+        listOf("", "not-a-fingerprint", "ab".repeat(31)).forEach { malformed ->
+            assertTrue(
+                serverAddressTlsFingerprintChanged(
+                    storedTlsFingerprintHex = pinA,
+                    newTlsFingerprintHex = malformed,
+                    currentServerUrl = "https://old.example.test",
+                    newServerUrl = "https://new.example.test",
+                ),
+            )
+        }
+        // A stored pin is reviewed even when the saved URL is legacy HTTP.
+        assertTrue(
+            serverAddressTlsFingerprintChanged(
+                storedTlsFingerprintHex = pinA,
+                newTlsFingerprintHex = pinA,
+                currentServerUrl = "http://old.example.test",
+                newServerUrl = "https://new.example.test",
+            ),
+        )
+        // The current scheme is recognized case-insensitively.
+        assertFalse(
+            serverAddressTlsFingerprintChanged(
+                storedTlsFingerprintHex = pinA,
+                newTlsFingerprintHex = pinA.uppercase(),
+                currentServerUrl = "HTTPS://OLD.EXAMPLE.TEST",
+                newServerUrl = "HTTPS://NEW.EXAMPLE.TEST",
+            ),
+        )
     }
 
     @Test
-    fun plainHttpPreviewReviewsWithAnEmptyTlsFingerprint() {
+    fun previewMustMatchTheReviewedUrlServerIdAndTlsFingerprint() {
+        val preview = preview(pin = pinA)
+
+        assertTrue(
+            serverAddressReviewMatches(
+                preview,
+                preview.serverUrl,
+                serverId.uppercase(),
+                pinA,
+            ),
+        )
+        assertTrue(
+            serverAddressReviewMatches(
+                preview,
+                "https://new.example.test/",
+                serverId,
+                pinA.uppercase(),
+            ),
+        )
+
+        assertFalse(serverAddressReviewMatches(preview, "https://changed.example.test", serverId, pinA))
+        assertFalse(serverAddressReviewMatches(preview, preview.serverUrl, otherServerId, pinA))
+        assertFalse(serverAddressReviewMatches(preview, preview.serverUrl, serverId, pinB))
+        assertFalse(serverAddressReviewMatches(preview, preview.serverUrl, serverId, ""))
+        assertFalse(serverAddressReviewMatches(preview, "", serverId, pinA))
+    }
+
+    @Test
+    fun plainHttpPreviewCanNeverSatisfyAnAddressReview() {
         val preview = preview(pin = "", plainHttp = true)
 
-        assertTrue(serverAddressReviewMatches(preview, serverId, ""))
-        assertFalse(serverAddressReviewMatches(preview, serverId, pinA))
+        assertFalse(serverAddressReviewMatches(preview, preview.serverUrl, serverId, ""))
+        assertFalse(serverAddressReviewMatches(preview, preview.serverUrl, serverId, pinA))
+    }
+
+    @Test
+    fun repeatedApplyToTheSameAddressIsANoOp() {
+        assertTrue(
+            serverAddressChangeIsNoOp(
+                currentServerUrl = currentUrl,
+                currentServerIdHex = serverId,
+                currentTlsFingerprintHex = pinA,
+                expectedServerUrl = "https://relay.example.test/",
+                expectedServerIdHex = serverId.uppercase(),
+                expectedTlsFingerprintHex = pinA.uppercase(),
+            ),
+        )
+        assertFalse(
+            serverAddressChangeIsNoOp(
+                currentServerUrl = currentUrl,
+                currentServerIdHex = serverId,
+                currentTlsFingerprintHex = pinA,
+                expectedServerUrl = "https://changed.example.test",
+                expectedServerIdHex = serverId,
+                expectedTlsFingerprintHex = pinA,
+            ),
+        )
+        assertFalse(
+            serverAddressChangeIsNoOp(
+                currentServerUrl = currentUrl,
+                currentServerIdHex = serverId,
+                currentTlsFingerprintHex = pinA,
+                expectedServerUrl = currentUrl,
+                expectedServerIdHex = otherServerId,
+                expectedTlsFingerprintHex = pinA,
+            ),
+        )
+        assertFalse(
+            serverAddressChangeIsNoOp(
+                currentServerUrl = currentUrl,
+                currentServerIdHex = serverId,
+                currentTlsFingerprintHex = pinA,
+                expectedServerUrl = currentUrl,
+                expectedServerIdHex = serverId,
+                expectedTlsFingerprintHex = pinB,
+            ),
+        )
+        assertFalse(
+            serverAddressChangeIsNoOp(
+                currentServerUrl = "http://relay.example.test",
+                currentServerIdHex = serverId,
+                currentTlsFingerprintHex = "",
+                expectedServerUrl = "http://relay.example.test",
+                expectedServerIdHex = serverId,
+                expectedTlsFingerprintHex = "",
+            ),
+        )
     }
 
     @Test
@@ -198,6 +422,7 @@ class ServerAddressPolicyTest {
             serverIdHex = serverId,
             serverFingerprintHex = "aa",
             tlsFingerprintHex = pinA,
+            tlsPinSource = TlsPinSource.SCANNED,
             token = "token",
             contacts = listOf(contact),
             messages = listOf(message),
@@ -216,6 +441,7 @@ class ServerAddressPolicyTest {
             serverIdHex = serverId,
             serverFingerprintHex = "aa",
             tlsFingerprintHex = pinA,
+            tlsPinSource = TlsPinSource.SCANNED,
             token = "token",
             contacts = listOf(contact),
             messages = listOf(message),
@@ -237,6 +463,9 @@ class ServerAddressPolicyTest {
 
         assertEquals("https://new.example.test", updated.serverUrl)
         assertEquals(pinB, updated.tlsFingerprintHex)
+        // A different certificate was accepted through the address-change
+        // review, so its provenance replaces the old scan provenance.
+        assertEquals(TlsPinSource.ADDRESS_CHANGE, updated.tlsPinSource)
         assertEquals("Custom name", updated.serverName)
         assertEquals(serverId, updated.serverIdHex)
         assertEquals("aa", updated.serverFingerprintHex)
@@ -250,15 +479,91 @@ class ServerAddressPolicyTest {
         )
         assertEquals(7, updated.lastProcessedSeq)
         assertEquals(6, updated.lastAckedSeq)
+        assertTrue(updated.inviteLinksMayBeStale)
+        assertTrue(updated.serverStates.getValue(serverId).inviteLinksMayBeStale)
         assertEquals(
             activeSnapshot.copy(
                 serverUrl = "https://new.example.test",
                 serverName = "Custom name",
                 tlsFingerprintHex = pinB,
+                tlsPinSource = TlsPinSource.ADDRESS_CHANGE,
+                inviteLinksMayBeStale = true,
             ),
             updated.serverStates[serverId],
         )
         assertEquals(otherSnapshot, updated.serverStates[otherServerId])
+    }
+
+    @Test
+    fun addressChangeMergesEverySnapshotOfTheActiveServer() {
+        val otherSnapshot = PersistedServerState(
+            serverUrl = "https://other.example.test",
+            serverIdHex = otherServerId,
+            serverFingerprintHex = "bb",
+            tlsFingerprintHex = pinB,
+        )
+        val state = PersistedState(
+            activeServerId = serverId.uppercase(),
+            serverUrl = "https://old.example.test",
+            serverIdHex = serverId,
+            serverFingerprintHex = "aa",
+            tlsFingerprintHex = pinA,
+            serverStates = mapOf(
+                serverId.uppercase() to PersistedServerState(
+                    serverUrl = "https://old.example.test",
+                    serverIdHex = serverId,
+                    serverFingerprintHex = "aa",
+                    tlsFingerprintHex = pinA,
+                    token = "primary-token",
+                ),
+                "legacy-active-key" to PersistedServerState(
+                    serverUrl = "https://old.example.test",
+                    serverIdHex = serverId,
+                    serverFingerprintHex = "aa",
+                    tlsFingerprintHex = pinA,
+                ),
+                "" to PersistedServerState(
+                    serverUrl = "https://old.example.test",
+                    serverIdHex = serverId.uppercase(),
+                    serverFingerprintHex = "aa",
+                    tlsFingerprintHex = pinA,
+                ),
+                otherServerId to otherSnapshot,
+            ),
+        )
+
+        val updated = state.withServerAddressChange(
+            newServerUrl = "https://new.example.test",
+            newServerName = "Moved server",
+            newTlsFingerprintHex = pinB,
+        )
+
+        val activeKeys = updated.serverStates.filterKeys {
+            it.equals(serverId, ignoreCase = true) ||
+                updated.serverStates.getValue(it).serverIdHex.equals(serverId, ignoreCase = true)
+        }
+        assertEquals(setOf(serverId), activeKeys.keys)
+        assertEquals("https://new.example.test", activeKeys.getValue(serverId).serverUrl)
+        assertEquals("primary-token", activeKeys.getValue(serverId).token)
+        assertEquals(pinB, activeKeys.getValue(serverId).tlsFingerprintHex)
+        assertEquals(otherSnapshot, updated.serverStates[otherServerId])
+        assertFalse(updated.serverStates.containsKey("legacy-active-key"))
+        assertFalse(updated.serverStates.containsKey(""))
+    }
+
+    @Test
+    fun pushCleanupTargetRequiresAnAddressAndToken() {
+        assertNull(pushRegistrationCleanupTarget("", pinA, "token"))
+        assertNull(pushRegistrationCleanupTarget("https://old.example.test", pinA, " "))
+        assertNull(pushRegistrationCleanupTarget(null, null, null))
+        val target = pushRegistrationCleanupTarget(
+            " https://old.example.test ",
+            pinA,
+            " token ",
+        )
+        assertEquals("https://old.example.test", target?.serverUrl)
+        assertEquals(pinA, target?.tlsFingerprintHex)
+        assertEquals("token", target?.token)
     }
 
     private fun preview(

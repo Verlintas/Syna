@@ -150,7 +150,7 @@ unzip -Z1 android/app/build/outputs/community-release/app-release.aab \
   | grep -E '^META-INF/(MANIFEST.MF|[^/]+\.(RSA|DSA|EC))$'
 ```
 
-## 4. Build the unsigned macOS DMG
+## 4. Build the unsigned macOS Release DMG
 
 Build the relay and package on the Mac that will produce the release:
 
@@ -159,14 +159,19 @@ cargo test --locked --workspace
 cargo build --release --locked -p syna-server
 
 cd server-gui
-./gradlew test packageDmg verifyReleaseArtifacts --no-build-cache
+./gradlew test packageReleaseDmg verifyReleaseArtifacts --no-build-cache
 ```
 
 Expected artifact for project version `0.1.2`:
 
 ```text
-server-gui/build/compose/binaries/main/dmg/Syna Server-1.1.2.dmg
+server-gui/build/compose/binaries/main-release/dmg/Syna Server-1.1.2.dmg
 ```
+
+Release packaging uses the `packageRelease*` tasks and writes under
+`build/compose/binaries/main-release/`. The debug `packageDmg`/`packageMsi`/
+`packageDeb` tasks write under `build/compose/binaries/main/` and are for
+development only; `verifyReleaseArtifacts` inspects the Release app image.
 
 jpackage rejects macOS package versions with major zero, so the macOS short
 version maps `0.MINOR.PATCH` to `(MAJOR+1).MINOR.PATCH` (`0.1.2` -> `1.1.2`,
@@ -179,7 +184,7 @@ The DMG is unsigned (or carries only `jpackage`'s ad-hoc signature) and is not
 notarized. That is intentional for v1 Community. Record the SHA-256:
 
 ```sh
-shasum -a 256 "server-gui/build/compose/binaries/main/dmg/Syna Server-1.1.2.dmg"
+shasum -a 256 "server-gui/build/compose/binaries/main-release/dmg/Syna Server-1.1.2.dmg"
 ```
 
 The desktop release workflow writes a per-installer `SHA256SUMS`; add this line
@@ -207,7 +212,7 @@ The same community policy applies on the other desktop platforms:
   cargo test --locked --workspace
   cargo build --release --locked -p syna-server
   cd server-gui
-  gradlew.bat test packageMsi verifyReleaseArtifacts --no-build-cache
+  gradlew.bat test packageReleaseMsi verifyReleaseArtifacts --no-build-cache
   ```
 
   The MSI is unsigned. SmartScreen may show "Windows protected your PC"; the
@@ -220,7 +225,7 @@ The same community policy applies on the other desktop platforms:
   cargo test --locked --workspace
   cargo build --release --locked -p syna-server
   cd server-gui
-  ./gradlew test packageDeb verifyReleaseArtifacts --no-build-cache
+  ./gradlew test packageReleaseDeb verifyReleaseArtifacts --no-build-cache
   ```
 
   The DEB is unsigned and has no APT repository metadata. That is normal for a
@@ -228,7 +233,8 @@ The same community policy applies on the other desktop platforms:
   `sudo apt install ./syna-server-linux-0.1.2.deb` (the repository artifact is
   renamed by the attach workflow) or `sudo dpkg -i ...`.
 
-`verifyReleaseArtifacts` checks the app image for the GUI jar, bundled relay,
+`verifyReleaseArtifacts` checks the Release app image
+(`build/compose/binaries/main-release/app`) for the GUI jar, bundled relay,
 runtime modules, and the absence of databases, keys, tokens, config, and R8
 mapping files (by extension and name, not just exact basenames). The release
 workflow additionally opens the final DMG/MSI/DEB and scans the extracted

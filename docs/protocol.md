@@ -761,6 +761,25 @@ name event. A relay-supplied state alone MUST NOT be re-signed. The old
 three-argument repair entry point is fail-closed and returns
 `UnverifiedRepair`.
 
+**v0.1 group event-history policy.** Before storing or rendering relay-supplied
+membership history, clients MUST verify the complete chain from the signed
+`create` event to the locally trusted current signed state with
+`verify_group_event_chain` (FFI `verify_group_event_chain`). The verifier
+requires contiguous server sequences starting at 1, an owner-signed `create`
+event, a valid signature on every event bound to the Syna ID derived from its
+actor key, every `previous_hash`/epoch/revision transition to apply cleanly,
+and the final signed state to equal the chain result and carry the last event
+actor's signature. A replayed event at a new sequence, reordered or missing
+events, a tampered transition, or a forged/stale final state fails closed; the
+client hides or removes history that cannot be chained instead of displaying
+it. Per-event signature checks remain a fast path for mapping metadata only
+after the full chain passes.
+
+The terminal zero-member state produced by a sole owner's self-leave is a valid
+chain endpoint. It has no owner, and FFI `GroupInfo.owner_id_hex` is absent
+with an empty member list; normal non-empty states still require exactly one
+owner.
+
 **v0.1 transfer implementation note.** In the shipped format `GroupEvent` key 5 is
 action `7` for `transfer_owner` and key 7 is the target. Because normal owner-state
 verification binds the state signature to the state's owner, the outgoing owner signs
@@ -1164,6 +1183,23 @@ and `profile_version` fields are a signed cached projection of the `ServerProfil
 the signed profile is authoritative if they differ, and a client SHOULD fetch the profile
 when `profile_version` changes. `avatar_id` and `avatar_hash` are both null or both
 non-null.
+
+**Client challenge for address-change probes.** An address-change preview or apply adds
+`?challenge=<64 lowercase hex>` to `GET /v1/server`. The value is a fresh 32-byte random
+value generated for that probe; it is never reused from a reviewed preview. When present,
+the server signs the same `ServerHello` transcript extended with
+`client_challenge: bstr32`. In the shipped M1 encoding the signed map is the canonical CBOR
+text map `{server_id, server_pub, nonce, tls_fingerprint}`, with `client_challenge` added
+only when supplied. A client MUST verify the hello with the exact challenge it sent and MUST
+reject a signature made for another challenge, including one made over the legacy transcript.
+The relay rejects a present but malformed challenge (not exactly 64 hex characters) with
+`400 invalid_challenge`. The response MAY echo `challenge` for diagnostics, but the signed
+transcript is authoritative.
+When the query parameter is absent the server produces the exact legacy four-field
+`{server_id, server_pub, nonce, tls_fingerprint}` transcript, so existing clients and stored
+signatures remain compatible. That no-challenge path is replayable by a party able to record
+and re-serve an old hello with an unexpired nonce; it is retained only for compatibility and
+the address-change flow MUST use the client-challenge extension.
 
 **Server profile.** The server's name, avatar, description, and admin list are published
 in a signed profile:
@@ -1816,6 +1852,7 @@ resurrect deleted ciphertext and metadata, and old backups remain sensitive.
 | HTTP | `code` | Meaning | Retry |
 |---|---|---|---|
 | 400 | `invalid_request` | Malformed JSON/CBOR, field, or size | No |
+| 400 | `invalid_challenge` | Address-change `challenge` is not exactly 64 hex characters | No |
 | 400 | `unsupported_version` | Unknown `v`, suite, or endpoint version | No |
 | 400 | `bad_signature` | Invalid identity, prekey, event, profile, badge, or admin signature | No |
 | 400 | `invalid_transfer_signature` | Malformed, stale, or unverifiable server-owner transfer transcript | No |
@@ -2010,7 +2047,10 @@ of rejecting it.
 Not audited. These are design requirements, not proofs.
 
 - **Randomness and secrets.** Use the OS CSPRNG, fail closed, zeroize secrets, use
-  constant-time crates, and keep secrets out of logs/crashes.
+  constant-time crates, and keep secrets out of logs/crashes. FFI secret input
+  buffers, serialized session values, and KDF intermediates are held in
+  zeroizing wrappers, and decoded session snapshots are wiped on every exit
+  path.
 - **Nonce reuse.** Ratchet and chunk keys are one-use; init nonces derive from fresh SK
   and random `init_nonce`, and repeats are rejected. Never reuse a key after a failed
   send; retry exact ciphertext.

@@ -1,5 +1,10 @@
 package com.syna.app.data
 
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +29,31 @@ class SynaApiTest {
     @Test
     fun preservesHttpsAndHostname() {
         assertEquals("https://relay.example.test", normalizeServerUrl("https://relay.example.test/"))
+    }
+
+    @Test
+    fun serverInfoChallengeIsOptionalAndValidated() {
+        val challenge = "ab".repeat(32)
+        assertEquals("/v1/server", serverInfoPath(null))
+        assertEquals("/v1/server?challenge=$challenge", serverInfoPath(challenge))
+        assertEquals(
+            "/v1/server?challenge=${challenge.uppercase()}",
+            serverInfoPath(challenge.uppercase()),
+        )
+        listOf("", "ab".repeat(31), "ab".repeat(33), "zz".repeat(32), " $challenge").forEach {
+            assertThrows(IllegalArgumentException::class.java) {
+                serverInfoPath(it)
+            }
+        }
+    }
+
+    @Test
+    fun challengeEchoIsOptionalButMustMatch() {
+        val challenge = "ab".repeat(32)
+        assertTrue(serverHelloChallengeEchoMatches(challenge, null))
+        assertTrue(serverHelloChallengeEchoMatches(challenge, challenge.uppercase()))
+        assertFalse(serverHelloChallengeEchoMatches(challenge, "cd".repeat(32)))
+        assertFalse(serverHelloChallengeEchoMatches(challenge, ""))
     }
 
     @Test
@@ -148,5 +178,138 @@ class SynaApiTest {
         assertTrue(decoded.clearOneTimePrekey)
         assertTrue(encoded.contains("\"update_kind\":\"profile\""))
         assertTrue(encoded.contains("\"clear_one_time_prekey\":true"))
+    }
+
+    @Test
+    fun relayRedirectsAreRejectedInsteadOfFollowed() {
+        listOf(301, 302, 307).forEach { status ->
+            val server = RawHttpServer(
+                status = status,
+                location = "https://elsewhere.example.test/v1/server",
+            )
+            try {
+                val failure = assertThrows(ApiException::class.java) {
+                    runBlocking {
+                        SynaApi("http://127.0.0.1:${server.port}").serverInfo()
+                    }
+                }
+                assertEquals(status, failure.status)
+                assertEquals("redirect_refused", failure.code)
+            } finally {
+                server.close()
+            }
+        }
+    }
+
+    @Test
+    fun serverInfoSendsChallengeOnlyWhenProvided() {
+        val requestLines = CopyOnWriteArrayList<String>()
+        val server = RawHttpServer(
+            status = 200,
+            body = """
+                {"server_pub":"00","server_id":"11","fingerprint":"f","nonce":"22","claimed":false}
+            """.trimIndent(),
+            onRequestLine = { requestLines += it },
+        )
+        try {
+            val api = SynaApi("http://127.0.0.1:${server.port}")
+            val challenge = "ab".repeat(32)
+            runBlocking {
+                api.serverInfo()
+                api.serverInfo(challenge)
+            }
+            assertEquals(2, requestLines.size)
+            assertEquals("GET /v1/server HTTP/1.1", requestLines[0])
+            assertEquals("GET /v1/server?challenge=$challenge HTTP/1.1", requestLines[1])
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun crossHostRedirectCannotContactTheSecondServer() {
+        val secondServerHits = AtomicInteger(0)
+        val secondServer = RawHttpServer(status = 200, onRequest = {
+            secondServerHits.incrementAndGet()
+        })
+        val redirectingServer = RawHttpServer(
+            status = 302,
+            location = "http://127.0.0.1:${secondServer.port}/v1/server",
+        )
+        try {
+            val failure = assertThrows(ApiException::class.java) {
+                runBlocking {
+                    SynaApi("http://127.0.0.1:${redirectingServer.port}").serverInfo()
+                }
+            }
+            assertEquals(302, failure.status)
+            assertEquals("redirect_refused", failure.code)
+            assertEquals(0, secondServerHits.get())
+        } finally {
+            redirectingServer.close()
+            secondServer.close()
+        }
+    }
+
+    /**
+     * Minimal HTTP/1.1 server for redirect tests.
+     *
+     * Android's unit-test bootclasspath does not expose `com.sun.net.httpserver`
+     * and this module does not depend on MockWebServer, so the test speaks just
+     * enough HTTP to exercise OkHttp's redirect policy.
+     */
+    private class RawHttpServer(
+        private val status: Int,
+        private val location: String? = null,
+        private val onRequest: () -> Unit = {},
+        private val body: String = "{}",
+        private val onRequestLine: (String) -> Unit = {},
+    ) : AutoCloseable {
+        private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        private val worker = Thread {
+            while (!socket.isClosed) {
+                val client = runCatching { socket.accept() }.getOrNull() ?: break
+                client.use {
+                    val reader = it.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    val requestLine = reader.readLine().orEmpty()
+                    onRequestLine(requestLine)
+                    onRequest()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val reason = when (status) {
+                        200 -> "OK"
+                        301 -> "Moved Permanently"
+                        302 -> "Found"
+                        307 -> "Temporary Redirect"
+                        else -> "Response"
+                    }
+                    val response = buildString {
+                        append("HTTP/1.1 $status $reason\r\n")
+                        if (location != null) append("Location: $location\r\n")
+                        append("Content-Type: application/json\r\n")
+                        append("Content-Length: ${body.toByteArray(Charsets.US_ASCII).size}\r\n")
+                        append("Connection: close\r\n")
+                        append("\r\n")
+                        append(body)
+                    }
+                    it.getOutputStream().apply {
+                        write(response.toByteArray(Charsets.US_ASCII))
+                        flush()
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val port: Int get() = socket.localPort
+
+        override fun close() {
+            runCatching { socket.close() }
+            worker.join(1_000)
+        }
     }
 }

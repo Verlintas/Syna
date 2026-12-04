@@ -54,14 +54,14 @@ is intentionally not attempted.
 
 ```sh
 # From the repository root:
-cargo build --release -p syna-server
+cargo build --release --locked -p syna-server
 
 cd server-gui
-./gradlew packageDistributionForCurrentOS
-# or the concrete host task:
-./gradlew packageDmg     # macOS
-./gradlew packageMsi     # Windows
-./gradlew packageDeb     # Linux
+./gradlew packageReleaseDistributionForCurrentOS
+# or the concrete host Release task:
+./gradlew packageReleaseDmg     # macOS
+./gradlew packageReleaseMsi     # Windows
+./gradlew packageReleaseDeb     # Linux
 
 ./gradlew verifyReleaseArtifacts
 ```
@@ -70,14 +70,15 @@ cd server-gui
 are used as-is; relative paths are resolved from the repository root:
 
 ```sh
-SYNA_SERVER_BINARY=target/release/syna-server ./gradlew packageDmg
-SYNA_SERVER_BINARY=/opt/syna/bin/syna-server ./gradlew packageDeb
+SYNA_SERVER_BINARY=target/release/syna-server ./gradlew packageReleaseDmg
+SYNA_SERVER_BINARY=/opt/syna/bin/syna-server ./gradlew packageReleaseDeb
 ```
 
 The `prepareBundledServerBinary` task runs automatically for app-image and
 installer builds: it is ordered ahead of `prepareAppResources` and is a
-dependency of `createDistributable`, `runDistributable`, and the three package
-tasks. Plain `run`, `build`, and `test` do not stage it. It copies the relay to
+dependency of `createDistributable`, `createReleaseDistributable`, the debug and
+Release package tasks, and the run tasks. Plain `run`, `build`, and `test` do not
+stage it. It copies the relay to
 `build/generated/bundled-app-resources/common/syna-server` (Compose's shared
 resource subdirectory), and the parent directory is configured as Compose
 Desktop's `appResourcesRootDir`; nothing is written into `src/` and no binary is
@@ -86,24 +87,29 @@ explaining how to build it or point `SYNA_SERVER_BINARY` at it. The staging task
 sets the executable bit on Unix. `jpackage` does not preserve that bit when it
 copies app content, so `ensureBundledServerExecutable` restores it in the app
 image before installers, `runDistributable`, or `verifyReleaseArtifacts` consume
-it.
+it; it handles both `main/app` and `main-release/app`.
 
-Artifacts are written under `build/compose/binaries/main/`:
+Artifacts are written under `build/compose/binaries/main-release/`:
 
 | Host | App image | Installer |
 |---|---|---|
-| macOS | `app/Syna Server.app` | `dmg/Syna Server-1.0.0.dmg` |
-| Windows | `app/Syna Server/` | `msi/Syna Server-0.1.0.msi` |
-| Linux | `app/Syna Server/` | `deb/syna-server-gui_0.1.0_amd64.deb` |
+| macOS | `app/Syna Server.app` | `dmg/Syna Server-1.1.2.dmg` |
+| Windows | `app/Syna Server/` | `msi/Syna Server-0.1.2.msi` |
+| Linux | `app/Syna Server/` | `deb/syna-server-gui_0.1.2_amd64.deb` |
+
+The debug tasks `packageDmg`, `packageMsi`, and `packageDeb` write under
+`build/compose/binaries/main/` and are for development only. Release artifacts
+must use `packageReleaseDmg`, `packageReleaseMsi`, or `packageReleaseDeb`.
 
 The installer version comes from `project.version`. jpackage rejects a macOS
-app/DMG version with major zero, so a 0.x project uses `1.0.0` for the macOS
-package only; Windows and Linux keep `0.1.0` until the project major version
-advances. `verifyReleaseArtifacts` inspects the app image for the GUI jar, the
-bundled relay, the configured JRE modules, and the absence of databases, TLS
-keys, GUI config, backups, or tokens. It writes
+app/DMG version with major zero, so a `0.1.2` project maps to macOS `1.1.2` (the
+DMG build version is `syna.versionCode`); Windows and Linux keep `0.1.2`.
+`verifyReleaseArtifacts` inspects the Release app image under
+`build/compose/binaries/main-release/app` for the GUI jar, the bundled relay,
+the configured JRE modules, and the absence of databases, TLS keys, GUI config,
+backups, or tokens. It writes
 `build/reports/server-gui/release-artifacts.txt` and depends on
-`createDistributable` and `ensureBundledServerExecutable`.
+`createReleaseDistributable` and `ensureBundledServerExecutable`.
 
 ### Bundled relay location
 
@@ -133,7 +139,7 @@ GPG, or notarization credentials.
   publisher reputation. Public distribution needs Authenticode signing; the MSI
   is configured for a per-user install.
 - Linux: the deb is not signed and there is no APT repository metadata. Install
-  it explicitly with `sudo apt install ./syna-server-gui_0.1.0_amd64.deb` or
+  it explicitly with `sudo apt install ./syna-server-gui_0.1.2_amd64.deb` or
   `sudo dpkg -i ...`; distributions should add a signed package repository.
 
 The GUI has no auto-update, OS service installation, tray icon, or autostart.

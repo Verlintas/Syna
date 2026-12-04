@@ -819,6 +819,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_bootstrap_chain(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_group_event_chain(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_leave_update(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_state(
@@ -830,6 +832,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_func_verify_prekey_bundle(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_server_hello(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_server_hello_with_challenge(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_server_profile(
     ): Int
@@ -1190,6 +1194,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_group_bootstrap_chain(`groupIdHex`: RustBuffer.ByValue,`expectedOwnerIdHex`: RustBuffer.ByValue,`expectedOwnerPublic`: RustBuffer.ByValue,`events`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_verify_group_event_chain(`groupIdHex`: RustBuffer.ByValue,`events`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_group_leave_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`actorPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_group_state(`stateBytes`: RustBuffer.ByValue,`ownerSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1201,6 +1207,8 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_func_verify_prekey_bundle(`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_server_hello(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Unit
+    external fun uniffi_syna_ffi_fn_func_verify_server_hello_with_challenge(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`challengeHex`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
     external fun uniffi_syna_ffi_fn_func_verify_server_profile(`profileBytes`: RustBuffer.ByValue,`serverPub`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1449,6 +1457,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_verify_group_bootstrap_chain() and 0xFFFF) != 31697) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_group_event_chain() and 0xFFFF) != 51669) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_group_leave_update() and 0xFFFF) != 27398) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1465,6 +1476,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_server_hello() and 0xFFFF) != 48666) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_server_hello_with_challenge() and 0xFFFF) != 7652) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_server_profile() and 0xFFFF) != 28271) {
@@ -5530,9 +5544,10 @@ data class GroupInfo (
     var `membershipHashHex`: kotlin.String
     ,
     /**
-     * Owner Syna ID as hex.
+     * Owner Syna ID as hex, or `None` for the terminal zero-member state
+     * produced when a sole owner leaves.
      */
-    var `ownerIdHex`: kotlin.String
+    var `ownerIdHex`: kotlin.String?
     ,
     /**
      * Members.
@@ -5579,7 +5594,7 @@ public object FfiConverterTypeGroupInfo: FfiConverterRustBuffer<GroupInfo> {
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterSequenceTypeGroupMemberInfo.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
@@ -5594,7 +5609,7 @@ public object FfiConverterTypeGroupInfo: FfiConverterRustBuffer<GroupInfo> {
             FfiConverterULong.allocationSize(value.`epoch`) +
             FfiConverterULong.allocationSize(value.`revision`) +
             FfiConverterString.allocationSize(value.`membershipHashHex`) +
-            FfiConverterString.allocationSize(value.`ownerIdHex`) +
+            FfiConverterOptionalString.allocationSize(value.`ownerIdHex`) +
             FfiConverterSequenceTypeGroupMemberInfo.allocationSize(value.`members`) +
             FfiConverterULong.allocationSize(value.`createdAt`) +
             FfiConverterULong.allocationSize(value.`updatedAt`) +
@@ -5608,7 +5623,7 @@ public object FfiConverterTypeGroupInfo: FfiConverterRustBuffer<GroupInfo> {
             FfiConverterULong.write(value.`epoch`, buf)
             FfiConverterULong.write(value.`revision`, buf)
             FfiConverterString.write(value.`membershipHashHex`, buf)
-            FfiConverterString.write(value.`ownerIdHex`, buf)
+            FfiConverterOptionalString.write(value.`ownerIdHex`, buf)
             FfiConverterSequenceTypeGroupMemberInfo.write(value.`members`, buf)
             FfiConverterULong.write(value.`createdAt`, buf)
             FfiConverterULong.write(value.`updatedAt`, buf)
@@ -7599,6 +7614,33 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Verifies a group's complete signed membership-event history against the
+         * locally trusted current signed state.
+         *
+         * Use this before storing or rendering relay-supplied event history. The
+         * first event must be the signed `create` event, relay sequences must be
+         * contiguous from 1, every event signature must bind to its actor key, every
+         * `previous_hash`/epoch/revision transition must apply cleanly, and `state`
+         * must be the signed current state whose membership exactly matches the chain.
+         * The terminal zero-member state after a sole owner's leave is accepted and
+         * reports no owner. Replayed, reordered, missing, or tampered events and a
+         * forged or stale final state fail closed.
+         */
+    @Throws(FfiException::class) fun `verifyGroupEventChain`(`groupIdHex`: kotlin.String, `events`: List<GroupChainEventFfi>, `state`: kotlin.ByteArray): GroupInfo {
+            return FfiConverterTypeGroupInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_group_event_chain(
+
+
+        FfiConverterString.lower(`groupIdHex`),
+        FfiConverterSequenceTypeGroupChainEventFfi.lower(`events`),
+        FfiConverterByteArray.lower(`state`),_status)
+}
+    )
+    }
+
+
+        /**
          * Verifies a member-initiated leave update against the preceding signed state.
          *
          * `actor_public` is the leaving member's Ed25519 signing key. Both the leave
@@ -7704,6 +7746,29 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterByteArray.lower(`serverId`),
         FfiConverterByteArray.lower(`nonce`),
         FfiConverterString.lower(`tlsFingerprintHex`),
+        FfiConverterByteArray.lower(`signature`),_status)
+}
+
+
+
+        /**
+         * Verifies a signed server hello that includes a client-chosen challenge.
+         *
+         * The challenge is sent as 64 hex characters in the `GET /v1/server`
+         * `challenge` query parameter. It binds the response to this probe so a
+         * recorded hello cannot be replayed for a different address-change check.
+         */
+    @Throws(FfiException::class) fun `verifyServerHelloWithChallenge`(`serverPub`: kotlin.ByteArray, `serverId`: kotlin.ByteArray, `nonce`: kotlin.ByteArray, `tlsFingerprintHex`: kotlin.String, `challengeHex`: kotlin.String, `signature`: kotlin.ByteArray)
+        =
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_server_hello_with_challenge(
+
+
+        FfiConverterByteArray.lower(`serverPub`),
+        FfiConverterByteArray.lower(`serverId`),
+        FfiConverterByteArray.lower(`nonce`),
+        FfiConverterString.lower(`tlsFingerprintHex`),
+        FfiConverterString.lower(`challengeHex`),
         FfiConverterByteArray.lower(`signature`),_status)
 }
 

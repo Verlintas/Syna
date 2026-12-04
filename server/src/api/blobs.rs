@@ -792,6 +792,131 @@ pub(super) async fn cancel_blob(
     }
 }
 
+/// Removes bounded, old blob-directory entries that have no database row.
+///
+/// This catches files left by a crash between a filesystem write and the SQLite
+/// commit, or by an interrupted cleanup. Only direct children with a recognized
+/// name are considered, symlinks are skipped, and the age floor prevents an
+/// in-progress upload from being deleted. Each candidate is rechecked under the
+/// per-blob write lock before removal.
+pub(super) async fn sweep_orphan_files(state: &AppState, now: u64) -> usize {
+    let directory = &state.blob_dir;
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::debug!(%error, "blob orphan sweep cannot read directory");
+            return 0;
+        }
+    };
+    let mut examined = 0_usize;
+    let mut removed = 0_usize;
+    while examined < store::ORPHAN_SWEEP_LIMIT {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(error) => {
+                tracing::debug!(%error, "blob orphan sweep stopped while reading directory");
+                break;
+            }
+        };
+        examined = examined.saturating_add(1);
+        let file_type = match entry.file_type().await {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if file_type.is_dir() {
+            let Some(prefix) = name.strip_suffix(".part") else {
+                continue;
+            };
+            let Ok(id) = parse_blob_id(prefix) else {
+                continue;
+            };
+            let metadata = match entry.metadata().await {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if !super::file_is_old_enough_for_orphan_sweep(&metadata, now)
+                || blob_is_referenced(state, prefix)
+            {
+                continue;
+            }
+            let _guard = blob_write_lock(&id).lock().await;
+            if blob_is_referenced(state, prefix) {
+                continue;
+            }
+            remove_partial_dir(directory, &id).await;
+            removed = removed.saturating_add(1);
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let metadata = match entry.metadata().await {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if !super::file_is_old_enough_for_orphan_sweep(&metadata, now) {
+            continue;
+        }
+        if name.ends_with(".tmp") {
+            // A legacy stream temp is named `.<blob_id>.<nonce>.tmp`. Keep it
+            // when its reservation still exists; an actively retried upload may
+            // legitimately have an old temp file.
+            let stem = name.trim_start_matches('.').trim_end_matches(".tmp");
+            if let Some((blob_id, _)) = stem.split_once('.')
+                && blob_is_referenced(state, blob_id)
+            {
+                continue;
+            }
+            if tokio::fs::remove_file(entry.path()).await.is_ok() {
+                removed = removed.saturating_add(1);
+            }
+            continue;
+        }
+        let Ok(id) = parse_blob_id(&name) else {
+            continue;
+        };
+        if blob_is_referenced(state, &name) {
+            continue;
+        }
+        let _guard = blob_write_lock(&id).lock().await;
+        if blob_is_referenced(state, &name) {
+            continue;
+        }
+        remove_blob_files(directory, &id).await;
+        removed = removed.saturating_add(1);
+    }
+    if removed > 0 {
+        tracing::info!(
+            removed,
+            examined,
+            "removed unreferenced blob-directory files"
+        );
+    }
+    removed
+}
+
+/// Fails closed: a missing or poisoned database lock is treated as a live
+/// reference so the sweep never deletes while it cannot verify metadata.
+fn blob_is_referenced(state: &AppState, blob_id: &str) -> bool {
+    let Ok(db) = state.db() else {
+        return true;
+    };
+    match crate::store::blob_reference_exists(&db, blob_id) {
+        Ok(referenced) => referenced,
+        Err(error) => {
+            tracing::debug!(%error, "blob orphan sweep reference check failed");
+            true
+        }
+    }
+}
+
 /// Deletes expired rows and best-effort removes files and partial chunks.
 ///
 /// Each file cleanup takes only that blob's shard lock, so a sweep cannot

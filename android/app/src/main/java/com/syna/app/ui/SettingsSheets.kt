@@ -67,6 +67,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +80,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
@@ -1199,7 +1203,8 @@ fun ServerDetailsSheet(
     onDismiss: () -> Unit,
     onReconnect: () -> Unit,
     onPreviewServerAddress: suspend (String) -> ServerAddressPreview,
-    onChangeServerAddress: suspend (String, String, String, Boolean) -> Unit,
+    onChangeServerAddress: suspend (String, String, String, String, Boolean) -> Unit,
+    onDismissInviteLinksMayBeStale: suspend () -> Unit,
     onUpdateServerName: suspend (String) -> Unit,
     onUpdateServerAvatar: suspend (Uri) -> Unit,
     onClearServerAvatar: suspend () -> Unit,
@@ -1219,6 +1224,12 @@ fun ServerDetailsSheet(
     val state = snapshot.state
     val visuals = LocalSynaVisuals.current
     val scope = rememberCoroutineScope()
+    val https = state.serverUrl.startsWith("https://")
+    val tlsPin = tlsPinTrustLabel(
+        source = state.tlsPinSource,
+        fingerprint = state.tlsFingerprintHex,
+        isHttps = https,
+    )
     fun resolveMemberName(idHex: String): String? {
         val normalized = idHex.trim()
         if (normalized.isBlank()) return null
@@ -1405,6 +1416,25 @@ fun ServerDetailsSheet(
                     Text("Change address")
                 }
             }
+            if (state.inviteLinksMayBeStale) {
+                Spacer(Modifier.height(10.dp))
+                InlineNotice(
+                    text = "This server moved to a new address. Setup and group invite links " +
+                        "shared before the move still use the old address; create new links " +
+                        "before sharing. Existing links were not revoked.",
+                    tone = NoticeTone.WARNING,
+                )
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            runCatching { onDismissInviteLinksMayBeStale() }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Dismiss invite-link notice")
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(
                 label = "Server ID",
@@ -1430,26 +1460,26 @@ fun ServerDetailsSheet(
                     copyLabel = "TLS certificate fingerprint",
                     monospace = true,
                 )
-                Text(
-                    "Recorded on this device. A changed certificate is blocked until you review " +
-                        "it. A recorded fingerprint is not proof that the operator was verified " +
-                        "through another channel.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = visuals.mutedText,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(
+                label = "Certificate trust",
+                value = tlsPin.title,
+            )
+            Text(
+                tlsPin.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            DetailRow(
                 label = "Transport",
-                value = when {
-                    state.serverUrl.startsWith("https://") &&
-                        state.tlsFingerprintHex.isNotBlank() ->
-                        "HTTPS · certificate fingerprint recorded"
-                    state.serverUrl.startsWith("https://") ->
-                        "HTTPS · no certificate fingerprint recorded"
-                    else -> "HTTP · development only"
-                },
+                value = tlsPinTransportSummary(
+                    source = state.tlsPinSource,
+                    fingerprint = state.tlsFingerprintHex,
+                    isHttps = https,
+                ),
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             DetailRow(label = "Protocol", value = "Syna Protocol v0.1 · Suite Classic")
@@ -1874,28 +1904,85 @@ fun ServerDetailsSheet(
     }
 }
 
+private val ServerAddressPreviewSaver = listSaver<ServerAddressPreview?, Any>(
+    save = { preview ->
+        if (preview == null) {
+            emptyList()
+        } else {
+            listOf(
+                preview.serverUrl,
+                preview.serverIdHex,
+                preview.storedServerIdHex,
+                preview.serverFingerprintHex,
+                preview.storedServerFingerprintHex,
+                preview.storedTlsFingerprintHex,
+                preview.tlsFingerprintHex,
+                preview.tlsChanged,
+                preview.plainHttp,
+                preview.serverName,
+            )
+        }
+    },
+    restore = { values ->
+        if (values.isEmpty()) {
+            null
+        } else {
+            ServerAddressPreview(
+                serverUrl = values[0] as String,
+                serverIdHex = values[1] as String,
+                storedServerIdHex = values[2] as String,
+                serverFingerprintHex = values[3] as String,
+                storedServerFingerprintHex = values[4] as String,
+                storedTlsFingerprintHex = values[5] as String,
+                tlsFingerprintHex = values[6] as String,
+                tlsChanged = values[7] as Boolean,
+                plainHttp = values[8] as Boolean,
+                serverName = values[9] as String,
+            )
+        }
+    },
+)
+
 @Composable
 private fun ChangeServerAddressDialog(
     currentServerUrl: String,
     serverName: String,
     onPreview: suspend (String) -> ServerAddressPreview,
-    onChange: suspend (String, String, String, Boolean) -> Unit,
+    onChange: suspend (String, String, String, String, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onApplied: () -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
     val scope = rememberCoroutineScope()
-    var newUrl by remember { mutableStateOf("") }
-    var preview by remember { mutableStateOf<ServerAddressPreview?>(null) }
+    val currentServerIsHttp = currentServerUrl.trim().startsWith("http://", ignoreCase = true)
+    var newUrl by rememberSaveable { mutableStateOf("") }
+    var preview by rememberSaveable(stateSaver = ServerAddressPreviewSaver) {
+        mutableStateOf<ServerAddressPreview?>(null)
+    }
     var busy by remember { mutableStateOf(false) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var acceptTlsChange by remember { mutableStateOf(false) }
+    var acceptTlsChange by rememberSaveable { mutableStateOf(false) }
+    val dialogState = serverAddressDialogUiState(
+        hasPreview = preview != null && preview?.plainHttp != true,
+        tlsChanged = preview?.tlsChanged == true,
+        acceptTlsChange = acceptTlsChange,
+        busy = busy,
+        currentServerIsHttp = currentServerIsHttp,
+    )
 
     fun checkAddress() {
+        if (currentServerIsHttp) {
+            error = "This server uses plain HTTP. Remove it and add it again from a debug build."
+            return
+        }
         val input = newUrl.trim()
         if (input.isBlank()) {
             error = "Enter the new server address."
+            return
+        }
+        if (input.startsWith("http://", ignoreCase = true)) {
+            error = "Changing to a plain HTTP server address is unsupported. Use an HTTPS address."
             return
         }
         scope.launch {
@@ -1905,7 +1992,13 @@ private fun ChangeServerAddressDialog(
             preview = null
             acceptTlsChange = false
             try {
-                preview = onPreview(input)
+                val checked = onPreview(input)
+                if (checked.plainHttp) {
+                    error = "Changing to a plain HTTP server address is unsupported. " +
+                        "Use an HTTPS address."
+                } else {
+                    preview = checked
+                }
             } catch (failure: Exception) {
                 error = failure.message ?: "The new address could not be checked."
             } finally {
@@ -1917,12 +2010,19 @@ private fun ChangeServerAddressDialog(
 
     fun applyAddress() {
         val reviewed = preview ?: return
+        if (currentServerIsHttp || reviewed.plainHttp) {
+            error = "Changing to a plain HTTP server address is unsupported. Use an HTTPS address."
+            return
+        }
         scope.launch {
             busy = true
             busyLabel = "Changing the address…"
             error = null
             try {
+                // The canonical reviewed URL is both the target and the bound
+                // expectation, so a different address cannot slip in between.
                 onChange(
+                    reviewed.serverUrl,
                     reviewed.serverUrl,
                     reviewed.serverIdHex,
                     reviewed.tlsFingerprintHex,
@@ -1951,7 +2051,7 @@ private fun ChangeServerAddressDialog(
                     .imePadding(),
             ) {
                 Text(
-                    "Use this when the same server moved to a new address. Your identity, " +
+                    "Use this when the same server moved to a new HTTPS address. Your identity, " +
                         "token, contacts, groups, messages, sessions, drafts, pins, and " +
                         "unread state stay on this device.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1981,6 +2081,15 @@ private fun ChangeServerAddressDialog(
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (currentServerIsHttp) {
+                    Spacer(Modifier.height(10.dp))
+                    InlineNotice(
+                        text = "This server uses an unencrypted HTTP address. Its address cannot " +
+                            "be changed in place. Remove it from this device and add the server " +
+                            "again from a debug build. Release builds do not allow HTTP.",
+                        tone = NoticeTone.WARNING,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
                     value = newUrl,
@@ -1993,57 +2102,77 @@ private fun ChangeServerAddressDialog(
                     label = { Text("New address") },
                     placeholder = { Text("https://relay.example.test:8443") },
                     singleLine = true,
-                    enabled = !busy,
+                    enabled = !busy && !currentServerIsHttp,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = ::checkAddress,
-                    enabled = newUrl.isNotBlank() && !busy,
+                    enabled = newUrl.isNotBlank() && !busy && !currentServerIsHttp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Check address")
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    dialogState.statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (dialogState.canApply) visuals.accent else visuals.mutedText,
+                    modifier = Modifier.politeLiveRegion(),
+                )
                 preview?.let { checked ->
                     Spacer(Modifier.height(14.dp))
-                    InlineNotice(
-                        text = "Server identity matches this saved server.",
-                        tone = NoticeTone.NEUTRAL,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "New address",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        checked.serverUrl,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Server ID",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        formatServerIdHuman(checked.serverIdHex),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(10.dp))
                     if (checked.plainHttp) {
                         InlineNotice(
-                            text = "Plain HTTP. Traffic is not encrypted or authenticated by TLS. " +
-                                "This is allowed only because the current address is already HTTP.",
+                            text = "Plain HTTP has no authenticated server identity and no TLS " +
+                                "certificate. The address cannot be changed to HTTP.",
                             tone = NoticeTone.WARNING,
                         )
-                    } else if (checked.tlsChanged) {
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .politeLiveRegion()
+                                .semantics {
+                                    stateDescription =
+                                        "Address checked. The signed server identity matches " +
+                                            "this saved server."
+                                },
+                        ) {
+                            InlineNotice(
+                                text = "Server identity matches this saved server. " +
+                                    "The signed server hello was verified.",
+                                tone = NoticeTone.NEUTRAL,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "New address",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                checked.serverUrl,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Server ID",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                formatServerIdHuman(checked.serverIdHex),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (checked.tlsChanged) {
                         Text(
                             "TLS certificate changed",
                             style = MaterialTheme.typography.titleSmall,
@@ -2102,7 +2231,7 @@ private fun ChangeServerAddressDialog(
                                 color = visuals.danger,
                             )
                         }
-                    } else {
+                    } else if (!checked.plainHttp) {
                         Text(
                             if (checked.storedTlsFingerprintHex.isBlank()) {
                                 "HTTPS certificate will be recorded for this server."
@@ -2150,19 +2279,29 @@ private fun ChangeServerAddressDialog(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "The old address does not need to be reachable. The new address must " +
-                        "present this server's signed identity before anything is saved.",
+                    if (currentServerIsHttp) {
+                        "Address changes require HTTPS. Re-adding the server records a new " +
+                            "authenticated connection instead of editing this HTTP address."
+                    } else {
+                        "The old address does not need to be reachable. The new address must " +
+                            "present this server's signed identity before anything is saved. " +
+                            "Shared setup and group invite links keep the old address; create new " +
+                            "links after the change."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = visuals.mutedText,
                 )
             }
         },
+        // The confirm action stays outside the scroll so a long certificate
+        // review never pushes it off-screen.
         confirmButton = {
             Button(
                 onClick = ::applyAddress,
-                enabled = preview != null &&
-                    (!(preview?.tlsChanged ?: false) || acceptTlsChange) &&
-                    !busy,
+                enabled = dialogState.canApply,
+                modifier = Modifier.semantics {
+                    stateDescription = dialogState.applyStateDescription
+                },
             ) {
                 Text("Use new address")
             }

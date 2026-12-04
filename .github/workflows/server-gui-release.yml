@@ -60,18 +60,18 @@ jobs:
         include:
           - name: macOS DMG
             os: macos-14
-            gradle_task: packageDmg
-            artifact_glob: server-gui/build/compose/binaries/main/dmg/*.dmg
+            gradle_task: packageReleaseDmg
+            artifact_glob: server-gui/build/compose/binaries/main-release/dmg/*.dmg
             artifact_name: syna-server-macos
           - name: Windows MSI
             os: windows-2022
-            gradle_task: packageMsi
-            artifact_glob: server-gui/build/compose/binaries/main/msi/*.msi
+            gradle_task: packageReleaseMsi
+            artifact_glob: server-gui/build/compose/binaries/main-release/msi/*.msi
             artifact_name: syna-server-windows
           - name: Linux DEB
             os: ubuntu-24.04
-            gradle_task: packageDeb
-            artifact_glob: server-gui/build/compose/binaries/main/deb/*.deb
+            gradle_task: packageReleaseDeb
+            artifact_glob: server-gui/build/compose/binaries/main-release/deb/*.deb
             artifact_name: syna-server-linux
     env:
       RELEASE_TAG: ${{ needs.provenance.outputs.tag }}
@@ -133,7 +133,7 @@ jobs:
       - name: Build relay binary with locked dependencies
         run: cargo build --release --locked -p syna-server
 
-      - name: Build installer and verify payload
+      - name: Build Release installer and verify payload
         shell: bash
         run: |
           set -euo pipefail
@@ -151,7 +151,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DMG="$(find server-gui/build/compose/binaries/main/dmg -type f -name '*.dmg' -print -quit)"
+          DMG="$(find server-gui/build/compose/binaries/main-release/dmg -type f -name '*.dmg' -print -quit)"
           test -n "$DMG"
           ./scripts/verify-installer.sh dmg "$DMG" "$RELEASE_VERSION" "$MAC_PACKAGE_VERSION"
 
@@ -159,7 +159,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $msi = Get-ChildItem server-gui/build/compose/binaries/main/msi/*.msi |
+          $msi = Get-ChildItem server-gui/build/compose/binaries/main-release/msi/*.msi |
             Select-Object -First 1
           if (-not $msi) { throw "No MSI artifact was produced." }
           ./scripts/verify-installer-msi.ps1 -Msi $msi.FullName -ExpectedVersion $env:PACKAGE_VERSION
@@ -169,7 +169,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DEB="$(find server-gui/build/compose/binaries/main/deb -type f -name '*.deb' -print -quit)"
+          DEB="$(find server-gui/build/compose/binaries/main-release/deb -type f -name '*.deb' -print -quit)"
           test -n "$DEB"
           ./scripts/verify-installer.sh deb "$DEB" "$PACKAGE_VERSION"
 
@@ -180,7 +180,7 @@ jobs:
           STAGE="$GITHUB_WORKSPACE/server-gui/build/release-artifacts"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
-          INSTALLER="$(find server-gui/build/compose/binaries/main \
+          INSTALLER="$(find server-gui/build/compose/binaries/main-release \
             -mindepth 2 -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.deb' \) \
             -print -quit)"
           test -n "$INSTALLER"

@@ -306,12 +306,17 @@ is small; full identity is in **Chat Info → Server**. Timestamps use the five-
 boundary rule: one centered stamp above the run, none inside bubbles. Delivery state is one
 quiet `Sent`/`Seen` line below the last outgoing run; no per-bubble ticks. Exact times live in
 Message info. **States.** Empty: "Say hello" plus safety state. Loading older: top spinner,
-composer ready. Offline: `Sending`/queued in the single bottom line, banner, never a fake
-`Seen`. Voice permission denied: inline banner with **Open settings**. New identity: a
-full-screen blocking state replaces the composer when a contact reinstalls; the old contact
-is unreachable and the action is **Add new identity**. **Group variant.** Group avatar in the
-header; sender name above the first bubble, 24dp member avatar on the last; the group avatar
-appears in the list and Chat Info. **A11y.** One announcement per message; failed messages
+composer ready. Offline: `Sending`/`Queued — not sent` in the single bottom line, banner,
+never a fake `Seen`; a queued message exposes **Send now** and **Cancel queued send** with
+confirmation, and after cancellation reads `Cancelled — not sent`. Voice permission denied:
+inline banner with **Open settings**. New identity: a full-screen blocking state replaces
+the composer when a contact reinstalls; the old contact is unreachable and the action is
+**Add new identity**. **Group variant.** Group avatar in the header; sender name above the
+first bubble, 24dp member avatar on the last; the group avatar appears in the list and Chat
+Info. When a sole owner leaves and the signed state reaches zero members, show **Group
+ended**, hide the composer and all member/invite actions, keep history scrollable, and
+leave **Back** working. The list row reads `Group ended — history only`; Group Info reads
+**Group ended · no owner or members remain**. **A11y.** One announcement per message; failed messages
 expose Retry; the exact time is announced even without a visible stamp; the photo says
 "Photo, sent 14:33"; `Seen` is announced once only with a client read receipt; the voice says
 "Voice message, 42 seconds, from Mei, sent 14:34, not played"; the burn cover says "Burn after

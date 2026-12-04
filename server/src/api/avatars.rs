@@ -166,9 +166,9 @@ pub(super) async fn upload_group_avatar(
     let hash = crypto::sha256(&body);
     write_avatar_file(&group_avatar_dir(&state), &avatar_id, &body).await?;
     let pruned = {
-        let db = state.db()?;
+        let mut db = state.db()?;
         store::insert_group_avatar(
-            &db,
+            &mut db,
             &avatar_id,
             group_id,
             caller,
@@ -299,6 +299,99 @@ pub(super) async fn remove_avatar_files(directory: &FilePath, avatar_ids: &[Stri
             let _ = tokio::fs::remove_file(path).await;
         }
     }
+}
+
+/// Removes bounded, old avatar files with no row in their scope table.
+///
+/// User, group, and server avatars live in separate directories and tables.
+/// Only direct 32-hex children and `*.tmp` leftovers are considered, symlinks
+/// are skipped, and the safety age prevents a live upload (which writes the
+/// file before inserting its row) from being collected.
+pub(super) async fn sweep_orphan_files(state: &AppState, now: u64) -> usize {
+    let group_dir = state.avatar_dir.join("groups");
+    let server_dir = state.avatar_dir.join("server");
+    let scopes = [
+        (state.avatar_dir.as_path(), store::AvatarScope::User),
+        (group_dir.as_path(), store::AvatarScope::Group),
+        (server_dir.as_path(), store::AvatarScope::Server),
+    ];
+    let mut examined = 0_usize;
+    let mut removed = 0_usize;
+    for (directory, scope) in scopes {
+        let mut entries = match tokio::fs::read_dir(directory).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::debug!(%error, directory = %directory.display(), "avatar orphan sweep cannot read directory");
+                continue;
+            }
+        };
+        while examined < store::ORPHAN_SWEEP_LIMIT {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::debug!(%error, "avatar orphan sweep stopped while reading directory");
+                    break;
+                }
+            };
+            examined = examined.saturating_add(1);
+            let file_type = match entry.file_type().await {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let metadata = match entry.metadata().await {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if !super::file_is_old_enough_for_orphan_sweep(&metadata, now) {
+                continue;
+            }
+            if name.ends_with(".tmp") {
+                let avatar_id = name.trim_end_matches(".tmp");
+                let referenced = avatar_path(directory, avatar_id).is_ok()
+                    && match state.db() {
+                        Ok(db) => {
+                            store::avatar_reference_exists(&db, scope, avatar_id).unwrap_or(true)
+                        }
+                        Err(_) => true,
+                    };
+                if !referenced && tokio::fs::remove_file(entry.path()).await.is_ok() {
+                    removed = removed.saturating_add(1);
+                }
+                continue;
+            }
+            if avatar_path(directory, &name).is_err() {
+                continue;
+            }
+            let referenced = match state.db() {
+                Ok(db) => store::avatar_reference_exists(&db, scope, &name).unwrap_or(true),
+                Err(_) => true,
+            };
+            if referenced {
+                continue;
+            }
+            if tokio::fs::remove_file(entry.path()).await.is_ok() {
+                removed = removed.saturating_add(1);
+            }
+        }
+        if examined >= store::ORPHAN_SWEEP_LIMIT {
+            break;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(
+            removed,
+            examined,
+            "removed unreferenced avatar-directory files"
+        );
+    }
+    removed
 }
 
 pub(super) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {

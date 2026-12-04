@@ -2,7 +2,7 @@
 //! hardening added by the 2026-12-04 audit.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -101,6 +101,8 @@ struct Party {
 struct TestEnv {
     _blobs: tempfile::TempDir,
     _avatars: tempfile::TempDir,
+    blob_dir: std::path::PathBuf,
+    avatar_dir: std::path::PathBuf,
     state: Arc<AppState>,
     owner: Party,
 }
@@ -108,16 +110,11 @@ struct TestEnv {
 async fn test_env(limits: StorageLimits) -> TestEnv {
     let blobs = tempfile::tempdir().expect("blob dir");
     let avatars = tempfile::tempdir().expect("avatar dir");
+    let blob_dir = blobs.path().to_path_buf();
+    let avatar_dir = avatars.path().to_path_buf();
     let state = Arc::new(
-        AppState::new_with_dirs_and_limits(
-            ":memory:",
-            None,
-            blobs.path(),
-            avatars.path(),
-            180,
-            limits,
-        )
-        .expect("in-memory server"),
+        AppState::new_with_dirs_and_limits(":memory:", None, &blob_dir, &avatar_dir, 180, limits)
+            .expect("in-memory server"),
     );
     let identity = Identity::generate().expect("identity");
     let doc = identity.document("Owner", None, 0, now_ms()).unwrap();
@@ -199,6 +196,8 @@ async fn test_env(limits: StorageLimits) -> TestEnv {
     TestEnv {
         _blobs: blobs,
         _avatars: avatars,
+        blob_dir,
+        avatar_dir,
         state,
         owner: Party {
             identity,
@@ -628,5 +627,95 @@ async fn clearing_avatar_through_a_signed_document_removes_the_image() {
         status,
         StatusCode::NOT_FOUND,
         "clearing the signed avatar must remove the served image"
+    );
+}
+
+fn make_old(path: &std::path::Path) {
+    let file = std::fs::File::open(path).expect("open file for timestamp");
+    file.set_modified(SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
+        .expect("set old modification time");
+}
+
+#[tokio::test]
+async fn maintenance_collects_only_old_unreferenced_files() {
+    let env = test_env(StorageLimits::default()).await;
+    let old_blob = "ab".repeat(16);
+    let fresh_blob = "cd".repeat(16);
+    let old_avatar = "ef".repeat(16);
+    let fresh_avatar = "01".repeat(16);
+
+    let old_blob_path = env.blob_dir.join(&old_blob);
+    let fresh_blob_path = env.blob_dir.join(&fresh_blob);
+    std::fs::write(&old_blob_path, b"orphaned ciphertext").unwrap();
+    std::fs::write(&fresh_blob_path, b"in-progress ciphertext").unwrap();
+    make_old(&old_blob_path);
+
+    let old_avatar_path = env.avatar_dir.join(&old_avatar);
+    let fresh_avatar_path = env.avatar_dir.join(&fresh_avatar);
+    std::fs::write(&old_avatar_path, PNG).unwrap();
+    std::fs::write(&fresh_avatar_path, PNG).unwrap();
+    make_old(&old_avatar_path);
+
+    // A live reservation and a live avatar row must survive even when their
+    // files have an old mtime for some unrelated reason.
+    let (status, reserved, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/blobs/reserve",
+            Some(&env.owner.token),
+            Some(&json!({"ciphertext_size": 1024})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reserve failed: {reserved}");
+    let referenced_blob = reserved["blob_id"].as_str().unwrap();
+    let referenced_blob_path = env.blob_dir.join(referenced_blob);
+    std::fs::write(&referenced_blob_path, vec![0_u8; 1024]).unwrap();
+    make_old(&referenced_blob_path);
+
+    let response = app(Arc::clone(&env.state))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/avatars")
+                .header(header::AUTHORIZATION, format!("Bearer {}", env.owner.token))
+                .body(Body::from(PNG.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let avatar: Value = serde_json::from_slice(&bytes).unwrap();
+    let referenced_avatar = avatar["avatar_id"].as_str().unwrap();
+    let referenced_avatar_path = env.avatar_dir.join(referenced_avatar);
+    make_old(&referenced_avatar_path);
+
+    env.state.maintenance().await;
+
+    assert!(
+        !old_blob_path.exists(),
+        "old unreferenced blob must be swept"
+    );
+    assert!(
+        fresh_blob_path.exists(),
+        "a fresh file must survive the safety age window"
+    );
+    assert!(
+        referenced_blob_path.exists(),
+        "a blob with a live reservation must never be swept"
+    );
+    assert!(
+        !old_avatar_path.exists(),
+        "old unreferenced avatar must be swept"
+    );
+    assert!(
+        fresh_avatar_path.exists(),
+        "a fresh avatar must survive the safety age window"
+    );
+    assert!(
+        referenced_avatar_path.exists(),
+        "an avatar with a pending row must never be swept"
     );
 }

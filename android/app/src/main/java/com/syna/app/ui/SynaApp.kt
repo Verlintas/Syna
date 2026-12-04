@@ -443,13 +443,17 @@ fun SynaApp(repository: SynaRepository) {
                             onPreviewServerAddress = { url ->
                                 repository.previewServerAddress(url)
                             },
-                            onChangeServerAddress = { url, serverId, tlsFingerprint, acceptTlsChange ->
+                            onChangeServerAddress = { url, expectedUrl, serverId, tlsFingerprint, acceptTlsChange ->
                                 repository.changeServerAddress(
                                     url,
+                                    expectedUrl,
                                     serverId,
                                     tlsFingerprint,
                                     acceptTlsChange,
                                 )
+                            },
+                            onDismissInviteLinksMayBeStale = {
+                                repository.dismissInviteLinksMayBeStale()
                             },
                             onSwitchServer = { serverId -> repository.switchServer(serverId) },
                             onPreviewServer = { url, fingerprint, acceptUnknownTls ->
@@ -520,6 +524,16 @@ fun SynaApp(repository: SynaRepository) {
                             onRetry = { messageId ->
                                 scope.launch {
                                     runCatching { repository.retryMessage(messageId) }
+                                }
+                            },
+                            onCancelQueued = { messageId ->
+                                scope.launch {
+                                    runCatching {
+                                        repository.cancelQueuedMessage(
+                                            messageId,
+                                            expectedServerId = chatServerId,
+                                        )
+                                    }
                                 }
                             },
                             onMarkRead = {
@@ -703,6 +717,16 @@ fun SynaApp(repository: SynaRepository) {
                             onRetry = { messageId ->
                                 scope.launch {
                                     runCatching { repository.retryMessage(messageId) }
+                                }
+                            },
+                            onCancelQueued = { messageId ->
+                                scope.launch {
+                                    runCatching {
+                                        repository.cancelQueuedMessage(
+                                            messageId,
+                                            expectedServerId = chatServerId,
+                                        )
+                                    }
                                 }
                             },
                             onMarkRead = {

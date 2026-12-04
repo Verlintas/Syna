@@ -144,8 +144,9 @@ abstract class VerifyReleaseArtifacts : DefaultTask() {
             root.resolve(packageName.get()),
         ).firstOrNull { it.isDirectory }
             ?: throw GradleException(
-                "Packaged app image was not found under ${root.absolutePath}. " +
-                    "Run './gradlew createDistributable' or './gradlew packageDistributionForCurrentOS' first.",
+                "Packaged release app image was not found under ${root.absolutePath}. " +
+                    "Run './gradlew createReleaseDistributable' or " +
+                    "'./gradlew packageReleaseDistributionForCurrentOS' first.",
             )
 
         val guiJar = image.walkTopDown()
@@ -325,7 +326,11 @@ val runtimeModules = listOf(
 
 val bundledServerBinaryName = if (isWindowsHost) "syna-server.exe" else "syna-server"
 val bundledServerResourcesDir = layout.buildDirectory.dir("generated/bundled-app-resources")
-val releaseAppImageRoot = layout.buildDirectory.dir("compose/binaries/main/app")
+// Compose writes both build types: createDistributable uses main/, while
+// createReleaseDistributable (and every packageRelease* task) uses main-release/.
+val debugAppImageRoot = layout.buildDirectory.dir("compose/binaries/main/app")
+val releaseAppImageRoot = layout.buildDirectory.dir("compose/binaries/main-release/app")
+val packagedAppImageRoots = listOf(debugAppImageRoot, releaseAppImageRoot)
 val repositoryRoot = layout.projectDirectory.dir("..")
 val defaultServerBinary = repositoryRoot.file("target/release/$bundledServerBinaryName")
 val configuredServerBinary = providers.environmentVariable("SYNA_SERVER_BINARY")
@@ -348,42 +353,57 @@ val prepareBundledServerBinary = tasks.register<StageBundledServerBinary>("prepa
 }
 
 // jpackage copies --app-content without preserving Unix modes. Restore the
-// executable bit on the app-image copy before an installer or run task consumes it.
+// executable bit on every app image produced in this build: the debug image
+// under main/app and the release image under main-release/app. A standalone
+// packaging run normally has only one of them, so absent roots are skipped.
 val ensureBundledServerExecutable = tasks.register("ensureBundledServerExecutable") {
     group = "distribution"
-    description = "Ensures the bundled syna-server is executable in the packaged app image."
-    mustRunAfter("createDistributable")
+    description = "Ensures the bundled syna-server is executable in packaged app images."
+    // The task is shared by debug and release packaging, so order it after
+    // whichever create task generated the image consumed by the graph.
+    mustRunAfter("createDistributable", "createReleaseDistributable")
     onlyIf { !isWindowsHost }
     doLast {
-        val root = releaseAppImageRoot.get().asFile
-        val image = sequenceOf(
-            root.resolve("Syna Server.app"),
-            root.resolve("Syna Server"),
-        ).firstOrNull { it.isDirectory }
-            ?: throw GradleException(
-                "Packaged app image was not found under ${root.absolutePath}; cannot fix the bundled server permissions.",
+        val images = packagedAppImageRoots.mapNotNull { root ->
+            val rootDir = root.get().asFile
+            sequenceOf(
+                rootDir.resolve("Syna Server.app"),
+                rootDir.resolve("Syna Server"),
+            ).firstOrNull { it.isDirectory }
+        }
+        if (images.isEmpty()) {
+            throw GradleException(
+                "No packaged app image was found under " +
+                    packagedAppImageRoots.joinToString { it.get().asFile.absolutePath } +
+                    "; cannot fix the bundled server permissions.",
             )
-        val resourcesDir = listOf(
-            File(image, "Contents/app/resources"),
-            File(image, "lib/app/resources"),
-            File(image, "app/resources"),
-        ).firstOrNull { it.isDirectory }
-            ?: throw GradleException("The packaged app has no app resources directory.")
-        val binary = resourcesDir.resolve(bundledServerBinaryName)
-        if (!binary.isFile) {
-            throw GradleException("The packaged app has no bundled server at ${binary.absolutePath}.")
         }
-        if (!binary.canExecute() && !binary.setExecutable(true, false)) {
-            throw GradleException("Could not make the packaged bundled server executable: ${binary.absolutePath}.")
+
+        images.forEach { image ->
+            val resourcesDir = listOf(
+                File(image, "Contents/app/resources"),
+                File(image, "lib/app/resources"),
+                File(image, "app/resources"),
+            ).firstOrNull { it.isDirectory }
+                ?: throw GradleException(
+                    "The packaged app has no app resources directory: ${image.absolutePath}.",
+                )
+            val binary = resourcesDir.resolve(bundledServerBinaryName)
+            if (!binary.isFile) {
+                throw GradleException("The packaged app has no bundled server at ${binary.absolutePath}.")
+            }
+            if (!binary.canExecute() && !binary.setExecutable(true, false)) {
+                throw GradleException("Could not make the packaged bundled server executable: ${binary.absolutePath}.")
+            }
+            logger.lifecycle("Bundled server executable: ${binary.absolutePath}")
         }
-        logger.lifecycle("Bundled server executable: ${binary.absolutePath}")
     }
 }
 
 val verifyReleaseArtifacts = tasks.register<VerifyReleaseArtifacts>("verifyReleaseArtifacts") {
     group = "verification"
-    description = "Verifies the packaged GUI jar, bundled syna-server, runtime modules, and absence of secrets."
-    dependsOn("createDistributable", ensureBundledServerExecutable)
+    description = "Verifies the packaged release GUI jar, bundled syna-server, runtime modules, and absence of secrets."
+    dependsOn("createReleaseDistributable", ensureBundledServerExecutable)
     packageName.set("Syna Server")
     serverBinaryName.set(bundledServerBinaryName)
     guiMainClassEntry.set("dev/syna/servergui/MainKt.class")
@@ -394,9 +414,9 @@ val verifyReleaseArtifacts = tasks.register<VerifyReleaseArtifacts>("verifyRelea
     outputs.upToDateWhen { false }
 }
 
-tasks.matching { it.name == "createDistributable" }.configureEach {
-    // Keep a standalone `createDistributable` launchable even though jpackage
-    // dropped the mode on the app-content copy.
+tasks.matching { it.name in setOf("createDistributable", "createReleaseDistributable") }.configureEach {
+    // Keep a standalone app-image task launchable even though jpackage dropped
+    // the mode on the app-content copy.
     finalizedBy(ensureBundledServerExecutable)
 }
 
@@ -406,17 +426,26 @@ tasks.matching { it.name == "prepareAppResources" }.configureEach {
     mustRunAfter(prepareBundledServerBinary)
 }
 
-// The binary is only needed for app images and installers, never for build/test/run.
-tasks.matching {
-    it.name in setOf(
-        "createDistributable",
-        "packageDistributionForCurrentOS",
-        "packageDmg",
-        "packageMsi",
-        "packageDeb",
-        "runDistributable",
-    )
-}.configureEach {
+// The binary is only needed for app images and installers, never for plain
+// build/test/run. Both Compose build types are covered: debug (main/) and
+// release (main-release/), including every packageRelease* and runRelease* task.
+val appImageTaskNames = setOf(
+    "createDistributable",
+    "createReleaseDistributable",
+)
+val packagedAppTaskNames = appImageTaskNames + setOf(
+    "packageDistributionForCurrentOS",
+    "packageReleaseDistributionForCurrentOS",
+    "packageDmg",
+    "packageReleaseDmg",
+    "packageMsi",
+    "packageReleaseMsi",
+    "packageDeb",
+    "packageReleaseDeb",
+    "runDistributable",
+    "runReleaseDistributable",
+)
+tasks.matching { it.name in packagedAppTaskNames }.configureEach {
     dependsOn(prepareBundledServerBinary)
     // createDistributable's appResourcesDir is @Internal in Compose 1.8.2, so
     // declare the staged binary here to avoid reusing an app image with an old
@@ -425,7 +454,7 @@ tasks.matching {
         .withPropertyName("bundledServerResources")
         .optional()
 
-    if (name != "createDistributable") {
+    if (name !in appImageTaskNames) {
         dependsOn(ensureBundledServerExecutable)
     }
 }

@@ -299,17 +299,18 @@ cd server-gui
 Native macOS DMG packaging, after building the release relay:
 
 ```sh
-cargo build --release -p syna-server
+cargo build --release --locked -p syna-server
 cd server-gui
-./gradlew packageDmg                  # or packageDistributionForCurrentOS
+./gradlew packageReleaseDmg          # or packageReleaseDistributionForCurrentOS
 ./gradlew verifyReleaseArtifacts
 ```
 
-Artifacts are under `server-gui/build/compose/binaries/main/`. The DMG is
+Artifacts are under `server-gui/build/compose/binaries/main-release/`. The DMG is
 unsigned and not notarized; Gatekeeper blocks a downloaded unsigned app until
-the operator explicitly opens it. `verifyReleaseArtifacts` checks the app image
-for the GUI, bundled relay, executable bit, runtime modules, and absence of
-databases, TLS keys, GUI config, backups, and tokens. See
+the operator explicitly opens it. `verifyReleaseArtifacts` checks the Release
+app image for the GUI, bundled relay, executable bit, runtime modules, and
+absence of databases, TLS keys, GUI config, backups, and tokens. The debug
+`packageDmg` task writes under `main/` and is development-only. See
 [docs/server-gui.md §6.1](server-gui.md#61-m1-implementation-note-native-packaging)
 and [`server-gui/README.md`](../server-gui/README.md).
 

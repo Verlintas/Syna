@@ -171,16 +171,25 @@ future features MUST NOT inherit these claims without review.
   blocks, and bans reduce abuse but do not eliminate it.
 - **Resource exhaustion.** The relay enforces per-mailbox, per-group, per-blob, and
   per-avatar caps plus an aggregate per-identity storage ledger, a 4 KiB minimum blob
-  reservation charge, bounded background GC, per-IP and global unauthenticated buckets,
-  4 MiB message-fetch pages, and a free-disk watermark. These bound accidental and
-  single-identity exhaustion but cannot stop a Sybil with many identities, a hostile
-  host operator, or a network flood from consuming resources; those remain residual
-  availability risks.
+  reservation charge, constant-time maintained group-log counters, bounded background GC
+  (including an age-gated orphan-file scan), per-IP and global unauthenticated buckets,
+  4 MiB message-fetch pages, and a free-disk watermark. New group-mirror members must be
+  currently registered on the relay and a mirror is capped at 256 members, bounding group
+  fan-out and push work. These bound accidental and single-identity exhaustion but cannot
+  stop a Sybil with many identities, a hostile host operator, or a network flood from
+  consuming resources; those remain residual availability risks.
 - **Post-quantum and supply chain.** v1 is vulnerable to harvest-now-decrypt-later.
   Power/timing/traffic side channels are not fully mitigated, and a compromised
   dependency, CI system, or release key defeats the design.
 - **Audit integrity.** The server audit log is append-only relative to the application;
   a host root can tamper with it.
+- **Deletion and old media.** Message ACK, retention, group purge, identity deletion, and
+  blob/avatar expiry delete SQLite rows and unlink files; they do not securely overwrite
+  freed pages, the WAL, filesystem snapshots, or backups. A bounded orphan sweep removes
+  old unreferenced files, but a host operator, backup, or forensic image can retain
+  deleted ciphertext and metadata. Bearer-only group purge and solo-owner delete rely on
+  the short-lived bearer token plus an in-transaction role recheck; they do not require a
+  fresh signature in v0.1.2.
 
 ### 7.1 Local state database metadata
 

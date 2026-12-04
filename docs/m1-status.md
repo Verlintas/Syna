@@ -138,7 +138,18 @@ v1 Community is unaudited and its macOS package is unsigned or source-built.
   use”. Distributor unregister, identity reset, and saved-server removal remove
   the relay endpoint where practical.
 - TLS certificate pinning, first-use pin verification, signed server-hello
-  verification, and rejection of a changed certificate.
+  verification, and rejection of a changed certificate. Pin provenance is
+  persisted per server (`scanned`, `first_use`, `rotation`, `address_change`)
+  and the UI never calls a first-use/TOFU pin verified or pinned; only an
+  out-of-band fingerprint comparison is described as strong verification.
+- Queued direct and group messages can be cancelled with confirmation. The
+  exact encrypted outbox entry and any controls for the same message are
+  removed, the bubble becomes `CANCELLED`, and ratchet/MLS state is preserved
+  rather than rolled back. In-flight sends are refused.
+- A signed group that reaches the terminal zero-member state after a sole
+  owner leaves is kept as read-only history: the list row says “Group ended”,
+  the chat hides its composer and member actions, and Group Info explains that
+  no owner or members remain.
 - Read receipts, typing indicators, and safety-number verification.
 - QR display and QR scanning for contact exchange.
 - Local contact deletion from Contacts or Chat Info: removes the 1:1 chat and

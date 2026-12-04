@@ -1752,6 +1752,46 @@ pub fn verify_group_state_chain(
     if SynaId::from_public_key(expected_owner_public) != expected_owner {
         return Err(GroupError::InvalidSignature);
     }
+    verify_group_event_chain_inner(
+        group_id,
+        Some((expected_owner, expected_owner_public)),
+        events,
+        final_state_bytes,
+        true,
+    )
+}
+
+/// Verifies a group's full signed event history against a locally trusted
+/// current signed state.
+///
+/// Unlike [`verify_group_state_chain`], this history verifier has no caller
+/// supplied create-owner anchor. It still requires the first event to be a
+/// `create` event whose actor signed it, every later event to be signed by the
+/// Syna ID derived from its supplied actor key, contiguous relay sequences
+/// starting at 1, and every `previous_hash`/epoch/revision transition to apply
+/// cleanly. The supplied `final_state_bytes` must be the signed current state
+/// the caller already trusts: the chain's computed membership must equal it
+/// exactly and its signature must be by the last event actor.
+///
+/// This accepts the terminal zero-member state produced by a sole owner's
+/// self-leave. Callers that have an authenticated create-owner anchor should
+/// use [`verify_group_state_chain`] for new-group bootstrap instead. Replayed,
+/// reordered, missing, tampered, or history-mismatched events fail closed.
+pub fn verify_group_event_chain(
+    group_id: GroupId,
+    events: &[GroupChainEvent],
+    final_state_bytes: &[u8],
+) -> Result<GroupMembership, GroupError> {
+    verify_group_event_chain_inner(group_id, None, events, final_state_bytes, false)
+}
+
+fn verify_group_event_chain_inner(
+    group_id: GroupId,
+    expected_create_owner: Option<(SynaId, &[u8; ED25519_PUBLIC_LEN])>,
+    events: &[GroupChainEvent],
+    final_state_bytes: &[u8],
+    require_final_owner: bool,
+) -> Result<GroupMembership, GroupError> {
     if events.is_empty() {
         return Err(GroupError::InvalidEvent);
     }
@@ -1775,7 +1815,13 @@ pub fn verify_group_state_chain(
         }
         event.verify(&item.actor_public)?;
         if index == 0 {
-            if event.action != GroupAction::Create || event.actor != expected_owner {
+            if event.action != GroupAction::Create {
+                return Err(GroupError::InvalidEvent);
+            }
+            if let Some((expected_owner, expected_owner_public)) = expected_create_owner
+                && (SynaId::from_public_key(expected_owner_public) != expected_owner
+                    || event.actor != expected_owner)
+            {
                 // The chain must be anchored in the owner the caller already
                 // authenticated. A later transfer does not substitute for the
                 // create anchor in the bootstrap path.
@@ -1794,10 +1840,12 @@ pub fn verify_group_state_chain(
     if final_state.membership != computed {
         return Err(GroupError::InvalidMembership);
     }
-    final_state
-        .membership
-        .owner()
-        .ok_or(GroupError::InvalidOwner)?;
+    if require_final_owner {
+        final_state
+            .membership
+            .owner()
+            .ok_or(GroupError::InvalidOwner)?;
+    }
     // Every event's actor is role-checked by `apply_event`, and the successor
     // state is signed by the actor that produced it: the owner for owner
     // actions, an admin for delegated actions, the leaver for leave, and the

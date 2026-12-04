@@ -416,20 +416,37 @@ the full Chat Info page; `GRP-02` is its group variant.
   attestation.
 - **SRV-17 Change server address** — Server Home → Address → **Change address** for the
   active saved server, used when a relay or its FRP node moves but the server identity stays
-  the same. The new address is normalized; an HTTPS→HTTP downgrade and any address already
-  used by another saved server are refused. HTTP remains allowed only for HTTP→HTTP and is
-  visibly warned. The probe contacts only the new address, sends no admission code or token,
-  and permits an unknown certificate so a changed FRP TLS terminator can be reviewed. The
-  signed hello must derive the saved `srv:` ID and server fingerprint, and the advertised TLS
-  fingerprint must match the certificate actually presented. A changed certificate shows old
-  and new fingerprints and requires an explicit "I verified this certificate change" check;
-  a different server ID is always refused and points to **Add server**. **Use new address**
-  re-runs the probe under the repository lock and compares the reviewed server ID and TLS
-  fingerprint before writing. Apply swaps the transport address and certificate pin in the
-  active state and matching saved snapshot, reconnects, and keeps the identity, token,
+  the same. Address changes are HTTPS-only. A new `http://` address is refused because
+  release builds disable cleartext; a server already saved over plain HTTP cannot be changed
+  in place and must be removed and re-added from a debug build. The dialog never claims a
+  signed server identity for plain HTTP. The new address is normalized; an address already
+  used by another saved server is refused. Snapshots of the same active server identity
+  (legacy keys, blank keys, or case variants) are merged onto the canonical active key so a
+  later switch cannot restore the old address, and a second saved server cannot be silently
+  re-bound to the same identity; a differently-keyed saved server that claims the active
+  server ID is refused for manual repair. The probe contacts only the new address, sends no admission
+  code or token, refuses 301/302/307 and any cross-host redirect, and permits an unknown
+  certificate so a changed FRP TLS terminator can be reviewed. The signed hello must derive
+  the saved `srv:` ID and server fingerprint, and the advertised TLS fingerprint must match
+  the certificate actually presented. A changed certificate shows old and new fingerprints
+  and requires an explicit "I verified this certificate change" check; a malformed or blank
+  HTTPS fingerprint fails closed, an existing pin is reviewed even for a legacy HTTP state,
+  and a different server ID is always refused and points to **Add server**. **Use new
+  address** re-runs the probe under the repository lock and compares the reviewed canonical
+  URL, server ID, and TLS fingerprint before writing. The new state is persisted before the
+  API client or active state is replaced and before polling stops, so a persist failure
+  leaves the old address and connection intact; a repeat apply for the current address,
+  identity, and pin succeeds as a no-op. After commit, an authentication failure keeps the
+  new address saved, restarts polling, and says reconnecting will retry; cancellation after
+  commit also restarts polling. Apply swaps the transport address and certificate pin in the
+  active state and all matching saved snapshots, reconnects, and keeps the identity, token,
   contacts, groups, messages, sessions, prekeys, drafts, pins, pending sends, unread state,
   and a non-blank custom server name. The old address need not be reachable. Success is
-  announced; probe, identity, and reconnect errors remain explicit.
+  announced with a warning that previously shared setup and group invite links still use the
+  old address and must be regenerated; Server details keeps a dismissible one-time notice,
+  and existing invite links are never revoked silently. The old relay's UnifiedPush endpoint
+  is unregistered on a best-effort basis without blocking the change if that address is
+  offline. Probe, identity, and reconnect errors remain explicit.
 
 **Admin (Android, limited v1.x concept)**
 - **ADM-01 Overview** — health, queue, storage, last backup, alerts. Read-only except
@@ -898,12 +915,17 @@ v1.
   retention still applies to queued ciphertext/metadata.
 - **Server pin changed:** block all network operations for that profile until reviewed;
   local history remains readable.
-- **Changing server address:** probe only the new address and keep local state. If its
-  signed identity differs, refuse and direct the person to **Add server**; if the
-  certificate changed for the same identity, require explicit fingerprint confirmation. A
-  failed apply before commit leaves the old address and connection intact; a failure after
-  commit leaves the new address saved and shows the reconnect error with **Reconnect**
-  available.
+- **Changing server address:** HTTPS-only; a new HTTP address is refused, and a server
+  already saved over HTTP must be removed and re-added from a debug build. Probe only the new
+  address (redirects are refused, so a 3xx cannot downgrade or move the request to another
+  host) and keep local state. If its signed identity differs, refuse and direct the person to
+  **Add server**; if the certificate changed for the same identity, require explicit
+  fingerprint confirmation. A failed apply before commit leaves the old address and
+  connection intact; a failure after commit leaves the new address saved, restarts polling,
+  and shows a "saved, reconnecting will retry" message with **Reconnect** available. A
+  repeated apply for the same address, identity, and pin is a successful no-op. Warn that
+  setup and group invite links shared before the move keep the old address and must be
+  regenerated; never revoke them silently.
 - **Server badge invalid, expired, or removed:** show no row badge; Server profile and the
   badge sheet show an **Unverified** warning and keep the fingerprint. A previously seen badge
   never silently downgrades; do not substitute a gray row badge.

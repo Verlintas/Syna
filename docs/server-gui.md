@@ -574,33 +574,35 @@ kotlinx.serialization/coroutines, the JDK HTTP client used by reachability check
 Prerequisites: JDK 17 with `jpackage`, the Rust toolchain, and the host packaging tools
 (Xcode Command Line Tools/`hdiutil` on macOS, WiX Toolset 3.x on Windows, `dpkg-deb` and
 `fakeroot` on Linux). The `Server GUI release` GitHub workflow is configured to build all three formats on
-native runners on `v*` tags or manual dispatch, installs WiX/fakeroot, runs
-`verifyReleaseArtifacts`, and uploads the DMG/MSI/DEB with SHA-256 checksums. The
-workflow does not sign or notarize; that is the v1 Community policy (see the
-signing caveats below). Build and package from a clean checkout:
+native runners on `v*` tags or manual dispatch, installs WiX/fakeroot, runs the
+Release packaging tasks and `verifyReleaseArtifacts`, and uploads the
+DMG/MSI/DEB with SHA-256 checksums. The workflow does not sign or notarize; that
+is the v1 Community policy (see the signing caveats below). Build and package
+from a clean checkout:
 
 ```sh
-cargo build --release -p syna-server
+cargo build --release --locked -p syna-server
 
 cd server-gui
 ./gradlew test
 ./gradlew build
-./gradlew packageDistributionForCurrentOS
-# Equivalent host task: packageDmg, packageMsi, or packageDeb
+./gradlew packageReleaseDistributionForCurrentOS
+# Equivalent host task: packageReleaseDmg, packageReleaseMsi, or packageReleaseDeb
 ./gradlew verifyReleaseArtifacts
 ```
 
 `SYNA_SERVER_BINARY` overrides `target/release/syna-server`; a relative value is resolved
 from the repository root. The `prepareBundledServerBinary` task copies the relay to
 `build/generated/bundled-app-resources/common/syna-server` (Compose's shared resource
-subdirectory), and that parent directory is wired to `appResourcesRootDir`. The package
-tasks, `createDistributable`, and `runDistributable` depend on it, and it is ordered before
-`prepareAppResources` in those graphs, so a missing binary fails packaging with an
-actionable message rather than producing an app that cannot start the relay. Plain `run`
-does not stage it. The task sets the executable bit on Unix; because
+subdirectory), and that parent directory is wired to `appResourcesRootDir`. The app-image,
+installer, and run tasks for both debug and Release builds depend on it, and it is
+ordered before `prepareAppResources` in those graphs, so a missing binary fails packaging
+with an actionable message rather than producing an app that cannot start the relay.
+Plain `run` does not stage it. The task sets the executable bit on Unix; because
 `jpackage` drops the mode when copying app content, `ensureBundledServerExecutable` restores
-it in the app image before installers and the smoke check run. No binary, database, TLS
-key, GUI config, backup, or token is written into `src/` or committed.
+it in the app image before installers and the smoke check run; the shared fixer handles
+both `main/app` and `main-release/app`. No binary, database, TLS key, GUI config,
+backup, or token is written into `src/` or committed.
 
 Inside the app image the relay is at `Contents/app/resources/syna-server` on macOS and
 `lib/app/resources/syna-server` (`.exe` on Windows) on Linux/Windows. `ServerBinaryResolver`
@@ -609,23 +611,29 @@ checks the `compose.application.resources.dir` system property, then application
 configured path, `SYNA_SERVER_BIN`, bundled app resources, `<repo>/target/debug/syna-server`,
 then `<repo>/target/release/syna-server`.
 
-Artifacts are under `build/compose/binaries/main/`:
+Artifacts are under `build/compose/binaries/main-release/`:
 
 | Host | App image | Installer |
 |---|---|---|
-| macOS | `app/Syna Server.app` | `dmg/Syna Server-1.0.0.dmg` |
-| Windows | `app/Syna Server/` | `msi/Syna Server-0.1.0.msi` |
-| Linux | `app/Syna Server/` | `deb/syna-server-gui_0.1.0_amd64.deb` |
+| macOS | `app/Syna Server.app` | `dmg/Syna Server-1.1.2.dmg` |
+| Windows | `app/Syna Server/` | `msi/Syna Server-0.1.2.msi` |
+| Linux | `app/Syna Server/` | `deb/syna-server-gui_0.1.2_amd64.deb` |
+
+The debug tasks `packageDmg`, `packageMsi`, and `packageDeb` write under
+`build/compose/binaries/main/` and are for development only; release artifacts
+must be produced with `packageReleaseDmg`, `packageReleaseMsi`, or
+`packageReleaseDeb`.
 
 `project.version` supplies the version. jpackage rejects macOS app/DMG versions with major
-zero, so the macOS package uses `1.0.0` while the project stays on 0.1.0; Windows and Linux
-keep `0.1.0`.
+zero, so the macOS short version maps `0.1.2` to `1.1.2` (the DMG build version is
+`syna.versionCode`); Windows and Linux keep `0.1.2`.
 
-`verifyReleaseArtifacts` depends on `createDistributable` and
-`ensureBundledServerExecutable` and inspects the app image for a jar containing
+`verifyReleaseArtifacts` depends on `createReleaseDistributable` and
+`ensureBundledServerExecutable` and inspects the Release app image under
+`build/compose/binaries/main-release/app` for a jar containing
 `dev/syna/servergui/MainKt.class`, the bundled relay with its executable bit,
 every required runtime module, and the absence of `syna.db`, `server-gui.json`,
-`admin.token`, `key.pem`, and `backup.json`. It writes
+`admin.token`, `key.pem`, `backup.json`, and R8 mapping files. It writes
 `build/reports/server-gui/release-artifacts.txt`.
 
 These are v1 Community packages: unsigned, or carrying only the ad-hoc signature
@@ -648,7 +656,7 @@ already in `/Applications`, the quarantine flag can be removed explicitly:
 
 ```sh
 # Compare this value with the published SHA-256 before trusting the download.
-shasum -a 256 "Syna Server-1.0.0.dmg"
+shasum -a 256 "syna-server-macos-0.1.2.dmg"
 xattr -dr com.apple.quarantine "/Applications/Syna Server.app"
 open "/Applications/Syna Server.app"
 ```
@@ -658,9 +666,9 @@ channel. The cleanest path is to build from source on the same Mac, which avoids
 the download quarantine entirely:
 
 ```sh
-cargo build --release -p syna-server
+cargo build --release --locked -p syna-server
 cd server-gui
-./gradlew packageDmg verifyReleaseArtifacts
+./gradlew packageReleaseDmg verifyReleaseArtifacts
 ```
 
 **Windows.** The MSI has no Authenticode signature. SmartScreen may show
@@ -669,7 +677,7 @@ verifying the SHA-256. The install is per-user and does not require elevation.
 
 **Linux.** The DEB is unsigned and has no APT repository metadata; that is
 normal for a community build. Verify the SHA-256 and install with
-`sudo apt install ./syna-server-gui_0.1.0_amd64.deb` or `sudo dpkg -i ...`.
+`sudo apt install ./syna-server-linux-0.1.2.deb` or `sudo dpkg -i ...`.
 
 **Optional hardening (post-v1).** A hardened macOS build can add Developer ID
 signing, hardened runtime, notarization, and stapling; Windows can add

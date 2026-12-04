@@ -2054,3 +2054,133 @@ async fn group_admin_delegation_flow() {
         Some(owner.id())
     );
 }
+
+#[tokio::test]
+async fn group_mirror_rejects_new_unregistered_members() {
+    let blobs = tempfile::tempdir().expect("temporary blob directory");
+    let avatars = tempfile::tempdir().expect("temporary avatar directory");
+    let state = Arc::new(
+        AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path())
+            .expect("in-memory server"),
+    );
+    let _avatars = avatars;
+    let server_id = state.server_id();
+    let mut owner = Party::new("Roster Owner", server_id);
+    let stranger = Party::new("Never Admitted", server_id).id();
+    admit(&state, "/v1/setup", &owner, state.setup_code()).await;
+    let owner_nonce = challenge(&state).await;
+    owner.token = Some(authenticate(&state, &owner, owner_nonce, OWNER_CLIENT_NONCE).await);
+
+    let created_at = now_ms();
+    let unknown_group = GroupId::generate().expect("group ID");
+    let unknown_membership = GroupMembership::new(
+        unknown_group,
+        "Unknown Roster",
+        0,
+        vec![
+            GroupMember::new(owner.id(), GroupRole::Owner, created_at),
+            GroupMember::new(stranger, GroupRole::Member, created_at),
+        ],
+        created_at,
+        created_at,
+        0,
+    )
+    .expect("membership with an unregistered member");
+    let unknown_signed = unknown_membership
+        .sign(&owner.identity)
+        .expect("signed unknown roster");
+    let mut unknown_create =
+        GroupEvent::create(unknown_group, "Unknown Roster", owner.id(), created_at)
+            .expect("create event");
+    unknown_create
+        .sign(&owner.identity)
+        .expect("signed create event");
+    let (status, response) = call(
+        &state,
+        request(
+            "POST",
+            "/v1/groups",
+            Some(owner.token()),
+            Some(&group_state_body(&unknown_signed, Some(&unknown_create))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unregistered member create was accepted: {response}"
+    );
+    assert_eq!(response["code"], "unknown_group_member");
+
+    // A normal owner-only group can be created, but adding an unregistered
+    // identity through an update is rejected and leaves the mirror unchanged.
+    let group_id = GroupId::generate().expect("group ID");
+    let membership = GroupMembership::new(
+        group_id,
+        "Roster",
+        0,
+        vec![GroupMember::new(owner.id(), GroupRole::Owner, created_at)],
+        created_at,
+        created_at,
+        0,
+    )
+    .expect("initial membership");
+    let signed = membership.sign(&owner.identity).expect("signed state");
+    let mut create =
+        GroupEvent::create(group_id, "Roster", owner.id(), created_at).expect("create event");
+    create.sign(&owner.identity).expect("signed create event");
+    let (status, response) = call(
+        &state,
+        request(
+            "POST",
+            "/v1/groups",
+            Some(owner.token()),
+            Some(&group_state_body(&signed, Some(&create))),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create failed: {response}");
+
+    let uri = format!("/v1/groups/{group_id}");
+    let mut add = GroupEvent::add(
+        group_id,
+        membership.epoch + 1,
+        membership.revision + 1,
+        owner.id(),
+        stranger,
+        GroupRole::Member,
+        membership.membership_hash().expect("membership hash"),
+        created_at + 1,
+    )
+    .expect("add event");
+    add.sign(&owner.identity).expect("signed add");
+    let updated = membership
+        .verify_and_apply_event(&add, &owner.identity.signing_public())
+        .expect("applied add");
+    let updated_signed = updated.sign(&owner.identity).expect("signed successor");
+    let (status, response) = call(
+        &state,
+        request(
+            "PUT",
+            &uri,
+            Some(owner.token()),
+            Some(&group_state_body(&updated_signed, Some(&add))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unregistered member update was accepted: {response}"
+    );
+    assert_eq!(response["code"], "unknown_group_member");
+    let (status, response) = call(&state, request("GET", &uri, Some(owner.token()), None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let fetched =
+        SignedGroupState::from_bytes(&decode_b64(response["state"].as_str().expect("state")))
+            .expect("stored state");
+    assert_eq!(
+        fetched, signed,
+        "rejected update must not change the mirror"
+    );
+}
