@@ -74,6 +74,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -625,7 +626,7 @@ fun ServerChip(
 ) {
     Surface(
         modifier = modifier
-            .widthIn(min = 128.dp, max = 180.dp)
+            .widthIn(min = 96.dp, max = 180.dp)
             .clickable(
                 onClickLabel = "Open server menu",
                 role = Role.Button,
@@ -1033,7 +1034,7 @@ fun ScrollToBottomButton(
     val visuals = LocalSynaVisuals.current
     Surface(
         modifier = modifier
-            .size(42.dp)
+            .size(48.dp)
             .clickable(
                 role = Role.Button,
                 onClickLabel = "Jump to the latest message",
@@ -1750,6 +1751,7 @@ fun ForwardPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp)

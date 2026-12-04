@@ -25,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -735,6 +737,8 @@ fun GroupChatScreen(
                 ),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .imePadding()
+                    .navigationBarsPadding()
                     .padding(end = 16.dp, bottom = 96.dp),
             ) {
                 ScrollToBottomButton(
@@ -915,6 +919,7 @@ private fun GroupHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .heightIn(min = 60.dp)
                 .padding(start = 4.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1339,11 +1344,11 @@ private fun GroupComposer(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .defaultMinSize(minHeight = 44.dp)
                             .clip(RoundedCornerShape(22.dp))
                             .background(visuals.raised)
                             .border(1.dp, visuals.outline.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-                            .padding(horizontal = 15.dp),
+                            .padding(horizontal = 15.dp, vertical = 11.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (text.isEmpty()) {
@@ -1488,6 +1493,7 @@ private fun GroupInfoScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .displayCutoutPadding()
                     .heightIn(min = 58.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2892,6 +2898,7 @@ private fun AddGroupMemberSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics { if (!busy) onDismiss() }
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1254,6 +1255,7 @@ fun ServerDetailsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .displayCutoutPadding()
                     .heightIn(min = 58.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1272,8 +1274,10 @@ fun ServerDetailsSheet(
             }
             Column(
                 modifier = Modifier
+                    .widthIn(max = 720.dp)
                     .fillMaxWidth()
                     .weight(1f)
+                    .align(Alignment.CenterHorizontally)
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp)
@@ -1332,12 +1336,12 @@ fun ServerDetailsSheet(
                     ) {
                         Text(if (state.serverAvatarPath.isBlank()) "Add photo" else "Change photo")
                     }
-                    if (state.serverAvatarPath.isNotBlank()) {
-                        TextButton(
-                            onClick = { showRemoveAvatar = true },
-                            enabled = !avatarBusy,
-                        ) { Text("Remove photo") }
-                    }
+                }
+                if (state.serverAvatarPath.isNotBlank()) {
+                    TextButton(
+                        onClick = { showRemoveAvatar = true },
+                        enabled = !avatarBusy,
+                    ) { Text("Remove photo") }
                 }
                 TextButton(
                     onClick = { showInvites = true },

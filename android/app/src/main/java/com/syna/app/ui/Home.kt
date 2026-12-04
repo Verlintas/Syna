@@ -22,6 +22,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -618,13 +620,15 @@ private fun HomeHeader(
     val context = LocalContext.current
     val state = snapshot.state
     val visuals = LocalSynaVisuals.current
+    var actionMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .displayCutoutPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box {
+        Box(modifier = Modifier.weight(1f, fill = false)) {
             ServerChip(
                 serverName = state.serverName,
                 connected = snapshot.connected,
@@ -738,24 +742,37 @@ private fun HomeHeader(
                 )
             }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(4.dp))
         HeaderIconButton(
             icon = Icons.Outlined.Search,
             contentDescription = "Search",
             onClick = onSearch,
         )
-        Spacer(Modifier.width(2.dp))
-        HeaderIconButton(
-            icon = Icons.Outlined.GroupAdd,
-            contentDescription = "New group",
-            onClick = onNewGroup,
-        )
-        Spacer(Modifier.width(2.dp))
-        HeaderIconButton(
-            icon = Icons.Outlined.Add,
-            contentDescription = "Add contact",
-            onClick = onAdd,
-        )
+        Box {
+            HeaderIconButton(
+                icon = Icons.Outlined.MoreVert,
+                contentDescription = "More actions",
+                onClick = { actionMenu = true },
+            )
+            DropdownMenu(
+                expanded = actionMenu,
+                onDismissRequest = { actionMenu = false },
+                containerColor = visuals.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 12.dp,
+                border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.75f)),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                ServerMenuItem(Icons.Outlined.GroupAdd, "New group") {
+                    actionMenu = false
+                    onNewGroup()
+                }
+                ServerMenuItem(Icons.Outlined.Add, "Add contact") {
+                    actionMenu = false
+                    onAdd()
+                }
+            }
+        }
     }
 }
 
@@ -1124,6 +1141,7 @@ private fun ArchivedChatsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
@@ -1810,6 +1828,9 @@ private fun ContactRow(
                     text = displayName,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (contact.verified) {
                     Spacer(Modifier.width(5.dp))
@@ -2269,27 +2290,34 @@ private fun ProfileIdentityCard(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfilePill(
-                        text = "Share QR",
-                        primary = true,
-                        onClick = onShowIdentity,
-                    )
-                    ProfilePill(
-                        text = "Copy ID",
-                        primary = false,
-                        onClick = onCopy,
-                    )
-                    ProfilePill(
-                        text = "Edit name",
-                        primary = false,
-                        onClick = onEditName,
-                    )
-                    ProfilePill(
-                        text = "Photo",
-                        primary = false,
-                        onClick = onEditAvatar,
-                    )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfilePill(
+                            text = "Share QR",
+                            primary = true,
+                            onClick = onShowIdentity,
+                        )
+                        ProfilePill(
+                            text = "Copy ID",
+                            primary = false,
+                            onClick = onCopy,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfilePill(
+                            text = "Edit name",
+                            primary = false,
+                            onClick = onEditName,
+                        )
+                        ProfilePill(
+                            text = "Photo",
+                            primary = false,
+                            onClick = onEditAvatar,
+                        )
+                    }
                 }
                 if (snapshot.identityAvatarPath.isNotBlank()) {
                     Spacer(Modifier.height(9.dp))
@@ -2298,9 +2326,10 @@ private fun ProfileIdentityCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = visuals.mutedText,
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(50))
                             .clickable(onClick = onRemoveAvatar)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                     )
                 }
             }
@@ -2318,14 +2347,19 @@ private fun ProfilePill(text: String, primary: Boolean, onClick: () -> Unit) {
             1.dp,
             if (primary) visuals.accent.copy(alpha = 0.4f) else visuals.outline.copy(alpha = 0.8f),
         ),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(onClick = onClick),
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (primary) visuals.accent else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (primary) visuals.accent else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -2608,6 +2642,7 @@ private fun CreateGroupSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics { if (!busy) onDismiss() }
                 .imePadding()
                 .navigationBarsPadding()
@@ -2785,6 +2820,7 @@ private fun ServersSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp)
@@ -2843,16 +2879,18 @@ private fun ServersSheet(
                             },
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             listOfNotNull(
-                                server.role.ifBlank { null },
+                                server.role.takeIf { it.isNotBlank() },
                                 server.url.removePrefix("https://").removePrefix("http://"),
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = visuals.mutedText,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.width(6.dp))
@@ -3000,6 +3038,7 @@ private fun AddServerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics { if (!busy) onDismiss() }
                 .imePadding()
                 .navigationBarsPadding()
@@ -3200,6 +3239,7 @@ private fun AddContactSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics { if (!busy) onDismiss() }
                 .imePadding()
                 .navigationBarsPadding()
@@ -3419,6 +3459,7 @@ private fun JoinGroupSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics { if (!busy) onDismiss() }
                 .imePadding()
                 .navigationBarsPadding()
@@ -3596,6 +3637,7 @@ private fun InfoSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp)

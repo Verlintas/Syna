@@ -22,6 +22,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -738,6 +739,8 @@ fun ChatScreen(
                 ),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .imePadding()
+                    .navigationBarsPadding()
                     .padding(end = 16.dp, bottom = 96.dp),
             ) {
                 ScrollToBottomButton(
@@ -986,6 +989,7 @@ private fun ChatHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .heightIn(min = 60.dp)
                 .padding(start = 4.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1018,6 +1022,7 @@ private fun ChatHeader(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (verified) {
                             Spacer(Modifier.width(5.dp))
@@ -1799,6 +1804,7 @@ private fun ChatInfoScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .displayCutoutPadding()
                     .heightIn(min = 58.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

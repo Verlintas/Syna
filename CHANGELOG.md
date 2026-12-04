@@ -52,6 +52,11 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Android: adding a contact now fetches and verifies the signed prekey bundle
   first, then shows name, avatar, Syna ID, and existing-contact state for
   confirmation before writing anything local.
+- Android layout: group composer grows with multiline text; profile actions use
+  a 2x2 48dp grid; the home header collapses secondary actions into an overflow
+  menu; bottom sheets and long metadata scroll; jump-to-latest clears the IME;
+  headers respect display cutouts and large font scales; fatal/app-lock/detail
+  screens remain recoverable on short displays.
 - Android: Server details explains what the relay can see (account/routing
   metadata, IP, encrypted envelope retention) and what remains unreadable.
 - Android: shared motion tokens now drive tab changes, bottom navigation
