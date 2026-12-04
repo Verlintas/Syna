@@ -21,8 +21,9 @@ binaries were rebuilt from post-tag commits and do not correspond to source tag
 from `e186a5f`; MSI/DEB from `8935737`). Do not use v0.1.1 for groups with
 untrusted members. See the
 [v0.1.1 advisory](docs/release-notes/v0.1.1.md) and
-[release process](docs/release.md). The next prepared version is 0.1.2; release
-publication is gated on the audit fixes in the register.
+[release process](docs/release.md). v0.1.2 is built from tag `v0.1.2` by the
+tag-aware release workflows and remains unaudited; see the
+[v0.1.2 release notes](docs/release-notes/v0.1.2.md).
 
 The design acknowledges that the server sees metadata even though message
 content is end-to-end encrypted. See the

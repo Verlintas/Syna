@@ -109,7 +109,7 @@ syna.versionName=0.1.2
   distribute**, including rebuilds of the same version after a packaging fix.
   Android refuses to install a lower `versionCode` over an existing install.
 - `syna.versionName` is the user-visible version. The release tag must be
-  `v<versionName>`; for the prepared 0.1.2 metadata that is `v0.1.2`.
+  `v<versionName>`; for the 0.1.2 release that is `v0.1.2`.
 - Both are read by `android/app/build.gradle.kts`. The Server GUI reads the same
   file from `server-gui/build.gradle.kts`; a hardcoded Server GUI version is a
   policy error. CI enforces the tag/version equality.

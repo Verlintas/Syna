@@ -10,11 +10,10 @@ desktop packages are unsigned. v1 Community is **not externally audited** and
 macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 [audit packet](docs/audit-packet.md) before relying on a build.
 
-## Unreleased
+## 0.1.2 — 2026-12-04
 
-Prepared release metadata: `syna.versionName=0.1.2`, `syna.versionCode=4`, tag
-`v0.1.2`. These values are prepared only; this version has not been built or
-published.
+`syna.versionName=0.1.2`, `syna.versionCode=4`, tag `v0.1.2`. Release assets are
+built and attached by the tag-aware Android and Server GUI release workflows.
 
 ### Added
 
