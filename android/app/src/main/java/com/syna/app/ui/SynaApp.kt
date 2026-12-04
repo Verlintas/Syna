@@ -1,5 +1,10 @@
 package com.syna.app.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontFamily
@@ -1006,8 +1012,26 @@ private fun LoadingScreen() {
             .safeDrawingPadding(),
         contentAlignment = Alignment.Center,
     ) {
+        val pulse by rememberInfiniteTransition(label = "loading-pulse").animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.035f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = 1_200,
+                    easing = SynaMotion.Standard,
+                ),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "loading-mark-scale",
+        )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            BrandMark(size = 68.dp)
+            BrandMark(
+                size = 68.dp,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                },
+            )
             Spacer(Modifier.height(24.dp))
             CircularProgressIndicator(
                 modifier = Modifier

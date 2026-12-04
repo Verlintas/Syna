@@ -35,6 +35,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   Syna ID, join time, and local verification state.
 - Android: the Chats bottom tab shows the active server's aggregate unread
   count with a compact badge.
+- Android: the loading mark has a slow, bounded pulse instead of a static
+  placeholder.
 - Android: shared motion tokens now drive tab changes, bottom navigation
   selection, list insert/remove, bubble reflow, and primary-button press
   feedback.
