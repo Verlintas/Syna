@@ -343,6 +343,51 @@ val serverBinarySource = layout.file(
         .orElse(providers.provider { defaultServerBinary.asFile }),
 )
 
+/** Locates the .app bundle (macOS) or app-image directory (Linux/Windows) under an app image root. */
+fun findPackagedAppImage(appImageRoot: File): File? = sequenceOf(
+    appImageRoot.resolve("Syna Server.app"),
+    appImageRoot.resolve("Syna Server"),
+).firstOrNull { it.isDirectory }
+
+/**
+ * Locates the packaged app image under [appImageRoot] and restores the
+ * executable bit on its bundled relay binary.
+ *
+ * jpackage drops Unix file modes when it builds the app image, so every image
+ * must be fixed after the matching create*Distributable task and before a
+ * package* task feeds the image to jpackage. Resources live under
+ * Contents/app/resources on macOS, lib/app/resources on Linux, and
+ * app/resources on Windows; Windows ships syna-server.exe and needs no chmod.
+ */
+fun fixBundledServerExecutable(appImageRoot: File, binaryName: String): File {
+    val image = findPackagedAppImage(appImageRoot)
+        ?: throw GradleException(
+            "Packaged app image was not found under ${appImageRoot.absolutePath}; " +
+                "run the matching createDistributable/createReleaseDistributable task first.",
+        )
+    val resourcesDir = listOf(
+        File(image, "Contents/app/resources"),
+        File(image, "lib/app/resources"),
+        File(image, "app/resources"),
+    ).firstOrNull { it.isDirectory }
+        ?: throw GradleException(
+            "The packaged app has no app resources directory: ${image.absolutePath}.",
+        )
+
+    val binary = resourcesDir.resolve(binaryName)
+    if (!binary.isFile) {
+        throw GradleException("The packaged app has no bundled server at ${binary.absolutePath}.")
+    }
+    if (!binaryName.endsWith(".exe", ignoreCase = true) &&
+        !binary.canExecute() && !binary.setExecutable(true, false)
+    ) {
+        throw GradleException(
+            "Could not make the packaged bundled server executable: ${binary.absolutePath}.",
+        )
+    }
+    return binary
+}
+
 val prepareBundledServerBinary = tasks.register<StageBundledServerBinary>("prepareBundledServerBinary") {
     group = "distribution"
     description = "Stages target/release/syna-server (or SYNA_SERVER_BINARY) in the app resources."
@@ -364,14 +409,9 @@ val ensureBundledServerExecutable = tasks.register("ensureBundledServerExecutabl
     mustRunAfter("createDistributable", "createReleaseDistributable")
     onlyIf { !isWindowsHost }
     doLast {
-        val images = packagedAppImageRoots.mapNotNull { root ->
-            val rootDir = root.get().asFile
-            sequenceOf(
-                rootDir.resolve("Syna Server.app"),
-                rootDir.resolve("Syna Server"),
-            ).firstOrNull { it.isDirectory }
-        }
-        if (images.isEmpty()) {
+        val imageRoots = packagedAppImageRoots.map { it.get().asFile }
+            .filter { findPackagedAppImage(it) != null }
+        if (imageRoots.isEmpty()) {
             throw GradleException(
                 "No packaged app image was found under " +
                     packagedAppImageRoots.joinToString { it.get().asFile.absolutePath } +
@@ -379,22 +419,8 @@ val ensureBundledServerExecutable = tasks.register("ensureBundledServerExecutabl
             )
         }
 
-        images.forEach { image ->
-            val resourcesDir = listOf(
-                File(image, "Contents/app/resources"),
-                File(image, "lib/app/resources"),
-                File(image, "app/resources"),
-            ).firstOrNull { it.isDirectory }
-                ?: throw GradleException(
-                    "The packaged app has no app resources directory: ${image.absolutePath}.",
-                )
-            val binary = resourcesDir.resolve(bundledServerBinaryName)
-            if (!binary.isFile) {
-                throw GradleException("The packaged app has no bundled server at ${binary.absolutePath}.")
-            }
-            if (!binary.canExecute() && !binary.setExecutable(true, false)) {
-                throw GradleException("Could not make the packaged bundled server executable: ${binary.absolutePath}.")
-            }
+        imageRoots.forEach { root ->
+            val binary = fixBundledServerExecutable(root, bundledServerBinaryName)
             logger.lifecycle("Bundled server executable: ${binary.absolutePath}")
         }
     }
@@ -433,7 +459,7 @@ val appImageTaskNames = setOf(
     "createDistributable",
     "createReleaseDistributable",
 )
-val packagedAppTaskNames = appImageTaskNames + setOf(
+val installerTaskNames = setOf(
     "packageDistributionForCurrentOS",
     "packageReleaseDistributionForCurrentOS",
     "packageDmg",
@@ -442,9 +468,30 @@ val packagedAppTaskNames = appImageTaskNames + setOf(
     "packageReleaseMsi",
     "packageDeb",
     "packageReleaseDeb",
+)
+val packagedAppTaskNames = appImageTaskNames + installerTaskNames + setOf(
     "runDistributable",
     "runReleaseDistributable",
 )
+
+// A finalizer of create*Distributable is not guaranteed to run before tasks
+// that depend on the finalized task, so packageReleaseDeb could capture the
+// app image before the relay's executable bit was restored. Every package task
+// waits for its create*Distributable dependency, so repairing the image in
+// doFirst guarantees jpackage sees an executable relay. The finalizer task
+// below still covers standalone app-image and run tasks.
+tasks.matching { it.name in installerTaskNames }.configureEach {
+    val appImageRoot = if (name.startsWith("packageRelease")) {
+        releaseAppImageRoot
+    } else {
+        debugAppImageRoot
+    }
+    doFirst {
+        val binary = fixBundledServerExecutable(appImageRoot.get().asFile, bundledServerBinaryName)
+        logger.lifecycle("Bundled server ready for packaging: ${binary.absolutePath}")
+    }
+}
+
 tasks.matching { it.name in packagedAppTaskNames }.configureEach {
     dependsOn(prepareBundledServerBinary)
     // createDistributable's appResourcesDir is @Internal in Compose 1.8.2, so
