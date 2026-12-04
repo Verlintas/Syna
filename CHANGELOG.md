@@ -39,6 +39,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   placeholder.
 - Android: long chats show an animated jump-to-latest control when the user has
   scrolled away from the newest message.
+- Android: Server details explains what the relay can see (account/routing
+  metadata, IP, encrypted envelope retention) and what remains unreadable.
 - Android: shared motion tokens now drive tab changes, bottom navigation
   selection, list insert/remove, bubble reflow, and primary-button press
   feedback.

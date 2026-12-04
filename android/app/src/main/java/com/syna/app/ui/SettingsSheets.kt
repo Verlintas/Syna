@@ -1395,6 +1395,41 @@ fun ServerDetailsSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "What this server can see",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.headingSemantics(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = visuals.raised,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    ServerPrivacyLine(
+                        "Account metadata",
+                        "Syna ID, display name, avatar, profile version, server role, and bans.",
+                    )
+                    ServerPrivacyLine(
+                        "Routing metadata",
+                        "Sender and recipient IDs, group IDs, timestamps, envelope sizes, " +
+                            "delivery sequence, and your IP address.",
+                    )
+                    ServerPrivacyLine(
+                        "Not readable",
+                        "Message text, attachment bytes, voice notes, file keys, and local " +
+                            "contact names. These stay end-to-end encrypted.",
+                    )
+                    ServerPrivacyLine(
+                        "Retention",
+                        "The relay may retain encrypted envelopes until expiry and in operator " +
+                            "backups. Deleting a message for you does not recall it from others.",
+                    )
+                }
+            }
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1635,6 +1670,16 @@ fun ServerDetailsSheet(
                 TextButton(onClick = { showRemoveAvatar = false }, enabled = !avatarBusy) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun ServerPrivacyLine(title: String, body: String) {
+    val visuals = LocalSynaVisuals.current
+    Column(modifier = Modifier.padding(vertical = 5.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = visuals.accent)
+        Spacer(Modifier.height(2.dp))
+        Text(body, style = MaterialTheme.typography.bodySmall, color = visuals.mutedText)
     }
 }
 
