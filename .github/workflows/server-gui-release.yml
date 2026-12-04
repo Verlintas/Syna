@@ -96,7 +96,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      # actions/checkout can force-update the runner-local tag ref to a
+      # lightweight ref at the checked-out commit on tag pushes. Restore the
+      # remote annotated tag object before re-verifying its type.
+      - name: Restore annotated tag ref after checkout
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          test "$(git cat-file -t "refs/tags/${TAG}")" = tag
+
       - name: Re-verify the release tag in the packaging job
+        shell: bash
         run: |
           ./scripts/verify-release-tag.sh "$RELEASE_TAG" \
             --require-head --require-version --require-clean --require-notes

@@ -72,6 +72,8 @@ if grep -q 'sdkmanager' "$CI" "$ANDROID"; then
 fi
 
 for workflow in "$ANDROID" "$DESKTOP"; do
+    [ "$(grep -c 'Restore annotated tag ref after checkout' "$workflow")" -ge 2 ] \
+        || fail "$(basename "$workflow") must restore the annotated tag in both the provenance and packaging/signing jobs"
     grep -q 'git fetch --force origin' "$workflow" \
         || fail "$(basename "$workflow") must restore the remote tag ref after checkout"
     grep -Fq 'refs/tags/${TAG}:refs/tags/${TAG}' "$workflow" \
@@ -81,6 +83,12 @@ for workflow in "$ANDROID" "$DESKTOP"; do
     grep -Fq "if: startsWith(github.ref, 'refs/tags/')" "$workflow" \
         || fail "$(basename "$workflow") must restore the tag object only for tag refs"
 done
+grep -A3 'name: Re-verify the release tag in the signing job' "$ANDROID" \
+    | grep -q 'shell: bash' \
+    || fail "android-release.yml must run the signing-job tag re-verification with bash"
+grep -A3 'name: Re-verify the release tag in the packaging job' "$DESKTOP" \
+    | grep -q 'shell: bash' \
+    || fail "server-gui-release.yml must run the packaging-job tag re-verification with bash"
 
 grep -Eq 'environment: release|name: release' "$ANDROID" \
     || fail "android-release.yml must put signing jobs behind the release environment"
