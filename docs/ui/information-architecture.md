@@ -351,7 +351,7 @@ the full Chat Info page; `GRP-02` is its group variant.
   Theme/accent/wallpaper changes crossfade over 240ms (pattern 180ms); no parallax or scroll
   animation.
 - **SET-03 Notifications** — per-server channels, preview content, sound.
-- **SET-04 Privacy** — read receipts and typing (both off by default; users can enable),
+- **SET-04 Privacy** — read receipts and typing (both on by default; users can disable),
   burn receipt explanation, link previews, screen security.
 - **SET-05 Chats, media & storage** — auto-download, Wi-Fi only, usage, clear cache.
 - **SET-07 Language** — English / 简体中文 / system.
@@ -982,7 +982,7 @@ v1.
 - Archive and folders: useful at scale, unnecessary for 10–20 chats. Defer until pilot data.
 - Does the first server always bind the onboarding identity automatically, or ask first?
   Later servers create new identities by default.
-- Should group receipts/typing be exposed in v1.x, or 1:1 only? Default is off either way.
+- Should group receipts/typing be exposed in v1.x, or 1:1 only? Current defaults are on.
 - Should chat search include attachment filenames and captions, and voice transcripts?
   Local only either way; no transcription in v1.
 - Where does "delete for everyone" live if the protocol supports it? Today the IA assumes

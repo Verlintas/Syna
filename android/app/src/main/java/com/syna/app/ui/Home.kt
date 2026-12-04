@@ -203,6 +203,7 @@ fun HomeScreen(
     onUnban: suspend (String) -> Unit,
     onTransferOwnership: suspend (String) -> Unit,
     onLeaveServer: suspend () -> Unit,
+    onRemoveActiveServer: suspend () -> Unit,
     onUpdateSettings: (Settings) -> Unit,
     onReset: suspend () -> Unit,
     onDismissMessage: () -> Unit,
@@ -421,6 +422,7 @@ fun HomeScreen(
             onUnban = onUnban,
             onTransferOwnership = onTransferOwnership,
             onLeaveServer = onLeaveServer,
+            onRemoveActiveServer = onRemoveActiveServer,
         )
     }
     if (showSettingsSheet) {

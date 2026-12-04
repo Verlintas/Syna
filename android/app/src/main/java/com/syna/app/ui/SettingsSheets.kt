@@ -291,7 +291,7 @@ fun SettingsSheet(
                         Column(Modifier.weight(1f)) {
                             Text("Read receipts", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "Send a receipt when you open a chat. Off by default.",
+                                "Send a receipt when you open a chat. On by default; turn off anytime.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = visuals.mutedText,
                             )
@@ -310,7 +310,7 @@ fun SettingsSheet(
                         Column(Modifier.weight(1f)) {
                             Text("Typing indicators", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "Let contacts see when you are typing. Off by default.",
+                                "Let contacts see when you are typing. On by default; turn off anytime.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = visuals.mutedText,
                             )
@@ -1205,6 +1205,7 @@ fun ServerDetailsSheet(
     onUnban: suspend (String) -> Unit,
     onTransferOwnership: suspend (String) -> Unit,
     onLeaveServer: suspend () -> Unit,
+    onRemoveActiveServer: suspend () -> Unit,
 ) {
     val context = LocalContext.current
     val state = snapshot.state
@@ -1217,6 +1218,9 @@ fun ServerDetailsSheet(
     var showBans by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
     var showLeave by remember { mutableStateOf(false) }
+    var showRemoveLocal by remember { mutableStateOf(false) }
+    var removeLocalBusy by remember { mutableStateOf(false) }
+    var removeLocalError by remember { mutableStateOf<String?>(null) }
     var leaveText by remember { mutableStateOf("") }
     var leaveBusy by remember { mutableStateOf(false) }
     var leaveError by remember { mutableStateOf<String?>(null) }
@@ -1514,6 +1518,23 @@ fun ServerDetailsSheet(
             Spacer(Modifier.height(12.dp))
             TextButton(
                 onClick = {
+                    removeLocalError = null
+                    showRemoveLocal = true
+                },
+                enabled = !avatarBusy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Remove from this device")
+            }
+            Text(
+                "Keeps the identity on the relay but removes this server and its local data " +
+                    "from this phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+            )
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                onClick = {
                     leaveText = ""
                     leaveError = null
                     showLeave = true
@@ -1521,15 +1542,76 @@ fun ServerDetailsSheet(
                 enabled = !avatarBusy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Leave server", color = visuals.danger)
+                Text("Leave and delete identity on server", color = visuals.danger)
             }
             Text(
-                "Deletes this identity and this server's local data from this device.",
+                "Permanently deletes this identity on the relay, removes local server data, " +
+                    "and cannot be undone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = visuals.mutedText,
             )
             }
         }
+    }
+    if (showRemoveLocal) {
+        AlertDialog(
+            onDismissRequest = { if (!removeLocalBusy) showRemoveLocal = false },
+            title = { Text("Remove this server from the device?") },
+            text = {
+                Column {
+                    Text(
+                        "Your identity and account stay on the relay. This device loses the " +
+                            "server's contacts, groups, messages, drafts, and cached media. " +
+                            "You can add the server again later with a new invite.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.mutedText,
+                    )
+                    if (state.serverRole == "owner") {
+                        Spacer(Modifier.height(8.dp))
+                        InlineNotice(
+                            text = "You are the owner. Removing this server from the device " +
+                                "does not transfer ownership or delete the relay.",
+                            tone = NoticeTone.WARNING,
+                        )
+                    }
+                    if (removeLocalError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            removeLocalError.orEmpty(),
+                            color = visuals.danger,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !removeLocalBusy,
+                    onClick = {
+                        scope.launch {
+                            removeLocalBusy = true
+                            removeLocalError = null
+                            try {
+                                onRemoveActiveServer()
+                                showRemoveLocal = false
+                                onDismiss()
+                            } catch (failure: Exception) {
+                                removeLocalError = failure.message
+                                    ?: "This server could not be removed."
+                            } finally {
+                                removeLocalBusy = false
+                            }
+                        }
+                    },
+                ) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRemoveLocal = false },
+                    enabled = !removeLocalBusy,
+                ) { Text("Cancel") }
+            },
+        )
     }
     if (showLeave) {
         AlertDialog(
@@ -1542,8 +1624,9 @@ fun ServerDetailsSheet(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "This deletes your identity on the relay and cannot be undone. " +
-                            "Other saved servers and your local identity are kept.",
+                        "This permanently deletes your identity on the relay and cannot be " +
+                            "undone. This server's local data is removed; your local key and " +
+                            "other saved servers are kept.",
                         style = MaterialTheme.typography.bodySmall,
                         color = visuals.mutedText,
                     )

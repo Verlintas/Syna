@@ -5211,6 +5211,14 @@ class SynaRepository(context: Context) {
     }
 
     /**
+     * Removes the active server from this device without deleting the identity
+     * on the relay. The local account and other saved servers stay.
+     */
+    suspend fun removeActiveServerFromDevice() = mutex.withLock {
+        detachCurrentServerLocked(leaving = false, localOnly = true)
+    }
+
+    /**
      * Leaves the active relay after deleting this identity there.
      *
      * The local identity, local verified contacts, and other saved servers stay.
@@ -5232,7 +5240,10 @@ class SynaRepository(context: Context) {
         detachCurrentServerLocked(leaving = true)
     }
 
-    private suspend fun detachCurrentServerLocked(leaving: Boolean) {
+    private suspend fun detachCurrentServerLocked(
+        leaving: Boolean,
+        localOnly: Boolean = false,
+    ) {
         val removed = current
         val removedBlobIds = removed.messages.mapNotNull { it.attachment?.blobId }.distinct()
         val removedId = current.serverIdHex
@@ -5279,10 +5290,13 @@ class SynaRepository(context: Context) {
         busyLabel = null
         error = null
         syncError = null
-        notice = if (leaving) {
-            "Left $removedName. Your identity and other servers were kept."
-        } else {
-            "Removed $removedName. Add the server again with a fresh setup or invite code."
+        notice = when {
+            localOnly ->
+                "Removed $removedName from this device. The identity remains on the relay."
+            leaving ->
+                "Left $removedName. Your identity on that relay was deleted."
+            else ->
+                "Removed $removedName. Add the server again with a fresh setup or invite code."
         }
         reloadMlsHandleLocked()
         restoreSessionsLocked()
@@ -9350,8 +9364,8 @@ internal fun planPendingUploadCancellation(
 /** Transport and relay-availability failures that leave a durable outbox retry. */
 internal fun isQueueableSendFailure(failure: Throwable): Boolean {
     if (failure is CancellationException) return false
-    if (failure is IOException) return true
-    return failure is ApiException && failure.status >= 500
+    if (failure is ApiException) return failure.status >= 500
+    return failure is IOException
 }
 
 /**

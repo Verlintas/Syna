@@ -430,6 +430,7 @@ fun SynaApp(repository: SynaRepository) {
                                 repository.transferServerOwnership(target)
                             },
                             onLeaveServer = repository::leaveServer,
+                            onRemoveActiveServer = repository::removeActiveServerFromDevice,
                             onUpdateSettings = repository::updateSettings,
                             onReset = {
                                 repository.resetAccount()

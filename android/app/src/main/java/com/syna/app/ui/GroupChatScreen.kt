@@ -304,11 +304,19 @@ fun GroupChatScreen(
             }
         }
     }
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            info.totalItemsCount == 0 ||
+                info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
+        }
+    }
     LaunchedEffect(groupIdHex) {
         replyTo = null
-        onMarkRead()
     }
-    LaunchedEffect(messages.size) { onMarkRead() }
+    LaunchedEffect(groupIdHex, messages.size, atBottom) {
+        if (atBottom) onMarkRead()
+    }
 
     val rows = remember(state, messages, groupEvents) {
         buildGroupRows(messages, groupEvents) { event ->

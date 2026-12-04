@@ -331,11 +331,19 @@ fun ChatScreen(
             }
         }
     }
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            info.totalItemsCount == 0 ||
+                info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
+        }
+    }
     LaunchedEffect(peerIdHex) {
         replyTo = null
-        onMarkRead()
     }
-    LaunchedEffect(messages.size) { onMarkRead() }
+    LaunchedEffect(peerIdHex, messages.size, atBottom) {
+        if (atBottom) onMarkRead()
+    }
 
     val rows = remember(messages) { buildChatRows(messages) }
     val showScrollToBottom by remember {
