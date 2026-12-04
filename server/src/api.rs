@@ -1616,7 +1616,11 @@ fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
     Some(blocks.saturating_mul(1024))
 }
 
+// Scoped exception to the crate-wide `deny(unsafe_code)`: the Windows
+// free-space API is only reachable through an `unsafe` FFI call. Nothing else
+// in this function, and no other server code, relies on `unsafe`.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

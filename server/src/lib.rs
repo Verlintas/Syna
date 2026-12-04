@@ -4,7 +4,10 @@
 //! admission, challenge-response authentication, prekey lookup, and a
 //! ciphertext mailbox. Message payloads remain opaque to the server.
 
-#![forbid(unsafe_code)]
+// `deny` rather than `forbid`, so a single narrowly scoped `allow` can cover
+// the Windows free-space API call in `api::available_disk_bytes`; all other
+// server code must remain unsafe-free.
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 
 mod store;
