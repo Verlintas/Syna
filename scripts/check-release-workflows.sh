@@ -71,6 +71,17 @@ if grep -q 'sdkmanager' "$CI" "$ANDROID"; then
     fail "Android CI/release workflows must not rely on sdkmanager for the pinned NDK"
 fi
 
+for workflow in "$ANDROID" "$DESKTOP"; do
+    grep -q 'git fetch --force origin' "$workflow" \
+        || fail "$(basename "$workflow") must restore the remote tag ref after checkout"
+    grep -Fq 'refs/tags/${TAG}:refs/tags/${TAG}' "$workflow" \
+        || fail "$(basename "$workflow") must force-fetch the annotated tag object"
+    grep -Fq 'git cat-file -t "refs/tags/${TAG}"' "$workflow" \
+        || fail "$(basename "$workflow") must assert the restored tag object type is 'tag'"
+    grep -Fq "if: startsWith(github.ref, 'refs/tags/')" "$workflow" \
+        || fail "$(basename "$workflow") must restore the tag object only for tag refs"
+done
+
 grep -Eq 'environment: release|name: release' "$ANDROID" \
     || fail "android-release.yml must put signing jobs behind the release environment"
 grep -q 'verify-release-tag.sh' "$ANDROID" \
