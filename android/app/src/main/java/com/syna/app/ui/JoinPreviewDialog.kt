@@ -93,6 +93,7 @@ private fun PreviewRow(
             } else {
                 MaterialTheme.typography.bodySmall
             },
+            modifier = Modifier.weight(1f),
         )
     }
 }
