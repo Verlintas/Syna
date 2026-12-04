@@ -1,8 +1,13 @@
 package com.syna.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -100,6 +105,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -262,7 +268,35 @@ fun HomeScreen(
                         tab == 1 -> "contacts"
                         else -> "profile"
                     },
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    transitionSpec = {
+                        (
+                            fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = SynaMotion.STANDARD_MS,
+                                    easing = SynaMotion.Standard,
+                                ),
+                            ) + slideInHorizontally(
+                                animationSpec = tween(
+                                    durationMillis = SynaMotion.STANDARD_MS,
+                                    easing = SynaMotion.Decelerate,
+                                ),
+                                initialOffsetX = { it / 14 },
+                            )
+                            ) togetherWith (
+                            fadeOut(
+                                animationSpec = tween(
+                                    durationMillis = SynaMotion.QUICK_MS,
+                                    easing = SynaMotion.Standard,
+                                ),
+                            ) + slideOutHorizontally(
+                                animationSpec = tween(
+                                    durationMillis = SynaMotion.STANDARD_MS,
+                                    easing = SynaMotion.Standard,
+                                ),
+                                targetOffsetX = { -it / 20 },
+                            )
+                            )
+                    },
                     modifier = Modifier.fillMaxSize(),
                     label = "home-tab",
                 ) { target ->
@@ -483,6 +517,16 @@ private fun BottomNavItem(
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalSynaVisuals.current
+    val tint by animateColorAsState(
+        targetValue = if (selected) visuals.accent else visuals.mutedText,
+        animationSpec = tween(SynaMotion.QUICK_MS, easing = SynaMotion.Standard),
+        label = "nav-tint",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0.92f,
+        animationSpec = tween(SynaMotion.QUICK_MS, easing = SynaMotion.Standard),
+        label = "nav-scale",
+    )
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -493,14 +537,19 @@ private fun BottomNavItem(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) visuals.accent else visuals.mutedText,
-            modifier = Modifier.size(22.dp),
+            tint = tint,
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                },
         )
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) visuals.accent else visuals.mutedText,
+            color = tint,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
         )
     }

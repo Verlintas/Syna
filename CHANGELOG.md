@@ -25,6 +25,12 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   reachable on foldable screens and at large font/display sizes.
 - Android: a direct text message that cannot reach the relay stays in the
   persistent outbox and is marked as queued instead of failed.
+- Android: Message info shows exact time, direction, delivery state, relay
+  sequence, edit time, disappearing/burn expiry, attachment details, and
+  protocol IDs for any message.
+- Android: shared motion tokens now drive tab changes, bottom navigation
+  selection, list insert/remove, bubble reflow, and primary-button press
+  feedback.
 
 ### Changed
 

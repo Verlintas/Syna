@@ -6,7 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -208,6 +210,7 @@ fun ChatScreen(
     var showVoiceRecorder by remember { mutableStateOf(false) }
     var replyTo by remember(peerIdHex) { mutableStateOf<ChatMessage?>(null) }
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var infoTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardSource by remember { mutableStateOf<ChatMessage?>(null) }
@@ -585,6 +588,7 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
+                            Box(modifier = Modifier.animateItem()) {
                             when (row) {
                                 is ChatRow.Stamp -> TimeStampRow(row.timestamp)
                                 is ChatRow.Message -> MessageBubble(
@@ -614,6 +618,7 @@ fun ChatScreen(
                                     onRevealBurn = { onBurnVisible(setOf(it.id)) },
                                     onLongPress = { actionMessage = it },
                                 )
+                            }
                             }
                         }
                     }
@@ -789,11 +794,22 @@ fun ChatScreen(
                 actionMessage = null
                 deleteTarget = message
             },
+            onInfo = {
+                actionMessage = null
+                infoTarget = message
+            },
             reactionsEnabled = target != null && !message.isExpired(),
             onReact = { emoji ->
                 actionMessage = null
                 if (target != null) onToggleReaction(target, emoji)
             },
+        )
+    }
+    infoTarget?.let { message ->
+        MessageInfoSheet(
+            message = message,
+            senderName = if (message.outgoing) snapshot.identityName else name,
+            onDismiss = { infoTarget = null },
         )
     }
     if (pinnedOpen) {
@@ -1141,7 +1157,14 @@ private fun MessageBubble(
                         message.outgoing -> BorderStroke(0.5.dp, visuals.accent.copy(alpha = 0.16f))
                         else -> BorderStroke(0.5.dp, visuals.outline.copy(alpha = 0.45f))
                     },
-                    modifier = Modifier.combinedClickable(
+                    modifier = Modifier
+                        .animateContentSize(
+                            animationSpec = tween(
+                                durationMillis = SynaMotion.STANDARD_MS,
+                                easing = SynaMotion.Standard,
+                            ),
+                        )
+                        .combinedClickable(
                         onLongClickLabel = "Message actions",
                         onLongClick = { if (!awaitingBurnReveal) onLongPress(message) },
                         onClickLabel = if (awaitingBurnReveal) {

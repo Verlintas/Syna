@@ -1,13 +1,18 @@
 package com.syna.app.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -817,11 +823,27 @@ fun SynaPrimaryButton(
     icon: ImageVector? = null,
 ) {
     val visuals = LocalSynaVisuals.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !busy) 0.985f else 1f,
+        animationSpec = tween(SynaMotion.QUICK_MS, easing = SynaMotion.Standard),
+        label = "primary-press",
+    )
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
-            .clickable(enabled = enabled && !busy, onClick = onClick),
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled && !busy,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(16.dp),
         color = if (enabled) visuals.accent else visuals.raised,
     ) {
@@ -1238,6 +1260,7 @@ fun MessageActionsSheet(
     onDelete: () -> Unit,
     reactionsEnabled: Boolean = true,
     onReact: (String) -> Unit = {},
+    onInfo: (() -> Unit)? = null,
 ) {
     val visuals = LocalSynaVisuals.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1303,6 +1326,14 @@ fun MessageActionsSheet(
                     label = "Forward",
                     description = "Send to another chat",
                     onClick = onForward,
+                )
+            }
+            if (onInfo != null) {
+                MessageActionRow(
+                    icon = Icons.Outlined.Info,
+                    label = "Message info",
+                    description = "Time, delivery, and message details",
+                    onClick = onInfo,
                 )
             }
             if (canPin) {
