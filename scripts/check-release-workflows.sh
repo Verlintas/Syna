@@ -118,6 +118,13 @@ grep -q 'cargo build --release --locked' "$DESKTOP" \
     || fail "server-gui-release.yml must build the relay with --locked"
 grep -q 'gradlew test' "$DESKTOP" \
     || fail "server-gui-release.yml must run Gradle tests before packaging"
+for step in \
+    'Install pinned Rust toolchain' \
+    'Run Rust tests with locked dependencies' \
+    'Build relay binary with locked dependencies'; do
+    grep -A2 "name: $step" "$DESKTOP" | grep -q 'shell: bash' \
+        || fail "server-gui-release.yml step '$step' must use shell: bash"
+done
 grep -q 'packageReleaseDmg' "$DESKTOP" \
     || fail "server-gui-release.yml must package the Release DMG"
 grep -q 'packageReleaseMsi' "$DESKTOP" \
