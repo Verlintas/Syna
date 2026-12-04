@@ -33,6 +33,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   is selected, or onboarding returns to the server step when it was the last.
 - Android: Group member rows open a read-only profile with avatar, name, role,
   Syna ID, join time, and local verification state.
+- Android: the Chats bottom tab shows the active server's aggregate unread
+  count with a compact badge.
 - Android: shared motion tokens now drive tab changes, bottom navigation
   selection, list insert/remove, bubble reflow, and primary-button press
   feedback.
