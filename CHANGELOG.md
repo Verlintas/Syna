@@ -37,6 +37,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   count with a compact badge.
 - Android: the loading mark has a slow, bounded pulse instead of a static
   placeholder.
+- Android: long chats show an animated jump-to-latest control when the user has
+  scrolled away from the newest message.
 - Android: shared motion tokens now drive tab changes, bottom navigation
   selection, list insert/remove, bubble reflow, and primary-button press
   feedback.

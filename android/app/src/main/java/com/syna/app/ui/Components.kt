@@ -985,6 +985,37 @@ fun HeaderIconButton(
     }
 }
 
+/** Floating jump-to-latest control used by long chat histories. */
+@Composable
+fun ScrollToBottomButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalSynaVisuals.current
+    Surface(
+        modifier = modifier
+            .size(42.dp)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "Jump to the latest message",
+                onClick = onClick,
+            ),
+        shape = CircleShape,
+        color = visuals.surface,
+        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.7f)),
+        shadowElevation = 10.dp,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = visuals.accent,
+                modifier = Modifier.size(23.dp),
+            )
+        }
+    }
+}
+
 fun copyText(
     context: android.content.Context,
     label: String,

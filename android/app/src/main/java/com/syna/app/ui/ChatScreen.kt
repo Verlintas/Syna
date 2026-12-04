@@ -6,9 +6,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,6 +60,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.outlined.Mic
@@ -83,10 +89,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -141,6 +149,7 @@ import com.syna.app.data.resolvePinnedMessages
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import com.syna.core.safetyNumber
@@ -184,6 +193,7 @@ fun ChatScreen(
 ) {
     val state = snapshot.state
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val forwardRepository = repository
         ?: (context.applicationContext as? SynaApplication)?.repository
     val focusManager = LocalFocusManager.current
@@ -322,6 +332,12 @@ fun ChatScreen(
     LaunchedEffect(messages.size) { onMarkRead() }
 
     val rows = remember(messages) { buildChatRows(messages) }
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            rows.isNotEmpty() && lastVisible < rows.lastIndex
+        }
+    }
     val searchHits = remember(messages, searchQuery) { inChatSearchHits(messages, searchQuery) }
     var didInitialScroll by remember(peerIdHex) { mutableStateOf(false) }
     LaunchedEffect(rows.size, rows.lastOrNull()?.key, targetMessageId) {
@@ -682,6 +698,26 @@ fun ChatScreen(
                     onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
                     onTyping = onTyping,
                     onVoice = { showVoiceRecorder = true },
+                )
+            }
+            AnimatedVisibility(
+                visible = showScrollToBottom,
+                enter = fadeIn(tween(SynaMotion.QUICK_MS)) + scaleIn(
+                    initialScale = 0.86f,
+                    animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+                ),
+                exit = fadeOut(tween(SynaMotion.QUICK_MS)) + scaleOut(
+                    targetScale = 0.86f,
+                    animationSpec = tween(SynaMotion.QUICK_MS),
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 96.dp),
+            ) {
+                ScrollToBottomButton(
+                    onClick = {
+                        scope.launch { listState.animateScrollToItem(rows.lastIndex) }
+                    },
                 )
             }
         }
