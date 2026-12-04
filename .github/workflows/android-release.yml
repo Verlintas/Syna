@@ -75,11 +75,41 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           test -n "$SDK"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER" || {
+            echo "::error::sdkmanager not found at $SDKMANAGER"
+            exit 1
+          }
+
           NDK="$SDK/ndk/$NDK_VERSION"
-          if [ ! -d "$NDK" ]; then
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          SOURCE_PROPERTIES="$NDK/source.properties"
+          CURRENT_REVISION=""
+          if [ -f "$SOURCE_PROPERTIES" ]; then
+            CURRENT_REVISION="$(sed -n 's/^Pkg\.Revision=//p' "$SOURCE_PROPERTIES" | tr -d '\r' | tail -n 1)"
           fi
-          test -d "$NDK"
+          if [ ! -d "$NDK" ] || [ "$CURRENT_REVISION" != "$NDK_VERSION" ]; then
+            if [ -d "$NDK" ]; then
+              echo "Removing incomplete or mismatched NDK at $NDK (revision '${CURRENT_REVISION:-missing}')"
+              rm -rf "$NDK"
+            fi
+            # sdkmanager may prompt for the NDK license. Disable pipefail only
+            # for the yes pipeline, then restore it; the revision verification
+            # below is authoritative.
+            set +o pipefail
+            yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION"
+            set -o pipefail
+          fi
+
+          test -f "$SOURCE_PROPERTIES" || {
+            echo "::error::Android NDK $NDK_VERSION is incomplete: $SOURCE_PROPERTIES is missing"
+            exit 1
+          }
+          ACTUAL_REVISION="$(sed -n 's/^Pkg\.Revision=//p' "$SOURCE_PROPERTIES" | tr -d '\r' | tail -n 1)"
+          if [ "$ACTUAL_REVISION" != "$NDK_VERSION" ]; then
+            echo "::error::Android NDK revision is '${ACTUAL_REVISION:-missing}', expected '$NDK_VERSION' at $NDK"
+            exit 1
+          fi
+          echo "Using Android NDK $ACTUAL_REVISION at $NDK"
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "SYNA_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 
@@ -177,11 +207,41 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           test -n "$SDK"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER" || {
+            echo "::error::sdkmanager not found at $SDKMANAGER"
+            exit 1
+          }
+
           NDK="$SDK/ndk/$NDK_VERSION"
-          if [ ! -d "$NDK" ]; then
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          SOURCE_PROPERTIES="$NDK/source.properties"
+          CURRENT_REVISION=""
+          if [ -f "$SOURCE_PROPERTIES" ]; then
+            CURRENT_REVISION="$(sed -n 's/^Pkg\.Revision=//p' "$SOURCE_PROPERTIES" | tr -d '\r' | tail -n 1)"
           fi
-          test -d "$NDK"
+          if [ ! -d "$NDK" ] || [ "$CURRENT_REVISION" != "$NDK_VERSION" ]; then
+            if [ -d "$NDK" ]; then
+              echo "Removing incomplete or mismatched NDK at $NDK (revision '${CURRENT_REVISION:-missing}')"
+              rm -rf "$NDK"
+            fi
+            # sdkmanager may prompt for the NDK license. Disable pipefail only
+            # for the yes pipeline, then restore it; the revision verification
+            # below is authoritative.
+            set +o pipefail
+            yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION"
+            set -o pipefail
+          fi
+
+          test -f "$SOURCE_PROPERTIES" || {
+            echo "::error::Android NDK $NDK_VERSION is incomplete: $SOURCE_PROPERTIES is missing"
+            exit 1
+          }
+          ACTUAL_REVISION="$(sed -n 's/^Pkg\.Revision=//p' "$SOURCE_PROPERTIES" | tr -d '\r' | tail -n 1)"
+          if [ "$ACTUAL_REVISION" != "$NDK_VERSION" ]; then
+            echo "::error::Android NDK revision is '${ACTUAL_REVISION:-missing}', expected '$NDK_VERSION' at $NDK"
+            exit 1
+          fi
+          echo "Using Android NDK $ACTUAL_REVISION at $NDK"
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "SYNA_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 

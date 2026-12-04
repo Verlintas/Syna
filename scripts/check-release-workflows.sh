@@ -40,6 +40,18 @@ done
 ANDROID="$ROOT/.github/workflows/android-release.yml"
 ATTACH="$ROOT/.github/workflows/attach-release-assets.yml"
 DESKTOP="$ROOT/.github/workflows/server-gui-release.yml"
+CI="$ROOT/.github/workflows/ci.yml"
+
+for workflow in "$CI" "$ANDROID"; do
+    grep -q 'source.properties' "$workflow" \
+        || fail "$(basename "$workflow") must validate the installed NDK source.properties"
+    grep -Fq 'Pkg\.Revision' "$workflow" \
+        || fail "$(basename "$workflow") must compare Pkg.Revision to NDK_VERSION"
+    grep -q 'is incomplete' "$workflow" \
+        || fail "$(basename "$workflow") must fail clearly on an incomplete NDK install"
+done
+[ "$(grep -c 'SOURCE_PROPERTIES=' "$ANDROID")" -ge 2 ] \
+    || fail "android-release.yml must validate the NDK in both unsigned and signed jobs"
 
 grep -Eq 'environment: release|name: release' "$ANDROID" \
     || fail "android-release.yml must put signing jobs behind the release environment"
