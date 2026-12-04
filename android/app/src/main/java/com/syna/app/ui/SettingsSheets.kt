@@ -1254,7 +1254,7 @@ fun ServerDetailsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .height(58.dp)
+                    .heightIn(min = 58.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

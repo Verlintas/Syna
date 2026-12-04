@@ -504,7 +504,7 @@ private fun SynaBottomBar(selected: Int, unread: Int, onSelected: (Int) -> Unit)
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(62.dp),
+                .heightIn(min = 62.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BottomNavItem(
