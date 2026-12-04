@@ -149,6 +149,7 @@ import com.syna.app.data.draftPreviewFor
 import com.syna.app.data.MAX_CONTACT_NICKNAME_SCALARS
 import com.syna.app.data.nicknameFor
 import com.syna.app.data.togglePinnedConversation
+import com.syna.app.data.totalUnread
 import com.syna.app.data.unreadCount
 import com.syna.app.data.visibleContacts
 import com.syna.app.data.withContactNickname
@@ -230,10 +231,14 @@ fun HomeScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            SynaBottomBar(selected = tab, onSelected = { selected ->
-                searchOpen = false
-                onTabSelected(selected)
-            })
+            SynaBottomBar(
+                selected = tab,
+                unread = state.totalUnread(),
+                onSelected = { selected ->
+                    searchOpen = false
+                    onTabSelected(selected)
+                },
+            )
         },
     ) { padding ->
         SynaBackdrop(
@@ -472,7 +477,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun SynaBottomBar(selected: Int, onSelected: (Int) -> Unit) {
+private fun SynaBottomBar(selected: Int, unread: Int, onSelected: (Int) -> Unit) {
     val visuals = LocalSynaVisuals.current
     Surface(
         color = visuals.surface.copy(alpha = 0.98f),
@@ -489,6 +494,7 @@ private fun SynaBottomBar(selected: Int, onSelected: (Int) -> Unit) {
                 icon = Icons.Outlined.ChatBubbleOutline,
                 label = "Chats",
                 selected = selected == 0,
+                badgeCount = unread,
                 onClick = { onSelected(0) },
                 modifier = Modifier.weight(1f),
             )
@@ -515,6 +521,7 @@ private fun BottomNavItem(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    badgeCount: Int = 0,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -536,17 +543,36 @@ private fun BottomNavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier
-                .size(22.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                },
-        )
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    },
+            )
+            if (badgeCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = visuals.danger,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(15.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            if (badgeCount > 99) "99" else badgeCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
