@@ -631,7 +631,11 @@ async fn clearing_avatar_through_a_signed_document_removes_the_image() {
 }
 
 fn make_old(path: &std::path::Path) {
-    let file = std::fs::File::open(path).expect("open file for timestamp");
+    // `set_modified` needs a writable handle on Windows; do not truncate.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open file for timestamp");
     file.set_modified(SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
         .expect("set old modification time");
 }

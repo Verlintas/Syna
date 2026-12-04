@@ -1595,11 +1595,11 @@ fn take_bucket_token(
     true
 }
 
-/// Returns available filesystem bytes, using `df -k` on Unix.
+/// Returns available filesystem bytes, using `df -k` on Unix and
+/// `GetDiskFreeSpaceExW` on Windows.
 ///
-/// The relay avoids adding a platform FFI dependency for this single check.
-/// If `df` is unavailable the watermark is skipped; the per-identity ledger
-/// still bounds logical storage.
+/// If the platform query is unavailable the watermark is skipped; the
+/// per-identity ledger still bounds logical storage.
 #[cfg(unix)]
 fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
     let output = std::process::Command::new("df")
@@ -1616,7 +1616,28 @@ fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
     Some(blocks.saturating_mul(1024))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut available = 0u64;
+    // SAFETY: `wide` is NUL-terminated, and `available` is a valid out-pointer
+    // for the duration of the call.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn available_disk_bytes(_path: &std::path::Path) -> Option<u64> {
     None
 }
