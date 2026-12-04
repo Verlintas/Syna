@@ -6,10 +6,11 @@ feedback round 2). It does not overrule the decisions. **[H]** marks a hypothesi
 Implementation note (2026-12-04): Android now has a verified join/claim preview
 (SRV-02, without inviter/badge data), a device-credential App lock (LOCK-01/SET-09),
 a tap-to-view burn cover (CHT-15 recipient side), message info, group member
-profiles, a Leave server action, and a Security view that reports device-lock,
-app-lock, verified-contact, and server-pin state. The desktop admin console remains
-a supervisor rather than the full admin surface described below; Server Home and
-the remaining admin pages are partial.
+profiles, a full-screen Server details page (including Leave server, member
+directory, and relay-visibility notes), and a Security view that reports
+device-lock, app-lock, verified-contact, and server-pin state. The desktop admin
+console remains a supervisor rather than the full admin surface described below;
+the remaining server admin pages are partial.
 
 ## 1. Principles
 

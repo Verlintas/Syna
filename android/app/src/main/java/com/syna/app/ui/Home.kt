@@ -1,6 +1,7 @@
 package com.syna.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -384,7 +385,15 @@ fun HomeScreen(
             onConnect = onAddServer,
         )
     }
-    if (showServerSheet) {
+    AnimatedVisibility(
+        visible = showServerSheet,
+        enter = slideInHorizontally(
+            animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
+        ) { it } + fadeIn(tween(SynaMotion.STANDARD_MS)),
+        exit = slideOutHorizontally(
+            animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+        ) { it } + fadeOut(tween(SynaMotion.QUICK_MS)),
+    ) {
         ServerDetailsSheet(
             snapshot = snapshot,
             onDismiss = { showServerSheet = false },
