@@ -1344,6 +1344,7 @@ fun MessageActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
                 .navigationBarsPadding()
                 .padding(horizontal = 10.dp)

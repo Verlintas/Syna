@@ -223,7 +223,7 @@ internal fun InChatSearchPanel(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 300.dp),
+                            .heightIn(max = 220.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
                     ) {
                         items(hits, key = { it.messageId }) { hit ->

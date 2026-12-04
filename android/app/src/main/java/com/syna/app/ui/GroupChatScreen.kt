@@ -694,7 +694,7 @@ fun GroupChatScreen(
                                 .politeLiveRegion(),
                         )
                     }
-                } else {
+                } else if (!searchOpen) {
                     if (replyTo != null) {
                         ReplyComposerBar(
                             senderName = state.replySenderNameFor(

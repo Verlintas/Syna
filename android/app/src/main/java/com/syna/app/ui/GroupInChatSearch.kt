@@ -243,7 +243,7 @@ internal fun GroupInChatSearchPanel(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 300.dp),
+                            .heightIn(max = 220.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
                     ) {
                         items(results, key = { it.messageId }) { result ->

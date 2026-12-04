@@ -696,6 +696,7 @@ fun ChatScreen(
                         trackColor = Color.Transparent,
                     )
                 }
+                if (!searchOpen) {
                 if (replyTo != null) {
                     ReplyComposerBar(
                         senderName = state.replySenderNameFor(
@@ -726,6 +727,7 @@ fun ChatScreen(
                     onTyping = onTyping,
                     onVoice = { showVoiceRecorder = true },
                 )
+                }
             }
             AnimatedVisibility(
                 visible = showScrollToBottom,
