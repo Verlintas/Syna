@@ -1,0 +1,47 @@
+# Normalize release-relevant text to LF so checkouts are byte-identical on
+# every platform. Reproducibility and provenance rely on hashing tracked files
+# (for example Cargo.lock) against the tag: a Windows CRLF checkout must not
+# change those bytes.
+
+* text=auto eol=lf
+
+# Lockfiles are hashed by the release verification; pin them explicitly.
+Cargo.lock text eol=lf
+
+# cmd.exe is happiest with CRLF batch scripts; these are not release hashes.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary artifacts must never be text-normalized, diffed, or merged.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.dmg binary
+*.apk binary
+*.aab binary
+*.msi binary
+*.deb binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.jar binary
+*.zip binary
+*.jks binary
+*.keystore binary
+*.p12 binary
+*.pfx binary
+
+# Other common non-text assets.
+*.pdf binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.mp4 binary
+*.webm binary
+*.wasm binary
