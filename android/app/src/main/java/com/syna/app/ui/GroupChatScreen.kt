@@ -7,8 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -86,6 +91,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -305,6 +311,12 @@ fun GroupChatScreen(
                 selfIdHex = snapshot.identityHex,
                 selfName = snapshot.identityName,
             )
+        }
+    }
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            rows.isNotEmpty() && lastVisible < rows.lastIndex
         }
     }
     val searchResults = remember(
@@ -685,6 +697,26 @@ fun GroupChatScreen(
                         onVoice = { showVoiceRecorder = true },
                     )
                 }
+            }
+            AnimatedVisibility(
+                visible = showScrollToBottom,
+                enter = fadeIn(tween(SynaMotion.QUICK_MS)) + scaleIn(
+                    initialScale = 0.86f,
+                    animationSpec = tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+                ),
+                exit = fadeOut(tween(SynaMotion.QUICK_MS)) + scaleOut(
+                    targetScale = 0.86f,
+                    animationSpec = tween(SynaMotion.QUICK_MS),
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 96.dp),
+            ) {
+                ScrollToBottomButton(
+                    onClick = {
+                        scope.launch { listState.animateScrollToItem(rows.lastIndex) }
+                    },
+                )
             }
         }
     }

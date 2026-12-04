@@ -1,6 +1,7 @@
 package com.syna.app.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -982,6 +983,44 @@ fun HeaderIconButton(
             tint = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.size(21.dp),
         )
+    }
+}
+
+/** Three-dot typing indicator with a small, looping opacity wave. */
+@Composable
+fun TypingDots(
+    modifier: Modifier = Modifier,
+    color: Color = LocalSynaVisuals.current.mutedText,
+) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(
+        label = "typing-dots",
+    )
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 900,
+                easing = androidx.compose.animation.core.LinearEasing,
+            ),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
+        ),
+        label = "typing-phase",
+    )
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        repeat(3) { index ->
+            val distance = (phase - index + 3f) % 3f
+            val alpha = (1f - distance / 3f).coerceIn(0.28f, 1f)
+            Box(
+                modifier = Modifier
+                    .size(3.dp)
+                    .background(color.copy(alpha = alpha), CircleShape),
+            )
+        }
     }
 }
 

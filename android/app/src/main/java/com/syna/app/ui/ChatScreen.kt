@@ -1001,18 +1001,33 @@ private fun ChatHeader(
                             )
                         }
                     }
-                    Text(
-                        text = when {
-                            !connected -> "Offline"
-                            typing -> "typing…"
-                            else -> "${serverName.ifBlank { "Syna" }} · encrypted"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (connected) visuals.mutedText else visuals.danger,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.politeLiveRegion(),
-                    )
+                    if (typing && connected) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.politeLiveRegion(),
+                        ) {
+                            Text(
+                                "typing",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = visuals.mutedText,
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            TypingDots()
+                        }
+                    } else {
+                        Text(
+                            text = if (!connected) {
+                                "Offline"
+                            } else {
+                                "${serverName.ifBlank { "Syna" }} · encrypted"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (connected) visuals.mutedText else visuals.danger,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                    }
                 }
             }
             Box {

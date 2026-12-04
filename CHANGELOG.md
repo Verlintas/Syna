@@ -37,8 +37,10 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   count with a compact badge.
 - Android: the loading mark has a slow, bounded pulse instead of a static
   placeholder.
-- Android: long chats show an animated jump-to-latest control when the user has
-  scrolled away from the newest message.
+- Android: long 1:1 and group chats show an animated jump-to-latest control when
+  the user has scrolled away from the newest message.
+- Android: the 1:1 header shows an animated three-dot typing indicator instead
+  of a static ellipsis.
 - Android: Server details explains what the relay can see (account/routing
   metadata, IP, encrypted envelope retention) and what remains unreadable.
 - Android: shared motion tokens now drive tab changes, bottom navigation
