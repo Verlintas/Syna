@@ -363,7 +363,10 @@ fn absolute_path(path: &Path) -> Result<PathBuf, std::io::Error> {
 }
 
 fn sync_file(path: &Path) -> Result<(), std::io::Error> {
-    let file = fs::OpenOptions::new().read(true).open(path)?;
+    // Windows rejects `sync_all` on a handle opened read-only (FlushFileBuffers
+    // needs write access) with `PermissionDenied`, so open for writing. The
+    // backup destination is created by us and is always writable.
+    let file = fs::OpenOptions::new().write(true).open(path)?;
     file.sync_all()
 }
 

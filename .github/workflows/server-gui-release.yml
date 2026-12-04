@@ -69,8 +69,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Use a standard GitHub-hosted runner label. Custom runner
+          # configurations (for example macos-14-arm64-us-default) are not
+          # supported here; do not use paid larger-runner labels.
           - name: macOS DMG
-            os: macos-14
+            os: macos-latest
             gradle_task: packageReleaseDmg
             artifact_glob: server-gui/build/compose/binaries/main-release/dmg/*.dmg
             artifact_name: syna-server-macos
@@ -150,11 +153,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Retry transient dependency-resolution failures such as Maven
+          # Central HTTP 429 rate limits. This is not for hiding real test
+          # failures: the bounded loop returns the final exit code.
+          run_gradle() {
+            local attempt=1 status
+            while [ "$attempt" -le 3 ]; do
+              if "$@"; then
+                return 0
+              else
+                status=$?
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                return "$status"
+              fi
+              sleep $((attempt * 20))
+              attempt=$((attempt + 1))
+            done
+          }
           cd server-gui
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cmd //c gradlew.bat test --no-daemon --no-build-cache -Dorg.gradle.caching=false
+            run_gradle cmd //c gradlew.bat test --no-daemon --no-build-cache -Dorg.gradle.caching=false
           else
-            ./gradlew test --no-daemon --no-build-cache -Dorg.gradle.caching=false
+            run_gradle ./gradlew test --no-daemon --no-build-cache -Dorg.gradle.caching=false
           fi
 
       - name: Build relay binary with locked dependencies
@@ -165,12 +186,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Retry transient dependency-resolution failures such as Maven
+          # Central HTTP 429 rate limits. This is not for hiding real build or
+          # verification failures: the bounded loop returns the final exit code.
+          run_gradle() {
+            local attempt=1 status
+            while [ "$attempt" -le 3 ]; do
+              if "$@"; then
+                return 0
+              else
+                status=$?
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                return "$status"
+              fi
+              sleep $((attempt * 20))
+              attempt=$((attempt + 1))
+            done
+          }
           cd server-gui
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cmd //c gradlew.bat ${{ matrix.gradle_task }} verifyReleaseArtifacts \
+            run_gradle cmd //c gradlew.bat ${{ matrix.gradle_task }} verifyReleaseArtifacts \
               --no-daemon --no-build-cache -Dorg.gradle.caching=false
           else
-            ./gradlew ${{ matrix.gradle_task }} verifyReleaseArtifacts \
+            run_gradle ./gradlew ${{ matrix.gradle_task }} verifyReleaseArtifacts \
               --no-daemon --no-build-cache -Dorg.gradle.caching=false
           fi
 
