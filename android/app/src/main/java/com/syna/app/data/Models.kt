@@ -806,6 +806,11 @@ data class PersistedServerState(
     val pendingProfilePeers: List<String> = emptyList(),
     val groups: List<StoredGroup> = emptyList(),
     /**
+     * Owner IDs committed by out-of-band group invite links, used only until
+     * the first signed group state is stored. Scoped to this server.
+     */
+    val trustedGroupOwnerIds: Map<String, String> = emptyMap(),
+    /**
      * Verified membership events per group, oldest first and bounded by
      * [MAX_GROUP_SYSTEM_EVENTS_PER_GROUP]. Scoped to this server.
      */
@@ -950,6 +955,11 @@ data class PersistedState(
     val pendingProfilePeers: List<String> = emptyList(),
     val settings: Settings = Settings(),
     val groups: List<StoredGroup> = emptyList(),
+    /**
+     * Owner IDs committed by out-of-band group invite links for the active
+     * server, used only until the first signed group state is stored.
+     */
+    val trustedGroupOwnerIds: Map<String, String> = emptyMap(),
     /**
      * Verified membership events per group for the active server, oldest
      * first and bounded by [MAX_GROUP_SYSTEM_EVENTS_PER_GROUP].
@@ -1177,6 +1187,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     pendingAttachmentUploads = pendingAttachmentUploads,
     pendingProfilePeers = pendingProfilePeers,
     groups = groups,
+    trustedGroupOwnerIds = trustedGroupOwnerIds,
     groupEventsByGroup = groupEventsByGroup,
     blockedPeerIds = blockedPeerIds,
     mutedPeerIds = mutedPeerIds,
@@ -1219,6 +1230,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     pendingAttachmentUploads = state.pendingAttachmentUploads,
     pendingProfilePeers = state.pendingProfilePeers,
     groups = state.groups,
+    trustedGroupOwnerIds = state.trustedGroupOwnerIds,
     groupEventsByGroup = state.groupEventsByGroup,
     blockedPeerIds = state.blockedPeerIds,
     mutedPeerIds = state.mutedPeerIds,

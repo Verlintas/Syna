@@ -37,7 +37,9 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalUiStrings.current
-    var draft by remember(config) { mutableStateOf(config) }
+    // Keep unsaved edits across unrelated config updates such as the
+    // auto-backup status. The screen is recreated when it is reopened.
+    var draft by remember { mutableStateOf(config) }
     var refresh by remember { mutableStateOf(0) }
     var saveMessage by remember { mutableStateOf<String?>(null) }
     var saveFailed by remember { mutableStateOf(false) }

@@ -1286,6 +1286,7 @@ class SynaRepository(context: Context) {
                 groupIdHex = group.groupIdHex,
                 code = dto.code,
                 tlsFingerprint = current.tlsFingerprintHex.takeIf { it.isNotBlank() },
+                ownerIdHex = group.ownerIdHex,
             ),
             expiresAt = dto.expiresAt,
             maxUses = dto.maxUses,
@@ -1338,6 +1339,7 @@ class SynaRepository(context: Context) {
             ?: throw IllegalArgumentException(
                 "Paste a valid group invite link or 10-character invite code.",
             )
+        var trustedOwnerId: String? = null
         val (groupIdHex, code) = when (entry) {
             is GroupInviteEntry.Link -> {
                 validateGroupInviteForServer(
@@ -1345,6 +1347,7 @@ class SynaRepository(context: Context) {
                     current.serverUrl,
                     current.tlsFingerprintHex,
                 )?.let { throw IllegalArgumentException(it) }
+                trustedOwnerId = entry.link.ownerIdHex
                 entry.link.groupIdHex to entry.link.code
             }
             is GroupInviteEntry.Code -> {
@@ -1359,6 +1362,21 @@ class SynaRepository(context: Context) {
         }
         ensureAuthLocked(client, id)
         val dto = client.redeemGroupInvite(groupIdHex, code, current.token)
+        if (trustedOwnerId != null &&
+            !trustedOwnerId.equals(dto.ownerId, ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "The server returned a different group owner than the invite link.",
+            )
+        }
+        if (trustedOwnerId != null && isHex32(dto.groupId)) {
+            current = current.copy(
+                trustedGroupOwnerIds = current.trustedGroupOwnerIds +
+                    (dto.groupId.lowercase() to trustedOwnerId.lowercase()),
+            )
+            persistLocked()
+            publishLocked()
+        }
         GroupInviteRedemption(
             groupIdHex = dto.groupId,
             name = dto.name,
@@ -5768,15 +5786,28 @@ class SynaRepository(context: Context) {
             persistLocked()
             publishLocked()
         } catch (failure: Exception) {
+            val queued = current.pendingSends.any { it.messageId == messageId } &&
+                isQueueableSendFailure(failure)
             current = current.copy(
                 messages = current.messages.map { message ->
-                    if (message.id == messageId) message.copy(status = MessageStatus.FAILED) else message
+                    if (message.id == messageId) {
+                        message.copy(
+                            status = if (queued) MessageStatus.SENDING else MessageStatus.FAILED,
+                        )
+                    } else {
+                        message
+                    }
                 },
             )
             persistLocked()
-            error = displayError(failure)
+            if (queued) {
+                error = null
+                notice = "Message queued. It will send when the connection returns."
+            } else {
+                error = displayError(failure)
+            }
             publishLocked()
-            throw failure
+            if (!queued) throw failure
         }
     }
 
@@ -7785,12 +7816,17 @@ class SynaRepository(context: Context) {
                                 // bootstrap path, so the owner stays
                                 // unconstrained until a predecessor/event-chain
                                 // check can prove the full roster.
+                                val trustedOwnerId = current.trustedGroupOwnerIds.entries
+                                    .firstOrNull {
+                                        it.key.equals(summary.groupId, ignoreCase = true)
+                                    }
+                                    ?.value
                                 verifyGroupAdminState(
                                     state = stateBytes,
                                     event = eventBytes,
                                     adminPublic = actorKey,
                                     localSynaIdHex = id.synaIdHex(),
-                                    expectedOwnerIdHex = null,
+                                    expectedOwnerIdHex = trustedOwnerId,
                                 )
                             } else {
                                 val previous = existing.state.base64UrlBytes()
@@ -8334,6 +8370,11 @@ class SynaRepository(context: Context) {
         state: ByteArray,
         avatarPath: String? = null,
     ) {
+        if (current.trustedGroupOwnerIds.containsKey(info.groupIdHex)) {
+            current = current.copy(
+                trustedGroupOwnerIds = current.trustedGroupOwnerIds - info.groupIdHex,
+            )
+        }
         val members = info.members.map {
             GroupMemberRecord(it.synaIdHex, it.role, it.joinedAt.toLong())
         }
@@ -9188,6 +9229,13 @@ internal fun planPendingUploadCancellation(
         }
     }
     return PendingUploadCancelPlan.Cancel
+}
+
+/** Transport and relay-availability failures that leave a durable outbox retry. */
+internal fun isQueueableSendFailure(failure: Throwable): Boolean {
+    if (failure is CancellationException) return false
+    if (failure is IOException) return true
+    return failure is ApiException && failure.status >= 500
 }
 
 /**

@@ -10,18 +10,20 @@ import org.junit.Test
 class GroupInviteLinkTest {
     private val fingerprint = "ab".repeat(32)
     private val groupId = "cd".repeat(16)
+    private val ownerId = "ef".repeat(16)
 
     @Test
     fun parsesEncodedGroupLinkAndNormalizesCode() {
         val link = parseGroupInviteLink(
             "syna://group?v=1&h=https%3A%2F%2Frelay.example.test%3A8443" +
-                "&fp=$fingerprint&gid=$groupId&c=ABCDE-12345",
+                "&fp=$fingerprint&o=$ownerId&gid=$groupId&c=ABCDE-12345",
         )
         assertNotNull(link)
         assertEquals("https://relay.example.test:8443", link?.serverUrl)
         assertEquals(groupId, link?.groupIdHex)
         assertEquals("abcde12345", link?.code)
         assertEquals(fingerprint, link?.tlsFingerprint)
+        assertEquals(ownerId, link?.ownerIdHex)
     }
 
     @Test
@@ -46,6 +48,7 @@ class GroupInviteLinkTest {
         assertNull(parseGroupInviteLink(base.replace("c=abcde12345", "c=abcde123")))
         assertNull(parseGroupInviteLink(base.replace("c=abcde12345", "c=abcdei2345")))
         assertNull(parseGroupInviteLink("$base&fp=nothex"))
+        assertNull(parseGroupInviteLink("$base&o=nothex"))
         assertNull(parseGroupInviteLink("$base&gid=$groupId"))
     }
 
@@ -70,13 +73,16 @@ class GroupInviteLinkTest {
             groupIdHex = groupId.uppercase(),
             code = "ABCDE-12345",
             tlsFingerprint = fingerprint.uppercase(),
+            ownerIdHex = ownerId.uppercase(),
         )
         val parsed = parseGroupInviteLink(link)
         assertEquals("https://relay.example.test:9443", parsed?.serverUrl)
         assertEquals(groupId, parsed?.groupIdHex)
         assertEquals("abcde12345", parsed?.code)
         assertEquals(fingerprint, parsed?.tlsFingerprint)
+        assertEquals(ownerId, parsed?.ownerIdHex)
         assertTrue(link.contains("h=https%3A%2F%2Frelay.example.test%3A9443"))
+        assertTrue(link.contains("o=$ownerId"))
     }
 
     @Test

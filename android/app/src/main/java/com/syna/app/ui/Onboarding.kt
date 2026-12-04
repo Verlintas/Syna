@@ -224,9 +224,10 @@ private fun StepIndicator(step: Int) {
 @Composable
 private fun WelcomeStep(onContinue: () -> Unit) {
     val visuals = LocalSynaVisuals.current
+    Column(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
             .verticalScroll(rememberScrollState()),
     ) {
         Spacer(Modifier.height(34.dp))
@@ -290,20 +291,22 @@ private fun WelcomeStep(onContinue: () -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(28.dp))
-        SynaPrimaryButton(
-            text = "Create my identity",
-            onClick = onContinue,
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = "If you lose this device, this identity is gone. That is the cost of no recovery.",
-            style = MaterialTheme.typography.labelSmall,
-            color = visuals.mutedText,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(16.dp))
+    }
+    Spacer(Modifier.height(10.dp))
+    SynaPrimaryButton(
+        text = "Create my identity",
+        onClick = onContinue,
+    )
+    Spacer(Modifier.height(10.dp))
+    Text(
+        text = "If you lose this device, this identity is gone. That is the cost of no recovery.",
+        style = MaterialTheme.typography.labelSmall,
+        color = visuals.mutedText,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -345,9 +348,10 @@ private fun NameStep(
     val focus = LocalFocusManager.current
     val visuals = LocalSynaVisuals.current
     val canContinue = name.trim().isNotEmpty() && !busy
+    Column(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
             .verticalScroll(rememberScrollState()),
     ) {
         Spacer(Modifier.height(36.dp))
@@ -404,22 +408,24 @@ private fun NameStep(
                 }
             }
         }
-        AnimatedVisibility(visible = error != null) {
-            Column {
-                Spacer(Modifier.height(16.dp))
-                InlineNotice(text = error.orEmpty(), tone = NoticeTone.ERROR)
-            }
+        Spacer(Modifier.height(16.dp))
+    }
+    AnimatedVisibility(visible = error != null) {
+        Column {
+            Spacer(Modifier.height(8.dp))
+            InlineNotice(text = error.orEmpty(), tone = NoticeTone.ERROR)
         }
-        Spacer(Modifier.height(28.dp))
-        SynaPrimaryButton(
-            text = "Continue",
-            onClick = {
-                focus.clearFocus()
-                onContinue()
-            },
-            enabled = canContinue,
-            busy = busy,
-        )
+    }
+    Spacer(Modifier.height(10.dp))
+    SynaPrimaryButton(
+        text = "Continue",
+        onClick = {
+            focus.clearFocus()
+            onContinue()
+        },
+        enabled = canContinue,
+        busy = busy,
+    )
     }
 }
 
@@ -446,6 +452,11 @@ private fun ServerStep(
     }
     val visuals = LocalSynaVisuals.current
     var acceptUnknownTls by rememberSaveable { mutableStateOf(false) }
+    fun acceptPastedSetupLink(raw: String): Boolean {
+        val link = parseSetupLink(raw) ?: return false
+        onScan(link)
+        return true
+    }
     var preview by remember { mutableStateOf<ServerJoinPreview?>(null) }
     var previewBusy by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
@@ -470,9 +481,10 @@ private fun ServerStep(
         Unit
     }
     val plainHttp = serverUrl.isNotBlank() && !https
+    Column(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
             .verticalScroll(rememberScrollState()),
     ) {
         Spacer(Modifier.height(36.dp))
@@ -550,7 +562,9 @@ private fun ServerStep(
         Spacer(Modifier.height(20.dp))
         SynaField(
             value = serverUrl,
-            onValueChange = onServerUrlChange,
+            onValueChange = { value ->
+                if (!acceptPastedSetupLink(value)) onServerUrlChange(value)
+            },
             label = "Server address",
             placeholder = "https://192.168.1.20:8443",
             keyboardOptions = KeyboardOptions(
@@ -561,7 +575,9 @@ private fun ServerStep(
         Spacer(Modifier.height(14.dp))
         SynaField(
             value = code,
-            onValueChange = onCodeChange,
+            onValueChange = { value ->
+                if (!acceptPastedSetupLink(value)) onCodeChange(value)
+            },
             label = if (setupMode) "Setup code" else "Invite code",
             placeholder = if (setupMode) "Code from the server window" else "Single-use invite code",
             supporting = if (setupMode) {
@@ -650,22 +666,23 @@ private fun ServerStep(
                 )
             }
         }
-        Spacer(Modifier.height(22.dp))
-        SynaPrimaryButton(
-            text = "Review server",
-            onClick = requestPreview,
-            enabled = canConnect,
-            busy = busy || previewBusy,
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "No email. No phone number. No recovery. Keep this device safe.",
-            style = MaterialTheme.typography.labelSmall,
-            color = visuals.mutedText,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
+    }
+    SynaPrimaryButton(
+        text = "Review server",
+        onClick = requestPreview,
+        enabled = canConnect,
+        busy = busy || previewBusy,
+    )
+    Spacer(Modifier.height(10.dp))
+    Text(
+        text = "No email. No phone number. No recovery. Keep this device safe.",
+        style = MaterialTheme.typography.labelSmall,
+        color = visuals.mutedText,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(6.dp))
     }
     preview?.let { verified ->
         ServerJoinPreviewDialog(

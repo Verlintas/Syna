@@ -61,7 +61,9 @@ fun FirstRunWizard(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalUiStrings.current
-    var draft by remember(initialConfig) { mutableStateOf(initialConfig) }
+    // Unrelated config writes (for example auto-backup status) must not erase
+    // wizard fields the operator is still editing.
+    var draft by remember { mutableStateOf(initialConfig) }
     var step by remember { mutableStateOf(0) }
     var refresh by remember { mutableStateOf(0) }
 

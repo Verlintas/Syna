@@ -283,7 +283,10 @@ fun GroupChatScreen(
             pinnedOpen -> pinnedOpen = false
             searchOpen -> closeSearch()
             infoOpen -> infoOpen = false
-            else -> onBack()
+            else -> {
+                if (composerText != storedDraft) onDraftChange(composerText)
+                onBack()
+            }
         }
     }
     LaunchedEffect(groupIdHex) {

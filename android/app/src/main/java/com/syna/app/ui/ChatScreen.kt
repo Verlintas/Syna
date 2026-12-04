@@ -306,7 +306,10 @@ fun ChatScreen(
                 searchMissNotice = null
             }
             infoOpen -> infoOpen = false
-            else -> onBack()
+            else -> {
+                if (composerText != storedDraft) onDraftChange(composerText)
+                onBack()
+            }
         }
     }
     LaunchedEffect(peerIdHex) {
@@ -627,7 +630,7 @@ fun ChatScreen(
                 }
                 if (!snapshot.connected && snapshot.serverReady) {
                     InlineNotice(
-                        text = "Offline. Sending is unavailable until the server reconnects.",
+                        text = "Offline. New text messages will queue until the server reconnects.",
                         action = "Reconnect",
                         onAction = onReconnect,
                         tone = NoticeTone.WARNING,
@@ -1520,7 +1523,8 @@ private fun Composer(
 ) {
     val visuals = LocalSynaVisuals.current
     val active = connected && enabled
-    val canSend = text.isNotBlank() && active
+    val canCompose = enabled
+    val canSend = text.isNotBlank() && enabled
     val sendScale by animateFloatAsState(if (canSend) 1f else 0.92f, label = "send-scale")
     Surface(
         color = visuals.surface.copy(alpha = 0.98f),
@@ -1584,7 +1588,7 @@ private fun Composer(
                             Text(
                                 text = when {
                                     !enabled -> "Contact blocked"
-                                    !connected -> "Waiting for connection…"
+                                    !connected -> "Message will queue"
                                     else -> "Message"
                                 },
                                 style = MaterialTheme.typography.bodyLarge,

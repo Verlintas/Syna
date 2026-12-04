@@ -11,6 +11,8 @@ data class GroupInviteLink(
     val groupIdHex: String,
     val code: String,
     val tlsFingerprint: String? = null,
+    /** Owner committed by the inviter's signed group state, when available. */
+    val ownerIdHex: String? = null,
 )
 
 /** One group invite entry: either a full link or a bare 10-character code. */
@@ -43,10 +45,11 @@ object GroupInviteOptions {
 }
 
 /**
- * Parses `syna://group?v=1&h=<urlencoded-base-url>&fp=<sha256>&gid=<32hex>&c=<code>`.
+ * Parses `syna://group?v=1&h=<urlencoded-base-url>&fp=<sha256>&o=<32hex>&gid=<32hex>&c=<code>`.
  *
- * The parser is deliberately strict: the version, group ID, code, and optional
- * TLS fingerprint must have their exact documented shapes. The link's server
+ * The parser is deliberately strict: the version, group ID, code, optional
+ * TLS fingerprint, and optional owner ID must have their exact documented
+ * shapes. The link's server
  * URL is only ever compared with the already connected server in
  * [validateGroupInviteForServer]; it is never used to switch servers or to
  * bypass the stored TLS pin.
@@ -76,11 +79,20 @@ fun parseGroupInviteLink(raw: String): GroupInviteLink? {
         if (!isLowerHex(normalized, 64)) return null
         normalized
     }
+    val rawOwner = params["o"]?.trim().orEmpty()
+    val ownerId = if (rawOwner.isEmpty()) {
+        null
+    } else {
+        val normalized = rawOwner.lowercase()
+        if (!isLowerHex(normalized, 32)) return null
+        normalized
+    }
     return GroupInviteLink(
         serverUrl = serverUrl,
         groupIdHex = groupId,
         code = code,
         tlsFingerprint = fingerprint,
+        ownerIdHex = ownerId,
     )
 }
 
@@ -147,6 +159,7 @@ fun buildGroupInviteLink(
     groupIdHex: String,
     code: String,
     tlsFingerprint: String? = null,
+    ownerIdHex: String? = null,
 ): String {
     val normalizedGroupId = groupIdHex.trim().lowercase()
     require(isLowerHex(normalizedGroupId, 32)) { "Group ID must be 32 hexadecimal characters." }
@@ -158,6 +171,9 @@ fun buildGroupInviteLink(
         tlsFingerprint?.trim()?.takeIf { it.isNotEmpty() }?.let {
             add("fp=${encodeGroupValue(it.lowercase())}")
         }
+        ownerIdHex?.trim()?.lowercase()?.takeIf {
+            isLowerHex(it, 32)
+        }?.let { add("o=$it") }
         add("gid=$normalizedGroupId")
         add("c=$normalizedCode")
     }

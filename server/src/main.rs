@@ -122,10 +122,22 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let bind = std::env::var("SYNA_BIND").unwrap_or_else(|_| "127.0.0.1:8443".to_owned());
     let address: SocketAddr = bind.parse()?;
+    let allow_insecure_bind = matches!(
+        std::env::var("SYNA_ALLOW_INSECURE_BIND").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    );
     if !tls_enabled && !address.ip().is_loopback() {
+        if !allow_insecure_bind {
+            return Err(
+                "Refusing to listen beyond loopback without TLS. Enable SYNA_TLS=1, \
+                 or set SYNA_ALLOW_INSECURE_BIND=1 for a deliberately plaintext development bind."
+                    .into(),
+            );
+        }
         tracing::warn!(
             %address,
-            "Syna is listening beyond loopback with TLS disabled. Enable SYNA_TLS=1 before exposing it."
+            "Syna is listening beyond loopback without TLS because SYNA_ALLOW_INSECURE_BIND is set. \
+             Development only; admission signatures and bearer tokens are sent in clear."
         );
     }
     if let Some(material) = material {

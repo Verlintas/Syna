@@ -19,6 +19,12 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Android: App lock can require the device screen lock after leaving the app.
 - Android: burn-after-reading messages stay behind a tap-to-view cover until the
   recipient opens them; scrolling past a message no longer starts its timer.
+- Android: pasting a `syna://setup` link into onboarding or Add server fills the
+  address, code, mode, TLS pin, and invite ID automatically.
+- Android: onboarding primary actions stay fixed at the bottom, so they remain
+  reachable on foldable screens and at large font/display sizes.
+- Android: a direct text message that cannot reach the relay stays in the
+  persistent outbox and is marked as queued instead of failed.
 
 ### Changed
 
@@ -27,6 +33,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Android keeps an open chat, composer, and draft scoped to the server where it
   was opened. Switching servers cannot route a draft, read receipt, or message
   to the new server.
+- Group invite links carry the inviter's trusted owner ID; a new member pins it
+  through redemption and uses it for the first admin-signed bootstrap state.
 
 ### Security
 
@@ -43,6 +51,8 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Server GUI restores now stage and journal every component, roll back on
   failure, recover interrupted swaps, reject overlapping live paths, and
   serialize backup with restore.
+- A non-loopback relay bind without TLS now refuses to start unless
+  `SYNA_ALLOW_INSECURE_BIND=1` is set explicitly.
 
 ### Known limitations
 

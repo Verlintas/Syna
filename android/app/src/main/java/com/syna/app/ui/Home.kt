@@ -2879,16 +2879,19 @@ private fun AddServerSheet(
     var preview by remember { mutableStateOf<com.syna.app.data.ServerJoinPreview?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    fun acceptPastedSetupLink(raw: String): Boolean {
+        val link = parseSetupLink(raw) ?: return false
+        url = link.serverUrl
+        code = link.code
+        setupMode = link.setupMode
+        fingerprint = link.tlsFingerprint
+        inviteId = link.inviteId
+        acceptUnknownTls = false
+        error = null
+        return true
+    }
     val scanner = rememberSynaQrScanner { raw ->
-        parseSetupLink(raw)?.let { link: SetupLink ->
-            url = link.serverUrl
-            code = link.code
-            setupMode = link.setupMode
-            fingerprint = link.tlsFingerprint
-            inviteId = link.inviteId
-            acceptUnknownTls = false
-            error = null
-        }
+        acceptPastedSetupLink(raw)
     }
     val https = url.trim().lowercase().startsWith("https://")
     val needsFirstUseConfirmation = https && fingerprint == null && url.isNotBlank()
@@ -2976,9 +2979,11 @@ private fun AddServerSheet(
             SynaField(
                 value = url,
                 onValueChange = {
-                    url = it.trim()
-                    inviteId = null
-                    error = null
+                    if (!acceptPastedSetupLink(it)) {
+                        url = it.trim()
+                        inviteId = null
+                        error = null
+                    }
                 },
                 label = "Server address",
                 placeholder = "https://server.example:8443",
@@ -2988,9 +2993,11 @@ private fun AddServerSheet(
             SynaField(
                 value = code,
                 onValueChange = {
-                    code = it.trim().lowercase().take(64)
-                    inviteId = null
-                    error = null
+                    if (!acceptPastedSetupLink(it)) {
+                        code = it.trim().lowercase().take(64)
+                        inviteId = null
+                        error = null
+                    }
                 },
                 label = if (setupMode) "Setup code" else "Invite code",
                 placeholder = if (setupMode) "Owner setup code" else "Single-use invite code",

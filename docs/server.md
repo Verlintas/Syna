@@ -77,7 +77,9 @@ relay. Without a public address, use router port forwarding plus DDNS, a VPN ove
 the M1 client pins the server certificate and auth binds to the server's TLS fingerprint,
 so an HTTP reverse proxy that terminates TLS is not supported. The desktop GUI exposes an
 advertised URL for setup/invite QR codes and warns about loopback-only binds, missing
-public URLs, plaintext HTTP, and TLS-disabled exposure. M1 can run plain HTTP for isolated
+public URLs, plaintext HTTP, and TLS-disabled exposure. A non-loopback `SYNA_BIND` with
+TLS disabled refuses to start; `SYNA_ALLOW_INSECURE_BIND=1` is the explicit development
+override. M1 can run plain HTTP for isolated
 development; it is not a supported public deployment.
 
 **M1 group log retention.** `SYNA_GROUP_LOG_RETENTION_DAYS` sets the relay-side
