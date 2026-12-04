@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -14,6 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -393,7 +397,28 @@ fun ChatScreen(
         pendingJumpFromPins = false
     }
 
-    if (infoOpen) {
+    AnimatedContent(
+        targetState = infoOpen,
+        transitionSpec = {
+            if (targetState) {
+                (fadeIn(tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard)) +
+                    slideInHorizontally(
+                        tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
+                    ) { it / 10 }) togetherWith
+                    (fadeOut(tween(SynaMotion.QUICK_MS)) +
+                        slideOutHorizontally(tween(SynaMotion.STANDARD_MS)) { -it / 14 })
+            } else {
+                (fadeIn(tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard)) +
+                    slideInHorizontally(
+                        tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Decelerate),
+                    ) { -it / 14 }) togetherWith
+                    (fadeOut(tween(SynaMotion.QUICK_MS)) +
+                        slideOutHorizontally(tween(SynaMotion.STANDARD_MS)) { it / 10 })
+            }
+        },
+        label = "chat-info-route",
+    ) { showInfo ->
+    if (showInfo) {
         ChatInfoScreen(
             snapshot = snapshot,
             name = name,
@@ -721,6 +746,7 @@ fun ChatScreen(
                 )
             }
         }
+    }
     }
 
     if (confirmExport) {

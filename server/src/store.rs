@@ -415,6 +415,14 @@ pub(crate) struct StoredBan {
     pub reason: Option<String>,
 }
 
+/// One active identity in the relay's bounded owner-visible member directory.
+pub(crate) struct StoredServerMember {
+    pub syna_id: String,
+    pub role: String,
+    pub created_at: u64,
+    pub bundle: Vec<u8>,
+}
+
 /// One active UnifiedPush wake endpoint for an identity.
 ///
 /// The endpoint is a capability URL: it is never logged in full or returned to
@@ -3180,6 +3188,40 @@ pub(crate) fn list_bans(connection: &Connection) -> Result<Vec<StoredBan>, Store
         });
     }
     Ok(bans)
+}
+
+/// Returns the owner-visible member directory, oldest identity first.
+///
+/// The bundle is parsed by the API to expose only signed profile metadata.
+/// The hard limit keeps one owner request bounded even on a long-lived relay.
+pub(crate) fn list_server_members(
+    connection: &Connection,
+) -> Result<Vec<StoredServerMember>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT syna_id, role, created_at, bundle
+         FROM identities
+         ORDER BY created_at ASC, syna_id ASC
+         LIMIT 1000",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, Vec<u8>>(3)?,
+        ))
+    })?;
+    let mut members = Vec::new();
+    for row in rows {
+        let (syna_id, role, created_at, bundle) = row?;
+        members.push(StoredServerMember {
+            syna_id,
+            role,
+            created_at: u64::try_from(created_at).map_err(|_| StoreError::Conflict)?,
+            bundle,
+        });
+    }
+    Ok(members)
 }
 
 /// Queues an envelope and returns its per-mailbox sequence.

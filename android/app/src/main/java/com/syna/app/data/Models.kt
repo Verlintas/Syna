@@ -922,6 +922,15 @@ data class BannedUser(
     val reason: String?,
 )
 
+data class ServerMemberSummary(
+    val synaIdHex: String,
+    val role: String,
+    val createdAt: Long,
+    val displayName: String,
+    val avatarIdHex: String = "",
+    val avatarHashHex: String = "",
+)
+
 @Serializable
 data class PersistedState(
     val version: Int = 2,

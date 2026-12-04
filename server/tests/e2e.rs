@@ -350,6 +350,27 @@ async fn m1_relay_end_to_end() {
     assert_eq!(bob_admission["syna_id"], bob.identity.syna_id().to_hex());
     bob.token = Some(authenticate(&state, &bob, bob_nonce, BOB_CLIENT_NONCE).await);
 
+    // The owner sees the bounded member directory; a member does not.
+    let (status, members) = call(
+        &state,
+        request("GET", "/v1/members", Some(alice.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "member list failed: {members}");
+    let members = members["members"].as_array().expect("members");
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["display_name"], "Alice");
+    assert_eq!(members[0]["role"], "owner");
+    assert_eq!(members[1]["display_name"], "Bob");
+    assert_eq!(members[1]["role"], "member");
+    assert_eq!(members[1]["syna_id"], bob.identity.syna_id().to_hex(),);
+    let (status, _) = call(
+        &state,
+        request("GET", "/v1/members", Some(bob.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     // 3. The first bundle fetch includes Bob's OPK; the next one is SPK-only.
     let first_bundle = fetch_bundle(&state, alice.token(), bob.identity.syna_id()).await;
     assert_eq!(first_bundle.syna_id, bob.identity.syna_id());

@@ -1149,6 +1149,25 @@ class SynaRepository(context: Context) {
         enabled,
     )
 
+    suspend fun listMembers(): List<ServerMemberSummary> = mutex.withLock {
+        val client = api ?: throw IllegalStateException("Connect to the server first.")
+        val id = identity ?: throw IllegalStateException("Create your identity first.")
+        if (current.serverRole != "owner") {
+            throw IllegalStateException("Only the server owner can view the member directory.")
+        }
+        ensureAuthLocked(client, id)
+        client.listMembers(current.token).map { dto ->
+            ServerMemberSummary(
+                synaIdHex = dto.synaId.lowercase(),
+                role = dto.role,
+                createdAt = dto.createdAt,
+                displayName = dto.displayName,
+                avatarIdHex = dto.avatarId.orEmpty(),
+                avatarHashHex = dto.avatarHash.orEmpty(),
+            )
+        }
+    }
+
     suspend fun listBans(): List<BannedUser> = mutex.withLock {
         val client = api ?: throw IllegalStateException("Connect to the server first.")
         val id = identity ?: throw IllegalStateException("Create your identity first.")

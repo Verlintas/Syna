@@ -93,6 +93,7 @@ import com.syna.app.data.CreatedInvite
 import com.syna.app.data.InviteSummary
 import com.syna.app.data.OwnerTransferPolicy
 import com.syna.app.data.PatternStyle
+import com.syna.app.data.ServerMemberSummary
 import com.syna.app.data.Settings
 import java.io.File
 import com.syna.app.data.UiSnapshot
@@ -1190,6 +1191,7 @@ fun ServerDetailsSheet(
     onUpdateServerAvatar: suspend (Uri) -> Unit,
     onClearServerAvatar: suspend () -> Unit,
     onSetBackgroundSync: suspend (Boolean) -> Unit,
+    onListMembers: suspend () -> List<ServerMemberSummary>,
     onCreateInvite: suspend () -> CreatedInvite,
     onListInvites: suspend () -> List<InviteSummary>,
     onRevokeInvite: suspend (String) -> Unit,
@@ -1206,6 +1208,7 @@ fun ServerDetailsSheet(
     var showEditName by remember { mutableStateOf(false) }
     var showRemoveAvatar by remember { mutableStateOf(false) }
     var showInvites by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
     var showBans by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
     var showLeave by remember { mutableStateOf(false) }
@@ -1311,6 +1314,10 @@ fun ServerDetailsSheet(
                     onClick = { showInvites = true },
                     enabled = !avatarBusy,
                 ) { Text("Invites") }
+                TextButton(
+                    onClick = { showMembers = true },
+                    enabled = !avatarBusy,
+                ) { Text("Members") }
                 TextButton(
                     onClick = { showBans = true },
                     enabled = !avatarBusy,
@@ -1555,6 +1562,12 @@ fun ServerDetailsSheet(
                     Text("Cancel")
                 }
             },
+        )
+    }
+    if (showMembers) {
+        MembersDialog(
+            onList = onListMembers,
+            onDismiss = { showMembers = false },
         )
     }
     if (showInvites) {
@@ -2099,6 +2112,105 @@ private fun InvitesDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun MembersDialog(
+    onList: suspend () -> List<ServerMemberSummary>,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalSynaVisuals.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var members by remember { mutableStateOf<List<ServerMemberSummary>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        runCatching { onList() }
+            .onSuccess { members = it }
+            .onFailure { error = it.message ?: "Members could not be loaded." }
+        loading = false
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Server members") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    "Only the owner sees this directory. It contains signed profile metadata, " +
+                        "not message content or contact lists.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(10.dp))
+                when {
+                    loading -> CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .a11yLabel("Loading server members")
+                            .politeLiveRegion(),
+                        strokeWidth = 2.dp,
+                    )
+                    error != null -> Text(
+                        error.orEmpty(),
+                        color = visuals.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    members.isEmpty() -> Text(
+                        "No members yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.mutedText,
+                    )
+                    else -> members.forEach { member ->
+                        HorizontalDivider(color = visuals.outline.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            InitialAvatar(
+                                name = member.displayName.ifBlank { "Member" },
+                                seed = member.synaIdHex,
+                                size = 36.dp,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    member.displayName.ifBlank { "Unnamed member" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                )
+                                Text(
+                                    runCatching { synaIdHuman(member.synaIdHex) }
+                                        .getOrDefault(member.synaIdHex),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = visuals.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                if (member.role == "owner") "Owner" else "Member",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (member.role == "owner") visuals.accent else visuals.mutedText,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
 }

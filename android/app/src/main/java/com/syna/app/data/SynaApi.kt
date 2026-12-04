@@ -739,6 +739,11 @@ class SynaApi(
         GroupEventHistoryDto.serializer(),
     )
 
+    suspend fun listMembers(token: String): List<ServerMemberDto> = decodeJson(
+        getJson("/v1/members", token),
+        ServerMemberListDto.serializer(),
+    ).members
+
     suspend fun listBans(token: String): List<BanDto> = decodeJson(
         getJson("/v1/bans", token),
         BanListDto.serializer(),
@@ -1617,6 +1622,21 @@ data class BanDto(
     @SerialName("banned_by") val bannedBy: String = "",
     @SerialName("created_at") val createdAt: Long = 0,
     val reason: String? = null,
+)
+
+@Serializable
+data class ServerMemberDto(
+    @SerialName("syna_id") val synaId: String,
+    val role: String = "member",
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_id") val avatarId: String? = null,
+    @SerialName("avatar_hash") val avatarHash: String? = null,
+)
+
+@Serializable
+private data class ServerMemberListDto(
+    val members: List<ServerMemberDto> = emptyList(),
 )
 
 @Serializable

@@ -41,6 +41,12 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
   the user has scrolled away from the newest message.
 - Android: the 1:1 header shows an animated three-dot typing indicator instead
   of a static ellipsis.
+- Android: opening a chat, chat info, group info, or the main phase now uses a
+  directional fade/slide transition; sheets and dialogs keep the Material close
+  animation.
+- Android: the server owner can open a bounded member directory with signed
+  display names, roles, join time, and Syna IDs. The relay endpoint returns no
+  message content or contact lists.
 - Android: Server details explains what the relay can see (account/routing
   metadata, IP, encrypted envelope retention) and what remains unreadable.
 - Android: shared motion tokens now drive tab changes, bottom navigation

@@ -1,10 +1,16 @@
 package com.syna.app.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -257,7 +263,16 @@ fun SynaApp(repository: SynaRepository) {
                     },
                 )
             } else {
-            when (snapshot.phase) {
+            AnimatedContent(
+                targetState = snapshot.phase,
+                transitionSpec = {
+                    fadeIn(
+                        tween(SynaMotion.SLOW_MS, easing = SynaMotion.Standard),
+                    ) togetherWith fadeOut(tween(SynaMotion.STANDARD_MS))
+                },
+                label = "phase-route",
+            ) { phase ->
+            when (phase) {
                 Phase.LOADING -> LoadingScreen()
                 Phase.FATAL -> FatalScreen(
                     message = snapshot.error ?: "Syna could not open its local state.",
@@ -298,7 +313,47 @@ fun SynaApp(repository: SynaRepository) {
                         chatServerId.isNullOrBlank() ||
                             chatServerId.equals(activeServerId, ignoreCase = true)
                     }
-                    if (peer == null) {
+                    AnimatedContent(
+                        targetState = peer,
+                        transitionSpec = {
+                            if (targetState != null) {
+                                (
+                                    fadeIn(
+                                        tween(
+                                            SynaMotion.STANDARD_MS,
+                                            easing = SynaMotion.Standard,
+                                        ),
+                                    ) + slideInHorizontally(
+                                        tween(
+                                            SynaMotion.STANDARD_MS,
+                                            easing = SynaMotion.Decelerate,
+                                        ),
+                                    ) { it / 8 }
+                                    ) togetherWith (
+                                    fadeOut(tween(SynaMotion.QUICK_MS)) + slideOutHorizontally(
+                                        tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+                                    ) { -it / 16 }
+                                    )
+                            } else {
+                                (
+                                    fadeIn(tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard)) +
+                                        slideInHorizontally(
+                                            tween(
+                                                SynaMotion.STANDARD_MS,
+                                                easing = SynaMotion.Decelerate,
+                                            ),
+                                        ) { -it / 16 }
+                                    ) togetherWith (
+                                    fadeOut(tween(SynaMotion.QUICK_MS)) + slideOutHorizontally(
+                                        tween(SynaMotion.STANDARD_MS, easing = SynaMotion.Standard),
+                                    ) { it / 8 }
+                                    )
+                            }
+                        },
+                        label = "chat-route",
+                    ) { routePeer ->
+                        val peer = routePeer
+                        if (peer == null) {
                         HomeScreen(
                             snapshot = snapshot,
                             tab = tab,
@@ -352,6 +407,7 @@ fun SynaApp(repository: SynaRepository) {
                             onSetServerBackgroundSync = { serverId, enabled ->
                                 repository.setServerBackgroundSync(serverId, enabled)
                             },
+                            onListMembers = { repository.listMembers() },
                             onCreateInvite = { repository.createInvite() },
                             onListInvites = { repository.listInvites() },
                             onRevokeInvite = { inviteId -> repository.revokeInvite(inviteId) },
@@ -690,7 +746,9 @@ fun SynaApp(repository: SynaRepository) {
                             },
                         )
                     }
+                    }
                 }
+            }
             }
             }
         }
