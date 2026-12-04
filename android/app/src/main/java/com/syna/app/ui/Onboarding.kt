@@ -426,6 +426,7 @@ private fun NameStep(
         enabled = canContinue,
         busy = busy,
     )
+    Spacer(Modifier.height(12.dp))
     }
 }
 
