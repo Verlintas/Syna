@@ -56,8 +56,27 @@ case "$FORMAT" in
         [ "$CONTROL_PACKAGE" = "syna-server-gui" ] || release_fail \
             "DEB package is '$CONTROL_PACKAGE', expected 'syna-server-gui'"
         CONTROL_VERSION="$(dpkg-deb -f "$FILE" Version)"
-        [ "$CONTROL_VERSION" = "$PROJECT_VERSION" ] || release_fail \
-            "DEB Version is '$CONTROL_VERSION', expected '$PROJECT_VERSION'"
+        # jpackage appends a Debian revision to the numeric package version
+        # (0.1.2 is recorded as 0.1.2-1), so accept the bare project version or
+        # one numeric revision. PROJECT_VERSION is the package version without
+        # a prerelease suffix; allowing only digits after the final hyphen
+        # keeps prerelease versions unambiguous (0.1.2-rc.1 is never accepted
+        # as 0.1.2 with the revision "rc.1").
+        DEB_VERSION_VALID=0
+        case "$CONTROL_VERSION" in
+            "$PROJECT_VERSION")
+                DEB_VERSION_VALID=1
+                ;;
+            "$PROJECT_VERSION"-*)
+                DEB_REVISION="${CONTROL_VERSION#"$PROJECT_VERSION"-}"
+                case "$DEB_REVISION" in
+                    '' | *[!0-9]*) ;;
+                    *) DEB_VERSION_VALID=1 ;;
+                esac
+                ;;
+        esac
+        [ "$DEB_VERSION_VALID" -eq 1 ] || release_fail \
+            "DEB Version is '$CONTROL_VERSION', expected '$PROJECT_VERSION' or '$PROJECT_VERSION-<numeric revision>'"
         dpkg-deb -x "$FILE" "$TMP/root"
         SERVER="$(find "$TMP/root" -type f -path '*/app/resources/syna-server' -print -quit)"
         [ -n "$SERVER" ] || release_fail "DEB payload is missing app/resources/syna-server"

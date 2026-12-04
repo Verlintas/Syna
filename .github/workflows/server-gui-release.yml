@@ -149,7 +149,15 @@ jobs:
         shell: bash
         run: cargo test --locked --workspace
 
+      # The Server GUI unit tests assert POSIX paths, permissions, directory
+      # fsync/PID diagnostics, and the bundled `syna-server` name; those checks
+      # are not meaningful on Windows. Skipping them here does not skip the
+      # Windows build: packageReleaseMsi still compiles and packages the app,
+      # and verifyReleaseArtifacts plus the MSI payload verification below still
+      # run. The full suite runs here on Linux and macOS, and repository CI
+      # runs it on Ubuntu.
       - name: Run Server GUI tests
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -172,11 +180,7 @@ jobs:
             done
           }
           cd server-gui
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            run_gradle cmd //c gradlew.bat test --no-daemon --no-build-cache -Dorg.gradle.caching=false
-          else
-            run_gradle ./gradlew test --no-daemon --no-build-cache -Dorg.gradle.caching=false
-          fi
+          run_gradle ./gradlew test --no-daemon --no-build-cache -Dorg.gradle.caching=false
 
       - name: Build relay binary with locked dependencies
         shell: bash

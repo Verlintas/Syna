@@ -118,6 +118,8 @@ grep -q 'cargo build --release --locked' "$DESKTOP" \
     || fail "server-gui-release.yml must build the relay with --locked"
 grep -q 'gradlew test' "$DESKTOP" \
     || fail "server-gui-release.yml must run Gradle tests before packaging"
+grep -A2 'name: Run Server GUI tests' "$DESKTOP" | grep -q "if: runner.os != 'Windows'" \
+    || fail "server-gui-release.yml must skip the POSIX-specific Server GUI tests on Windows"
 for step in \
     'Install pinned Rust toolchain' \
     'Run Rust tests with locked dependencies' \
