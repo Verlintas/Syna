@@ -28,6 +28,11 @@ macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 - Android: Message info shows exact time, direction, delivery state, relay
   sequence, edit time, disappearing/burn expiry, attachment details, and
   protocol IDs for any message.
+- Android: Server details can leave the active relay after a typed
+  confirmation; local data for that server is removed and another saved server
+  is selected, or onboarding returns to the server step when it was the last.
+- Android: Group member rows open a read-only profile with avatar, name, role,
+  Syna ID, join time, and local verification state.
 - Android: shared motion tokens now drive tab changes, bottom navigation
   selection, list insert/remove, bubble reflow, and primary-button press
   feedback.

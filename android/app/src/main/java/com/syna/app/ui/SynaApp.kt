@@ -355,6 +355,7 @@ fun SynaApp(repository: SynaRepository) {
                             onTransferOwnership = { target ->
                                 repository.transferServerOwnership(target)
                             },
+                            onLeaveServer = repository::leaveServer,
                             onUpdateSettings = repository::updateSettings,
                             onReset = {
                                 repository.resetAccount()

@@ -5133,6 +5133,32 @@ class SynaRepository(context: Context) {
         if (!pending.serverId.equals(current.serverIdHex, ignoreCase = true)) {
             throw IllegalStateException("The active server changed. Review it again.")
         }
+        detachCurrentServerLocked(leaving = false)
+    }
+
+    /**
+     * Leaves the active relay after deleting this identity there.
+     *
+     * The local identity, local verified contacts, and other saved servers stay.
+     * If this was the last server, onboarding returns to the server step with
+     * the same identity so it can join or claim another relay.
+     */
+    suspend fun leaveServer() = mutex.withLock {
+        val client = api
+            ?: throw IllegalStateException("Connect to the server to leave it.")
+        val id = identity
+            ?: throw IllegalStateException("Create your identity first.")
+        try {
+            deleteCurrentIdentityOnServerLocked(client, id)
+        } catch (failure: Exception) {
+            error = displayError(failure)
+            publishLocked()
+            throw failure
+        }
+        detachCurrentServerLocked(leaving = true)
+    }
+
+    private suspend fun detachCurrentServerLocked(leaving: Boolean) {
         val removed = current
         val removedBlobIds = removed.messages.mapNotNull { it.attachment?.blobId }.distinct()
         val removedId = current.serverIdHex
@@ -5179,7 +5205,11 @@ class SynaRepository(context: Context) {
         busyLabel = null
         error = null
         syncError = null
-        notice = "Removed $removedName. Add the server again with a fresh setup or invite code."
+        notice = if (leaving) {
+            "Left $removedName. Your identity and other servers were kept."
+        } else {
+            "Removed $removedName. Add the server again with a fresh setup or invite code."
+        }
         reloadMlsHandleLocked()
         restoreSessionsLocked()
         if (current.onboardingComplete && current.serverUrl.isNotBlank()) {
@@ -5231,73 +5261,7 @@ class SynaRepository(context: Context) {
         val id = identity
             ?: throw IllegalStateException("Create your identity first.")
         try {
-            // The server removes the endpoint with the identity anyway; deleting
-            // it first avoids leaving a capability URL if identity deletion is
-            // refused by an owner/group precondition. Clear the memo on a
-            // successful DELETE so a later failure path can re-register.
-            if (runCatching { client.unregisterPush(current.token) }.isSuccess) {
-                pushRegistrationMemo.invalidate()
-            }
-            val info = client.serverInfo()
-            verifyServerInfoLocked(client, current.serverUrl, info)
-            val timestamp = nowMs()
-            val nonceBytes = info.nonce.hexToBytes()
-            val signature = try {
-                id.signDeletion(
-                    info.serverId,
-                    nonceBytes,
-                    timestamp.toULong(),
-                    "delete",
-                )
-            } finally {
-                nonceBytes.wipe()
-            }
-            try {
-                withBusyLocked {
-                    try {
-                        client.deleteIdentity(
-                            token = current.token,
-                            synaIdHex = id.synaIdHex(),
-                            nonceHex = info.nonce,
-                            timestamp = timestamp,
-                            signatureHex = signature.toHex(),
-                        )
-                    } catch (failure: ApiException) {
-                        // A lost 204 leaves the token revoked. The server accepts
-                        // the same signed transcript without a bearer token when
-                        // the tombstone already exists; a fresh nonce is still
-                        // required, so fetch one and retry once.
-                        if (failure.status != 401) throw failure
-                        val retryInfo = client.serverInfo()
-                        verifyServerInfoLocked(client, current.serverUrl, retryInfo)
-                        val retryNonce = retryInfo.nonce.hexToBytes()
-                        val retryTimestamp = nowMs()
-                        val retrySignature = try {
-                            id.signDeletion(
-                                retryInfo.serverId,
-                                retryNonce,
-                                retryTimestamp.toULong(),
-                                "delete",
-                            )
-                        } finally {
-                            retryNonce.wipe()
-                        }
-                        try {
-                            client.deleteIdentity(
-                                token = "",
-                                synaIdHex = id.synaIdHex(),
-                                nonceHex = retryInfo.nonce,
-                                timestamp = retryTimestamp,
-                                signatureHex = retrySignature.toHex(),
-                            )
-                        } finally {
-                            retrySignature.wipe()
-                        }
-                    }
-                }
-            } finally {
-                signature.wipe()
-            }
+            deleteCurrentIdentityOnServerLocked(client, id)
         } catch (failure: Exception) {
             // Owner/group preconditions and offline failures keep all local data.
             error = displayError(failure)
@@ -5310,6 +5274,84 @@ class SynaRepository(context: Context) {
             error = "Your server identity was deleted, but local data could not be wiped. Retry."
             publishLocked()
             throw failure
+        }
+    }
+
+    /**
+     * Deletes this identity from the active relay with a signed deletion
+     * transcript. The local identity and all local data are left untouched;
+     * callers decide whether to wipe or detach the server.
+     */
+    private suspend fun deleteCurrentIdentityOnServerLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+    ) {
+        // The server removes the endpoint with the identity anyway; deleting
+        // it first avoids leaving a capability URL if identity deletion is
+        // refused by an owner/group precondition. Clear the memo on a
+        // successful DELETE so a later failure path can re-register.
+        if (runCatching { client.unregisterPush(current.token) }.isSuccess) {
+            pushRegistrationMemo.invalidate()
+        }
+        val info = client.serverInfo()
+        verifyServerInfoLocked(client, current.serverUrl, info)
+        val timestamp = nowMs()
+        val nonceBytes = info.nonce.hexToBytes()
+        val signature = try {
+            id.signDeletion(
+                info.serverId,
+                nonceBytes,
+                timestamp.toULong(),
+                "delete",
+            )
+        } finally {
+            nonceBytes.wipe()
+        }
+        try {
+            withBusyLocked {
+                try {
+                    client.deleteIdentity(
+                        token = current.token,
+                        synaIdHex = id.synaIdHex(),
+                        nonceHex = info.nonce,
+                        timestamp = timestamp,
+                        signatureHex = signature.toHex(),
+                    )
+                } catch (failure: ApiException) {
+                    // A lost 204 leaves the token revoked. The server accepts
+                    // the same signed transcript without a bearer token when
+                    // the tombstone already exists; a fresh nonce is still
+                    // required, so fetch one and retry once.
+                    if (failure.status != 401) throw failure
+                    val retryInfo = client.serverInfo()
+                    verifyServerInfoLocked(client, current.serverUrl, retryInfo)
+                    val retryNonce = retryInfo.nonce.hexToBytes()
+                    val retryTimestamp = nowMs()
+                    val retrySignature = try {
+                        id.signDeletion(
+                            retryInfo.serverId,
+                            retryNonce,
+                            retryTimestamp.toULong(),
+                            "delete",
+                        )
+                    } finally {
+                        retryNonce.wipe()
+                    }
+                    try {
+                        client.deleteIdentity(
+                            token = "",
+                            synaIdHex = id.synaIdHex(),
+                            nonceHex = retryInfo.nonce,
+                            timestamp = retryTimestamp,
+                            signatureHex = retrySignature.toHex(),
+                        )
+                    } finally {
+                        retrySignature.wipe()
+                    }
+                }
+            }
+        } finally {
+            signature.wipe()
         }
     }
 

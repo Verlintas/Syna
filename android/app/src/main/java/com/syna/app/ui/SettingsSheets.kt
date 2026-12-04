@@ -1197,6 +1197,7 @@ fun ServerDetailsSheet(
     onCreateBan: suspend (String, String?) -> Unit,
     onUnban: suspend (String) -> Unit,
     onTransferOwnership: suspend (String) -> Unit,
+    onLeaveServer: suspend () -> Unit,
 ) {
     val context = LocalContext.current
     val state = snapshot.state
@@ -1207,6 +1208,10 @@ fun ServerDetailsSheet(
     var showInvites by remember { mutableStateOf(false) }
     var showBans by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var showLeave by remember { mutableStateOf(false) }
+    var leaveText by remember { mutableStateOf("") }
+    var leaveBusy by remember { mutableStateOf(false) }
+    var leaveError by remember { mutableStateOf<String?>(null) }
     var avatarBusy by remember { mutableStateOf(false) }
     var avatarError by remember { mutableStateOf<String?>(null) }
     val avatarPicker = rememberLauncherForActivityResult(
@@ -1430,7 +1435,92 @@ fun ServerDetailsSheet(
             ) {
                 Text("Copy fingerprint")
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            Spacer(Modifier.height(12.dp))
+            TextButton(
+                onClick = {
+                    leaveText = ""
+                    leaveError = null
+                    showLeave = true
+                },
+                enabled = !avatarBusy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Leave server", color = visuals.danger)
+            }
+            Text(
+                "Deletes this identity and this server's local data from this device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = visuals.mutedText,
+            )
         }
+    }
+    if (showLeave) {
+        AlertDialog(
+            onDismissRequest = { if (!leaveBusy) showLeave = false },
+            title = { Text("Leave ${state.serverName.ifBlank { "this server" }}?") },
+            text = {
+                Column {
+                    Text(
+                        "This deletes your identity on the relay and cannot be undone. " +
+                            "Other saved servers and your local identity are kept.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.mutedText,
+                    )
+                    if (state.serverRole == "owner") {
+                        Spacer(Modifier.height(8.dp))
+                        InlineNotice(
+                            text = "You are the server owner. Transfer ownership first, or " +
+                                "delete your groups if the relay refuses to remove you.",
+                            tone = NoticeTone.WARNING,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = leaveText,
+                        onValueChange = { leaveText = it.uppercase().take(5); leaveError = null },
+                        singleLine = true,
+                        label = { Text("Type LEAVE to confirm") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (leaveError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            leaveError.orEmpty(),
+                            color = visuals.danger,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = leaveText == "LEAVE" && !leaveBusy,
+                    onClick = {
+                        scope.launch {
+                            leaveBusy = true
+                            leaveError = null
+                            try {
+                                onLeaveServer()
+                                showLeave = false
+                                onDismiss()
+                            } catch (failure: Exception) {
+                                leaveError = failure.message ?: "This server could not be left."
+                            } finally {
+                                leaveBusy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text("Leave", color = visuals.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeave = false }, enabled = !leaveBusy) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
     if (showInvites) {
         InvitesDialog(

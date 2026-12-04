@@ -1387,6 +1387,7 @@ private fun GroupInfoScreen(
     var confirmClear by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<GroupMemberRecord?>(null) }
     var roleTarget by remember { mutableStateOf<Pair<GroupMemberRecord, String>?>(null) }
+    var profileTarget by remember { mutableStateOf<GroupMemberRecord?>(null) }
     var memberQuery by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1556,6 +1557,7 @@ private fun GroupInfoScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable { profileTarget = member }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2068,6 +2070,25 @@ private fun GroupInfoScreen(
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { roleTarget = null }) { Text("Cancel") }
             },
+        )
+    }
+    profileTarget?.let { member ->
+        val profileName = when (member.synaIdHex) {
+            snapshot.identityHex -> snapshot.identityName.ifBlank { "You" }
+            else -> snapshot.state.displayNameFor(member.synaIdHex)
+        }
+        val profileAvatar = if (member.synaIdHex == snapshot.identityHex) {
+            snapshot.identityAvatarPath
+        } else {
+            snapshot.state.contactFor(member.synaIdHex)?.avatarPath.orEmpty()
+        }
+        MemberProfileSheet(
+            member = member,
+            name = profileName,
+            avatarPath = profileAvatar,
+            contact = snapshot.state.contactFor(member.synaIdHex),
+            groupOwnerIdHex = group.ownerIdHex,
+            onDismiss = { profileTarget = null },
         )
     }
     removeTarget?.let { target ->
