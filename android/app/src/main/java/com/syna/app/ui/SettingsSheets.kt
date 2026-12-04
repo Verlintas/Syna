@@ -1532,7 +1532,11 @@ fun ServerDetailsSheet(
             onDismissRequest = { if (!leaveBusy) showLeave = false },
             title = { Text("Leave ${state.serverName.ifBlank { "this server" }}?") },
             text = {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     Text(
                         "This deletes your identity on the relay and cannot be undone. " +
                             "Other saved servers and your local identity are kept.",
