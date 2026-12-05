@@ -590,7 +590,12 @@ private fun BottomNavItem(
     )
     Column(
         modifier = modifier
-            .fillMaxSize()
+            // The bar only enforces a minimum height, so its max constraint is
+            // still the full Scaffold. fillMaxSize() here would resolve against
+            // that max and make the bar consume the whole screen; size this item
+            // from its own content (min 62.dp) instead.
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
