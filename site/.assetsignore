@@ -3,3 +3,12 @@ README.md
 wrangler.toml
 .assetsignore
 .DS_Store
+
+# Local deployment state and transient packaging artifacts.
+.wrangler/
+deploy.sh
+CNAME
+syna-site*.zip
+*.zip
+*.tmp
+*.temp
