@@ -219,7 +219,11 @@ fun MuteNotificationsDialog(
         onDismissRequest = onDismiss,
         title = { Text("Mute notifications") },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     "Messages still arrive and stay encrypted; only notifications for this " +
                         "conversation are silenced. Timed mutes resume automatically at the " +
@@ -293,7 +297,11 @@ fun DisappearingMessagesDialog(
         onDismissRequest = onDismiss,
         title = { Text("Disappearing messages") },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     if (group) {
                         "Timer from send deletes the message after the selected time on each " +
@@ -837,7 +845,7 @@ fun SynaPrimaryButton(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -852,7 +860,9 @@ fun SynaPrimaryButton(
         color = if (enabled) visuals.accent else visuals.raised,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {

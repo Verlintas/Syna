@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
@@ -903,6 +904,7 @@ fun WallpaperSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
@@ -1699,12 +1701,15 @@ fun ServerDetailsSheet(
     if (showLeave) {
         AlertDialog(
             onDismissRequest = { if (!leaveBusy) showLeave = false },
+            modifier = Modifier.imePadding(),
+            properties = DialogProperties(decorFitsSystemWindows = false),
             title = { Text("Leave ${state.serverName.ifBlank { "this server" }}?") },
             text = {
                 Column(
                     modifier = Modifier
                         .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rememberScrollState())
+                        .imePadding(),
                 ) {
                     Text(
                         "This permanently deletes your identity on the relay and cannot be " +
@@ -2042,6 +2047,8 @@ private fun ChangeServerAddressDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Change server address") },
         text = {
             Column(
@@ -2484,6 +2491,8 @@ private fun TransferOwnershipDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Transfer server ownership?") },
         text = {
             Column(
@@ -3338,6 +3347,8 @@ private fun BanIdentityDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Ban identity?") },
         text = {
             Column(

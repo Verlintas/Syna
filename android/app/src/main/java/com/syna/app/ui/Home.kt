@@ -131,6 +131,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.syna.app.BuildConfig
 import com.syna.app.data.ChatMessage
 import com.syna.app.data.Contact
@@ -1238,48 +1239,49 @@ private fun ArchivedChatsSheet(
         containerColor = visuals.surface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = visuals.outline) },
     ) {
-        Column(
+        // A single LazyColumn owns the vertical scroll. Nesting a list inside a
+        // verticalScroll parent gives the list infinite max-height constraints,
+        // which Compose rejects at runtime when Archived is opened.
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .sheetDismissSemantics(onDismiss)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
         ) {
-            Text(
-                "Archived chats",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.headingSemantics(),
-            )
-            Spacer(Modifier.height(5.dp))
-            Text(
-                "Archived chats stay encrypted and can still notify. Open one to unarchive it from Chat Info.",
-                style = MaterialTheme.typography.bodySmall,
-                color = visuals.mutedText,
-            )
-            Spacer(Modifier.height(12.dp))
-            LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                items(conversations, key = { it.first }) { (peerId, message) ->
-                    ConversationRow(
-                        name = state.displayNameFor(peerId),
-                        peerId = peerId,
-                        lastMessage = message,
-                        unread = state.unreadCount(peerId),
-                        verified = state.contactFor(peerId)?.verified == true,
-                        muted = state.isMutedNow(peerId),
-                        group = state.isGroupConversation(peerId),
-                        ended = state.groupFor(peerId)?.isEnded == true,
-                        avatarPath = if (state.isGroupConversation(peerId)) {
-                            state.groupFor(peerId)?.avatarPath.orEmpty()
-                        } else {
-                            state.contactFor(peerId)?.avatarPath.orEmpty()
-                        },
-                        draft = state.draftsByPeer[peerId],
-                        onClick = { onOpenChat(peerId) },
-                        onUnarchive = { onUnarchive(peerId) },
-                    )
-                }
+            item {
+                Text(
+                    "Archived chats",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.headingSemantics(),
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "Archived chats stay encrypted and can still notify. Open one to unarchive it from Chat Info.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = visuals.mutedText,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+            items(conversations, key = { it.first }) { (peerId, message) ->
+                ConversationRow(
+                    name = state.displayNameFor(peerId),
+                    peerId = peerId,
+                    lastMessage = message,
+                    unread = state.unreadCount(peerId),
+                    verified = state.contactFor(peerId)?.verified == true,
+                    muted = state.isMutedNow(peerId),
+                    group = state.isGroupConversation(peerId),
+                    ended = state.groupFor(peerId)?.isEnded == true,
+                    avatarPath = if (state.isGroupConversation(peerId)) {
+                        state.groupFor(peerId)?.avatarPath.orEmpty()
+                    } else {
+                        state.contactFor(peerId)?.avatarPath.orEmpty()
+                    },
+                    draft = state.draftsByPeer[peerId],
+                    onClick = { onOpenChat(peerId) },
+                    onUnarchive = { onUnarchive(peerId) },
+                )
             }
         }
     }
@@ -4066,6 +4068,8 @@ private fun ResetDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         icon = {
             Icon(
                 Icons.Outlined.DeleteOutline,
@@ -4075,7 +4079,12 @@ private fun ResetDialog(
         },
         title = { Text("Reset account on $serverName?") },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+            ) {
                 Text(
                     "This deletes your identity record, mailbox, queued ciphertext, prekeys, avatars, " +
                         "and uploads on $serverName — not just local data. Local keys, history, " +

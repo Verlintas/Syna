@@ -10,6 +10,25 @@ desktop packages are unsigned. v1 Community is **not externally audited** and
 macOS is **not notarized**. See [SECURITY.md](SECURITY.md) and the
 [audit packet](docs/audit-packet.md) before relying on a build.
 
+## 0.1.3 — 2026-12-05
+
+`syna.versionName=0.1.3`, `syna.versionCode=5`, tag `v0.1.3`. This is a UI-only
+patch release. It fixes the layout regressions in 0.1.2 and supersedes 0.1.2 for
+UI use; protocol, storage, and compatibility behavior are unchanged.
+
+### Fixed
+
+- Android: the bottom navigation no longer fills the screen.
+- Android: the Archived chats sheet no longer nests infinite scroll.
+- Android: the Reset account confirmation is reachable at 200% font.
+- Android: Change address, Transfer ownership, Ban, Leave server, Transfer
+  group, and Reset handle the IME and scrolling correctly.
+- Android: the Mute, Disappearing messages, and Export dialogs scroll instead of
+  clipping on short displays.
+- Android: the wallpaper and voice-note sheets scroll instead of clipping.
+- Android: info action pills wrap instead of clipping at large font sizes.
+- Android: the primary button grows with its label instead of clipping.
+
 ## 0.1.2 — 2026-12-04
 
 `syna.versionName=0.1.2`, `syna.versionCode=4`, tag `v0.1.2`. Release assets are

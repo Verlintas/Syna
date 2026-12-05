@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -119,6 +121,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.syna.app.SynaApplication
 import com.syna.app.data.ChatMessage
 import com.syna.app.data.CreatedGroupInvite
@@ -1550,7 +1553,7 @@ private fun GroupComposer(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun GroupInfoScreen(
     snapshot: UiSnapshot,
@@ -1711,7 +1714,14 @@ private fun GroupInfoScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (canManage && !group.isReadOnly) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(
+                                    8.dp,
+                                    Alignment.CenterHorizontally,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 InfoPill(if (group.avatarPath.isBlank()) "Add photo" else "Change photo") {
                                     avatarPicker.launch(
                                         PickVisualMediaRequest(
@@ -1724,7 +1734,14 @@ private fun GroupInfoScreen(
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                8.dp,
+                                Alignment.CenterHorizontally,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             if (canManage && !group.isReadOnly) {
                                 InfoPill("Add member") { showAdd = true }
                                 if (canManageInvites) {
@@ -2601,6 +2618,8 @@ private fun TransferOwnershipDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Transfer ownership") },
         text = {
             Column(

@@ -275,7 +275,8 @@ Desktop server GUI, which keeps its calm admin surface. The full visual specific
 Base unit 4dp. Scale: `2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64`.
 
 - Screen margin 16. Section gap 24. Card padding 16. List row horizontal 16.
-- App bar 56 (root) / 56 (chat). Bottom nav 80 + navigation-bar inset.
+- App bar 56 (root) / 56 (chat). Bottom nav 62 minimum + navigation-bar inset; it grows
+  with font scale and wrapped labels.
 - Chat list row 72; settings row 56; member row 64; audit row 48 desktop / 64 mobile.
 - **Density (Appearance):** Comfortable (default) / Compact. Comfortable keeps the values
   above; Compact reduces the chat list row to 64, settings row to 48, and member row to 56,
@@ -664,7 +665,8 @@ as a footer. Never use the word "secure" as an unqualified badge.
 
 ### 8.10 Navigation components
 
-- Bottom nav 80dp + inset; icon 24, label 11/14 semibold; active accent + 56×28
+- Bottom nav 62dp minimum + inset (grows with font scale and wrapped labels); icon 24,
+  label 11/14 semibold; active accent + 56×28
   accent-soft pill; inactive `text-secondary`. Three items only: Chats, Contacts, Profile.
   v1 shows one active server and has no ALL toggle, aggregate inbox, or dead LAN switch.
 - App bar 56dp: root title 20/28 Manrope 600; chat title 18/24 Inter 600 with 12/16

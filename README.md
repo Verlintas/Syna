@@ -165,10 +165,12 @@ cd ../server-gui
 
 ## Status
 
-Syna **v1 Community 0.1.2** is the current release on
-[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.2):
+Syna **v1 Community 0.1.3** is the current release on
+[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.3):
 self-hosted, single-device, end-to-end encrypted, and distributed outside the
-app stores. The source is semi-open: the server/protocol/documentation are open,
+app stores. v0.1.3 fixes the bottom-navigation and Archived-chats layout
+regressions in v0.1.2; v0.1.2 is superseded for UI use. The source is semi-open:
+the server/protocol/documentation are open,
 while the Android client and Rust core are source-available under their
 respective licenses. The Android APK is self-signed; the desktop packages are
 unsigned. v1 Community is **not externally audited** and is **not notarized by

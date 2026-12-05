@@ -1,6 +1,6 @@
 # Security Policy
 
-Last reviewed: 2026-12-04.
+Last reviewed: 2026-12-05.
 
 ## Project status
 
@@ -21,8 +21,11 @@ binaries were rebuilt from post-tag commits and do not correspond to source tag
 from `e186a5f`; MSI/DEB from `8935737`). Do not use v0.1.1 for groups with
 untrusted members. See the
 [v0.1.1 advisory](docs/release-notes/v0.1.1.md) and
-[release process](docs/release.md). v0.1.2 is built from tag `v0.1.2` by the
+[release process](docs/release.md). v0.1.3 is built from tag `v0.1.3` by the
 tag-aware release workflows and remains unaudited; see the
+[v0.1.3 release notes](docs/release-notes/v0.1.3.md). v0.1.2 has a
+bottom-navigation/Archived-chats layout regression and is superseded by v0.1.3
+for UI use; its provenance record remains in the
 [v0.1.2 release notes](docs/release-notes/v0.1.2.md).
 
 The design acknowledges that the server sees metadata even though message

@@ -22,11 +22,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -780,13 +784,19 @@ fun ChatScreen(
             onDismissRequest = { confirmExport = false },
             title = { Text("Export this chat?") },
             text = {
-                Text(
-                    "This creates an unencrypted plain text copy of this chat on this " +
-                        "device. It includes the message text, timestamps, names, and " +
-                        "attachment file names. Syna does not upload it automatically. " +
-                        "Anyone who can open the file can read the conversation, so keep " +
-                        "it somewhere safe and do not share it with people you do not trust.",
-                )
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "This creates an unencrypted plain text copy of this chat on this " +
+                            "device. It includes the message text, timestamps, names, and " +
+                            "attachment file names. Syna does not upload it automatically. " +
+                            "Anyone who can open the file can read the conversation, so keep " +
+                            "it somewhere safe and do not share it with people you do not trust.",
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -1866,6 +1876,7 @@ private fun Composer(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatInfoScreen(
     snapshot: UiSnapshot,
@@ -2045,7 +2056,11 @@ private fun ChatInfoScreen(
                                 )
                             }
                             Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 InfoPill("Copy") { copyText(context, "Safety number", safety.orEmpty()) }
                                 InfoPill(if (contact?.verified == true) "Unmark" else "Mark safety number") {
                                     onSetVerified(contact?.verified != true)

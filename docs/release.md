@@ -15,6 +15,10 @@ repository.
 > cryptography/protocol implementation. Do not describe a release as
 > production-ready or audited. See [`../SECURITY.md`](../SECURITY.md).
 >
+> **v0.1.2 is superseded for UI use.** It has bottom-navigation and Archived
+> chats layout regressions; v0.1.3 fixes them. The v0.1.2 provenance record
+> remains valid for that release.
+>
 > **v0.1.1 is withdrawn for security-sensitive use.** Its published binaries
 > were rebuilt from post-tag commits and do not correspond to the tag. See
 > [the v0.1.1 advisory](release-notes/v0.1.1.md).
@@ -34,7 +38,7 @@ packaging:
 Use the guard locally:
 
 ```sh
-./scripts/verify-release-tag.sh v0.1.2 \
+./scripts/verify-release-tag.sh v0.1.3 \
   --require-head --require-version --require-clean --require-notes
 ```
 
@@ -101,20 +105,20 @@ environment or Gradle properties, not from `local.properties`.
 Android client and the Server GUI:
 
 ```properties
-syna.versionCode=4
-syna.versionName=0.1.2
+syna.versionCode=5
+syna.versionName=0.1.3
 ```
 
 - `syna.versionCode` is a positive integer. **Increment it for every build you
   distribute**, including rebuilds of the same version after a packaging fix.
   Android refuses to install a lower `versionCode` over an existing install.
 - `syna.versionName` is the user-visible version. The release tag must be
-  `v<versionName>`; for the 0.1.2 release that is `v0.1.2`.
+  `v<versionName>`; for the 0.1.3 release that is `v0.1.3`.
 - Both are read by `android/app/build.gradle.kts`. The Server GUI reads the same
   file from `server-gui/build.gradle.kts`; a hardcoded Server GUI version is a
   policy error. CI enforces the tag/version equality.
 - A deliberate local override is possible with
-  `./gradlew -Psyna.versionCode=5 -Psyna.versionName=0.1.3 ...`, but a release
+  `./gradlew -Psyna.versionCode=6 -Psyna.versionName=0.1.4 ...`, but a release
   must be built from the committed values.
 - Changing the application ID (`com.syna.app`) creates a different app. Existing
   users cannot upgrade to it, and their local state is not migrated.
@@ -126,7 +130,7 @@ Recommended tag/release flow:
    libraries if Rust changed.
 3. Build and verify the APK.
 4. Commit the version change. Create an annotated tag and sign it:
-   `git tag -a v0.1.2 -m 'Syna v0.1.2 Community'` (prefer `-s`).
+   `git tag -a v0.1.3 -m 'Syna v0.1.3 Community'` (prefer `-s`).
 5. Workflow-dispatch the release workflows **from the tag ref**, review the
    draft, and publish only after the release gate is cleared.
 6. If the build is bad, do not reuse the version code; publish a new build with
@@ -423,8 +427,8 @@ creates or stores a keystore. It:
 - optionally signs the checksum file with GPG when `SYNA_GPG_KEY` is set.
 
 It refuses to overwrite an existing checksum file. A tag-aware build can set
-`SYNA_RELEASE_TAG=v0.1.2`; the script then requires `HEAD` to equal the tag
-commit and `syna.versionName` to equal `0.1.2`.
+`SYNA_RELEASE_TAG=v0.1.3`; the script then requires `HEAD` to equal the tag
+commit and `syna.versionName` to equal `0.1.3`.
 
 ### 5.4 Release checks
 
@@ -492,7 +496,7 @@ one step:
 
 ```sh
 ./scripts/verify-apk-release.sh \
-  android/app/build/outputs/apk/release/app-release.apk 0.1.2 4
+  android/app/build/outputs/apk/release/app-release.apk 0.1.3 5
 ```
 
 The expected fingerprint is public verification material in
@@ -584,7 +588,7 @@ CI release verification (preferred):
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
   --certificate-identity \
-    "https://github.com/Verlintas/Syna/.github/workflows/attach-release-assets.yml@refs/tags/v0.1.2" \
+    "https://github.com/Verlintas/Syna/.github/workflows/attach-release-assets.yml@refs/tags/v0.1.3" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 ```
@@ -761,7 +765,8 @@ zero, so the macOS short version is mapped monotonically:
 
 | Project version | macOS package version | DMG build version |
 | --- | --- | --- |
-| `0.1.2` | `1.1.2` | `4` (`syna.versionCode`) |
+| `0.1.3` | `1.1.3` | `5` (`syna.versionCode`) |
+| `0.1.2` | `1.1.2` | `4` |
 | `1.0.0` | `2.0.0` | versionCode |
 
 Artifacts are renamed by the attach workflow to

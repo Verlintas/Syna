@@ -15,9 +15,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,7 +81,7 @@ import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun VoiceRecordSheet(
     onDismiss: () -> Unit,
@@ -395,75 +399,90 @@ fun VoiceRecordSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 26.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                "Voice message",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.headingSemantics(),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = visuals.mutedText,
-                modifier = Modifier.politeLiveRegion(),
-            )
-            Spacer(Modifier.height(18.dp))
-            WaveformPreview(
-                levels = if (recorder == null) idleWaveformLevels else levels,
-                active = recorder != null,
-                paused = isPaused,
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                clock,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isPaused) visuals.mutedText else visuals.text,
-                modifier = Modifier.a11yLabel(timerDescription),
-            )
-            Text(
-                "of 5:00 max",
-                style = MaterialTheme.typography.bodySmall,
-                color = visuals.mutedText,
-            )
-            if (holdLonger) {
-                Spacer(Modifier.height(8.dp))
+            // The status content scrolls independently so the record actions
+            // stay pinned inside the sheet when large font, errors, or the IME
+            // leave less room.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
-                    when {
-                        isPaused -> "Resume and hold a little longer to send"
-                        sendAttemptedTooSoon -> "Too short to send. Hold a little longer."
-                        else -> "Hold a little longer to send"
-                    },
+                    "Voice message",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.headingSemantics(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    statusText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = visuals.accent,
-                    textAlign = TextAlign.Center,
+                    color = visuals.mutedText,
                     modifier = Modifier.politeLiveRegion(),
                 )
-            }
-            if (error != null) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(18.dp))
+                WaveformPreview(
+                    levels = if (recorder == null) idleWaveformLevels else levels,
+                    active = recorder != null,
+                    paused = isPaused,
+                )
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    error.orEmpty(),
-                    color = visuals.danger,
+                    clock,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isPaused) visuals.mutedText else visuals.text,
+                    modifier = Modifier.a11yLabel(timerDescription),
+                )
+                Text(
+                    "of 5:00 max",
                     style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.politeLiveRegion(),
+                    color = visuals.mutedText,
                 )
+                if (holdLonger) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        when {
+                            isPaused -> "Resume and hold a little longer to send"
+                            sendAttemptedTooSoon -> "Too short to send. Hold a little longer."
+                            else -> "Hold a little longer to send"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = visuals.accent,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        error.orEmpty(),
+                        color = visuals.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                }
+                if (!permissionGranted) {
+                    Spacer(Modifier.height(20.dp))
+                    MicrophonePermissionNotice(
+                        canAskAgain = canAskAgain,
+                        onAllow = { requestPermission() },
+                        onOpenSettings = { openAppSettings() },
+                    )
+                }
             }
-            Spacer(Modifier.height(20.dp))
-            if (!permissionGranted) {
-                MicrophonePermissionNotice(
-                    canAskAgain = canAskAgain,
-                    onAllow = { requestPermission() },
-                    onOpenSettings = { openAppSettings() },
-                )
-            } else {
-                Row(
+            if (permissionGranted) {
+                Spacer(Modifier.height(20.dp))
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(
+                        16.dp,
+                        Alignment.CenterHorizontally,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (recorder == null) {
                         RecordAction(
@@ -544,6 +563,7 @@ fun VoiceRecordSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MicrophonePermissionNotice(
     canAskAgain: Boolean,
@@ -579,9 +599,13 @@ private fun MicrophonePermissionNotice(
                 modifier = Modifier.politeLiveRegion(),
             )
             Spacer(Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(
+                    8.dp,
+                    Alignment.CenterHorizontally,
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (canAskAgain) {
                     TextButton(
