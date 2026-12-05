@@ -46,3 +46,7 @@ local.properties
 
 # Local-only security audit material; never commit or publish
 /.audit/
+
+# Local Cloudflare Wrangler state (created by site deployments)
+/.wrangler/
+/site/.wrangler/
