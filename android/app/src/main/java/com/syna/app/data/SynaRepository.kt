@@ -63,6 +63,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -6274,6 +6275,12 @@ class SynaRepository(context: Context) {
                     allowUnknownCertificate = current.tlsFingerprintHex.isBlank(),
                 )
             }
+            // Publish the restored local snapshot before attachment
+            // maintenance. The sweep can scan every saved server and cancel
+            // stale upload reservations against a slow relay; the first frame
+            // must not wait for that network or file I/O.
+            purgeExpiredMessagesLocked()
+            publishLocked()
             pruneStaleUploadsLocked(api)
             withContext(Dispatchers.IO) {
                 // Any staging file without a persisted pending upload was left
@@ -6282,8 +6289,6 @@ class SynaRepository(context: Context) {
                 migrateLegacyAttachmentsLocked()
                 localAttachments.pruneOpenCache()
             }
-            purgeExpiredMessagesLocked()
-            publishLocked()
             if (current.onboardingComplete) startPollingLocked()
         } catch (failure: Exception) {
             fatal = displayError(failure)
@@ -7309,6 +7314,7 @@ class SynaRepository(context: Context) {
         groupIdHex: String,
         avatarIdHex: String,
         avatarHashHex: String,
+        token: String = current.token,
     ): String {
         val cached = avatarFile(avatarHashHex)
         if (cached.isFile) {
@@ -7321,7 +7327,7 @@ class SynaRepository(context: Context) {
                 cachedBytes.wipe()
             }
         }
-        val bytes = client.fetchGroupAvatar(groupIdHex, avatarIdHex, current.token)
+        val bytes = client.fetchGroupAvatar(groupIdHex, avatarIdHex, token)
         try {
             require(sha256Hex(bytes) == avatarHashHex.lowercase()) {
                 "The group avatar does not match the signed hash."
@@ -7337,6 +7343,7 @@ class SynaRepository(context: Context) {
         ownerIdHex: String,
         avatarIdHex: String,
         avatarHashHex: String,
+        token: String = current.token,
     ): String {
         val cached = avatarFile(avatarHashHex)
         if (cached.isFile) {
@@ -7349,7 +7356,7 @@ class SynaRepository(context: Context) {
                 cachedBytes.wipe()
             }
         }
-        val bytes = client.fetchAvatar(ownerIdHex, avatarIdHex, current.token)
+        val bytes = client.fetchAvatar(ownerIdHex, avatarIdHex, token)
         try {
             require(sha256Hex(bytes) == avatarHashHex.lowercase()) {
                 "The avatar does not match the signed hash."
@@ -7368,17 +7375,117 @@ class SynaRepository(context: Context) {
         avatarPath.isNotBlank() &&
             File(avatarPath).let { it.isFile && it.name == avatarHash }
 
+    /**
+     * Repairs one missing avatar without holding [mutex] while the relay
+     * responds.
+     *
+     * Avatar repair can otherwise hold the state mutex across one 35-second
+     * request per missing contact and group, which blocks sends and read
+     * receipts on a slow relay. The returned path is applied only after the
+     * caller re-checks that the active scope and the avatar reference are
+     * unchanged; an avatar update or server switch during the fetch discards
+     * the old file path.
+     */
+    private suspend fun fetchRepairAvatarOffStateLock(
+        client: SynaApi,
+        ownerIdHex: String,
+        avatarIdHex: String,
+        avatarHashHex: String,
+        group: Boolean,
+    ): String? {
+        val identityId = identity?.synaIdHex().orEmpty()
+        val serverId = current.serverIdHex
+        val token = current.token
+        val mayReleaseStateLock = pollFetchScopeIsCurrent(
+            expectedServerId = serverId,
+            expectedIdentityId = identityId,
+            expectedApi = client,
+            currentServerId = current.serverIdHex,
+            currentIdentityId = identityId,
+            currentApi = api,
+            activeServerId = current.activeServerId,
+            backgroundSyncing = backgroundSyncing,
+        )
+        if (!mayReleaseStateLock) {
+            return if (group) {
+                fetchGroupAvatarBytesLocked(
+                    client,
+                    ownerIdHex,
+                    avatarIdHex,
+                    avatarHashHex,
+                    token,
+                )
+            } else {
+                fetchAvatarBytesLocked(
+                    client,
+                    ownerIdHex,
+                    avatarIdHex,
+                    avatarHashHex,
+                    token,
+                )
+            }
+        }
+        mutex.unlock()
+        val path = try {
+            if (group) {
+                fetchGroupAvatarBytesLocked(
+                    client,
+                    ownerIdHex,
+                    avatarIdHex,
+                    avatarHashHex,
+                    token,
+                )
+            } else {
+                fetchAvatarBytesLocked(
+                    client,
+                    ownerIdHex,
+                    avatarIdHex,
+                    avatarHashHex,
+                    token,
+                )
+            }
+        } finally {
+            withContext(NonCancellable) {
+                mutex.lock()
+                // A local wipe can run while this fetch has the mutex
+                // released. If the downloaded hash is no longer referenced by
+                // any saved server, remove the file so a reset cannot leave an
+                // orphaned avatar behind.
+                if (!isAvatarHashReferencedLocked(avatarHashHex)) {
+                    runCatching { avatarFile(avatarHashHex).delete() }
+                }
+            }
+        }
+        return path.takeIf {
+            pollFetchScopeIsCurrent(
+                expectedServerId = serverId,
+                expectedIdentityId = identityId,
+                expectedApi = client,
+                currentServerId = current.serverIdHex,
+                currentIdentityId = identity?.synaIdHex().orEmpty(),
+                currentApi = api,
+                activeServerId = current.activeServerId,
+                backgroundSyncing = backgroundSyncing,
+            )
+        }
+    }
+
+    /** True when any saved server still references this content-addressed avatar. */
+    private fun isAvatarHashReferencedLocked(avatarHashHex: String): Boolean =
+        avatarHashIsReferenced(current, avatarHashHex)
+
     private suspend fun repairMissingAvatarsLocked(client: SynaApi) {
         var changed = false
         for (contact in current.contacts.toList()) {
             if (contact.avatarId.isBlank() || contact.avatarHash.isBlank()) continue
             if (contact.hasCurrentAvatar()) continue
             val path = try {
-                fetchAvatarBytesLocked(
+                fetchRepairAvatarOffStateLock(
                     client,
                     contact.synaIdHex,
                     contact.avatarId,
                     contact.avatarHash,
+                    group = false,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -7386,6 +7493,14 @@ class SynaRepository(context: Context) {
                 if (BuildConfig.DEBUG) {
                     Log.w(TAG, "Avatar repair failed", failure)
                 }
+                continue
+            } ?: continue
+            if (current.contacts.none {
+                    it.synaIdHex == contact.synaIdHex &&
+                        it.avatarId == contact.avatarId &&
+                        it.avatarHash == contact.avatarHash
+                }
+            ) {
                 continue
             }
             current = current.copy(
@@ -7399,11 +7514,12 @@ class SynaRepository(context: Context) {
             if (group.avatarId.isBlank() || group.avatarHash.isBlank()) continue
             if (group.hasCurrentAvatar()) continue
             val path = try {
-                fetchGroupAvatarBytesLocked(
+                fetchRepairAvatarOffStateLock(
                     client,
                     group.groupIdHex,
                     group.avatarId,
                     group.avatarHash,
+                    group = true,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -7411,6 +7527,14 @@ class SynaRepository(context: Context) {
                 if (BuildConfig.DEBUG) {
                     Log.w(TAG, "Group avatar repair failed", failure)
                 }
+                continue
+            } ?: continue
+            if (current.groups.none {
+                    it.groupIdHex == group.groupIdHex &&
+                        it.avatarId == group.avatarId &&
+                        it.avatarHash == group.avatarHash
+                }
+            ) {
                 continue
             }
             current = current.copy(
@@ -8366,13 +8490,32 @@ class SynaRepository(context: Context) {
         }
         runCatching { syncGroupsLocked(client, id) }
             .onFailure { syncError = displayError(it) }
+        val pollServerId = current.serverIdHex
         var maxSeq = current.lastProcessedSeq
         var protocolError: String? = null
         var envelopePages = 0
+        var pollScopeCurrent = true
         poll@ while (true) {
             val batchStartSeq = maxSeq
-            val batch = client.fetchEnvelopes(id.synaIdHex(), maxSeq, current.token, FETCH_BATCH)
+            // A mailbox read does not mutate local state. Release the state
+            // mutex while waiting on the relay so a slow response cannot queue
+            // sends, receipts, and server switches behind the 35-second call
+            // timeout. The helper keeps the mutex for inactive-server sweeps,
+            // where `current` is temporarily another server, and returns null
+            // if the active scope changed during the request.
+            val batch = fetchEnvelopesOffStateLock(
+                client = client,
+                id = id,
+                serverId = pollServerId,
+                afterSeq = maxSeq,
+            ) ?: run {
+                pollScopeCurrent = false
+                break@poll
+            }
             if (batch.isEmpty()) break
+            // Another poll may have advanced the mailbox while the mutex was
+            // released; skip rows that are already committed.
+            maxSeq = maxOf(maxSeq, current.lastProcessedSeq)
             if (BuildConfig.DEBUG) Log.d(TAG, "Fetched ${batch.size} envelopes after $maxSeq")
             for (fetched in batch) {
                 if (fetched.seq <= maxSeq) continue
@@ -8430,6 +8573,7 @@ class SynaRepository(context: Context) {
                 break
             }
         }
+        if (!pollScopeCurrent) return
         if (maxSeq > current.lastAckedSeq) {
             if (BuildConfig.DEBUG) Log.d(TAG, "Acknowledging mailbox through $maxSeq")
             client.ack(id.synaIdHex(), maxSeq, current.token)
@@ -8439,6 +8583,64 @@ class SynaRepository(context: Context) {
         connected = true
         syncError = protocolError
         publishLocked()
+    }
+
+    /**
+     * Fetches one mailbox page without holding [mutex] when this poll belongs
+     * to the visible active server.
+     *
+     * The caller holds [mutex] and [current] is the active server. Releasing it
+     * lets local writes and server switches run during a slow relay response.
+     * An inactive-server sweep keeps the mutex because [current] is switched to
+     * the inactive server and must never become visible to local operations.
+     *
+     * Returns null when the poll scope changed while the request was in flight,
+     * so the caller discards the page instead of merging it into another
+     * server's state. This is only a transport read: no security decision,
+     * token, or protocol state is relaxed.
+     */
+    private suspend fun fetchEnvelopesOffStateLock(
+        client: SynaApi,
+        id: LocalIdentity,
+        serverId: String,
+        afterSeq: Long,
+    ): List<FetchedEnvelopeDto>? {
+        val mailboxId = id.synaIdHex()
+        val token = current.token
+        val mayReleaseStateLock = pollFetchScopeIsCurrent(
+            expectedServerId = serverId,
+            expectedIdentityId = mailboxId,
+            expectedApi = client,
+            currentServerId = current.serverIdHex,
+            currentIdentityId = identity?.synaIdHex().orEmpty(),
+            currentApi = api,
+            activeServerId = current.activeServerId,
+            backgroundSyncing = backgroundSyncing,
+        )
+        if (!mayReleaseStateLock) {
+            return client.fetchEnvelopes(mailboxId, afterSeq, token, FETCH_BATCH)
+        }
+        mutex.unlock()
+        val batch = try {
+            client.fetchEnvelopes(mailboxId, afterSeq, token, FETCH_BATCH)
+        } finally {
+            // Re-lock even when the polling job is cancelled. The enclosing
+            // mutex.withLock must always see a locked mutex in its finally, or
+            // it could release a lock now owned by another coroutine.
+            withContext(NonCancellable) { mutex.lock() }
+        }
+        return batch.takeIf {
+            pollFetchScopeIsCurrent(
+                expectedServerId = serverId,
+                expectedIdentityId = mailboxId,
+                expectedApi = client,
+                currentServerId = current.serverIdHex,
+                currentIdentityId = identity?.synaIdHex().orEmpty(),
+                currentApi = api,
+                activeServerId = current.activeServerId,
+                backgroundSyncing = backgroundSyncing,
+            )
+        }
     }
 
     private suspend fun processBlockedDirectLocked(
@@ -8975,7 +9177,14 @@ class SynaRepository(context: Context) {
         }
         for (group in current.groups.toList()) {
             if (group.left) continue
-            runCatching { syncMlsMessagesLocked(client, id, group.groupIdHex) }
+            runCatching {
+                syncMlsMessagesLocked(
+                    client,
+                    id,
+                    group.groupIdHex,
+                    releaseStateLock = false,
+                )
+            }
                 .onFailure {
                     if (BuildConfig.DEBUG) {
                         Log.w(TAG, "MLS sync failed", it)
@@ -9369,14 +9578,88 @@ class SynaRepository(context: Context) {
         client: SynaApi,
         id: LocalIdentity,
         groupIdHex: String,
+        /**
+         * True only from the top-level active poll. The group-summary sync
+         * calls this while it is already merging a multi-group response and
+         * must keep the state mutex for the whole operation.
+         */
+        releaseStateLock: Boolean = true,
+    ) {
+        val group = current.groupFor(groupIdHex) ?: return
+        val messages = fetchMlsMessagesForSync(
+            client = client,
+            groupIdHex = groupIdHex,
+            afterSeq = group.mlsLastSeq,
+            releaseStateLock = releaseStateLock,
+        ) ?: return
+        applyMlsMessagesLocked(id, groupIdHex, messages)
+    }
+
+    /**
+     * Reads one group's MLS page, optionally without holding [mutex].
+     *
+     * The response is processed against the then-current group state under the
+     * mutex. If the server, identity, or API instance changed while the request
+     * was in flight, the page is dropped instead of being decrypted against
+     * another server's MLS handle.
+     */
+    private suspend fun fetchMlsMessagesForSync(
+        client: SynaApi,
+        groupIdHex: String,
+        afterSeq: Long,
+        releaseStateLock: Boolean,
+    ): List<GroupMessageDto>? {
+        val identityId = identity?.synaIdHex().orEmpty()
+        val serverId = current.serverIdHex
+        val mayReleaseStateLock = releaseStateLock && pollFetchScopeIsCurrent(
+            expectedServerId = serverId,
+            expectedIdentityId = identityId,
+            expectedApi = client,
+            currentServerId = current.serverIdHex,
+            currentIdentityId = identityId,
+            currentApi = api,
+            activeServerId = current.activeServerId,
+            backgroundSyncing = backgroundSyncing,
+        )
+        if (!mayReleaseStateLock) {
+            return client.fetchGroupMlsMessages(
+                groupIdHex = groupIdHex,
+                afterSeq = afterSeq,
+                token = current.token,
+            )
+        }
+        val token = current.token
+        mutex.unlock()
+        val messages = try {
+            client.fetchGroupMlsMessages(
+                groupIdHex = groupIdHex,
+                afterSeq = afterSeq,
+                token = token,
+            )
+        } finally {
+            withContext(NonCancellable) { mutex.lock() }
+        }
+        return messages.takeIf {
+            pollFetchScopeIsCurrent(
+                expectedServerId = serverId,
+                expectedIdentityId = identityId,
+                expectedApi = client,
+                currentServerId = current.serverIdHex,
+                currentIdentityId = identity?.synaIdHex().orEmpty(),
+                currentApi = api,
+                activeServerId = current.activeServerId,
+                backgroundSyncing = backgroundSyncing,
+            )
+        }
+    }
+
+    private fun applyMlsMessagesLocked(
+        id: LocalIdentity,
+        groupIdHex: String,
+        messages: List<GroupMessageDto>,
     ) {
         val group = current.groupFor(groupIdHex) ?: return
         val handle = mls ?: return
-        val messages = client.fetchGroupMlsMessages(
-            groupIdHex = groupIdHex,
-            afterSeq = group.mlsLastSeq,
-            token = current.token,
-        )
         if (messages.isEmpty()) {
             if (!group.mlsChecked) {
                 current = current.copy(
@@ -10380,6 +10663,56 @@ class SynaRepository(context: Context) {
  */
 internal fun envelopeFetchHasMore(fetched: Int, cursorAdvanced: Boolean): Boolean =
     fetched > 0 && cursorAdvanced
+
+/**
+ * True when a relay read started for the active server may still be merged
+ * into the repository state after the fetch released the state mutex.
+ *
+ * A local operation can switch servers or start an inactive-server sweep while
+ * a mailbox or MLS request is in flight. The fetched page then belongs to a
+ * server that is no longer visible; merging it would mix server snapshots or
+ * publish inactive-server data. Callers must discard the page when this is
+ * false. The API instance is compared by identity because every switch,
+ * reconnect, or background sweep rebuilds it.
+ */
+internal fun pollFetchScopeIsCurrent(
+    expectedServerId: String,
+    expectedIdentityId: String,
+    expectedApi: Any?,
+    currentServerId: String,
+    currentIdentityId: String,
+    currentApi: Any?,
+    activeServerId: String,
+    backgroundSyncing: Boolean,
+): Boolean {
+    if (backgroundSyncing) return false
+    if (expectedServerId.isBlank() || expectedIdentityId.isBlank()) return false
+    if (expectedApi == null || expectedApi !== currentApi) return false
+    if (!expectedIdentityId.equals(currentIdentityId, ignoreCase = true)) return false
+    if (!expectedServerId.equals(currentServerId, ignoreCase = true)) return false
+    val active = activeServerId.ifBlank { currentServerId }
+    return active.equals(expectedServerId, ignoreCase = true)
+}
+
+/**
+ * True when the active state or any saved inactive server still references
+ * [avatarHashHex].
+ *
+ * Avatars are content-addressed and shared across servers, so a file may stay
+ * on disk after a server switch. The check keeps the off-lock repair path from
+ * deleting a shared file, while letting it remove a download that raced a
+ * local account wipe.
+ */
+internal fun avatarHashIsReferenced(state: PersistedState, avatarHashHex: String): Boolean {
+    if (avatarHashHex.isBlank()) return false
+    fun PersistedServerState.references(): Boolean =
+        serverAvatarHash.equals(avatarHashHex, ignoreCase = true) ||
+            contacts.any { it.avatarHash.equals(avatarHashHex, ignoreCase = true) } ||
+            groups.any { it.avatarHash.equals(avatarHashHex, ignoreCase = true) }
+    if (state.identity?.avatarHash.equals(avatarHashHex, ignoreCase = true)) return true
+    if (state.toServerState().references()) return true
+    return state.serverStates.values.any { it.references() }
+}
 
 /**
  * True when another group-event page should be fetched after a non-empty page.
