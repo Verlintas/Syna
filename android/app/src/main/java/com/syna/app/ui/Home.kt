@@ -19,6 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCode2
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -142,6 +146,8 @@ import com.syna.app.data.GroupInviteRedemption
 import com.syna.app.data.InviteSummary
 import com.syna.app.data.MessageSearchHit
 import com.syna.app.data.MessageStatus
+import com.syna.app.data.PersistedState
+import com.syna.app.data.isExpired
 import com.syna.app.data.searchMessages
 import com.syna.app.data.Settings
 import com.syna.app.data.UiSnapshot
@@ -166,6 +172,19 @@ import com.syna.app.data.SetupLink
 import com.syna.app.data.isHex32
 import com.syna.app.data.parseGroupInviteEntry
 import com.syna.app.data.parseSetupLink
+import com.syna.app.ui.glass.AppearanceSheetContent
+import com.syna.app.ui.glass.GlassIconButton
+import com.syna.app.ui.glass.GlassNav
+import com.syna.app.ui.glass.GlassSheet
+import com.syna.app.ui.glass.GlassTab
+import com.syna.app.ui.glass.LocalGlassAccent
+import com.syna.app.ui.glass.LocalGlassColors
+import com.syna.app.ui.glass.LocalGlassType
+import com.syna.app.ui.glass.glassAccentInk
+import com.syna.app.ui.glass.glassDisplaySp
+import com.syna.app.ui.glass.glassUnreadInk
+import com.syna.app.ui.glass.rememberGlassAccentBrush
+import com.syna.app.ui.glass.rememberGlassUnreadBrush
 import kotlinx.coroutines.launch
 
 @Composable
@@ -221,6 +240,7 @@ fun HomeScreen(
     var showSecuritySheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showJoinGroupSheet by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
@@ -231,6 +251,9 @@ fun HomeScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
     val reducedMotion = isReducedMotion()
+    val systemDark = isSystemInDarkTheme()
+    val glassAppearance = state.settings.appearance.toGlassAppearance(systemDark)
+    val glassAccent = state.settings.accent.toGlassAccent()
 
     BackHandler(enabled = searchOpen) { searchOpen = false }
 
@@ -242,138 +265,177 @@ fun HomeScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = {
-            SynaBottomBar(
-                selected = tab,
-                unread = state.totalUnread(),
-                onSelected = { selected ->
-                    searchOpen = false
-                    onTabSelected(selected)
-                },
-            )
-        },
-    ) { padding ->
-        SynaBackdrop(
-            pattern = state.settings.pattern,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                HomeHeader(
-                    snapshot = snapshot,
-                    serverMenu = serverMenu,
-                    onServerMenuChange = { serverMenu = it },
-                    serverSummaries = state.serverSummaries(),
-                    onSwitchServer = { id ->
-                        scope.launch { runCatching { onSwitchServer(id) } }
-                    },
-                    onAddServer = { showAddServerSheet = true },
-                    onManageServers = { showServersSheet = true },
-                    onOpenServer = { showServerSheet = true },
-                    onReconnect = onReconnect,
-                    onSearch = {
-                        searchQuery = ""
-                        searchOpen = true
-                    },
-                    onAdd = { showAddSheet = true },
-                    onNewGroup = { showCreateGroupSheet = true },
-                )
-                val reducedMotion = isReducedMotion()
-                AnimatedContent(
-                    targetState = when {
-                        searchOpen -> "search"
-                        tab == 0 -> "chats"
-                        tab == 1 -> "contacts"
-                        else -> "profile"
-                    },
-                    transitionSpec = {
-                        if (reducedMotion) {
-                            fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
-                                fadeOut(tween(SynaMotion.QUICK_MS))
-                        } else {
-                            (
-                                fadeIn(
-                                    animationSpec = tween(
-                                        durationMillis = SynaMotion.STANDARD_MS,
-                                        easing = SynaMotion.Standard,
-                                    ),
-                                ) + slideInHorizontally(
-                                    animationSpec = tween(
-                                        durationMillis = SynaMotion.STANDARD_MS,
-                                        easing = SynaMotion.Decelerate,
-                                    ),
-                                    initialOffsetX = { it / 14 },
-                                )
-                                ) togetherWith (
-                                fadeOut(
-                                    animationSpec = tween(
-                                        durationMillis = SynaMotion.QUICK_MS,
-                                        easing = SynaMotion.Standard,
-                                    ),
-                                ) + slideOutHorizontally(
-                                    animationSpec = tween(
-                                        durationMillis = SynaMotion.STANDARD_MS,
-                                        easing = SynaMotion.Standard,
-                                    ),
-                                    targetOffsetX = { -it / 20 },
-                                )
-                                )
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbar) },
+        ) { padding ->
+            SynaBackdrop(
+                pattern = state.settings.pattern,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 112.dp),
+                ) {
+                    HomeHeader(
+                        snapshot = snapshot,
+                        serverMenu = serverMenu,
+                        onServerMenuChange = { serverMenu = it },
+                        serverSummaries = state.serverSummaries(),
+                        onSwitchServer = { id ->
+                            scope.launch { runCatching { onSwitchServer(id) } }
+                        },
+                        onAddServer = { showAddServerSheet = true },
+                        onManageServers = { showServersSheet = true },
+                        onOpenServer = { showServerSheet = true },
+                        onReconnect = onReconnect,
+                        onSearch = {
+                            searchQuery = ""
+                            searchOpen = true
+                        },
+                        onAdd = { showAddSheet = true },
+                        onNewGroup = { showCreateGroupSheet = true },
+                    )
+                    val reducedMotion = isReducedMotion()
+                    AnimatedContent(
+                        targetState = when {
+                            searchOpen -> "search"
+                            tab == 0 -> "chats"
+                            tab == 1 -> "contacts"
+                            else -> "profile"
+                        },
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(tween(SynaMotion.QUICK_MS)) togetherWith
+                                    fadeOut(tween(SynaMotion.QUICK_MS))
+                            } else {
+                                (
+                                    fadeIn(
+                                        animationSpec = tween(
+                                            durationMillis = SynaMotion.STANDARD_MS,
+                                            easing = SynaMotion.Standard,
+                                        ),
+                                    ) + slideInHorizontally(
+                                        animationSpec = tween(
+                                            durationMillis = SynaMotion.STANDARD_MS,
+                                            easing = SynaMotion.Decelerate,
+                                        ),
+                                        initialOffsetX = { it / 14 },
+                                    )
+                                    ) togetherWith (
+                                    fadeOut(
+                                        animationSpec = tween(
+                                            durationMillis = SynaMotion.QUICK_MS,
+                                            easing = SynaMotion.Standard,
+                                        ),
+                                    ) + slideOutHorizontally(
+                                        animationSpec = tween(
+                                            durationMillis = SynaMotion.STANDARD_MS,
+                                            easing = SynaMotion.Standard,
+                                        ),
+                                        targetOffsetX = { -it / 20 },
+                                    )
+                                    )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        label = "home-tab",
+                    ) { target ->
+                        when (target) {
+                            "search" -> SearchPage(
+                                snapshot = snapshot,
+                                query = searchQuery,
+                                onQueryChange = { searchQuery = it },
+                                onClose = { searchOpen = false },
+                                onOpenChat = onOpenChat,
+                                onOpenMessage = onOpenMessage,
+                            )
+                            "chats" -> ChatsTab(
+                                snapshot = snapshot,
+                                onOpenChat = onOpenChat,
+                                onAddContact = { showAddSheet = true },
+                                onCreateGroup = { showCreateGroupSheet = true },
+                                onReconnect = onReconnect,
+                                onSetArchived = onSetArchived,
+                                onUpdateSettings = onUpdateSettings,
+                                onShowNotice = { message ->
+                                    scope.launch { snackbar.showSnackbar(message) }
+                                },
+                            )
+                            "contacts" -> ContactsTab(
+                                snapshot = snapshot,
+                                onOpenChat = onOpenChat,
+                                onAddContact = { showAddSheet = true },
+                                onShowIdentity = { showIdentitySheet = true },
+                                onDeleteContact = onDeleteContact,
+                            )
+                            else -> ProfileTab(
+                                snapshot = snapshot,
+                                onUpdateName = onUpdateName,
+                                onUpdateAvatar = onUpdateAvatar,
+                                onClearAvatar = onClearAvatar,
+                                onUpdateSettings = onUpdateSettings,
+                                onShowIdentity = { showIdentitySheet = true },
+                                onShowServer = { showServerSheet = true },
+                                onShowAppearance = { showAppearanceSheet = true },
+                                onShowSettings = { showSettingsSheet = true },
+                                onShowWallpaper = { showWallpaperSheet = true },
+                                onShowSecurity = { showSecuritySheet = true },
+                                onShowNotifications = { showNotificationsSheet = true },
+                                onShowAbout = { showAboutSheet = true },
+                                onReset = { showResetDialog = true },
+                            )
                         }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    label = "home-tab",
-                ) { target ->
-                    when (target) {
-                        "search" -> SearchPage(
-                            snapshot = snapshot,
-                            query = searchQuery,
-                            onQueryChange = { searchQuery = it },
-                            onClose = { searchOpen = false },
-                            onOpenChat = onOpenChat,
-                            onOpenMessage = onOpenMessage,
-                        )
-                        "chats" -> ChatsTab(
-                            snapshot = snapshot,
-                            onOpenChat = onOpenChat,
-                            onAddContact = { showAddSheet = true },
-                            onCreateGroup = { showCreateGroupSheet = true },
-                            onReconnect = onReconnect,
-                            onSetArchived = onSetArchived,
-                            onUpdateSettings = onUpdateSettings,
-                            onShowNotice = { message ->
-                                scope.launch { snackbar.showSnackbar(message) }
-                            },
-                        )
-                        "contacts" -> ContactsTab(
-                            snapshot = snapshot,
-                            onOpenChat = onOpenChat,
-                            onAddContact = { showAddSheet = true },
-                            onShowIdentity = { showIdentitySheet = true },
-                            onDeleteContact = onDeleteContact,
-                        )
-                        else -> ProfileTab(
-                            snapshot = snapshot,
-                            onUpdateName = onUpdateName,
-                            onUpdateAvatar = onUpdateAvatar,
-                            onClearAvatar = onClearAvatar,
-                            onUpdateSettings = onUpdateSettings,
-                            onShowIdentity = { showIdentitySheet = true },
-                            onShowServer = { showServerSheet = true },
-                            onShowSettings = { showSettingsSheet = true },
-                            onShowWallpaper = { showWallpaperSheet = true },
-                            onShowSecurity = { showSecuritySheet = true },
-                            onShowNotifications = { showNotificationsSheet = true },
-                            onShowAbout = { showAboutSheet = true },
-                            onReset = { showResetDialog = true },
-                        )
                     }
                 }
             }
         }
+        if (!searchOpen) {
+            GlassNav(
+                selected = when (tab) {
+                    0 -> GlassTab.CHATS
+                    1 -> GlassTab.CONTACTS
+                    else -> GlassTab.PROFILE
+                },
+                onSelect = { selected ->
+                    searchOpen = false
+                    onTabSelected(
+                        when (selected) {
+                            GlassTab.CHATS -> 0
+                            GlassTab.CONTACTS -> 1
+                            GlassTab.PROFILE -> 2
+                        },
+                    )
+                },
+                showUnread = state.totalUnread() > 0,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp),
+            )
+        }
+    }
+
+    GlassSheet(
+        visible = showAppearanceSheet,
+        onDismissRequest = { showAppearanceSheet = false },
+    ) {
+        AppearanceSheetContent(
+            appearance = glassAppearance,
+            accent = glassAccent,
+            onAppearance = { option ->
+                onUpdateSettings(state.settings.copy(appearance = option.toAppearance()))
+            },
+            onAccent = { option ->
+                onUpdateSettings(state.settings.copy(accent = option.toAccentTheme()))
+            },
+            onClose = { showAppearanceSheet = false },
+        )
     }
 
     if (showIdentitySheet) {
@@ -709,8 +771,8 @@ private fun HomeHeader(
                         Text(
                             text = when {
                                 !snapshot.connected -> "Offline"
-                                state.serverRole == "owner" -> "Owner · connected"
-                                else -> "Member · connected"
+                                state.serverRole == "owner" -> "Owner, connected"
+                                else -> "Member, connected"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (snapshot.connected) visuals.accent else visuals.mutedText,
@@ -721,8 +783,8 @@ private fun HomeHeader(
                 if (serverSummaries.size > 1) {
                     HorizontalDivider(color = visuals.outline.copy(alpha = 0.5f))
                     Text(
-                        "SWITCH SERVER",
-                        style = MaterialTheme.typography.labelSmall,
+                        "Switch server",
+                        style = MaterialTheme.typography.labelMedium,
                         color = visuals.mutedText,
                         modifier = Modifier.padding(start = 18.dp, top = 8.dp, bottom = 2.dp),
                     )
@@ -732,8 +794,8 @@ private fun HomeHeader(
                             text = server.name.ifBlank { server.url },
                             secondary = buildString {
                                 append(formatShortServerId(server.id))
-                                if (server.active) append(" · active")
-                                if (server.unread > 0) append(" · ${server.unread} unread")
+                                if (server.active) append(", active")
+                                if (server.unread > 0) append(", ${server.unread} unread")
                             },
                             highlight = server.unread > 0,
                             badgeCount = server.unread,
@@ -839,6 +901,7 @@ private fun ServerMenuItem(
     onClick: () -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
+    val type = LocalGlassType.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -863,9 +926,7 @@ private fun ServerMenuItem(
             if (!secondary.isNullOrBlank()) {
                 Text(
                     text = secondary,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                    ),
+                    style = type.mono,
                     color = if (highlight) visuals.accent else visuals.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -897,7 +958,14 @@ private fun ServerMenuItem(
 }
 
 @Composable
-private fun PageTitle(title: String, count: Int? = null, modifier: Modifier = Modifier) {
+private fun PageTitle(
+    title: String,
+    count: Int? = null,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -906,25 +974,86 @@ private fun PageTitle(title: String, count: Int? = null, modifier: Modifier = Mo
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.headlineLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.headingSemantics(),
+            style = type.screenTitle.copy(
+                fontSize = glassDisplaySp(32f),
+                lineHeight = glassDisplaySp(36f),
+            ),
+            color = colors.ink,
+            maxLines = 1,
+            modifier = Modifier
+                .headingSemantics()
+                .weight(1f, fill = false),
         )
-        Spacer(Modifier.weight(1f))
         if (count != null) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant,
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.surfaceRaised)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = count.toString(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LocalSynaVisuals.current.mutedText,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    style = type.caption,
+                    color = colors.inkSecondary,
                 )
             }
         }
+        Spacer(Modifier.weight(1f))
+        actions()
     }
+}
+
+/**
+ * One pass over the message list gives every peer's newest message and unread
+ * count. The Chats list previously scanned the full message list twice per
+ * peer on every snapshot, which made polling and typing janky.
+ */
+private data class ConversationSummary(
+    val peerId: String,
+    val lastMessage: ChatMessage?,
+    val unread: Int,
+    val group: Boolean,
+    val archived: Boolean,
+    val pinned: Boolean,
+)
+
+private fun conversationSummaries(state: PersistedState): List<ConversationSummary> {
+    val now = System.currentTimeMillis()
+    val peers = LinkedHashSet<String>()
+    state.visibleContacts().forEach { peers += it.synaIdHex }
+    state.groups.forEach { peers += it.groupIdHex }
+    state.messages.forEach { peers += it.peerIdHex }
+    val lastByPeer = HashMap<String, ChatMessage>(peers.size)
+    val unreadByPeer = HashMap<String, Int>(peers.size)
+    for (message in state.messages) {
+        if (message.isExpired(now)) continue
+        val previous = lastByPeer[message.peerIdHex]
+        if (previous == null || message.timestamp > previous.timestamp) {
+            lastByPeer[message.peerIdHex] = message
+        }
+        if (!message.outgoing && !message.read) {
+            unreadByPeer[message.peerIdHex] = (unreadByPeer[message.peerIdHex] ?: 0) + 1
+        }
+    }
+    val archivedIds = state.archivedPeerIds
+    val summaries = peers.map { peer ->
+        ConversationSummary(
+            peerId = peer,
+            lastMessage = lastByPeer[peer],
+            unread = unreadByPeer[peer] ?: 0,
+            group = state.isGroupConversation(peer),
+            archived = peer in archivedIds,
+            pinned = state.settings.isConversationPinned(state.serverIdHex, peer),
+        )
+    }
+    val withMessages = summaries
+        .filter { it.lastMessage != null }
+        .sortedByDescending { it.lastMessage!!.timestamp }
+    val withoutMessages = summaries
+        .filter { it.lastMessage == null }
+        .sortedBy { state.displayNameFor(it.peerId).lowercase() }
+    return withMessages + withoutMessages
 }
 
 @Composable
@@ -941,44 +1070,48 @@ private fun ChatsTab(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val state = snapshot.state
-    val peers = remember(state.contacts, state.groups, state.messages) {
-        (
-            state.visibleContacts().map { it.synaIdHex } +
-                state.groups.map { it.groupIdHex } +
-                state.messages.map { it.peerIdHex }
-            ).distinct()
-    }
-    val withMessages = peers
-        .mapNotNull { peer -> state.lastMessageFor(peer)?.let { peer to it } }
-        .sortedByDescending { it.second.timestamp }
-    val withoutMessages = peers
-        .filter { state.lastMessageFor(it) == null }
-        .sortedBy { state.displayNameFor(it).lowercase() }
-    val conversations = withMessages + withoutMessages.map { it to null }
-    val archivedIds = state.archivedPeerIds.toSet()
-    val activeConversations = conversations.filterNot { it.first in archivedIds }
-    val archivedConversations = conversations.filter { it.first in archivedIds }
+    val summaries = remember(state) { conversationSummaries(state) }
+    val activeConversations = remember(summaries) { summaries.filterNot { it.archived } }
+    val archivedConversations = remember(summaries) { summaries.filter { it.archived } }
     var archivedOpen by remember { mutableStateOf(false) }
     var nicknameTarget by remember { mutableStateOf<String?>(null) }
     var chatFilter by rememberSaveable { mutableStateOf(0) }
-    val filteredConversations = when (chatFilter) {
-        1 -> activeConversations.filter { state.unreadCount(it.first) > 0 }
-        2 -> activeConversations.filter { state.isGroupConversation(it.first) }
-        else -> activeConversations
+    val filteredConversations = remember(activeConversations, chatFilter) {
+        when (chatFilter) {
+            1 -> activeConversations.filter { it.unread > 0 }
+            2 -> activeConversations.filter { it.group }
+            else -> activeConversations
+        }
     }
     // Stable partition: pinned chats come first, and each group keeps the
-    // existing timestamp/name order produced above.
-    val orderedConversations = filteredConversations
-        .filter { state.settings.isConversationPinned(state.serverIdHex, it.first) } +
-        filteredConversations.filterNot {
-            state.settings.isConversationPinned(state.serverIdHex, it.first)
-        }
+    // timestamp/name order produced by [conversationSummaries].
+    val orderedConversations = remember(filteredConversations) {
+        filteredConversations.filter { it.pinned } +
+            filteredConversations.filterNot { it.pinned }
+    }
+    val glassColors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val composeBrush = rememberGlassAccentBrush(accent, glassColors.isDark)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Spacer(Modifier.height(6.dp))
-            PageTitle("Chats", if (chatFilter == 0) activeConversations.size else filteredConversations.size)
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(4.dp))
+            PageTitle(
+                title = "Chats",
+                count = if (chatFilter == 0) activeConversations.size else filteredConversations.size,
+                actions = {
+                    GlassIconButton(
+                        icon = Icons.Outlined.Add,
+                        contentDescription = "New message",
+                        onClick = onAddContact,
+                        iconSize = 19.dp,
+                        tint = glassAccentInk(accent, glassColors.isDark),
+                        fillBrush = composeBrush,
+                        onClickLabel = "New message",
+                    )
+                },
+            )
+            Spacer(Modifier.height(12.dp))
             if (snapshot.syncError != null && snapshot.serverReady) {
                 InlineNotice(
                     text = snapshot.syncError,
@@ -990,9 +1123,9 @@ private fun ChatsTab(
                 Spacer(Modifier.height(8.dp))
             }
             val chipColors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = LocalSynaVisuals.current.accent.copy(alpha = 0.18f),
-                selectedLabelColor = LocalSynaVisuals.current.accent,
-                labelColor = LocalSynaVisuals.current.mutedText,
+                selectedContainerColor = glassColors.surfaceRaised,
+                selectedLabelColor = glassColors.ink,
+                labelColor = glassColors.inkSecondary,
             )
             Row(
                 modifier = Modifier
@@ -1009,7 +1142,7 @@ private fun ChatsTab(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             if (activeConversations.isEmpty() && archivedConversations.isEmpty()) {
                 EmptyChats(onAddContact = onAddContact, modifier = Modifier.weight(1f))
             } else if (filteredConversations.isEmpty()) {
@@ -1032,19 +1165,14 @@ private fun ChatsTab(
                     )
                 }
             } else {
-                if (filteredConversations.isNotEmpty()) {
-                    SectionLabel(
-                        text = "Conversations",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 100.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                 ) {
-                    items(orderedConversations, key = { it.first }) { (peerId, message) ->
-                        val group = state.isGroupConversation(peerId)
+                    items(orderedConversations, key = { it.peerId }) { summary ->
+                        val peerId = summary.peerId
+                        val message = summary.lastMessage
+                        val group = summary.group
                         val contact = state.contactFor(peerId)
                         val nickname = if (contact != null && !group) {
                             state.settings.nicknameFor(state.serverIdHex, peerId)
@@ -1055,7 +1183,7 @@ private fun ChatsTab(
                             name = state.displayNameFor(peerId),
                             peerId = peerId,
                             lastMessage = message,
-                            unread = state.unreadCount(peerId),
+                            unread = summary.unread,
                             verified = contact?.verified == true,
                             muted = state.isMutedNow(peerId),
                             group = group,
@@ -1066,7 +1194,7 @@ private fun ChatsTab(
                                 contact?.avatarPath.orEmpty()
                             },
                             draft = state.draftsByPeer[peerId],
-                            pinned = state.settings.isConversationPinned(state.serverIdHex, peerId),
+                            pinned = summary.pinned,
                             onClick = { onOpenChat(peerId) },
                             onTogglePinned = {
                                 onUpdateSettings(
@@ -1123,12 +1251,6 @@ private fun ChatsTab(
                 }
             }
         }
-        FloatingAddButton(
-            onClick = onAddContact,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 18.dp),
-        )
     }
     nicknameTarget
         ?.takeIf { peerId ->
@@ -1186,36 +1308,38 @@ private fun ChatsTab(
 
 @Composable
 private fun ArchivedChatsRow(count: Int, onClick: () -> Unit) {
-    val visuals = LocalSynaVisuals.current
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = visuals.surface.copy(alpha = 0.7f),
-        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(0.5.dp, colors.hairline),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .clickable(onClickLabel = "Open archived chats", onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Icons.Outlined.Archive,
                 contentDescription = null,
-                tint = visuals.mutedText,
+                tint = colors.inkSecondary,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(12.dp))
             Text(
                 text = "Archived",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = type.title,
+                color = colors.ink,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = count.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                color = visuals.mutedText,
+                style = type.caption,
+                color = colors.inkTertiary,
             )
         }
     }
@@ -1225,7 +1349,7 @@ private fun ArchivedChatsRow(count: Int, onClick: () -> Unit) {
 @Composable
 private fun ArchivedChatsSheet(
     snapshot: UiSnapshot,
-    conversations: List<Pair<String, ChatMessage?>>,
+    conversations: List<ConversationSummary>,
     onOpenChat: (String) -> Unit,
     onUnarchive: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1263,17 +1387,18 @@ private fun ArchivedChatsSheet(
                 )
                 Spacer(Modifier.height(12.dp))
             }
-            items(conversations, key = { it.first }) { (peerId, message) ->
+            items(conversations, key = { it.peerId }) { summary ->
+                val peerId = summary.peerId
                 ConversationRow(
                     name = state.displayNameFor(peerId),
                     peerId = peerId,
-                    lastMessage = message,
-                    unread = state.unreadCount(peerId),
+                    lastMessage = summary.lastMessage,
+                    unread = summary.unread,
                     verified = state.contactFor(peerId)?.verified == true,
                     muted = state.isMutedNow(peerId),
-                    group = state.isGroupConversation(peerId),
-                    ended = state.groupFor(peerId)?.isEnded == true,
-                    avatarPath = if (state.isGroupConversation(peerId)) {
+                    group = summary.group,
+                    ended = summary.group && state.groupFor(peerId)?.isEnded == true,
+                    avatarPath = if (summary.group) {
                         state.groupFor(peerId)?.avatarPath.orEmpty()
                     } else {
                         state.contactFor(peerId)?.avatarPath.orEmpty()
@@ -1310,6 +1435,11 @@ private fun ConversationRow(
     onUnarchive: (() -> Unit)? = null,
 ) {
     val visuals = LocalSynaVisuals.current
+    val glassColors = LocalGlassColors.current
+    val glassAccent = LocalGlassAccent.current
+    val type = LocalGlassType.current
+    val unreadBrush = rememberGlassUnreadBrush(glassAccent, glassColors.isDark)
+    val unreadInk = glassUnreadInk(glassAccent, glassColors.isDark)
     val draftPreview = draft?.let { draftPreviewFor(it) }
     var actionsOpen by remember { mutableStateOf(false) }
     val hasActions = onTogglePinned != null || onSetNickname != null ||
@@ -1318,7 +1448,8 @@ private fun ConversationRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .heightIn(min = 76.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .combinedClickable(
                     onClickLabel = "Open chat",
                     onLongClickLabel = if (hasActions) "Conversation actions" else null,
@@ -1329,31 +1460,31 @@ private fun ConversationRow(
                     },
                     onClick = onClick,
                 )
-                .padding(horizontal = 8.dp, vertical = 9.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (group) {
                 GroupAvatar(
                     name = name,
                     seed = peerId,
-                    size = 52.dp,
+                    size = 48.dp,
                     avatarPath = avatarPath,
                 )
             } else {
                 InitialAvatar(
                     name = name,
                     seed = peerId,
-                    size = 52.dp,
+                    size = 48.dp,
                     avatarPath = avatarPath,
                 )
             }
-            Spacer(Modifier.width(13.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = type.title,
+                        color = glassColors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -1371,7 +1502,7 @@ private fun ConversationRow(
                         Icon(
                             Icons.Outlined.PushPin,
                             contentDescription = "Pinned",
-                            tint = visuals.accent,
+                            tint = glassColors.accent,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -1379,8 +1510,8 @@ private fun ConversationRow(
                         Spacer(Modifier.width(5.dp))
                         Text(
                             "Ended",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = visuals.mutedText,
+                            style = type.caption,
+                            color = glassColors.inkTertiary,
                         )
                     }
                     Spacer(Modifier.weight(1f))
@@ -1389,7 +1520,7 @@ private fun ConversationRow(
                         Icon(
                             Icons.Outlined.NotificationsOff,
                             contentDescription = "Muted",
-                            tint = visuals.mutedText,
+                            tint = glassColors.inkTertiary,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -1397,8 +1528,8 @@ private fun ConversationRow(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = formatChatListTime(lastMessage.timestamp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = visuals.mutedText,
+                            style = type.caption,
+                            color = glassColors.inkTertiary,
                         )
                     }
                 }
@@ -1423,14 +1554,15 @@ private fun ConversationRow(
                                 }
                             } ?: "Start a conversation"
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = type.callout,
                         color = when {
-                            ended -> visuals.mutedText
-                            draftPreview != null -> visuals.accent
+                            ended -> glassColors.inkTertiary
+                            draftPreview != null -> glassColors.accent
                             lastMessage?.status == MessageStatus.FAILED -> visuals.danger
                             lastMessage?.status == MessageStatus.QUEUED &&
-                                lastMessage.outgoing -> visuals.accent
-                            else -> visuals.mutedText
+                                lastMessage.outgoing -> glassColors.accent
+                            unread > 0 -> glassColors.inkSecondary
+                            else -> glassColors.inkTertiary
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1445,7 +1577,7 @@ private fun ConversationRow(
                             Icon(
                                 Icons.Outlined.Unarchive,
                                 contentDescription = "Unarchive chat",
-                                tint = visuals.accent,
+                                tint = glassColors.accent,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -1454,17 +1586,17 @@ private fun ConversationRow(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
-                                .background(visuals.accent, RoundedCornerShape(50))
+                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                .clip(CircleShape)
+                                .background(unreadBrush)
                                 .a11yLabel(unreadContentDescription(unread)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = unreadBadgeLabel(unread),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = visuals.onAccent,
-                                modifier = Modifier.padding(horizontal = 5.dp),
+                                style = type.bubbleMeta.copy(fontWeight = FontWeight.Bold),
+                                color = unreadInk,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
                     }
@@ -1684,6 +1816,9 @@ private fun FloatingAddButton(onClick: () -> Unit, modifier: Modifier = Modifier
 
 @Composable
 private fun EmptyChats(onAddContact: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val brush = rememberGlassAccentBrush(accent, colors.isDark)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1691,60 +1826,29 @@ private fun EmptyChats(onAddContact: () -> Unit, modifier: Modifier = Modifier) 
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(120.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(
-                                LocalSynaVisuals.current.accent.copy(alpha = 0.16f),
-                                Color.Transparent,
-                            ),
-                        ),
-                        CircleShape,
-                    ),
-            )
-            BrandMark(size = 62.dp)
-        }
+        BrandMark(size = 62.dp)
         Spacer(Modifier.height(24.dp))
         Text(
             text = "No conversations yet",
             style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = colors.ink,
         )
         Spacer(Modifier.height(7.dp))
         Text(
             text = "Add someone by their Syna ID. Share yours from Contacts or Profile.",
             style = MaterialTheme.typography.bodyMedium,
-            color = LocalSynaVisuals.current.mutedText,
+            color = colors.inkSecondary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
-        Surface(
-            shape = RoundedCornerShape(15.dp),
-            color = LocalSynaVisuals.current.accent.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, LocalSynaVisuals.current.accent.copy(alpha = 0.28f)),
-            modifier = Modifier.clickable(onClick = onAddContact),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Outlined.Add,
-                    contentDescription = null,
-                    tint = LocalSynaVisuals.current.accent,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "Add contact",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = LocalSynaVisuals.current.accent,
-                )
-            }
-        }
+        GlassIconButton(
+            icon = Icons.Outlined.Add,
+            contentDescription = "Add contact",
+            onClick = onAddContact,
+            fillBrush = brush,
+            tint = glassAccentInk(accent, colors.isDark),
+            onClickLabel = "Add contact",
+        )
     }
 }
 
@@ -1764,12 +1868,24 @@ private fun ContactsTab(
     var deleteTarget by remember { mutableStateOf<Contact?>(null) }
     var deleting by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(6.dp))
-        PageTitle("Contacts", contacts.size)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(4.dp))
+        PageTitle(
+            title = "Contacts",
+            count = contacts.size,
+            actions = {
+                GlassIconButton(
+                    icon = Icons.Outlined.Add,
+                    contentDescription = "Add contact",
+                    onClick = onAddContact,
+                    iconSize = 19.dp,
+                    onClickLabel = "Add contact",
+                )
+            },
+        )
+        Spacer(Modifier.height(12.dp))
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 26.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
         ) {
             item {
                 OwnIdCard(
@@ -1849,77 +1965,58 @@ private fun OwnIdCard(
     onShowIdentity: () -> Unit,
     onCopy: () -> Unit,
 ) {
-    val visuals = LocalSynaVisuals.current
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClickLabel = "Show Syna ID", onClick = onShowIdentity),
-        shape = RoundedCornerShape(22.dp),
-        color = visuals.surface,
-        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(0.5.dp, colors.hairline),
     ) {
-        Box {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            listOf(visuals.accent.copy(alpha = 0.10f), Color.Transparent),
-                            center = androidx.compose.ui.geometry.Offset(0f, 0f),
-                            radius = 700f,
-                        ),
-                    ),
-            )
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surfaceRaised),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(visuals.accent.copy(alpha = 0.13f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.QrCode2,
-                        contentDescription = null,
-                        tint = visuals.accent,
-                        modifier = Modifier.size(23.dp),
-                    )
-                }
-                Spacer(Modifier.width(13.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Your Syna ID",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = visuals.mutedText,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = snapshot.identityHuman,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onCopy),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy Syna ID",
-                        tint = visuals.mutedText,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                Icon(
+                    Icons.Outlined.QrCode2,
+                    contentDescription = null,
+                    tint = colors.ink,
+                    modifier = Modifier.size(23.dp),
+                )
             }
+            Spacer(Modifier.width(13.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Your Syna ID",
+                    style = type.caption,
+                    color = colors.inkTertiary,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = snapshot.identityHuman,
+                    style = type.mono,
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            GlassIconButton(
+                icon = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy Syna ID",
+                onClick = onCopy,
+                iconSize = 17.dp,
+                onClickLabel = "Copy Syna ID",
+            )
         }
     }
 }
@@ -1932,13 +2029,16 @@ private fun ContactRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Open chat", onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
+            .padding(horizontal = 2.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         InitialAvatar(
@@ -1947,13 +2047,13 @@ private fun ContactRow(
             size = 48.dp,
             avatarPath = contact.avatarPath,
         )
-        Spacer(Modifier.width(13.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = type.title,
+                    color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -1969,9 +2069,13 @@ private fun ContactRow(
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                text = if (blocked) "${contact.synaIdHuman} · Blocked" else contact.synaIdHuman,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (blocked) LocalSynaVisuals.current.danger else LocalSynaVisuals.current.mutedText,
+                text = if (blocked) {
+                    "${contact.synaIdHuman} (blocked)"
+                } else {
+                    contact.synaIdHuman
+                },
+                style = type.mono,
+                color = if (blocked) LocalSynaVisuals.current.danger else colors.inkTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1988,14 +2092,14 @@ private fun ContactRow(
                 Icon(
                     Icons.Outlined.MoreVert,
                     contentDescription = "Contact actions",
-                    tint = LocalSynaVisuals.current.mutedText,
+                    tint = colors.inkTertiary,
                     modifier = Modifier.size(20.dp),
                 )
             }
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                containerColor = LocalSynaVisuals.current.surface,
+                containerColor = colors.surface,
             ) {
                 DropdownMenuItem(
                     text = { Text("Delete contact", color = LocalSynaVisuals.current.danger) },
@@ -2059,6 +2163,7 @@ private fun ProfileTab(
     onUpdateSettings: (Settings) -> Unit,
     onShowIdentity: () -> Unit,
     onShowServer: () -> Unit,
+    onShowAppearance: () -> Unit,
     onShowSettings: () -> Unit,
     onShowWallpaper: () -> Unit,
     onShowSecurity: () -> Unit,
@@ -2096,12 +2201,23 @@ private fun ProfileTab(
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(6.dp))
-        PageTitle("Profile")
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(4.dp))
+        PageTitle(
+            title = "Profile",
+            actions = {
+                GlassIconButton(
+                    icon = Icons.Outlined.Palette,
+                    contentDescription = "Appearance",
+                    onClick = onShowAppearance,
+                    iconSize = 19.dp,
+                    onClickLabel = "Appearance",
+                )
+            },
+        )
+        Spacer(Modifier.height(12.dp))
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
         ) {
             item {
                 ProfileIdentityCard(
@@ -2117,16 +2233,25 @@ private fun ProfileTab(
                     onRemoveAvatar = { showRemoveAvatar = true },
                     avatarBusy = avatarBusy,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 ServerCard(snapshot = snapshot, onClick = onShowServer)
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(22.dp))
                 SectionLabel("Settings")
                 Spacer(Modifier.height(7.dp))
                 SectionCard {
                     SettingRow(
                         title = "Appearance",
-                        value = "${accentLabel(state.settings.accent)} · ${appearanceLabel(state.settings.appearance)}",
-                        icon = Icons.Outlined.WbSunny,
+                        value = "${appearanceLabel(state.settings.appearance)}, " +
+                            accentLabel(state.settings.accent),
+                        icon = Icons.Outlined.Palette,
+                        onClick = onShowAppearance,
+                        trailing = { Chevron() },
+                    )
+                    RowDivider()
+                    SettingRow(
+                        title = "Preferences",
+                        subtitle = "Interface scale, privacy and app icon",
+                        icon = Icons.Outlined.Tune,
                         onClick = onShowSettings,
                         trailing = { Chevron() },
                     )
@@ -2143,7 +2268,7 @@ private fun ProfileTab(
                         title = "Notifications",
                         value = if (notificationsEnabled) "On" else "Off",
                         subtitle = if (state.settings.hideNotificationDetails) {
-                            "Details hidden · privacy settings"
+                            "Details hidden in privacy settings"
                         } else {
                             "Lock-screen previews and details"
                         },
@@ -2163,7 +2288,7 @@ private fun ProfileTab(
                     RowDivider()
                     SettingRow(
                         title = "Security",
-                        subtitle = "No recovery · no backup",
+                        subtitle = "No recovery, no backup",
                         icon = Icons.Outlined.Shield,
                         onClick = onShowSecurity,
                         trailing = { Chevron() },
@@ -2344,146 +2469,134 @@ private fun ProfileIdentityCard(
     onRemoveAvatar: () -> Unit,
     avatarBusy: Boolean,
 ) {
-    val visuals = LocalSynaVisuals.current
-    Surface(
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(top = 6.dp)
             .clickable(onClickLabel = "Show Syna ID", onClick = onShowIdentity),
-        shape = RoundedCornerShape(24.dp),
-        color = visuals.surface,
-        border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.6f)),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box {
-            Box(
+        Box(contentAlignment = Alignment.Center) {
+            InitialAvatar(
+                name = snapshot.identityName,
+                seed = snapshot.identityHex,
+                size = 88.dp,
+                avatarPath = snapshot.identityAvatarPath,
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            listOf(visuals.accent.copy(alpha = 0.13f), Color.Transparent),
-                            center = androidx.compose.ui.geometry.Offset(540f, -100f),
-                            radius = 900f,
-                        ),
-                    ),
+                    .clickable(enabled = !avatarBusy, onClick = onEditAvatar)
+                    .a11yLabel("Change profile photo"),
             )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    InitialAvatar(
-                        name = snapshot.identityName,
-                        seed = snapshot.identityHex,
-                        size = 88.dp,
-                        ring = visuals.accent.copy(alpha = 0.9f),
-                        avatarPath = snapshot.identityAvatarPath,
-                        modifier = Modifier
-                            .clickable(enabled = !avatarBusy, onClick = onEditAvatar)
-                            .a11yLabel("Change profile photo"),
-                    )
-                    if (avatarBusy) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.45f),
-                            modifier = Modifier.size(88.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .a11yLabel("Updating profile photo")
-                                        .politeLiveRegion(),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(15.dp))
-                Text(
-                    text = snapshot.identityName.ifBlank { "You" },
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.headingSemantics(),
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = snapshot.identityHuman,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = visuals.mutedText,
-                    maxLines = 2,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(16.dp))
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+            if (avatarBusy) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.size(88.dp),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProfilePill(
-                            text = "Share QR",
-                            primary = true,
-                            onClick = onShowIdentity,
-                        )
-                        ProfilePill(
-                            text = "Copy ID",
-                            primary = false,
-                            onClick = onCopy,
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .a11yLabel("Updating profile photo")
+                                .politeLiveRegion(),
+                            color = Color.White,
+                            strokeWidth = 2.dp,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProfilePill(
-                            text = "Edit name",
-                            primary = false,
-                            onClick = onEditName,
-                        )
-                        ProfilePill(
-                            text = "Photo",
-                            primary = false,
-                            onClick = onEditAvatar,
-                        )
-                    }
-                }
-                if (snapshot.identityAvatarPath.isNotBlank()) {
-                    Spacer(Modifier.height(9.dp))
-                    Text(
-                        text = "Remove photo",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = visuals.mutedText,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onRemoveAvatar)
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                    )
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = snapshot.identityName.ifBlank { "You" },
+            style = type.name,
+            color = colors.ink,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.headingSemantics(),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = snapshot.identityHuman,
+            style = type.mono,
+            color = colors.inkTertiary,
+            maxLines = 2,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProfilePill(
+                    text = "Copy ID",
+                    primary = true,
+                    onClick = onCopy,
+                )
+                ProfilePill(
+                    text = "Share QR",
+                    primary = false,
+                    onClick = onShowIdentity,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProfilePill(
+                    text = "Edit name",
+                    primary = false,
+                    onClick = onEditName,
+                )
+                ProfilePill(
+                    text = "Photo",
+                    primary = false,
+                    onClick = onEditAvatar,
+                )
+            }
+        }
+        if (snapshot.identityAvatarPath.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Remove photo",
+                style = type.caption,
+                color = colors.inkTertiary,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onRemoveAvatar)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }
 
 @Composable
 private fun ProfilePill(text: String, primary: Boolean, onClick: () -> Unit) {
-    val visuals = LocalSynaVisuals.current
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val type = LocalGlassType.current
+    val brush = rememberGlassAccentBrush(accent, colors.isDark)
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (primary) visuals.accent.copy(alpha = 0.14f) else Color.Transparent,
-        border = BorderStroke(
-            1.dp,
-            if (primary) visuals.accent.copy(alpha = 0.4f) else visuals.outline.copy(alpha = 0.8f),
-        ),
+        color = if (primary) Color.Transparent else colors.surface,
+        border = BorderStroke(0.5.dp, if (primary) Color.Transparent else colors.hairline),
         modifier = Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clickable(onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) {
+            if (primary) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(brush),
+                )
+            }
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (primary) visuals.accent else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                style = type.button,
+                color = if (primary) glassAccentInk(accent, colors.isDark) else colors.ink,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 maxLines = 1,
             )
         }
@@ -2493,13 +2606,15 @@ private fun ProfilePill(text: String, primary: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ServerCard(snapshot: UiSnapshot, onClick: () -> Unit) {
     val state = snapshot.state
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClickLabel = "Open server details", onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, LocalSynaVisuals.current.outline.copy(alpha = 0.55f)),
+        color = colors.surface,
+        border = BorderStroke(0.5.dp, colors.hairline),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
@@ -2510,25 +2625,23 @@ private fun ServerCard(snapshot: UiSnapshot, onClick: () -> Unit) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = state.serverName.ifBlank { "Syna server" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = type.title,
+                    color = colors.ink,
                 )
                 Text(
                     text = when {
                         !snapshot.connected -> "Offline"
-                        state.serverRole == "owner" -> "Owner · connected"
-                        else -> "Member · connected"
+                        state.serverRole == "owner" -> "Owner, connected"
+                        else -> "Member, connected"
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalSynaVisuals.current.mutedText,
+                    style = type.caption,
+                    color = colors.inkSecondary,
                     modifier = Modifier.politeLiveRegion(),
                 )
                 Text(
                     text = formatShortServerId(state.serverIdHex),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                    ),
-                    color = LocalSynaVisuals.current.mutedText,
+                    style = type.mono,
+                    color = colors.inkTertiary,
                 )
             }
             Chevron()

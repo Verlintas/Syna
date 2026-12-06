@@ -282,7 +282,7 @@ fun SynaApp(repository: SynaRepository) {
 
     SynaTheme(settings = snapshot.state.settings) {
         val reducedMotion = isReducedMotion()
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color.Transparent) {
             if (appLocked && snapshot.phase == Phase.READY) {
                 AppLockScreen(
                     onUnlocked = {

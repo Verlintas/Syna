@@ -169,6 +169,9 @@ import com.syna.app.data.resolvePinnedMessages
 import com.syna.app.data.visibleContacts
 import com.syna.app.data.groupFor
 import com.syna.app.data.messagesFor
+import com.syna.app.ui.glass.GlassBubbleIncomingShape
+import com.syna.app.ui.glass.GlassBubbleOutgoingShape
+import com.syna.app.ui.glass.LocalGlassColors
 import com.syna.core.synaIdHuman
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -500,13 +503,7 @@ fun GroupChatScreen(
                 wallpaper = state.settings.wallpaper,
                 customPath = state.settings.wallpaperPath,
                 modifier = Modifier.fillMaxSize(),
-            ) {
-                PatternBackdrop(
-                    pattern = state.settings.pattern,
-                    tint = if (LocalSynaVisuals.current.dark) Color.White else Color.Black,
-                    alphaScale = 0.9f,
-                )
-            }
+            ) {}
             Column(modifier = Modifier.fillMaxSize().imePadding()) {
                 GroupHeader(
                     group = group,
@@ -969,8 +966,7 @@ private fun GroupHeader(
 ) {
     val visuals = LocalSynaVisuals.current
     Surface(
-        color = visuals.surface.copy(alpha = 0.97f),
-        border = BorderStroke(0.5.dp, visuals.outline.copy(alpha = 0.6f)),
+        color = visuals.background.copy(alpha = 0.92f),
     ) {
         Row(
             modifier = Modifier
@@ -1201,6 +1197,7 @@ private fun GroupBubble(
     onLongPress: (ChatMessage) -> Unit,
 ) {
     val visuals = LocalSynaVisuals.current
+    val glassColors = LocalGlassColors.current
     var confirmCancelQueued by remember(message.id) { mutableStateOf(false) }
     val awaitingBurnReveal =
         !message.outgoing && message.burnAfterReadMs > 0 && message.expiresAt == 0L
@@ -1234,16 +1231,16 @@ private fun GroupBubble(
                 }
                 Surface(
                     shape = if (message.outgoing) {
-                        RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
+                        GlassBubbleOutgoingShape
                     } else {
-                        RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp)
+                        GlassBubbleIncomingShape
                     },
                     color = if (message.outgoing) visuals.outgoingBubble else visuals.incomingBubble,
                     border = when {
                         highlighted -> BorderStroke(2.dp, visuals.accent)
                         message.outgoing ->
-                            BorderStroke(0.5.dp, visuals.accent.copy(alpha = 0.16f))
-                        else -> BorderStroke(0.5.dp, visuals.outline.copy(alpha = 0.45f))
+                            BorderStroke(0.5.dp, glassColors.bubbleOutgoingEdge)
+                        else -> BorderStroke(0.5.dp, glassColors.bubbleIncomingEdge)
                     },
                     modifier = Modifier
                         .animateContentSize(
@@ -1450,106 +1447,16 @@ private fun GroupComposer(
     onAttach: () -> Unit,
     onVoice: () -> Unit,
 ) {
-    val visuals = LocalSynaVisuals.current
-    val canSend = text.isNotBlank() && connected
-    Surface(
-        color = visuals.surface.copy(alpha = 0.98f),
-        border = BorderStroke(0.5.dp, visuals.outline.copy(alpha = 0.65f)),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = connected, onClick = onAttach),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.AttachFile,
-                    contentDescription = "Attach file",
-                    tint = if (connected) visuals.mutedText else visuals.outline,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            BasicTextField(
-                value = text,
-                onValueChange = { updated ->
-                    val bounded = updated.take(8000)
-                    if (bounded != text) onTextChange(bounded)
-                },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                maxLines = 5,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Default,
-                ),
-                cursorBrush = SolidColor(visuals.accent),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(visuals.raised)
-                            .border(1.dp, visuals.outline.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-                            .padding(horizontal = 15.dp, vertical = 11.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                if (connected) "Message group" else "Waiting for connection…",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = visuals.mutedText.copy(alpha = 0.8f),
-                            )
-                        }
-                        inner()
-                    }
-                },
-            )
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = connected, onClick = onVoice),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.Mic,
-                    contentDescription = "Record voice message",
-                    tint = if (connected) visuals.mutedText else visuals.outline,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(if (canSend) visuals.accent else visuals.raised)
-                    .clickable(enabled = canSend) {
-                        val body = text.trim()
-                        if (body.isNotEmpty()) onSend(body)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.Send,
-                    contentDescription = "Send",
-                    tint = if (canSend) visuals.onAccent else visuals.mutedText,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
+    SynaComposer(
+        text = text,
+        onTextChange = onTextChange,
+        placeholder = if (connected) "Message group" else "Waiting for connection…",
+        connected = connected,
+        onSend = onSend,
+        onAttach = onAttach,
+        onVoice = onVoice,
+        allowOfflineSend = false,
+    )
 }
 
 

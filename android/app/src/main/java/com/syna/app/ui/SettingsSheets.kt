@@ -209,13 +209,18 @@ fun SettingsSheet(
             )
             Spacer(Modifier.height(26.dp))
             SettingLabel("Accent")
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                AccentTheme.entries.forEach { theme ->
-                    AccentChoice(
-                        theme = theme,
-                        selected = settings.accent == theme,
-                        onClick = { onSettingsChange(settings.copy(accent = theme)) },
-                    )
+            AccentTheme.entries.chunked(3).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    row.forEach { theme ->
+                        AccentChoice(
+                            theme = theme,
+                            selected = settings.accent == theme,
+                            onClick = { onSettingsChange(settings.copy(accent = theme)) },
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(28.dp))
@@ -851,11 +856,12 @@ private fun appIconMipmapRes(choice: AppIconChoice): Int = when (choice) {
 @Composable
 private fun AccentChoice(theme: AccentTheme, selected: Boolean, onClick: () -> Unit) {
     val color = when (theme) {
-        AccentTheme.CORAL -> Color(0xFFE45B55)
-        AccentTheme.TEAL -> Color(0xFF0F9D96)
-        AccentTheme.INDIGO -> Color(0xFF5C6BFF)
-        AccentTheme.AMBER -> Color(0xFFD99A1F)
+        AccentTheme.CORAL, AccentTheme.AMBER -> Color(0xFFFF6B5F)
+        AccentTheme.TEAL, AccentTheme.INDIGO -> Color(0xFF5C6BFF)
+        AccentTheme.RAINBOW -> Color(0xFF9B7BFF)
+        AccentTheme.MONO -> Color(0xFF8D8D96)
     }
+    val label = accentLabel(theme)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -865,21 +871,39 @@ private fun AccentChoice(theme: AccentTheme, selected: Boolean, onClick: () -> U
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .background(color, CircleShape),
+                .background(
+                    if (theme == AccentTheme.RAINBOW) {
+                        Brush.sweepGradient(
+                            listOf(
+                                Color(0xFF4DE1FF),
+                                Color(0xFF7C5CFF),
+                                Color(0xFFC44BFF),
+                                Color(0xFFFF4F9A),
+                                Color(0xFFFF6B5F),
+                                Color(0xFFFFD08A),
+                                Color(0xFF7DF9D2),
+                                Color(0xFF4DE1FF),
+                            ),
+                        )
+                    } else {
+                        Brush.linearGradient(listOf(color, color))
+                    },
+                    CircleShape,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
                 Icon(
                     Icons.Filled.Check,
                     contentDescription = null,
-                    tint = if (theme == AccentTheme.AMBER) Color(0xFF201704) else Color.White,
+                    tint = Color(0xFF111214),
                     modifier = Modifier.size(22.dp),
                 )
             }
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = theme.name.lowercase().replaceFirstChar { it.uppercase() },
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -958,39 +982,72 @@ private fun CustomWallpaperRow(
 ) {
     val context = LocalContext.current
     val visuals = LocalSynaVisuals.current
+    val scope = rememberCoroutineScope()
+    var importing by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
     var error by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            try {
-                val target = File(context.filesDir, "chat-wallpaper")
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: error("The image could not be opened.")
-                input.use { stream ->
-                    target.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0
-                        while (true) {
-                            val read = stream.read(buffer)
-                            if (read < 0) break
-                            total += read
-                            require(total <= 25 * 1024 * 1024) {
-                                "Wallpaper images are limited to 25 MiB."
+            scope.launch {
+                importing = true
+                error = null
+                try {
+                    val target = withContext(Dispatchers.IO) {
+                        val target = File(context.filesDir, "chat-wallpaper")
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: error("The image could not be opened.")
+                        try {
+                            input.use { stream ->
+                                target.outputStream().use { output ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    var total = 0
+                                    while (true) {
+                                        val read = stream.read(buffer)
+                                        if (read < 0) break
+                                        total += read
+                                        require(total <= 25 * 1024 * 1024) {
+                                            "Wallpaper images are limited to 25 MiB."
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
+                                }
                             }
-                            output.write(buffer, 0, read)
+                            // Sample the validation decode to the same bound
+                            // used when the wallpaper is displayed; never decode
+                            // a 25 MiB camera original at full resolution here.
+                            val bounds = BitmapFactory.Options().apply {
+                                inJustDecodeBounds = true
+                            }
+                            BitmapFactory.decodeFile(target.absolutePath, bounds)
+                            require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+                                "That file is not a supported image."
+                            }
+                            var sample = 1
+                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) {
+                                sample *= 2
+                            }
+                            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                            require(BitmapFactory.decodeFile(target.absolutePath, options) != null) {
+                                "That file is not a supported image."
+                            }
+                            target
+                        } catch (failure: Exception) {
+                            target.delete()
+                            throw failure
                         }
                     }
+                    onSettingsChange(
+                        settings.copy(
+                            wallpaperPath = target.absolutePath,
+                            wallpaper = com.syna.app.data.ChatWallpaper.NONE,
+                        ),
+                    )
+                } catch (failure: Exception) {
+                    error = failure.message ?: "The image could not be imported."
+                } finally {
+                    importing = false
                 }
-                BitmapFactory.decodeFile(target.absolutePath)
-                    ?: error("That file is not a supported image.")
-                onSettingsChange(
-                    settings.copy(
-                        wallpaperPath = target.absolutePath,
-                        wallpaper = com.syna.app.data.ChatWallpaper.NONE,
-                    ),
-                )
-                error = null
-            } catch (failure: Exception) {
-                error = failure.message ?: "The image could not be imported."
             }
         }
     }
@@ -1008,6 +1065,7 @@ private fun CustomWallpaperRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(
+                enabled = !importing,
                 onClickLabel = "Choose custom photo",
                 onClick = { picker.launch("image/*") },
             ),
@@ -1025,14 +1083,18 @@ private fun CustomWallpaperRow(
             Spacer(Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (settings.wallpaperPath.isNotBlank()) "Custom photo selected" else "Custom photo",
+                    text = when {
+                        importing -> "Importing photo…"
+                        settings.wallpaperPath.isNotBlank() -> "Custom photo selected"
+                        else -> "Custom photo"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = if (settings.wallpaperPath.isNotBlank()) {
-                        "Applies to chats only"
-                    } else {
-                        "Choose an image from this device"
+                    text = when {
+                        importing -> "Preparing the image"
+                        settings.wallpaperPath.isNotBlank() -> "Applies to chats only"
+                        else -> "Choose an image from this device"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = visuals.mutedText,
@@ -1047,7 +1109,11 @@ private fun CustomWallpaperRow(
                     Text("Remove", color = visuals.danger)
                 }
             } else {
-                Text("Choose", style = MaterialTheme.typography.labelLarge, color = visuals.accent)
+                Text(
+                    text = if (importing) "Importing…" else "Choose",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = visuals.accent,
+                )
             }
         }
     }
@@ -2380,17 +2446,21 @@ private fun DetailRow(
 }
 
 fun accentLabel(theme: AccentTheme): String = when (theme) {
-    AccentTheme.CORAL -> "Coral"
-    AccentTheme.TEAL -> "Teal"
-    AccentTheme.INDIGO -> "Indigo"
-    AccentTheme.AMBER -> "Amber"
+    AccentTheme.CORAL -> "Ember"
+    AccentTheme.TEAL -> "Aurora"
+    AccentTheme.INDIGO -> "Aurora"
+    AccentTheme.AMBER -> "Ember"
+    AccentTheme.RAINBOW -> "Rainbow"
+    AccentTheme.MONO -> "Mono"
 }
 
 fun appearanceLabel(appearance: Appearance): String = when (appearance) {
     Appearance.SYSTEM -> "System"
-    Appearance.GRAPHITE -> "Graphite"
+    Appearance.GRAPHITE -> "Deep Grey"
     Appearance.PURE_BLACK -> "Pure Black"
-    Appearance.PAPER_WHITE -> "Paper White"
+    Appearance.PAPER_WHITE -> "Pure Paper"
+    Appearance.NEBULA_ION -> "Nebula Ion"
+    Appearance.NEBULA_EMBER -> "Nebula Ember"
 }
 
 fun patternLabel(pattern: PatternStyle): String = when (pattern) {

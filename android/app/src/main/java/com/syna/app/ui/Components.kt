@@ -1,6 +1,7 @@
 package com.syna.app.ui
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -19,6 +20,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,10 +38,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
@@ -48,6 +53,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
@@ -86,10 +92,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
@@ -100,6 +108,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -125,6 +134,13 @@ import com.syna.app.data.initialsFor
 import com.syna.app.data.muteLabel
 import com.syna.app.data.replyPreviewFor
 import com.syna.app.data.toggleForwardTargetId
+import com.syna.app.ui.glass.GlassButton
+import com.syna.app.ui.glass.GlassIconButton
+import com.syna.app.ui.glass.LocalGlassAccent
+import com.syna.app.ui.glass.LocalGlassColors
+import com.syna.app.ui.glass.glassAccentInk
+import com.syna.app.ui.glass.glassControlScale
+import com.syna.app.ui.glass.rememberGlassAccentBrush
 import java.io.File
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
@@ -401,24 +417,18 @@ fun BrandMark(
     modifier: Modifier = Modifier,
     accent: Color = LocalSynaVisuals.current.accent,
 ) {
+    val visuals = LocalSynaVisuals.current
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.30f))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.82f),
-                        accent,
-                    ),
-                ),
-            ),
+            .background(visuals.accentBrush),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(R.drawable.syna_mark),
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.96f),
+            tint = visuals.onAccent.copy(alpha = 0.92f),
             modifier = Modifier.size(size * 0.66f),
         )
     }
@@ -433,25 +443,15 @@ fun InitialAvatar(
     ring: Color? = null,
     avatarPath: String? = null,
 ) {
-    val gradient = gradientForSeed(seed)
-    val avatar by produceState<ImageBitmap?>(initialValue = null, avatarPath) {
-        value = if (avatarPath.isNullOrBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    File(avatarPath).takeIf { it.isFile }
-                        ?.let(::decodeAvatarBitmap)
-                        ?.asImageBitmap()
-                }.getOrNull()
-            }
-        }
-    }
+    val colors = LocalGlassColors.current
+    val maxPx = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(48)
+    val avatar = rememberAvatarBitmap(avatarPath, maxPx)
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(Brush.linearGradient(gradient)),
+            .background(colors.avatarFill)
+            .border(0.5.dp, colors.avatarEdge, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         val image = avatar
@@ -466,28 +466,19 @@ fun InitialAvatar(
             Canvas(modifier = Modifier.size(size)) {
                 val side = this.size.minDimension
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.10f),
+                    color = colors.ink.copy(alpha = 0.05f),
                     radius = side * 0.48f,
                     center = Offset(side * 0.35f, side * 0.28f),
                 )
             }
             Text(
                 text = initialsFor(name),
-                color = Color.White,
+                color = colors.ink,
                 fontSize = (size.value * 0.32f).sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 letterSpacing = 0.2.sp,
             )
         }
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .border(
-                    width = 1.dp,
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = CircleShape,
-                ),
-        )
         if (ring != null) {
             Box(
                 modifier = Modifier
@@ -498,16 +489,67 @@ fun InitialAvatar(
     }
 }
 
-private fun decodeAvatarBitmap(file: File): android.graphics.Bitmap? {
+/**
+ * Small in-memory cache for decoded avatars. LazyColumn recycles rows quickly,
+ * and reading the same file from disk on every pass caused visible jank. The
+ * cache is bounded by 8 MiB of bitmap memory, and larger decodes are sampled
+ * down before they reach it.
+ */
+private val avatarBitmapCache = object : LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        value.width * value.height * 4
+}
+
+private fun avatarCacheKey(path: String, maxPx: Int): String = "$path@$maxPx"
+
+private fun cachedAvatar(path: String, maxPx: Int): ImageBitmap? =
+    synchronized(avatarBitmapCache) { avatarBitmapCache.get(avatarCacheKey(path, maxPx)) }
+
+private fun cacheAvatar(path: String, maxPx: Int, image: ImageBitmap) {
+    synchronized(avatarBitmapCache) {
+        avatarBitmapCache.put(avatarCacheKey(path, maxPx), image)
+    }
+}
+
+private fun decodeAvatarBitmap(file: File, maxPx: Int = 512): android.graphics.Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.absolutePath, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) {
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxPx.coerceAtMost(512)) {
         sample *= 2
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeFile(file.absolutePath, options)
+}
+
+@Composable
+private fun rememberAvatarBitmap(avatarPath: String?, maxPx: Int): ImageBitmap? {
+    val state = produceState<ImageBitmap?>(
+        initialValue = avatarPath?.takeIf { it.isNotBlank() }?.let { cachedAvatar(it, maxPx) },
+        avatarPath,
+        maxPx,
+    ) {
+        if (avatarPath.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
+        val cached = cachedAvatar(avatarPath, maxPx)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                File(avatarPath).takeIf { it.isFile }
+                    ?.let { decodeAvatarBitmap(it, maxPx) }
+                    ?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (decoded != null) cacheAvatar(avatarPath, maxPx, decoded)
+        value = decoded
+    }
+    return state.value
 }
 
 @Composable
@@ -518,19 +560,8 @@ fun ServerAvatar(
     avatarPath: String? = null,
 ) {
     val visuals = LocalSynaVisuals.current
-    val avatar by produceState<ImageBitmap?>(initialValue = null, avatarPath) {
-        value = if (avatarPath.isNullOrBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    File(avatarPath).takeIf { it.isFile }
-                        ?.let(::decodeAvatarBitmap)
-                        ?.asImageBitmap()
-                }.getOrNull()
-            }
-        }
-    }
+    val maxPx = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(48)
+    val avatar = rememberAvatarBitmap(avatarPath, maxPx)
     val glyphColor = if (connected) visuals.accent else visuals.mutedText
     Box(modifier = modifier.size(size)) {
         Box(
@@ -675,11 +706,12 @@ fun SectionCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val colors = LocalGlassColors.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, LocalSynaVisuals.current.outline.copy(alpha = 0.6f)),
+        color = colors.surface,
+        border = BorderStroke(0.5.dp, colors.hairline),
     ) {
         Column { content() }
     }
@@ -695,18 +727,20 @@ fun SettingRow(
     trailing: (@Composable () -> Unit)? = null,
     destructive: Boolean = false,
 ) {
+    val colors = LocalGlassColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (destructive) LocalSynaVisuals.current.danger else LocalSynaVisuals.current.mutedText,
+                tint = if (destructive) LocalSynaVisuals.current.danger else colors.inkSecondary,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(12.dp))
@@ -716,14 +750,14 @@ fun SettingRow(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
-                color = if (destructive) LocalSynaVisuals.current.danger else MaterialTheme.colorScheme.onSurface,
+                color = if (destructive) LocalSynaVisuals.current.danger else colors.ink,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = LocalSynaVisuals.current.mutedText,
+                    color = colors.inkSecondary,
                 )
             }
         }
@@ -731,9 +765,9 @@ fun SettingRow(
             Spacer(Modifier.width(10.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.bodySmall,
-                color = LocalSynaVisuals.current.mutedText,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.End,
             )
         }
         if (trailing != null) {
@@ -747,6 +781,7 @@ fun Modifier.clickableRow(onClick: () -> Unit): Modifier = clickable(onClick = o
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
+    val colors = LocalGlassColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -754,18 +789,18 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = text.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = LocalSynaVisuals.current.mutedText,
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.inkSecondary,
             modifier = Modifier.headingSemantics(),
         )
         if (trailing != null) {
             Spacer(Modifier.weight(1f))
             Text(
                 text = trailing,
-                style = MaterialTheme.typography.labelSmall,
-                color = LocalSynaVisuals.current.mutedText,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkTertiary,
+                textAlign = TextAlign.End,
             )
         }
     }
@@ -834,64 +869,46 @@ fun SynaPrimaryButton(
     busy: Boolean = false,
     icon: ImageVector? = null,
 ) {
-    val visuals = LocalSynaVisuals.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && enabled && !busy) 0.985f else 1f,
-        animationSpec = tween(SynaMotion.QUICK_MS, easing = SynaMotion.Standard),
-        label = "primary-press",
-    )
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = LocalIndication.current,
-                enabled = enabled && !busy,
-                onClick = onClick,
-            ),
-        shape = RoundedCornerShape(16.dp),
-        color = if (enabled) visuals.accent else visuals.raised,
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val brush = rememberGlassAccentBrush(accent, colors.isDark)
+    val contentColor = glassAccentInk(accent, colors.isDark)
+    val scale = glassControlScale()
+    GlassButton(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        enabled = enabled,
+        loading = busy,
+        releaseHaptic = true,
+        minWidth = 48.dp * scale,
+        minHeight = 52.dp * scale,
+        fillBrush = if (enabled) brush else null,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            horizontal = 20.dp,
+            vertical = 14.dp,
+        ),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            if (busy) {
-                androidx.compose.material3.CircularProgressIndicator(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .semantics { contentDescription = "$text, in progress" }
-                        .politeLiveRegion(),
-                    strokeWidth = 2.dp,
-                    color = visuals.onAccent,
+            if (!busy && icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
                 )
-            } else {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = visuals.onAccent,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = visuals.onAccent,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Spacer(Modifier.width(8.dp))
             }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -910,12 +927,14 @@ fun SynaField(
     keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
+    val visuals = LocalSynaVisuals.current
+    val colors = LocalGlassColors.current
     Column(modifier = modifier.fillMaxWidth()) {
         if (label != null) {
             Text(
-                text = label.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = LocalSynaVisuals.current.mutedText,
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
             )
             Spacer(Modifier.height(7.dp))
         }
@@ -926,22 +945,23 @@ fun SynaField(
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = LocalSynaVisuals.current.mutedText.copy(alpha = 0.8f),
+                    color = colors.inkTertiary,
                 )
             },
             singleLine = singleLine,
             maxLines = maxLines,
-            shape = RoundedCornerShape(15.dp),
+            shape = RoundedCornerShape(16.dp),
             textStyle = MaterialTheme.typography.bodyLarge,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                focusedContainerColor = colors.surfaceRaised,
+                unfocusedContainerColor = colors.surfaceRaised,
+                disabledContainerColor = colors.surfaceRaised,
                 focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent,
                 disabledIndicatorColor = Color.Transparent,
-                cursorColor = LocalSynaVisuals.current.accent,
+                cursorColor = visuals.accent,
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -949,9 +969,9 @@ fun SynaField(
                     (semanticsLabel ?: label)?.let { Modifier.a11yLabel(it) } ?: Modifier,
                 )
                 .border(
-                    width = 1.dp,
-                    color = LocalSynaVisuals.current.outline.copy(alpha = 0.75f),
-                    shape = RoundedCornerShape(15.dp),
+                    width = 0.5.dp,
+                    color = colors.hairline,
+                    shape = RoundedCornerShape(16.dp),
                 ),
         )
         if (supporting != null) {
@@ -959,7 +979,7 @@ fun SynaField(
             Text(
                 text = supporting,
                 style = MaterialTheme.typography.bodySmall,
-                color = LocalSynaVisuals.current.mutedText,
+                color = colors.inkSecondary,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -976,6 +996,133 @@ fun Chevron(size: Dp = 16.dp) {
     )
 }
 
+/**
+ * The production composer, restyled to the v6 neutral tray with glass attach,
+ * voice and a flowing-rainbow send orb. Every callback and limit stays with the
+ * chat screens that host it.
+ */
+@Composable
+fun SynaComposer(
+    text: String,
+    onTextChange: (String) -> Unit,
+    placeholder: String,
+    connected: Boolean,
+    enabled: Boolean = true,
+    onSend: (String) -> Unit,
+    onAttach: () -> Unit,
+    onVoice: () -> Unit,
+    onTyping: (() -> Unit)? = null,
+    allowOfflineSend: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalSynaVisuals.current
+    val colors = LocalGlassColors.current
+    val active = connected && enabled
+    val canSend = text.isNotBlank() && enabled && (connected || allowOfflineSend)
+    Surface(
+        modifier = modifier,
+        color = colors.surface,
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(colors.hairline),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                GlassIconButton(
+                    icon = Icons.Outlined.AttachFile,
+                    contentDescription = "Attach file",
+                    onClick = onAttach,
+                    enabled = active,
+                    iconSize = 19.dp,
+                )
+                Spacer(Modifier.width(4.dp))
+                BasicTextField(
+                    value = text,
+                    onValueChange = { updated ->
+                        val bounded = updated.take(8000)
+                        if (bounded != text) {
+                            onTextChange(bounded)
+                            if (active && bounded.isNotEmpty()) onTyping?.invoke()
+                        }
+                    },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Default,
+                    ),
+                    cursorBrush = SolidColor(visuals.accent),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(colors.surfaceRaised)
+                                .border(0.5.dp, colors.hairline, RoundedCornerShape(24.dp))
+                                .padding(horizontal = 15.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = placeholder,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.inkTertiary,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+                Spacer(Modifier.width(4.dp))
+                GlassIconButton(
+                    icon = Icons.Outlined.Mic,
+                    contentDescription = "Record voice message",
+                    onClick = onVoice,
+                    enabled = active,
+                    iconSize = 19.dp,
+                )
+                Spacer(Modifier.width(2.dp))
+                ComposerSendOrb(
+                    enabled = canSend,
+                    onClick = {
+                        val body = text.trim()
+                        if (body.isNotEmpty()) onSend(body)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerSendOrb(enabled: Boolean, onClick: () -> Unit) {
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val brush = rememberGlassAccentBrush(accent, colors.isDark)
+    GlassIconButton(
+        icon = Icons.AutoMirrored.Outlined.Send,
+        contentDescription = "Send",
+        onClick = onClick,
+        enabled = enabled,
+        iconSize = 19.dp,
+        tint = if (enabled) glassAccentInk(accent, colors.isDark) else colors.inkTertiary,
+        fillBrush = if (enabled) brush else null,
+        onClickLabel = "Send message",
+        releaseHaptic = true,
+    )
+}
+
 @Composable
 fun HeaderIconButton(
     icon: ImageVector,
@@ -983,20 +1130,14 @@ fun HeaderIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.size(21.dp),
-        )
-    }
+    GlassIconButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        modifier = modifier,
+        iconSize = 19.dp,
+        onClickLabel = contentDescription,
+    )
 }
 
 /** Three-dot typing indicator with a small, looping opacity wave. */
@@ -2074,25 +2215,15 @@ fun GroupAvatar(
     ring: Color? = null,
     avatarPath: String? = null,
 ) {
-    val gradient = gradientForSeed(seed)
-    val avatar by produceState<ImageBitmap?>(initialValue = null, avatarPath) {
-        value = if (avatarPath.isNullOrBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    File(avatarPath).takeIf { it.isFile }
-                        ?.let(::decodeAvatarBitmap)
-                        ?.asImageBitmap()
-                }.getOrNull()
-            }
-        }
-    }
+    val colors = LocalGlassColors.current
+    val maxPx = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(48)
+    val avatar = rememberAvatarBitmap(avatarPath, maxPx)
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(Brush.linearGradient(gradient)),
+            .background(colors.avatarFill)
+            .border(0.5.dp, colors.avatarEdge, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         val image = avatar
@@ -2107,7 +2238,7 @@ fun GroupAvatar(
             Icon(
                 imageVector = androidx.compose.material.icons.Icons.Outlined.PeopleOutline,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.92f),
+                tint = colors.inkSecondary,
                 modifier = Modifier.size(size * 0.46f),
             )
         }

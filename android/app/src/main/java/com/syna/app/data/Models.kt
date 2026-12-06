@@ -4,10 +4,43 @@ import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 
 @Serializable
-enum class AccentTheme { CORAL, TEAL, INDIGO, AMBER }
+enum class AccentTheme {
+    /** Legacy stored value; displayed as the v6 Ember theme colour. */
+    CORAL,
+    /** Legacy stored value; displayed as the v6 Aurora theme colour. */
+    TEAL,
+    /** Legacy stored value; displayed as the v6 Aurora theme colour. */
+    INDIGO,
+    /** Legacy stored value; displayed as the v6 Ember theme colour. */
+    AMBER,
+
+    /** v6 default: full-spectrum flowing theme colour. */
+    RAINBOW,
+
+    /** v6 neutral light/dark theme colour. */
+    MONO,
+}
 
 @Serializable
-enum class Appearance { SYSTEM, GRAPHITE, PURE_BLACK, PAPER_WHITE }
+enum class Appearance {
+    /** Legacy setting: follows the system's light/dark preference. */
+    SYSTEM,
+
+    /** v6 Deep Grey. */
+    GRAPHITE,
+
+    /** v6 Pure Black. */
+    PURE_BLACK,
+
+    /** v6 Pure Paper. */
+    PAPER_WHITE,
+
+    /** v6 custom nebula appearance. */
+    NEBULA_ION,
+
+    /** v6 custom warm nebula appearance. */
+    NEBULA_EMBER,
+}
 
 @Serializable
 enum class PatternStyle { NONE, DOTS, GRID, CONTOUR }
@@ -42,8 +75,8 @@ enum class MessageStatus {
 
 @Serializable
 data class Settings(
-    val accent: AccentTheme = AccentTheme.CORAL,
-    val appearance: Appearance = Appearance.SYSTEM,
+    val accent: AccentTheme = AccentTheme.RAINBOW,
+    val appearance: Appearance = Appearance.GRAPHITE,
     val uiScale: Float = 1.0f,
     val pattern: PatternStyle = PatternStyle.DOTS,
     val wallpaper: ChatWallpaper = ChatWallpaper.NONE,
