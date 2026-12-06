@@ -281,14 +281,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    lint {
-        // Compose UI 1.9's ModifierParameterDetector crashes while analysing
-        // Qr.kt with AGP 9.4.1 (NullPointerException in visitMethod). It is a
-        // style check, so disable only that detector and let the rest of lint
-        // produce a report.
-        disable += "ModifierParameter"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
