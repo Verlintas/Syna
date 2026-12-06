@@ -389,8 +389,7 @@ fun GlassButton(
                 },
                 onClick = onClick,
             )
-            .onFocusChanged { focused = it.isFocused }
-            .padding(contentPadding),
+            .onFocusChanged { focused = it.isFocused },
         contentAlignment = contentAlignment,
     ) {
         // Inner shadow / tint shift on press. Drawn below the content.
@@ -416,7 +415,8 @@ fun GlassButton(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .graphicsLayer { alpha = if (loading) 0.30f else 1f },
+                .graphicsLayer { alpha = if (loading) 0.30f else 1f }
+                .padding(contentPadding),
             contentAlignment = contentAlignment,
         ) {
             content()
