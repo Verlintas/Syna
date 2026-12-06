@@ -80,7 +80,7 @@ fun formatShortServerId(serverIdHex: String, hexDigits: Int = 10): String {
 fun serverContextLabel(serverName: String, serverIdHex: String): String {
     val name = serverName.trim().ifBlank { "Syna server" }
     val id = formatShortServerId(serverIdHex)
-    return if (id.isBlank()) name else "$name · $id"
+    return if (id.isBlank()) name else "$name, $id"
 }
 
 /** Badge text for an unread count, including the 99+ cap. */

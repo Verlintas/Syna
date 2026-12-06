@@ -615,7 +615,7 @@ fun GroupChatScreen(
                             if (group.isEnded) {
                                 "Group ended"
                             } else {
-                                "${group.members.size} members · end-to-end encrypted"
+                                "${group.members.size} members, end-to-end encrypted"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalSynaVisuals.current.mutedText,
@@ -1001,10 +1001,10 @@ private fun GroupHeader(
                     )
                     Text(
                         when {
-                            group.isEnded -> "Group ended · history only"
-                            connected -> "${group.members.size} members · " +
+                            group.isEnded -> "Group ended, history only"
+                            connected -> "${group.members.size} members, " +
                                 serverContextLabel(serverName, serverIdHex)
-                            else -> "Offline · ${formatShortServerId(serverIdHex)}"
+                            else -> "Offline, ${formatShortServerId(serverIdHex)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (connected || group.isEnded) visuals.mutedText else visuals.danger,

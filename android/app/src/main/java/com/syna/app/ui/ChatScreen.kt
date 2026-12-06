@@ -1081,7 +1081,7 @@ private fun ChatHeader(
                     } else {
                         Text(
                             text = if (!connected) {
-                                "Offline · ${formatShortServerId(serverIdHex)}"
+                                "Offline, ${formatShortServerId(serverIdHex)}"
                             } else {
                                 serverContextLabel(serverName, serverIdHex)
                             },
