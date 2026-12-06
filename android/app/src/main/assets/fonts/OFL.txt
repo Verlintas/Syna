@@ -7,6 +7,15 @@ Copyright 2022 The Instrument Sans Project Authors (https://github.com/Instrumen
 Instrument Serif (web only; not bundled in the Android app)
 Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
 
+Cal Sans
+Copyright 2021 The Cal Sans Project Authors (https://github.com/calcom/font)
+
+Geist
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+
+Geist Mono
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 
 PREAMBLE
