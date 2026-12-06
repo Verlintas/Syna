@@ -9,12 +9,13 @@
 
         <!-- Debug-only Liquid Glass preview. Installing the debug variant as
              com.syna.app.glass puts it side by side with the release app.
-             Exported so adb can launch it explicitly; the launcher filter makes
-             the preview the natural entry point for this prototype branch. -->
+             The production launcher (Syna) and this secondary "Syna v6 Preview"
+             icon are both available; the production app remains the full-featured
+             entry point. -->
         <activity
             android:name=".debug.GlassPreviewActivity"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="Syna v6 Preview"
             android:theme="@style/Theme.Syna.GlassPreview"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -23,27 +24,9 @@
             </intent-filter>
         </activity>
 
-        <!-- This prototype is a single preview surface. Hide the release
-             launcher aliases in the .glass variant so there is exactly one
-             icon and it opens GlassPreviewActivity. -->
-        <activity-alias
-            android:name=".LauncherBlackBlend"
-            tools:node="remove" />
-        <activity-alias
-            android:name=".LauncherBlackMelting"
-            tools:node="remove" />
-        <activity-alias
-            android:name=".LauncherWhiteBlend"
-            tools:node="remove" />
-        <activity-alias
-            android:name=".LauncherWhiteWave"
-            tools:node="remove" />
-        <activity-alias
-            android:name=".LauncherSpecialGold"
-            tools:node="remove" />
-        <activity-alias
-            android:name=".LauncherSpecialTrans"
-            tools:node="remove" />
+        <!-- Keep the production launcher aliases (Syna) alongside the preview
+             icon so the debug package exposes both the full app and the design
+             study. -->
 
         <!-- Separate-process writer for the SIGKILL last-good snapshot test.
              The type is never used (this service never calls startForeground);
