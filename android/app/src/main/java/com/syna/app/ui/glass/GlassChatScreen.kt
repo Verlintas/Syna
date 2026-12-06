@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -137,7 +138,7 @@ fun GlassChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    SecurityCaption(text = "End-to-end encrypted · TLS pinned")
+                    SecurityCaption(text = "End-to-end encrypted, TLS pinned")
                 }
             }
             items(messages, key = { it.id }) { message ->
@@ -200,8 +201,9 @@ fun GlassChatScreen(
                 Text(
                     text = conversation.name,
                     style = type.title.copy(
-                        fontSize = glassDisplaySp(17f, maxScale = 1.65f),
-                        lineHeight = glassDisplaySp(21f, maxScale = 1.65f),
+                        fontSize = glassDisplaySp(16f, maxScale = 1.65f),
+                        lineHeight = glassDisplaySp(20f, maxScale = 1.65f),
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     ),
                     color = colors.ink,
                     maxLines = 1,
@@ -210,12 +212,19 @@ fun GlassChatScreen(
                 Text(
                     text = conversation.presence,
                     style = type.caption,
-                    color = colors.inkSecondary,
+                    color = if (conversation.online) colors.onlineRingStart else colors.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 1.dp),
                 )
             }
+            GlassIconButton(
+                icon = Icons.Rounded.Call,
+                contentDescription = "Call ${conversation.name}",
+                onClick = {},
+                iconSize = 19.dp,
+                onClickLabel = "Call ${conversation.name}",
+            )
         }
     }
 }
@@ -264,6 +273,9 @@ private fun MessageBubble(
         val maxBubbleWidth = maxWidth * if (isLargeGlassFont()) 0.92f else 0.78f
         val alignment = if (message.fromMe) Alignment.CenterEnd else Alignment.CenterStart
         val shape = if (message.fromMe) GlassBubbleOutgoingShape else GlassBubbleIncomingShape
+        val bubbleFill = if (message.fromMe) colors.bubbleOutgoing else colors.bubbleIncoming
+        val bubbleInk = if (message.fromMe) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+        val bubbleMeta = if (message.fromMe) colors.bubbleOutgoingMeta else colors.bubbleIncomingMeta
         Column(
             modifier = Modifier
                 .align(alignment)
@@ -273,7 +285,7 @@ private fun MessageBubble(
                 Text(
                     text = message.sender,
                     style = type.caption.copy(
-                        fontFamily = SpaceGrotesk,
+                        fontFamily = Geist,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                     ),
                     color = colors.inkSecondary,
@@ -313,34 +325,41 @@ private fun MessageBubble(
                         }
                     }
                     .clip(shape)
-                    .background(
-                        if (message.fromMe) colors.bubbleOutgoing else colors.bubbleIncoming,
-                    )
+                    .background(bubbleFill)
                     .border(
                         width = 0.5.dp,
-                        color = if (message.fromMe) colors.bubbleOutgoingEdge else colors.bubbleIncomingEdge,
+                        color = if (message.fromMe) {
+                            colors.bubbleOutgoingEdge
+                        } else {
+                            colors.bubbleIncomingEdge
+                        },
                         shape = shape,
                     )
-                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 if (message.kind == GlassMessageKind.VOICE) {
                     VoiceContent(
                         message = message,
-                        contentColor = colors.ink,
-                        accentColor = if (message.fromMe) colors.accent else colors.inkSecondary,
+                        contentColor = bubbleInk,
+                        accentColor = if (message.fromMe) {
+                            colors.accent
+                        } else {
+                            colors.onlineRingStart
+                        },
+                        bubbleMeta = bubbleMeta,
                     )
                 } else {
                     Text(
                         text = message.text,
                         style = type.bubble,
-                        color = colors.ink,
+                        color = bubbleInk,
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 MessageMeta(
                     message = message,
-                    contentColor = colors.inkTertiary,
-                    iconColor = if (message.read) colors.accent else colors.inkTertiary,
+                    contentColor = bubbleMeta,
+                    iconColor = if (message.read) colors.accent else bubbleMeta,
                     modifier = Modifier.align(Alignment.End),
                 )
             }
@@ -384,8 +403,8 @@ private fun VoiceContent(
     message: GlassMessage,
     contentColor: Color,
     accentColor: Color,
+    bubbleMeta: Color,
 ) {
-    val colors = LocalGlassColors.current
     val type = LocalGlassType.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -395,8 +414,8 @@ private fun VoiceContent(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(colors.ink.copy(alpha = 0.07f))
-                .border(0.5.dp, colors.hairline, CircleShape)
+                .background(contentColor.copy(alpha = 0.07f))
+                .border(0.5.dp, contentColor.copy(alpha = 0.10f), CircleShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -416,11 +435,12 @@ private fun VoiceContent(
                 .width(112.dp)
                 .height(22.dp),
             color = accentColor,
+            restColor = contentColor.copy(alpha = 0.24f),
         )
         Text(
             text = formatVoiceSeconds(message.voiceSeconds),
             style = type.bubbleMeta,
-            color = contentColor.copy(alpha = 0.72f),
+            color = bubbleMeta,
         )
     }
 }
@@ -429,13 +449,14 @@ private fun VoiceContent(
 private fun Waveform(
     modifier: Modifier,
     color: Color,
+    restColor: Color,
 ) {
     Canvas(modifier = modifier) {
-        drawWaveform(color)
+        drawWaveform(color, restColor)
     }
 }
 
-private fun DrawScope.drawWaveform(color: Color) {
+private fun DrawScope.drawWaveform(color: Color, restColor: Color) {
     val bars = 23
     val gap = 2.dp.toPx()
     val barWidth = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1f)
@@ -447,7 +468,7 @@ private fun DrawScope.drawWaveform(color: Color) {
         val height = (size.height * (0.20f + 0.80f * envelope * flutter)).coerceAtLeast(barWidth)
         val x = index * (barWidth + gap)
         drawRoundRect(
-            color = color.copy(alpha = if (index < 8) 0.82f else 0.36f),
+            color = if (index < 8) color.copy(alpha = 0.88f) else restColor,
             topLeft = Offset(x, centerY - height * 0.5f),
             size = androidx.compose.ui.geometry.Size(barWidth, height),
             cornerRadius = CornerRadius(radius, radius),

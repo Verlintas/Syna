@@ -99,6 +99,7 @@ internal fun Modifier.glassControlBackground(
     shape: Shape,
     tint: Color = LocalGlassColors.current.glassFillStrong,
     emphasized: Boolean = false,
+    brush: Brush? = null,
 ): Modifier {
     val colors = LocalGlassColors.current
     val backdrop = LocalGlassBackdrop.current
@@ -131,7 +132,7 @@ internal fun Modifier.glassControlBackground(
                     color = colors.glassShadow,
                 )
             },
-            onDrawSurface = { drawRect(tint) },
+            onDrawSurface = { if (brush != null) drawRect(brush) else drawRect(tint) },
         )
 
         backdrop != null && api >= Build.VERSION_CODES.S -> drawBackdrop(
@@ -155,10 +156,10 @@ internal fun Modifier.glassControlBackground(
                     color = colors.glassShadow,
                 )
             },
-            onDrawSurface = { drawRect(tint) },
+            onDrawSurface = { if (brush != null) drawRect(brush) else drawRect(tint) },
         )
 
-        else -> staticGlassControl(shape = shape, colors = colors)
+        else -> staticGlassControl(shape = shape, colors = colors, brush = brush)
     }.clip(shape)
 }
 
@@ -288,6 +289,7 @@ fun GlassButton(
     minWidth: Dp = 48.dp,
     minHeight: Dp = 48.dp,
     tint: Color = LocalGlassColors.current.glassFillStrong,
+    fillBrush: Brush? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onClickLabel: String? = null,
     contentAlignment: Alignment = Alignment.Center,
@@ -372,6 +374,7 @@ fun GlassButton(
                 shape = shape,
                 tint = targetTint,
                 emphasized = pressed || selected || dragging,
+                brush = fillBrush,
             )
             .clip(shape)
             .combinedClickable(
@@ -414,9 +417,8 @@ fun GlassButton(
 
         Box(
             modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer { alpha = if (loading) 0.30f else 1f }
-                .padding(contentPadding),
+                .padding(contentPadding)
+                .graphicsLayer { alpha = if (loading) 0.30f else 1f },
             contentAlignment = contentAlignment,
         ) {
             content()
@@ -524,6 +526,7 @@ fun GlassIconButton(
     size: Dp = 48.dp,
     iconSize: Dp = 20.dp,
     tint: Color = LocalGlassColors.current.ink,
+    fillBrush: Brush? = null,
     selected: Boolean = false,
     enabled: Boolean = true,
     loading: Boolean = false,
@@ -556,6 +559,7 @@ fun GlassIconButton(
         } else {
             LocalGlassColors.current.glassFill
         },
+        fillBrush = fillBrush,
         onClickLabel = onClickLabel,
     ) {
         Icon(
@@ -580,9 +584,15 @@ fun GlassActionButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    fillBrush: Brush? = null,
 ) {
     val colors = LocalGlassColors.current
     val scale = glassControlScale()
+    val contentTint = if (fillBrush != null) {
+        glassAccentInk(LocalGlassAccent.current, colors.isDark)
+    } else {
+        colors.ink
+    }
     GlassButton(
         onClick = onClick,
         modifier = modifier,
@@ -592,6 +602,7 @@ fun GlassActionButton(
         minWidth = 48.dp * scale,
         minHeight = 52.dp * scale,
         tint = colors.glassFillStrong,
+        fillBrush = fillBrush,
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
     ) {
         Row(
@@ -602,14 +613,14 @@ fun GlassActionButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = colors.ink,
+                    tint = contentTint,
                     modifier = Modifier.size(18.dp),
                 )
             }
             Text(
                 text = text,
                 style = LocalGlassType.current.button,
-                color = colors.ink,
+                color = contentTint,
                 modifier = Modifier.padding(start = if (icon == null) 0.dp else 8.dp),
             )
         }
@@ -739,7 +750,7 @@ fun GlassAvatar(
                 Text(
                     text = initials,
                     color = colors.ink,
-                    fontFamily = SpaceGrotesk,
+                    fontFamily = Geist,
                     fontSize = (size.value * 0.30f).sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.2.sp,
@@ -872,6 +883,7 @@ fun SecurityCaption(
 private fun Modifier.staticGlassControl(
     shape: Shape,
     colors: GlassColors,
+    brush: Brush? = null,
 ): Modifier {
     return this
         .drawWithCache {
@@ -905,7 +917,11 @@ private fun Modifier.staticGlassControl(
                     color = colors.glassShadow.copy(alpha = colors.glassShadow.alpha * 0.20f),
                     style = Stroke(width = wideShadow),
                 )
-                drawOutline(outline = outline, color = fallbackFill)
+                if (brush != null) {
+                    drawOutline(outline = outline, brush = brush)
+                } else {
+                    drawOutline(outline = outline, color = fallbackFill)
+                }
                 drawOutline(
                     outline = outline,
                     brush = rim,

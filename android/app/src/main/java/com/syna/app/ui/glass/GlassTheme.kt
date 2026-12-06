@@ -7,7 +7,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -35,21 +34,56 @@ import com.kyant.backdrop.Backdrop
 import com.syna.app.R
 
 // ---------------------------------------------------------------------------
-// Liquid Glass v3 — glass controls over a living light field
+// Liquid Glass v6 — pure backgrounds, flowing rainbow controls
 //
-// The canvas is near-black or pearl grey. A single AGSL aurora field supplies
-// all colour and light; the app itself uses one coral accent. Glass is reserved
-// for interactive controls, never for rows, bubbles or settings. Space Grotesk
-// is used for titles and labels, Instrument Sans for body copy.
+// The canvas is a flat, quiet colour. Colour comes from the theme accent on
+// interactive controls: a rainbow gradient by default, never a wash behind
+// content. The Ion and Ember nebulas remain explicit custom appearances.
+// Cal Sans is used for titles, Geist for UI text, Geist Mono only for Syna IDs.
 // ---------------------------------------------------------------------------
 
 val GlassCoral = Color(0xFFFF6B5F)
-val GlassMint = Color(0xFF5EF2C4)
+val GlassMint = Color(0xFF7DF9D2)
 val GlassCyan = Color(0xFF4DE1FF)
+
+enum class GlassAppearance(
+    val label: String,
+    val isCustom: Boolean = false,
+    val isLight: Boolean = false,
+) {
+    PURE_BLACK("Pure Black"),
+    DEEP_GREY("Deep Grey"),
+    PURE_PAPER("Pure Paper", isLight = true),
+    NEBULA_ION("Nebula Ion", isCustom = true),
+    NEBULA_EMBER("Nebula Ember", isCustom = true),
+    ;
+
+    val isNebula: Boolean get() = this == NEBULA_ION || this == NEBULA_EMBER
+
+    companion object {
+        val default: GlassAppearance = DEEP_GREY
+        val pureOptions: List<GlassAppearance> = listOf(PURE_BLACK, DEEP_GREY, PURE_PAPER)
+        val customOptions: List<GlassAppearance> = listOf(NEBULA_ION, NEBULA_EMBER)
+    }
+}
+
+enum class GlassAccent(val label: String) {
+    RAINBOW("Rainbow"),
+    EMBER("Ember"),
+    AURORA("Aurora"),
+    MONO("Mono"),
+    ;
+
+    companion object {
+        val default: GlassAccent = RAINBOW
+        val options: List<GlassAccent> = entries
+    }
+}
 
 @Immutable
 data class GlassColors(
     val isDark: Boolean,
+    val appearance: GlassAppearance,
     val canvas: Color,
     val surface: Color,
     val surfaceRaised: Color,
@@ -63,6 +97,10 @@ data class GlassColors(
     val accentSoft: Color,
     val bubbleIncoming: Color,
     val bubbleOutgoing: Color,
+    val bubbleIncomingInk: Color,
+    val bubbleOutgoingInk: Color,
+    val bubbleIncomingMeta: Color,
+    val bubbleOutgoingMeta: Color,
     val bubbleIncomingEdge: Color,
     val bubbleOutgoingEdge: Color,
     val avatarFill: Color,
@@ -77,74 +115,134 @@ data class GlassColors(
     val scrim: Color,
 )
 
-private val DarkGlassColors = GlassColors(
-    isDark = true,
-    canvas = Color(0xFF050506),
-    surface = Color(0xFF0F0F11),
-    surfaceRaised = Color(0xFF161619),
-    surfaceSunken = Color(0xFF08080A),
-    ink = Color(0xFFF5F5F7),
-    inkSecondary = Color(0xFFA2A2AA),
-    inkTertiary = Color(0xFF7A7A84),
-    hairline = Color.White.copy(alpha = 0.07f),
-    accent = GlassCoral,
-    onAccent = Color(0xFF1A0705),
-    accentSoft = Color(0xFF2A1513),
-    bubbleIncoming = Color(0xFF141417),
-    bubbleOutgoing = Color(0xFF2A1614),
-    bubbleIncomingEdge = Color.White.copy(alpha = 0.055f),
-    bubbleOutgoingEdge = GlassCoral.copy(alpha = 0.18f),
-    avatarFill = Color(0xFF1B1B1E),
-    avatarEdge = Color.White.copy(alpha = 0.08f),
-    onlineRingStart = GlassMint,
-    onlineRingEnd = GlassCyan,
-    glassFill = Color.White.copy(alpha = 0.060f),
-    glassFillStrong = Color.White.copy(alpha = 0.100f),
-    glassEdge = Color.White.copy(alpha = 0.55f),
-    glassShadow = Color.Black.copy(alpha = 0.50f),
-    sheet = Color(0xFF121214),
-    scrim = Color.Black.copy(alpha = 0.55f),
+private fun darkGlassColors(
+    appearance: GlassAppearance,
+    canvas: Color,
+    surface: Color,
+    raised: Color,
+    sunken: Color,
+): GlassColors {
+    val ink = Color(0xFFF5F5F7)
+    return GlassColors(
+        isDark = true,
+        appearance = appearance,
+        canvas = canvas,
+        surface = surface,
+        surfaceRaised = raised,
+        surfaceSunken = sunken,
+        ink = ink,
+        inkSecondary = ink.copy(alpha = 0.68f),
+        inkTertiary = ink.copy(alpha = 0.46f),
+        hairline = Color.White.copy(alpha = 0.07f),
+        accent = GlassCoral,
+        onAccent = Color(0xFF1A0705),
+        accentSoft = Color(0xFF2A1513),
+        bubbleIncoming = Color(0xFF17181B),
+        bubbleOutgoing = Color(0xFFF1EDE4),
+        bubbleIncomingInk = Color(0xFFF5F5F7),
+        bubbleOutgoingInk = Color(0xFF111214),
+        bubbleIncomingMeta = Color.White.copy(alpha = 0.42f),
+        bubbleOutgoingMeta = Color(0xFF111214).copy(alpha = 0.46f),
+        bubbleIncomingEdge = Color.White.copy(alpha = 0.065f),
+        bubbleOutgoingEdge = Color.Black.copy(alpha = 0.05f),
+        avatarFill = raised,
+        avatarEdge = Color.White.copy(alpha = 0.08f),
+        onlineRingStart = GlassMint,
+        onlineRingEnd = GlassCyan,
+        glassFill = Color.White.copy(alpha = 0.060f),
+        glassFillStrong = Color.White.copy(alpha = 0.095f),
+        glassEdge = Color.White.copy(alpha = 0.55f),
+        glassShadow = Color.Black.copy(alpha = 0.50f),
+        sheet = surface,
+        scrim = Color.Black.copy(alpha = 0.55f),
+    )
+}
+
+private val DeepGreyColors = darkGlassColors(
+    appearance = GlassAppearance.DEEP_GREY,
+    canvas = Color(0xFF151518),
+    surface = Color(0xFF1B1C20),
+    raised = Color(0xFF23242A),
+    sunken = Color(0xFF101114),
 )
 
-private val LightGlassColors = GlassColors(
+private val PureBlackColors = darkGlassColors(
+    appearance = GlassAppearance.PURE_BLACK,
+    canvas = Color(0xFF050506),
+    surface = Color(0xFF121316),
+    raised = Color(0xFF1A1B1F),
+    sunken = Color(0xFF08080A),
+)
+
+private val NebulaIonColors = darkGlassColors(
+    appearance = GlassAppearance.NEBULA_ION,
+    canvas = Color(0xFF050506),
+    surface = Color(0xFF121316),
+    raised = Color(0xFF1A1B1F),
+    sunken = Color(0xFF08080A),
+)
+
+private val NebulaEmberColors = darkGlassColors(
+    appearance = GlassAppearance.NEBULA_EMBER,
+    canvas = Color(0xFF060505),
+    surface = Color(0xFF121316),
+    raised = Color(0xFF1A1B1F),
+    sunken = Color(0xFF08080A),
+)
+
+private val PurePaperColors = GlassColors(
     isDark = false,
-    canvas = Color(0xFFF7F7F8),
+    appearance = GlassAppearance.PURE_PAPER,
+    canvas = Color(0xFFF4F4F5),
     surface = Color(0xFFFFFFFF),
-    surfaceRaised = Color(0xFFF0F0F2),
-    surfaceSunken = Color(0xFFFAFAFB),
-    ink = Color(0xFF111113),
-    inkSecondary = Color(0xFF5D5D66),
-    inkTertiary = Color(0xFF6F6F78),
-    hairline = Color(0xFF111113).copy(alpha = 0.08f),
-    accent = Color(0xFFD94B3A),
+    surfaceRaised = Color(0xFFF7F7F8),
+    surfaceSunken = Color(0xFFEFEFF2),
+    ink = Color(0xFF0B0B0C),
+    inkSecondary = Color(0xFF0B0B0C).copy(alpha = 0.66f),
+    inkTertiary = Color(0xFF0B0B0C).copy(alpha = 0.48f),
+    hairline = Color.Black.copy(alpha = 0.07f),
+    accent = GlassCoral,
     onAccent = Color.White,
     accentSoft = Color(0xFFFCE7E3),
-    bubbleIncoming = Color(0xFFEFEFF2),
-    bubbleOutgoing = Color(0xFFFFE7E2),
-    bubbleIncomingEdge = Color.Black.copy(alpha = 0.045f),
-    bubbleOutgoingEdge = Color(0xFFD94B3A).copy(alpha = 0.14f),
+    bubbleIncoming = Color(0xFFFFFFFF),
+    bubbleOutgoing = Color(0xFF111214),
+    bubbleIncomingInk = Color(0xFF111214),
+    bubbleOutgoingInk = Color(0xFFF7F7F8),
+    bubbleIncomingMeta = Color(0xFF111214).copy(alpha = 0.42f),
+    bubbleOutgoingMeta = Color.White.copy(alpha = 0.50f),
+    bubbleIncomingEdge = Color.Black.copy(alpha = 0.06f),
+    bubbleOutgoingEdge = Color.White.copy(alpha = 0.06f),
     avatarFill = Color(0xFFECECEF),
     avatarEdge = Color.Black.copy(alpha = 0.07f),
-    onlineRingStart = Color(0xFF21B894),
-    onlineRingEnd = Color(0xFF1E9FC4),
-    glassFill = Color(0xFFDDE3E8).copy(alpha = 0.30f),
-    glassFillStrong = Color(0xFFD7DEE5).copy(alpha = 0.46f),
-    glassEdge = Color.White.copy(alpha = 0.92f),
+    onlineRingStart = Color(0xFF17B394),
+    onlineRingEnd = Color(0xFF0B96BF),
+    glassFill = Color.White.copy(alpha = 0.42f),
+    glassFillStrong = Color.White.copy(alpha = 0.62f),
+    glassEdge = Color.White.copy(alpha = 0.95f),
     glassShadow = Color.Black.copy(alpha = 0.18f),
-    sheet = Color(0xFFFBFBFC),
+    sheet = Color(0xFFFFFFFF),
     scrim = Color.Black.copy(alpha = 0.22f),
 )
 
-fun glassColorsFor(dark: Boolean): GlassColors = if (dark) DarkGlassColors else LightGlassColors
+fun glassColorsFor(appearance: GlassAppearance): GlassColors = when (appearance) {
+    GlassAppearance.PURE_BLACK -> PureBlackColors
+    GlassAppearance.DEEP_GREY -> DeepGreyColors
+    GlassAppearance.PURE_PAPER -> PurePaperColors
+    GlassAppearance.NEBULA_ION -> NebulaIonColors
+    GlassAppearance.NEBULA_EMBER -> NebulaEmberColors
+}
 
-val LocalGlassColors = staticCompositionLocalOf { DarkGlassColors }
+val LocalGlassColors = staticCompositionLocalOf { DeepGreyColors }
 val LocalGlassType = staticCompositionLocalOf { GlassType() }
 val LocalGlassIsDark = staticCompositionLocalOf { true }
+val LocalGlassAppearance = staticCompositionLocalOf { GlassAppearance.DEEP_GREY }
+val LocalGlassAccent = staticCompositionLocalOf { GlassAccent.RAINBOW }
 
 /**
- * The one shared, live backdrop. It records the aurora field only, so every
- * glass control refracts light instead of the text underneath it. This also
- * keeps the controls siblings of the recorded layer, never descendants.
+ * The one shared, live backdrop. It records the canvas and, for the custom
+ * nebula appearances only, the aurora field. Every glass control refracts that
+ * layer instead of the text underneath it. This also keeps the controls
+ * siblings of the recorded layer, never descendants.
  */
 val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
@@ -168,119 +266,132 @@ fun glassDisplaySp(base: Float, maxScale: Float = 1.5f): androidx.compose.ui.uni
 fun glassControlScale(): Float = LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
 
 // ---------------------------------------------------------------------------
-// Type: Space Grotesk for titles/labels, Instrument Sans for body.
+// Type: Cal Sans for display, Geist for UI text, Geist Mono for Syna IDs.
 // ---------------------------------------------------------------------------
 
-val SpaceGrotesk = FontFamily(
-    Font(R.font.space_grotesk_regular, FontWeight.Normal),
-    Font(R.font.space_grotesk_medium, FontWeight.Medium),
-    Font(R.font.space_grotesk_semibold, FontWeight.SemiBold),
-    Font(R.font.space_grotesk_bold, FontWeight.Bold),
+val CalSans = FontFamily(
+    Font(R.font.cal_sans, FontWeight.Normal),
 )
 
-val InstrumentSans = FontFamily(
-    Font(R.font.instrument_sans_regular, FontWeight.Normal),
-    Font(R.font.instrument_sans_medium, FontWeight.Medium),
-    Font(R.font.instrument_sans_semibold, FontWeight.SemiBold),
-    Font(R.font.instrument_sans_bold, FontWeight.Bold),
+val Geist = FontFamily(
+    Font(R.font.geist_regular, FontWeight.Normal),
+    Font(R.font.geist_medium, FontWeight.Medium),
+    Font(R.font.geist_semibold, FontWeight.SemiBold),
+    Font(R.font.geist_bold, FontWeight.Bold),
+)
+
+val GeistMono = FontFamily(
+    Font(R.font.geist_mono_regular, FontWeight.Normal),
+    Font(R.font.geist_mono_medium, FontWeight.Medium),
 )
 
 @Immutable
 data class GlassType(
     val screenTitle: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 30.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.9).sp,
+        fontFamily = CalSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 32.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.8).sp,
     ),
     val name: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
+        fontFamily = CalSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 23.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.5).sp,
     ),
     val heading: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 25.sp,
-        letterSpacing = (-0.3).sp,
+        fontFamily = CalSans,
+        fontWeight = FontWeight.Normal,
+        fontSize = 26.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.52).sp,
     ),
     val title: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 16.sp,
+        fontSize = 15.5.sp,
         lineHeight = 20.sp,
-        letterSpacing = (-0.15).sp,
+        letterSpacing = (-0.12).sp,
     ),
     val label: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 15.sp,
-        lineHeight = 19.sp,
-        letterSpacing = (-0.1).sp,
+        fontSize = 15.5.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.12).sp,
     ),
     val subtitle: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-    ),
-    val body: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
-    ),
-    val callout: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = Geist,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
     ),
-    val caption: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+    val body: TextStyle = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+    ),
+    val callout: TextStyle = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+    ),
+    val value: TextStyle = TextStyle(
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.5.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+    ),
+    val caption: TextStyle = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
         lineHeight = 15.sp,
-        letterSpacing = 0.05.sp,
     ),
     val micro: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
+        fontSize = 10.5.sp,
         lineHeight = 13.sp,
-        letterSpacing = 0.25.sp,
+        letterSpacing = 0.1.sp,
     ),
     val bubble: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = Geist,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.5.sp,
-        lineHeight = 21.5.sp,
-        letterSpacing = 0.02.sp,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.09).sp,
     ),
     val bubbleMeta: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        lineHeight = 12.sp,
-        letterSpacing = 0.15.sp,
+        fontSize = 10.5.sp,
+        lineHeight = 13.sp,
+    ),
+    val mono: TextStyle = TextStyle(
+        fontFamily = GeistMono,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
+        letterSpacing = (-0.1).sp,
     ),
     val button: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
+        fontFamily = Geist,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
-        letterSpacing = 0.1.sp,
+        letterSpacing = (-0.1).sp,
     ),
     val navLabel: TextStyle = TextStyle(
-        fontFamily = SpaceGrotesk,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.5.sp,
-        lineHeight = 12.sp,
-        letterSpacing = 0.2.sp,
+        fontSize = 13.sp,
+        lineHeight = 15.sp,
+        letterSpacing = (-0.05).sp,
     ),
 )
 
@@ -320,16 +431,16 @@ val GlassNavShape = CircleShape
 val GlassComposerShape = RoundedCornerShape(28.dp)
 val GlassSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 val GlassBubbleIncomingShape = RoundedCornerShape(
-    topStart = 18.dp,
-    topEnd = 18.dp,
-    bottomEnd = 18.dp,
-    bottomStart = 6.dp,
+    topStart = 20.dp,
+    topEnd = 20.dp,
+    bottomEnd = 20.dp,
+    bottomStart = 7.dp,
 )
 val GlassBubbleOutgoingShape = RoundedCornerShape(
-    topStart = 18.dp,
-    topEnd = 18.dp,
-    bottomEnd = 6.dp,
-    bottomStart = 18.dp,
+    topStart = 20.dp,
+    topEnd = 20.dp,
+    bottomEnd = 7.dp,
+    bottomStart = 20.dp,
 )
 
 /**
@@ -341,6 +452,7 @@ object GlassMotion {
     const val STANDARD_MS = 240
     const val SCREEN_MS = 320
     const val HALO_MS = 3600
+    const val ACCENT_MS = 7000
 
     val ComfortableEase = CubicBezierEasing(0.22f, 0.9f, 0.24f, 1f)
     val ExitEase = CubicBezierEasing(0.4f, 0f, 0.7f, 0.2f)
@@ -382,11 +494,13 @@ object GlassMotion {
 
 @Composable
 fun GlassTheme(
-    dark: Boolean = isSystemInDarkTheme(),
+    appearance: GlassAppearance = GlassAppearance.default,
+    accent: GlassAccent = GlassAccent.default,
     content: @Composable () -> Unit,
 ) {
-    val colors = remember(dark) { if (dark) DarkGlassColors else LightGlassColors }
+    val colors = remember(appearance) { glassColorsFor(appearance) }
     val type = remember { GlassType() }
+    val dark = colors.isDark
     val view = LocalView.current
 
     if (!view.isInEditMode) {
@@ -430,6 +544,8 @@ fun GlassTheme(
         LocalGlassColors provides colors,
         LocalGlassType provides type,
         LocalGlassIsDark provides dark,
+        LocalGlassAppearance provides appearance,
+        LocalGlassAccent provides accent,
     ) {
         MaterialTheme(
             colorScheme = materialScheme,

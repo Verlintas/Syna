@@ -101,11 +101,11 @@ fun GlassTypingRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            GlassTypingDots(tint = colors.inkSecondary)
+            GlassTypingDots(tint = colors.bubbleIncomingInk.copy(alpha = 0.62f))
             Text(
                 text = label,
                 style = LocalGlassType.current.caption,
-                color = colors.inkSecondary,
+                color = colors.bubbleIncomingMeta,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

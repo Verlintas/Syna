@@ -9,9 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -86,23 +83,4 @@ fun Modifier.glassPress(
             }
         }
     }
-}
-
-/** Sun/moon control; a small glass button in the top-right of Chats and Profile. */
-@Composable
-fun GlassThemeToggle(
-    dark: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    GlassIconButton(
-        icon = if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-        contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode",
-        onClick = onToggle,
-        modifier = modifier,
-        tint = LocalGlassColors.current.ink,
-        onClickLabel = if (dark) "Switch to light mode" else "Switch to dark mode",
-        onLongClick = onToggle,
-        onLongClickLabel = "Hold to switch theme",
-    )
 }

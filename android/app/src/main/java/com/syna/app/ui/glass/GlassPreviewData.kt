@@ -68,7 +68,7 @@ val MockConversations: List<GlassConversation> = listOf(
         id = "elias",
         name = "Elias Chen",
         initials = "EC",
-        preview = "Voice note · 0:42",
+        preview = "Voice note, 0:42",
         time = "Yesterday",
         unread = 1,
         online = true,
@@ -84,7 +84,7 @@ val MockConversations: List<GlassConversation> = listOf(
         unread = 4,
         online = true,
         isGroup = true,
-        presence = "8 members · 3 online",
+        presence = "8 members, 3 online",
         autoReply = "Adding you to the list. No crumbs on the tablecloth.",
         autoReplySender = "Sofia",
     ),
@@ -101,7 +101,6 @@ val MockConversations: List<GlassConversation> = listOf(
 
 val PreviewProfileName = "Mira Laurent"
 val PreviewProfileInitials = "ML"
-val PreviewSynaId = "SYNA · 7F3A · 92C1 · 4D08"
 val PreviewHandle = "syna.id/mira.laurent"
 
 /**

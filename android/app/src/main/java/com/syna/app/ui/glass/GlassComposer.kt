@@ -241,6 +241,9 @@ private fun SendOrb(
     pulseKey: Int,
 ) {
     val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val fillBrush = rememberGlassAccentBrush(accent, colors.isDark)
+    val iconTint = glassAccentInk(accent, colors.isDark)
     val scale = glassControlScale()
     val target = 48.dp * scale
     val pulse = remember { Animatable(1f) }
@@ -265,13 +268,14 @@ private fun SendOrb(
             minWidth = target,
             minHeight = target,
             tint = colors.accent.copy(alpha = 0.16f),
+            fillBrush = fillBrush,
             releaseHaptic = true,
             onClickLabel = "Send message",
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Send,
                 contentDescription = "Send",
-                tint = colors.accent,
+                tint = iconTint,
                 modifier = Modifier.size(21.dp),
             )
         }

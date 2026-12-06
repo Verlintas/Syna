@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -25,8 +26,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
@@ -47,26 +48,26 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 /**
- * Chats: a flat, content-first list on the living field. Twenty-dp margins,
- * 76dp minimum rows, 48dp monogram avatars, one coral unread cue and no glass
- * row cards. Search and theme are small glass controls in the header; the
- * search field itself is a neutral surface.
+ * Chats: a flat, content-first list on the pure canvas. Twenty-dp margins,
+ * 76dp minimum rows, 48dp monogram avatars and a pastel rainbow unread pill.
+ * Search is a neutral glass control; compose carries the flowing accent.
  */
 @Composable
 fun GlassChatsScreen(
-    dark: Boolean,
     searchOpen: Boolean,
     query: String,
-    onToggleTheme: () -> Unit,
     onOpenSearch: () -> Unit,
     onCloseSearch: () -> Unit,
     onQueryChange: (String) -> Unit,
+    onCompose: () -> Unit,
     onOpenChat: (GlassConversation) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -82,11 +83,9 @@ fun GlassChatsScreen(
             }
         }
     }
-    val pinned = filtered.filter { it.pinned }
-    val recent = filtered.filterNot { it.pinned }
     val titleStyle = type.screenTitle.copy(
-        fontSize = glassDisplaySp(30f),
-        lineHeight = glassDisplaySp(34f),
+        fontSize = glassDisplaySp(32f),
+        lineHeight = glassDisplaySp(36f),
     )
 
     LazyColumn(
@@ -129,7 +128,7 @@ fun GlassChatsScreen(
                         iconSize = 19.dp,
                     )
                     Spacer(modifier = Modifier.size(6.dp))
-                    GlassThemeToggle(dark = dark, onToggle = onToggleTheme)
+                    ComposeButton(onClick = onCompose)
                 }
             }
         }
@@ -165,23 +164,13 @@ fun GlassChatsScreen(
                 }
             }
         } else {
-            items(pinned, key = { "pinned-${it.id}" }) { conversation ->
-                ConversationRow(
-                    conversation = conversation,
-                    onClick = { onOpenChat(conversation) },
-                )
-            }
-            if (pinned.isNotEmpty() && recent.isNotEmpty()) {
-                item(key = "group-gap") { Spacer(modifier = Modifier.height(14.dp)) }
-            }
-            items(recent, key = { it.id }) { conversation ->
+            items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
                     conversation = conversation,
                     onClick = { onOpenChat(conversation) },
                 )
             }
         }
-
     }
 }
 
@@ -263,7 +252,7 @@ private fun ConversationRow(
                 text = conversation.preview,
                 style = type.callout,
                 color = if (unread) colors.inkSecondary else colors.inkTertiary,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp),
             )
@@ -279,14 +268,52 @@ private fun ConversationRow(
                 maxLines = 1,
             )
             if (unread) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent),
-                )
+                UnreadPill(count = conversation.unread)
             }
         }
+    }
+}
+
+@Composable
+private fun ComposeButton(onClick: () -> Unit) {
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val brush = rememberGlassAccentBrush(accent, colors.isDark)
+    GlassIconButton(
+        icon = Icons.Rounded.AddComment,
+        contentDescription = "New message",
+        onClick = onClick,
+        iconSize = 19.dp,
+        tint = glassAccentInk(accent, colors.isDark),
+        fillBrush = brush,
+        onClickLabel = "New message",
+    )
+}
+
+@Composable
+private fun UnreadPill(count: Int) {
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val brush = rememberGlassUnreadBrush(accent, colors.isDark)
+    Box(
+        modifier = Modifier
+            .heightIn(min = 18.dp)
+            .widthIn(min = 18.dp)
+            .clip(CircleShape)
+            .background(brush)
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+            .semantics { stateDescription = "$count unread" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = count.toString(),
+            style = LocalGlassType.current.bubbleMeta.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = glassUnreadInk(accent, colors.isDark),
+            maxLines = 1,
+        )
     }
 }
 

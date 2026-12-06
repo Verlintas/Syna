@@ -32,7 +32,9 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -50,23 +52,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 /**
- * Profile: solid grouped surfaces, generous spacing and one glass control in
- * the header. The relay status is one quiet line inside the identity card, not
- * a floating glass card, and there are no decorative section labels.
+ * Profile: an open identity block over the pure canvas, then solid grouped
+ * cards. The only colour on the screen is the flowing copy control and the
+ * mint relay line; settings open the appearance sheet.
  */
 @Composable
 fun GlassProfileScreen(
-    dark: Boolean,
-    onToggleTheme: () -> Unit,
+    onOpenAppearance: () -> Unit,
     onOpenPrivacy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
     val type = LocalGlassType.current
+    val appearance = LocalGlassAppearance.current
+    val accent = LocalGlassAccent.current
     var copied by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = remember(context) {
@@ -74,9 +76,10 @@ fun GlassProfileScreen(
     }
     val copyHaptic = rememberGlassHaptic()
     val titleStyle = type.screenTitle.copy(
-        fontSize = glassDisplaySp(30f),
-        lineHeight = glassDisplaySp(34f),
+        fontSize = glassDisplaySp(32f),
+        lineHeight = glassDisplaySp(36f),
     )
+    val relayColor = colors.onlineRingStart
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -110,86 +113,74 @@ fun GlassProfileScreen(
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
-                GlassThemeToggle(dark = dark, onToggle = onToggleTheme)
+                GlassIconButton(
+                    icon = Icons.Rounded.Settings,
+                    contentDescription = "Appearance settings",
+                    onClick = onOpenAppearance,
+                    iconSize = 19.dp,
+                    onClickLabel = "Appearance settings",
+                )
             }
         }
 
         item(key = "identity") {
-            GlassPanel(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                GlassAvatar(
+                    initials = PreviewProfileInitials,
+                    size = 88.dp,
+                    online = true,
+                )
+                Spacer(modifier = Modifier.size(14.dp))
+                Text(
+                    text = PreviewProfileName,
+                    style = type.name,
+                    color = colors.ink,
+                    textAlign = TextAlign.Center,
+                )
+                Row(
+                    modifier = Modifier.padding(top = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
-                    GlassAvatar(
-                        initials = PreviewProfileInitials,
-                        size = 72.dp,
-                        online = true,
-                    )
-                    Spacer(modifier = Modifier.size(14.dp))
-                    Text(
-                        text = PreviewProfileName,
-                        style = type.name,
-                        color = colors.ink,
-                        textAlign = TextAlign.Center,
-                    )
                     Text(
                         text = PreviewHandle,
-                        style = type.callout,
-                        color = colors.inkSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 3.dp),
+                        style = type.mono,
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        modifier = Modifier.padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        TinyStatusDot()
-                        Text(
-                            text = "Amber Relay · 24 ms",
-                            style = type.caption,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(18.dp))
-                GlassDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Fingerprint,
-                        contentDescription = null,
-                        tint = colors.inkTertiary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                    Text(
-                        text = PreviewSynaId,
-                        style = type.micro.copy(letterSpacing = 0.7.sp),
-                        color = colors.inkSecondary,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f),
-                    )
-                    GlassIconButton(
-                        icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = if (copied) "Syna ID copied" else "Copy Syna ID",
+                    CopyIdButton(
+                        copied = copied,
                         onClick = {
                             copyHaptic.confirm()
                             clipboard?.setPrimaryClip(
-                                ClipData.newPlainText("Syna ID", PreviewSynaId),
+                                ClipData.newPlainText("Syna ID", PreviewHandle),
                             )
                             copied = true
                         },
-                        size = 44.dp,
-                        iconSize = 17.dp,
-                        tint = if (copied) colors.accent else colors.inkSecondary,
-                        onClickLabel = "Copy Syna ID",
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SignalCellularAlt,
+                        contentDescription = null,
+                        tint = relayColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Amber Relay, 24 ms",
+                        style = type.caption,
+                        color = relayColor,
                     )
                 }
             }
@@ -201,8 +192,8 @@ fun GlassProfileScreen(
                 GlassSettingRow(
                     icon = Icons.Rounded.Palette,
                     title = "Appearance",
-                    subtitle = if (dark) "Midnight · dark canvas" else "Pearl · light canvas",
-                    onClick = onToggleTheme,
+                    subtitle = "${appearance.label}, ${accent.label}",
+                    onClick = onOpenAppearance,
                 )
                 GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 GlassSettingRow(
@@ -220,27 +211,48 @@ fun GlassProfileScreen(
                 GlassSettingRow(
                     icon = Icons.Rounded.Shield,
                     title = "Privacy & security",
-                    subtitle = "End-to-end · App lock on",
+                    subtitle = "End-to-end, app lock on",
                     onClick = onOpenPrivacy,
                 )
                 GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 GlassSettingRow(
                     icon = Icons.Rounded.Devices,
                     title = "Linked devices",
-                    subtitle = "2 active · this phone",
+                    subtitle = "2 active, this phone",
                     onClick = {},
                 )
                 GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 GlassSettingRow(
                     icon = Icons.Rounded.Storage,
                     title = "Data & storage",
-                    subtitle = "1.2 GB local · auto-managed",
+                    subtitle = "1.2 GB local, auto-managed",
                     onClick = {},
                 )
             }
         }
-
     }
+}
+
+@Composable
+private fun CopyIdButton(
+    copied: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val accent = LocalGlassAccent.current
+    val brush = rememberGlassAccentBrush(accent, colors.isDark)
+    GlassIconButton(
+        icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+        contentDescription = if (copied) "Syna ID copied" else "Copy Syna ID",
+        onClick = onClick,
+        modifier = modifier,
+        size = 36.dp,
+        iconSize = 14.dp,
+        tint = glassAccentInk(accent, colors.isDark),
+        fillBrush = brush,
+        onClickLabel = "Copy Syna ID",
+    )
 }
 
 @Composable
@@ -325,19 +337,19 @@ fun PrivacySheetContent(onClose: () -> Unit) {
             PrivacyRow(
                 icon = Icons.Rounded.Schedule,
                 title = "Disappearing messages",
-                subtitle = "Off · available per chat",
+                subtitle = "Off, available per chat",
             )
             GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
             PrivacyRow(
                 icon = Icons.Rounded.Lock,
                 title = "App lock",
-                subtitle = "On · Face unlock",
+                subtitle = "On, Face unlock",
             )
             GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
             PrivacyRow(
                 icon = Icons.Rounded.Key,
                 title = "Recovery key",
-                subtitle = "Backed up · 12 words",
+                subtitle = "Backed up, 12 words",
             )
         }
 

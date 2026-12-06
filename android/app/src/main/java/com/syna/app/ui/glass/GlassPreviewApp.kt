@@ -34,15 +34,20 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
 
 /**
- * Entry point for the debug-only Liquid Glass v3 preview.
+ * Entry point for the debug-only Liquid Glass v6 preview.
  *
- * One root layer records the aurora field. Every glass control is a sibling of
- * that layer, so buttons refract live light rather than text. The content
- * surfaces themselves are neutral solids.
+ * The background is pure by default; only the custom nebula appearances record
+ * the aurora field behind the glass. Colour lives on the controls as a flowing
+ * rainbow, so the content surfaces stay neutral solids.
  */
 @Composable
 fun GlassPreviewApp() {
-    var dark by rememberSaveable { mutableStateOf(true) }
+    var appearanceName by rememberSaveable {
+        mutableStateOf(GlassAppearance.default.name)
+    }
+    var accentName by rememberSaveable {
+        mutableStateOf(GlassAccent.default.name)
+    }
     var tabName by rememberSaveable { mutableStateOf(GlassTab.CHATS.name) }
     var chatOpen by rememberSaveable { mutableStateOf(false) }
     var selectedConversationId by rememberSaveable {
@@ -51,7 +56,15 @@ fun GlassPreviewApp() {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
     var pendingReply by remember { mutableStateOf(false) }
+
+    val appearance = runCatching {
+        GlassAppearance.valueOf(appearanceName)
+    }.getOrDefault(GlassAppearance.default)
+    val accent = runCatching {
+        GlassAccent.valueOf(accentName)
+    }.getOrDefault(GlassAccent.default)
 
     val session = remember { GlassPreviewSession() }
     val selectedConversation = MockConversations.firstOrNull {
@@ -80,7 +93,7 @@ fun GlassPreviewApp() {
         }
     }
 
-    GlassTheme(dark = dark) {
+    GlassTheme(appearance = appearance, accent = accent) {
         val colors = LocalGlassColors.current
         val canvasColor = colors.canvas
         val backdropOnDraw: ContentDrawScope.() -> Unit = remember(canvasColor) {
@@ -91,11 +104,10 @@ fun GlassPreviewApp() {
             block
         }
         val fieldBackdrop = rememberLayerBackdrop(onDraw = backdropOnDraw)
-        val chatIntensity = when {
-            dark && chatOpen -> 0.120f
-            dark -> 0.160f
-            chatOpen -> 0.062f
-            else -> 0.085f
+        val fieldIntensity = when {
+            appearance.isNebula && chatOpen -> 0.120f
+            appearance.isNebula -> 0.160f
+            else -> 0f
         }
 
         CompositionLocalProvider(LocalGlassBackdrop provides fieldBackdrop) {
@@ -109,12 +121,15 @@ fun GlassPreviewApp() {
                         .fillMaxSize()
                         .layerBackdrop(fieldBackdrop),
                 ) {
-                    AuroraField(
-                        dark = dark,
-                        intensity = chatIntensity,
-                        readability = if (chatOpen) 1f else 0f,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (appearance.isNebula) {
+                        AuroraField(
+                            dark = colors.isDark,
+                            intensity = fieldIntensity,
+                            readability = if (chatOpen) 1f else 0f,
+                            warm = appearance == GlassAppearance.NEBULA_EMBER,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
 
                 Box(
@@ -163,17 +178,21 @@ fun GlassPreviewApp() {
                                 onBack = { chatOpen = false },
                             )
 
+                            GlassTab.CONTACTS.name -> GlassContactsScreen(
+                                onOpenChat = { conversation ->
+                                    selectedConversationId = conversation.id
+                                    chatOpen = true
+                                },
+                            )
+
                             GlassTab.PROFILE.name -> GlassProfileScreen(
-                                dark = dark,
-                                onToggleTheme = { dark = !dark },
+                                onOpenAppearance = { showAppearance = true },
                                 onOpenPrivacy = { showPrivacy = true },
                             )
 
                             else -> GlassChatsScreen(
-                                dark = dark,
                                 searchOpen = searchOpen,
                                 query = query,
-                                onToggleTheme = { dark = !dark },
                                 onOpenSearch = {
                                     searchOpen = true
                                 },
@@ -182,6 +201,11 @@ fun GlassPreviewApp() {
                                     query = ""
                                 },
                                 onQueryChange = { query = it },
+                                onCompose = {
+                                    searchOpen = false
+                                    query = ""
+                                    tabName = GlassTab.CONTACTS.name
+                                },
                                 onOpenChat = { conversation ->
                                     selectedConversationId = conversation.id
                                     searchOpen = false
@@ -236,6 +260,19 @@ fun GlassPreviewApp() {
                     onDismissRequest = { showPrivacy = false },
                 ) {
                     PrivacySheetContent(onClose = { showPrivacy = false })
+                }
+
+                GlassSheet(
+                    visible = showAppearance,
+                    onDismissRequest = { showAppearance = false },
+                ) {
+                    AppearanceSheetContent(
+                        appearance = appearance,
+                        accent = accent,
+                        onAppearance = { appearanceName = it.name },
+                        onAccent = { accentName = it.name },
+                        onClose = { showAppearance = false },
+                    )
                 }
             }
         }

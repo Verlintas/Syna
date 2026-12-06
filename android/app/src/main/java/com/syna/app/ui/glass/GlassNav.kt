@@ -27,6 +27,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -57,18 +58,19 @@ enum class GlassTab(
     val icon: ImageVector,
 ) {
     CHATS("Chats", "Chats", Icons.Rounded.Forum),
+    CONTACTS("Contacts", "Contacts", Icons.Rounded.Group),
     PROFILE("You", "Your profile", Icons.Rounded.PersonOutline),
     ;
 
     companion object {
-        val navEntries: List<GlassTab> = listOf(CHATS, PROFILE)
+        val navEntries: List<GlassTab> = listOf(CHATS, CONTACTS, PROFILE)
     }
 }
 
 /**
- * A neutral floating navigation bar with exactly two destinations. Only the
- * selected item is glass: the bar itself stays quiet so the controls are the
- * optical hero, not a glass panel.
+ * A neutral floating navigation bar with three destinations. Only the
+ * selected item is glass: the bar itself stays quiet so the controls remain
+ * the optical hero, not a glass panel.
  */
 @Composable
 fun GlassNav(
@@ -236,19 +238,22 @@ private fun NavItem(
                 contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier
-                    .size(if (selected) 22.dp else 21.dp)
+                    .size(if (selected) 20.dp else 19.dp)
                     .graphicsLayer {
                         scaleX = iconScale
                         scaleY = iconScale
                     },
             )
             if (showUnread) {
+                val accent = LocalGlassAccent.current
+                val unreadBrush = rememberGlassUnreadBrush(accent, colors.isDark)
                 Box(
                     modifier = Modifier
-                        .offset(x = 3.dp, y = (-1).dp)
-                        .size(5.dp)
+                        .offset(x = 4.dp, y = (-2).dp)
+                        .size(7.dp)
                         .clip(CircleShape)
-                        .background(colors.accent),
+                        .background(unreadBrush)
+                        .border(0.5.dp, colors.canvas.copy(alpha = 0.55f), CircleShape),
                 )
             }
         }

@@ -53,12 +53,14 @@ fun AuroraField(
     intensity: Float,
     readability: Float,
     modifier: Modifier = Modifier,
+    warm: Boolean = false,
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ShaderAuroraField(
             dark = dark,
             intensity = intensity,
             readability = readability,
+            warm = warm,
             modifier = modifier,
         )
     } else {
@@ -66,6 +68,7 @@ fun AuroraField(
             dark = dark,
             intensity = intensity,
             readability = readability,
+            warm = warm,
             modifier = modifier,
         )
     }
@@ -119,6 +122,7 @@ private fun ShaderAuroraField(
     dark: Boolean,
     intensity: Float,
     readability: Float,
+    warm: Boolean,
     modifier: Modifier,
 ) {
     val shader = remember {
@@ -127,12 +131,19 @@ private fun ShaderAuroraField(
             .getOrNull()
     }
     if (shader == null) {
-        GradientAuroraField(dark, intensity, readability, modifier)
+        GradientAuroraField(
+            dark = dark,
+            intensity = intensity,
+            readability = readability,
+            warm = warm,
+            modifier = modifier,
+        )
         return
     }
     val brush = remember(shader) { ShaderBrush(shader) }
     val phase by rememberFieldClock(paused = isReducedMotion())
     val darkFloat = if (dark) 1f else 0f
+    val warmFloat = if (warm) 1f else 0f
 
     LowResolutionLayer(modifier = modifier) {
         val width = size.width.coerceAtLeast(1f)
@@ -142,6 +153,7 @@ private fun ShaderAuroraField(
         shader.setFloatUniform("uDark", darkFloat)
         shader.setFloatUniform("uIntensity", intensity)
         shader.setFloatUniform("uReadability", readability)
+        shader.setFloatUniform("uWarm", warmFloat)
         drawRect(brush)
     }
 }
@@ -151,23 +163,35 @@ private fun GradientAuroraField(
     dark: Boolean,
     intensity: Float,
     readability: Float,
+    warm: Boolean,
     modifier: Modifier,
 ) {
     val phase by rememberFieldClock(paused = isReducedMotion())
-    val base = glassColorsFor(dark).canvas
-    val palette = listOf(
-        Color(0xFF4DE1FF),
-        Color(0xFF5EF2C4),
-        Color(0xFF8B5CF6),
-        Color(0xFFE85BFF),
-        Color(0xFFFF6B5F),
-        Color(0xFF4DE1FF),
-    )
-    val alpha = if (dark) {
+    val base = if (warm) Color(0xFF060505) else glassColorsFor(GlassAppearance.PURE_BLACK).canvas
+    val palette = if (warm) {
+        listOf(
+            Color(0xFFFF9D4D),
+            Color(0xFFFF6B5F),
+            Color(0xFFFF4F9A),
+            Color(0xFFC44BFF),
+            Color(0xFF7DF9D2),
+            Color(0xFFFF9D4D),
+        )
+    } else {
+        listOf(
+            Color(0xFF4DE1FF),
+            Color(0xFF5EF2C4),
+            Color(0xFF8B5CF6),
+            Color(0xFFE85BFF),
+            Color(0xFFFF6B5F),
+            Color(0xFF4DE1FF),
+        )
+    }
+    val alpha = (if (dark) {
         0.10f + intensity * 0.55f
     } else {
         0.045f + intensity * 0.45f
-    }
+    }) * (if (warm) 0.62f else 1f)
 
     LowResolutionLayer(modifier = modifier) {
         drawRect(base)
@@ -267,6 +291,7 @@ uniform float uTime;
 uniform float uDark;
 uniform float uIntensity;
 uniform float uReadability;
+uniform float uWarm;
 
 float hash21(float2 p) {
     p = fract(p * float2(123.34, 456.21));
@@ -280,11 +305,11 @@ float2 hash22(float2 p) {
 }
 
 float3 palette(float t) {
-    float3 cyan = float3(0.302, 0.882, 1.0);
-    float3 mint = float3(0.369, 0.949, 0.769);
-    float3 violet = float3(0.545, 0.361, 0.965);
-    float3 magenta = float3(0.910, 0.357, 1.0);
-    float3 coral = float3(1.0, 0.420, 0.373);
+    float3 cyan = mix(float3(0.302, 0.882, 1.0), float3(1.0, 0.710, 0.340), uWarm);
+    float3 mint = mix(float3(0.369, 0.949, 0.769), float3(0.490, 0.976, 0.824), uWarm);
+    float3 violet = mix(float3(0.545, 0.361, 0.965), float3(0.780, 0.360, 1.0), uWarm);
+    float3 magenta = mix(float3(0.910, 0.357, 1.0), float3(1.0, 0.340, 0.600), uWarm);
+    float3 coral = mix(float3(1.0, 0.420, 0.373), float3(1.0, 0.620, 0.300), uWarm);
     float x = fract(t) * 5.0;
     if (x < 1.0) return mix(cyan, mint, smoothstep(0.0, 1.0, x));
     if (x < 2.0) return mix(mint, violet, smoothstep(0.0, 1.0, x - 1.0));
@@ -334,7 +359,7 @@ half4 main(float2 fragCoord) {
     field += field * field * 0.45;
     field = field / (1.0 + field * 0.65);
     float glow = dot(field, float3(0.32, 0.44, 0.24));
-    field += glow * float3(0.35, 0.60, 1.0) * 0.10;
+    field += glow * mix(float3(0.35, 0.60, 1.0), float3(1.0, 0.45, 0.25), uWarm) * 0.10;
 
     // A sparse procedural sparkle adds depth without another loop or texture.
     float2 grid = uv * float2(24.0, 42.0);
@@ -349,8 +374,10 @@ half4 main(float2 fragCoord) {
     float fieldLum = dot(field, float3(0.32, 0.50, 0.18));
     float cap = mix(0.085, 0.22, uDark);
     float tintAlpha = clamp(fieldLum * uIntensity * 2.2, 0.0, cap);
+    tintAlpha *= mix(1.0, 0.58, uWarm);
     float3 tint = field / max(fieldLum, 0.0001);
     float3 base = mix(float3(0.969, 0.969, 0.973), float3(0.020, 0.020, 0.024), uDark);
+    base = mix(base, float3(0.024, 0.016, 0.014), uWarm);
     float3 color = mix(base, tint, tintAlpha);
 
     // Keep the chat reading band quiet while leaving the edges and the
