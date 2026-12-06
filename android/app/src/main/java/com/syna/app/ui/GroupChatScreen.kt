@@ -1003,7 +1003,7 @@ private fun GroupHeader(
                         when {
                             group.isEnded -> "Group ended, history only"
                             connected -> "${group.members.size} members, " +
-                                serverContextLabel(serverName, serverIdHex)
+                                v6ServerContextLabel(serverName, serverIdHex)
                             else -> "Offline, ${formatShortServerId(serverIdHex)}"
                         },
                         style = MaterialTheme.typography.labelSmall,

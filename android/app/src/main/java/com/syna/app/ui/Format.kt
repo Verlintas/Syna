@@ -80,6 +80,13 @@ fun formatShortServerId(serverIdHex: String, hexDigits: Int = 10): String {
 fun serverContextLabel(serverName: String, serverIdHex: String): String {
     val name = serverName.trim().ifBlank { "Syna server" }
     val id = formatShortServerId(serverIdHex)
+    return if (id.isBlank()) name else "$name · $id"
+}
+
+/** v6 headers use a comma rather than middle dots for server metadata. */
+fun v6ServerContextLabel(serverName: String, serverIdHex: String): String {
+    val name = serverName.trim().ifBlank { "Syna server" }
+    val id = formatShortServerId(serverIdHex)
     return if (id.isBlank()) name else "$name, $id"
 }
 

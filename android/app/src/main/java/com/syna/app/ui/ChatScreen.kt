@@ -1083,7 +1083,7 @@ private fun ChatHeader(
                             text = if (!connected) {
                                 "Offline, ${formatShortServerId(serverIdHex)}"
                             } else {
-                                serverContextLabel(serverName, serverIdHex)
+                                v6ServerContextLabel(serverName, serverIdHex)
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (connected) visuals.mutedText else visuals.danger,
