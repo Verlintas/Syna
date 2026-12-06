@@ -14,14 +14,11 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -53,25 +49,13 @@ import kotlin.math.sin
 fun GlassEyebrow(
     text: String,
     modifier: Modifier = Modifier,
-    tint: Color = LocalGlassColors.current.coral,
 ) {
-    val colors = LocalGlassColors.current
-    Row(
+    Text(
+        text = text,
+        style = LocalGlassType.current.overline,
+        color = LocalGlassColors.current.inkTertiary,
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Canvas(modifier = Modifier.size(6.dp)) {
-            drawCircle(
-                brush = Brush.linearGradient(listOf(tint, colors.cyan)),
-            )
-        }
-        Text(
-            text = text,
-            style = LocalGlassType.current.overline,
-            color = colors.inkTertiary,
-        )
-    }
+    )
 }
 
 @Composable
@@ -79,28 +63,12 @@ fun GlassSectionLabel(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalGlassColors.current
-    Row(
-        modifier = modifier.padding(start = 6.dp, top = 6.dp, bottom = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .width(20.dp)
-                .heightIn(min = 1.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(colors.coral.copy(alpha = 0.85f), colors.cyan.copy(alpha = 0.15f)),
-                    ),
-                ),
-        )
-        Text(
-            text = text.uppercase(),
-            style = LocalGlassType.current.overline,
-            color = colors.inkTertiary,
-        )
-    }
+    Text(
+        text = text.uppercase(),
+        style = LocalGlassType.current.overline,
+        color = LocalGlassColors.current.inkTertiary,
+        modifier = modifier.padding(start = 4.dp, top = 10.dp, bottom = 5.dp),
+    )
 }
 
 @Composable
@@ -111,23 +79,16 @@ fun GlassUnreadBadge(
     val colors = LocalGlassColors.current
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 21.dp, minHeight = 21.dp)
+            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(listOf(colors.coral, colors.peach)),
-            )
-            .border(
-                width = 0.7.dp,
-                color = Color.White.copy(alpha = 0.48f),
-                shape = CircleShape,
-            )
+            .background(colors.accent)
             .padding(horizontal = 6.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = if (count > 9) "9+" else count.toString(),
             style = LocalGlassType.current.bubbleMeta,
-            color = colors.onLuminous,
+            color = colors.onAccent,
         )
     }
 }
@@ -135,45 +96,11 @@ fun GlassUnreadBadge(
 @Composable
 fun GlassPresenceDot(
     modifier: Modifier = Modifier,
-    color: Color = LocalGlassColors.current.mint,
+    color: Color = LocalGlassColors.current.accent,
 ) {
     Canvas(modifier = modifier.size(6.dp)) {
-        drawCircle(color = color.copy(alpha = 0.22f), radius = size.minDimension * 0.9f)
-        drawCircle(color = color, radius = size.minDimension * 0.42f)
-    }
-}
-
-@Composable
-fun GlassSecurityPill(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalGlassColors.current
-    GlassSurface(
-        modifier = modifier,
-        shape = CircleShape,
-        tint = colors.mint,
-        secondaryTint = colors.cyan,
-        intensity = 0.7f,
-        elevated = false,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = colors.inkSecondary,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = text,
-                style = LocalGlassType.current.micro,
-                color = colors.inkSecondary,
-            )
-        }
+        drawCircle(color = color.copy(alpha = 0.18f), radius = size.minDimension * 0.95f)
+        drawCircle(color = color, radius = size.minDimension * 0.40f)
     }
 }
 
@@ -184,7 +111,6 @@ fun GlassSettingRow(
     subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = LocalGlassColors.current.coral,
     showChevron: Boolean = true,
 ) {
     val colors = LocalGlassColors.current
@@ -194,8 +120,8 @@ fun GlassSettingRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .glassPress(interaction, pressedScale = 0.988f)
-            .clip(RoundedCornerShape(18.dp))
+            .glassPress(interaction, pressedScale = 0.990f)
+            .clip(RoundedCornerShape(16.dp))
             .background(if (pressed) colors.ink.copy(alpha = 0.045f) else Color.Transparent)
             .clickable(
                 interactionSource = interaction,
@@ -212,28 +138,17 @@ fun GlassSettingRow(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            tint.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
-                            colors.cyan.copy(alpha = if (colors.isDark) 0.10f else 0.07f),
-                        ),
-                    ),
-                )
-                .border(
-                    width = 0.8.dp,
-                    color = Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.6f),
-                    shape = CircleShape,
-                ),
+                .background(colors.surfaceRaised)
+                .border(1.dp, colors.hairline, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(19.dp),
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(18.dp),
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -271,7 +186,7 @@ fun GlassTypingDots(
 ) {
     val reducedMotion = isReducedMotion()
     if (reducedMotion) {
-        Canvas(modifier = modifier.size(width = 30.dp, height = 14.dp)) {
+        Canvas(modifier = modifier.size(width = 26.dp, height = 14.dp)) {
             drawTypingDots(0.55f, tint)
         }
     } else {
@@ -284,7 +199,7 @@ fun GlassTypingDots(
             ),
             label = "typing-phase",
         )
-        Canvas(modifier = modifier.size(width = 30.dp, height = 14.dp)) {
+        Canvas(modifier = modifier.size(width = 26.dp, height = 14.dp)) {
             drawTypingDots(phase, tint)
         }
     }
@@ -294,13 +209,13 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTypingDots(
     phase: Float,
     tint: Color,
 ) {
-    val radius = 2.4.dp.toPx()
+    val radius = 2.3.dp.toPx()
     val gap = size.width / 4f
     repeat(3) { index ->
         val wave = ((sin(phase * 2.0 * PI - index * 0.9) + 1.0) / 2.0).toFloat()
         drawCircle(
-            color = tint.copy(alpha = 0.280f + wave * 0.65f),
-            radius = radius + wave * 0.45.dp.toPx(),
+            color = tint.copy(alpha = 0.280f + wave * 0.62f),
+            radius = radius + wave * 0.4.dp.toPx(),
             center = Offset(gap * (index + 1), size.height * 0.5f),
         )
     }
@@ -311,7 +226,6 @@ fun GlassTypingRow(
     label: String,
     modifier: Modifier = Modifier,
     initials: String = "",
-    avatarColors: List<Color> = emptyList(),
 ) {
     val colors = LocalGlassColors.current
     Row(
@@ -326,31 +240,53 @@ fun GlassTypingRow(
         if (initials.isNotBlank()) {
             GlassAvatar(
                 initials = initials,
-                colors = avatarColors,
                 size = 26.dp,
             )
         }
-        GlassSurface(
-            shape = RoundedCornerShape(18.dp),
-            tint = colors.mint,
-            secondaryTint = colors.cyan,
-            intensity = 0.65f,
-            elevated = false,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.bubbleIncoming)
+                .border(1.dp, colors.hairline, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GlassTypingDots(tint = colors.inkSecondary)
-                Text(
-                    text = label,
-                    style = LocalGlassType.current.caption,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            GlassTypingDots(tint = colors.inkSecondary)
+            Text(
+                text = label,
+                style = LocalGlassType.current.caption,
+                color = colors.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+    }
+}
+
+@Composable
+fun SecurityCaption(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = colors.inkTertiary,
+            modifier = Modifier.size(11.dp),
+        )
+        Text(
+            text = text,
+            style = LocalGlassType.current.caption,
+            color = colors.inkSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

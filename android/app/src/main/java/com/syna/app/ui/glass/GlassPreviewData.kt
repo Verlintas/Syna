@@ -3,8 +3,6 @@ package com.syna.app.ui.glass
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
-import androidx.compose.ui.graphics.Color
-
 /**
  * Preview-only mock data. Nothing here touches the repository, network or
  * encrypted state; the debug activity owns it for the duration of the demo.
@@ -29,7 +27,6 @@ data class GlassConversation(
     val initials: String,
     val preview: String,
     val time: String,
-    val avatarColors: List<Color>,
     val unread: Int = 0,
     val pinned: Boolean = false,
     val muted: Boolean = false,
@@ -48,7 +45,6 @@ val MockConversations: List<GlassConversation> = listOf(
         initials = "ML",
         preview = "I'll bring the camera that makes me look mysterious.",
         time = "09:42",
-        avatarColors = listOf(Color(0xFFE86050), Color(0xFFF3A168)),
         unread = 2,
         pinned = true,
         online = true,
@@ -62,7 +58,6 @@ val MockConversations: List<GlassConversation> = listOf(
         initials = "AS",
         preview = "Noah: Uploaded the final type specimens for the winter issue.",
         time = "08:12",
-        avatarColors = listOf(Color(0xFF7861DB), Color(0xFF69B7D9)),
         muted = true,
         isGroup = true,
         presence = "6 members",
@@ -75,7 +70,6 @@ val MockConversations: List<GlassConversation> = listOf(
         initials = "EC",
         preview = "Voice note · 0:42",
         time = "Yesterday",
-        avatarColors = listOf(Color(0xFF2E9F84), Color(0xFF69CFB0)),
         unread = 1,
         online = true,
         presence = "Online now",
@@ -87,7 +81,6 @@ val MockConversations: List<GlassConversation> = listOf(
         initials = "ST",
         preview = "Sofia: I booked the window table for six. Bring something to share.",
         time = "Tue",
-        avatarColors = listOf(Color(0xFFD97945), Color(0xFFE6A1A6)),
         unread = 4,
         isGroup = true,
         presence = "8 members",
@@ -100,7 +93,6 @@ val MockConversations: List<GlassConversation> = listOf(
         initials = "NO",
         preview = "Sent you the keys for the Berlin apartment. Safe travels.",
         time = "Mon",
-        avatarColors = listOf(Color(0xFF8B63D8), Color(0xFFD17EAF)),
         presence = "Last seen 18m ago",
         autoReply = "Anytime. Tell Berlin I said hello.",
     ),

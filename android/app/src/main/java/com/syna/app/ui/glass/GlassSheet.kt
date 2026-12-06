@@ -1,9 +1,13 @@
 package com.syna.app.ui.glass
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -30,117 +34,116 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
- * A bottom-anchored glass sheet with a scrim, a grab handle and an animated
- * entrance. The sheet itself is near-opaque under its chromatic rim so long
- * security copy stays readable at large font sizes.
+ * A real glass bottom sheet, composed in the same window as the screen so it
+ * can sample the root backdrop. The content behind the sheet stays visible
+ * through the lens; the surface tint is raised just enough to keep long
+ * security copy readable.
  */
 @Composable
 fun GlassSheet(
+    visible: Boolean,
+    backdrop: Backdrop,
     onDismissRequest: () -> Unit,
-    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalGlassColors.current
-    var visible by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val dismiss: () -> Unit = {
+    var rendered by remember { mutableStateOf(visible) }
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(if (visible) 240 else 180, easing = GlassMotion.ComfortableEase),
+        label = "sheet-scrim",
+    )
+
+    LaunchedEffect(visible) {
         if (visible) {
-            visible = false
-            scope.launch {
-                delay(190)
-                onDismissRequest()
-            }
+            rendered = true
+        } else if (rendered) {
+            delay(300)
+            rendered = false
         }
     }
-    LaunchedEffect(Unit) { visible = true }
 
-    Dialog(
-        onDismissRequest = dismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        BoxWithConstraints(
-            modifier = modifier
+    if (!rendered) return
+
+    BackHandler(enabled = visible, onBack = onDismissRequest)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
                 .fillMaxSize()
-                .background(colors.scrim),
+                .background(colors.scrim.copy(alpha = colors.scrim.alpha * scrimAlpha))
+                .semantics { contentDescription = "Dismiss sheet" }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest,
+                ),
+        )
+
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.84f,
+                    stiffness = 320f,
+                ),
+                initialOffsetY = { it },
+            ) + fadeIn(tween(180)) + scaleIn(
+                animationSpec = spring(dampingRatio = 0.9f, stiffness = 360f),
+                initialScale = 0.98f,
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f),
+            ),
+            exit = slideOutVertically(
+                animationSpec = tween(220, easing = GlassMotion.ExitEase),
+                targetOffsetY = { it },
+            ) + fadeOut(tween(150)),
         ) {
-            Box(
+            GlassSurface(
+                backdrop = backdrop,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .semantics { contentDescription = "Dismiss sheet" }
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight * 0.92f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = dismiss,
+                        onClick = {},
                     ),
-            )
-            AnimatedVisibility(
-                visible = visible,
-                modifier = Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically(
-                    animationSpec = tween(GlassMotion.SCREEN_MS, easing = GlassMotion.ComfortableEase),
-                    initialOffsetY = { it },
-                ) + fadeIn(tween(180)),
-                exit = slideOutVertically(
-                    animationSpec = tween(190, easing = GlassMotion.ExitEase),
-                    targetOffsetY = { it },
-                ) + fadeOut(tween(140)),
+                shape = GlassSheetShape,
+                surfaceTint = colors.glassSheet,
+                contentPadding = PaddingValues(0.dp),
             ) {
-                GlassSurface(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = maxHeight * 0.92f),
-                    shape = GlassSheetShape,
-                    tint = colors.violet,
-                    secondaryTint = colors.cyan,
-                    intensity = 1.2f,
-                    refract = true,
-                    contentPadding = PaddingValues(0.dp),
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp)
+                        .padding(top = 10.dp, bottom = 22.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .matchParentSize()
-                            .background(colors.sheet.copy(alpha = 0.93f)),
+                            .align(Alignment.CenterHorizontally)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .background(
+                                color = colors.inkTertiary.copy(alpha = 0.40f),
+                                shape = RoundedCornerShape(2.dp),
+                            ),
                     )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 22.dp)
-                            .padding(top = 10.dp, bottom = 22.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .width(38.dp)
-                                .height(4.dp)
-                                .background(
-                                    color = colors.inkTertiary.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(2.dp),
-                                ),
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        content()
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    content()
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
         }

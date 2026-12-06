@@ -61,6 +61,7 @@ client without review.
 | ZXing core and `zxing-android-embedded` | Apache-2.0 | QR/barcode support. |
 | UnifiedPush Android connector | Apache-2.0 | Wake-delivery integration; confirm the connector artifact's notice. |
 | JNA | Apache-2.0 OR LGPL-2.1-or-later | This project uses the Apache-2.0 option; do not switch to LGPL for the client without review. |
+| Backdrop (`io.github.kyant0:backdrop:2.0.2`, with `io.github.kyant0:shapes`) | Apache-2.0 | Compose Multiplatform optical backdrop / Liquid Glass effects, used only by the debug preview. |
 | JUnit 4 | EPL-1.0 | Test-only; not shipped in the APK. |
 | AndroidX Test: `runner`, `ext:junit`, `core` | Apache-2.0 | Instrumentation tests only. |
 

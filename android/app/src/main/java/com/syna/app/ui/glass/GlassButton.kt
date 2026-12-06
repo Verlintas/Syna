@@ -5,14 +5,13 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,19 +27,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * A light, quick haptic for taps. Button sends use a heavier confirm tick.
- * These are view-level haptics, so no vibration permission is required.
+ * A light, quick haptic for taps. Send and primary actions use a heavier
+ * confirm tick. These are view-level haptics, so no vibration permission is
+ * required.
  */
 @Composable
 fun rememberGlassHaptic(): GlassHaptic {
@@ -64,9 +63,8 @@ class GlassHaptic internal constructor(private val view: View) {
 }
 
 /**
- * Spring press feedback shared by every tappable glass element. The spring is
- * intentionally under-damped on the way down and calm on release, which gives
- * the surface a little liquid weight.
+ * Spring press feedback shared by tappable controls. It scales at draw time so
+ * translucent glass does not need an extra offscreen layer.
  */
 @Composable
 fun Modifier.glassPress(
@@ -90,181 +88,102 @@ fun Modifier.glassPress(
     }
 }
 
-/** Circular glass action button, used in headers, the composer and nav. */
+/**
+ * Neutral circular action. Header controls are deliberately not glass: only
+ * the floating navigation, composer, search, relay status and sheet use the
+ * optical material.
+ */
 @Composable
-fun GlassIconButton(
+fun NeutralIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
-    iconSize: Dp = 20.dp,
-    tint: Color = LocalGlassColors.current.coral,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 19.dp,
+    tint: Color = LocalGlassColors.current.inkSecondary,
     selected: Boolean = false,
     enabled: Boolean = true,
 ) {
     val colors = LocalGlassColors.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val haptic = rememberGlassHaptic()
-    val illumination by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = GlassMotion.Press,
-        label = "icon-illumination",
-    )
     Box(
         modifier = modifier
             .size(size)
             .glassPress(interaction)
-            .alpha(if (enabled) 1f else 0.45f),
+            .alpha(if (enabled) 1f else 0.42f)
+            .clip(CircleShape)
+            .background(if (selected) colors.surfaceRaised else colors.surface.copy(alpha = 0.72f))
+            .border(1.dp, colors.hairline, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    haptic.tap()
+                    onClick()
+                },
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        GlassSurface(
-            modifier = Modifier.fillMaxSize(),
-            shape = CircleShape,
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
             tint = tint,
-            secondaryTint = colors.cyan,
-            intensity = if (selected) 1.25f else 0.9f,
-            elevated = true,
-        ) {}
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Button,
-                    onClick = {
-                        haptic.tap()
-                        onClick()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.22f * illumination),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (selected) colors.ink else colors.inkSecondary,
-                modifier = Modifier.size(iconSize),
-            )
-        }
+            modifier = Modifier.size(iconSize),
+        )
     }
 }
 
-/** Primary (luminous) or secondary (neutral glass) action pill. */
+/** Solid coral primary action, used sparingly (sheet confirmation). */
 @Composable
-fun GlassButton(
+fun AccentButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    prominent: Boolean = true,
     enabled: Boolean = true,
-    fillWidth: Boolean = false,
 ) {
     val colors = LocalGlassColors.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val haptic = rememberGlassHaptic()
-    val illumination by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = GlassMotion.Press,
-        label = "button-illumination",
-    )
-    val containerModifier = modifier
-        .glassPress(interaction, pressedScale = 0.965f)
-        .alpha(if (enabled) 1f else 0.5f)
-
-    val content: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Button,
-                    onClick = {
-                        haptic.confirm()
-                        onClick()
-                    },
-                )
-                .heightIn(min = 52.dp)
-                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-                .padding(horizontal = 24.dp, vertical = 14.dp),
-            horizontalArrangement = if (fillWidth) {
-                Arrangement.Center
-            } else {
-                Arrangement.spacedBy(9.dp)
-            },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (prominent) colors.onLuminous else colors.ink,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Text(
-                text = text,
-                style = LocalGlassType.current.button,
-                color = if (prominent) colors.onLuminous else colors.ink,
+    Row(
+        modifier = modifier
+            .glassPress(interaction, pressedScale = 0.965f)
+            .alpha(if (enabled) 1f else 0.45f)
+            .heightIn(min = 52.dp)
+            .clip(CircleShape)
+            .background(colors.accent)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    haptic.confirm()
+                    onClick()
+                },
+            )
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.onAccent,
+                modifier = Modifier.size(18.dp),
             )
         }
-    }
-
-    if (prominent) {
-        LuminousGlassSurface(
-            modifier = containerModifier,
-            shape = CircleShape,
-        ) {
-            content()
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.16f * illumination),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-        }
-    } else {
-        GlassSurface(
-            modifier = containerModifier,
-            shape = CircleShape,
-            tint = colors.cyan,
-        ) {
-            content()
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.16f * illumination),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-        }
+        Text(
+            text = text,
+            style = LocalGlassType.current.button,
+            color = colors.onAccent,
+            modifier = Modifier.padding(start = if (icon == null) 0.dp else 8.dp),
+        )
     }
 }
 
@@ -275,12 +194,11 @@ fun GlassThemeToggle(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalGlassColors.current
-    GlassIconButton(
+    NeutralIconButton(
         icon = if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
         contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode",
         onClick = onToggle,
         modifier = modifier,
-        tint = if (dark) colors.peach else colors.violet,
+        tint = LocalGlassColors.current.inkSecondary,
     )
 }

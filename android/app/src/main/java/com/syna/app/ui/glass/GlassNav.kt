@@ -2,8 +2,9 @@ package com.syna.app.ui.glass
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,19 +31,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.Backdrop
 
 enum class GlassTab(
     val label: String,
@@ -54,215 +51,75 @@ enum class GlassTab(
 }
 
 /**
- * Floating three-item glass navigation. The selected item sits inside a
- * movable lens: a tinted glass capsule that changes colour and glides on a
- * spring instead of snapping between tabs.
+ * Floating three-item glass navigation. The bar is real optical glass over the
+ * screen; the selected item glides on a spring inside a neutral inner capsule,
+ * with one small coral index mark.
  */
 @Composable
 fun GlassNav(
+    backdrop: Backdrop,
     selected: GlassTab,
     onSelect: (GlassTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
     val hideLabels = isLargeGlassFont()
-    val navHeight = if (hideLabels) 56.dp else 66.dp
-    val accents = remember(colors) {
-        listOf(colors.coral, colors.cyan, colors.violet)
-    }
-    val lensTint by animateColorAsState(
-        targetValue = accents[selected.ordinal],
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = 380,
-            easing = GlassMotion.ComfortableEase,
-        ),
-        label = "nav-lens-tint",
-    )
+    val navHeight = if (hideLabels) 56.dp else 64.dp
     val haptic = rememberGlassHaptic()
 
     GlassSurface(
+        backdrop = backdrop,
         modifier = modifier.fillMaxWidth(),
         shape = CircleShape,
-        tint = lensTint,
-        secondaryTint = colors.peach,
-        intensity = 1.15f,
-        refract = false,
+        surfaceTint = colors.glassFillStrong,
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(6.dp),
+                .height(navHeight)
+                .padding(4.dp),
         ) {
-            BoxWithConstraints(
+            val itemWidth = maxWidth / GlassTab.entries.size
+            val lensOffset by animateDpAsState(
+                targetValue = itemWidth * selected.ordinal,
+                animationSpec = GlassMotion.Lens,
+                label = "nav-lens-offset",
+            )
+
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(navHeight),
+                    .offset(x = lensOffset)
+                    .width(itemWidth)
+                    .fillMaxHeight()
+                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                    .clip(CircleShape)
+                    .background(colors.glassLens)
+                    .border(1.dp, colors.glassLensEdge, CircleShape),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val itemWidth = maxWidth / GlassTab.entries.size
-                val offset by animateDpAsState(
-                    targetValue = itemWidth * selected.ordinal,
-                    animationSpec = GlassMotion.Lens,
-                    label = "nav-lens-offset",
-                )
-                val density = androidx.compose.ui.platform.LocalDensity.current
-                val secondary = accents[(selected.ordinal + 1) % accents.size]
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(),
-                ) {
-                    drawNavBackdrop(
-                        colors = colors,
-                        tint = lensTint,
-                        secondaryTint = secondary,
+                GlassTab.entries.forEach { tab ->
+                    NavItem(
+                        tab = tab,
+                        selected = tab == selected,
+                        width = itemWidth,
+                        hideLabel = hideLabels,
+                        onClick = {
+                            if (tab != selected) {
+                                haptic.tap()
+                                onSelect(tab)
+                            }
+                        },
                     )
-                    drawNavLens(
-                        left = with(density) { offset.toPx() },
-                        itemWidth = with(density) { itemWidth.toPx() },
-                        tint = lensTint,
-                        secondaryTint = secondary,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassTab.entries.forEach { tab ->
-                        NavItem(
-                            tab = tab,
-                            selected = tab == selected,
-                            width = itemWidth,
-                            hideLabel = hideLabels,
-                            onClick = {
-                                if (tab != selected) {
-                                    haptic.tap()
-                                    onSelect(tab)
-                                }
-                            },
-                        )
-                    }
                 }
             }
         }
     }
 }
 
-/**
- * A dense inner layer makes the floating nav readable over chat content and
- * also masks the previous lens position on devices whose compositor keeps
- * translucent canvas layers between frames.
- */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNavBackdrop(
-    colors: GlassColors,
-    tint: Color,
-    secondaryTint: Color,
-) {
-    val radius = size.height * 0.5f
-    drawRoundRect(
-        brush = Brush.verticalGradient(
-            colors = if (colors.isDark) {
-                listOf(Color(0xFF111114), Color(0xFF070708))
-            } else {
-                listOf(Color(0xFFFFFFFF), Color(0xFFF3F1EC))
-            },
-            startY = 0f,
-            endY = size.height,
-        ),
-        cornerRadius = CornerRadius(radius, radius),
-    )
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                tint.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
-                secondaryTint.copy(alpha = if (colors.isDark) 0.055f else 0.05f),
-                Color.Transparent,
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(size.width, size.height),
-        ),
-        cornerRadius = CornerRadius(radius, radius),
-    )
-    drawRoundRect(
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (colors.isDark) 0.10f else 0.45f),
-                Color.Transparent,
-                Color.White.copy(alpha = if (colors.isDark) 0.035f else 0.18f),
-            ),
-        ),
-        cornerRadius = CornerRadius(radius, radius),
-        style = Stroke(width = 0.7.dp.toPx()),
-    )
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNavLens(
-    left: Float,
-    itemWidth: Float,
-    tint: Color,
-    secondaryTint: Color,
-) {
-    val inset = 2.dp.toPx()
-    val lensWidth = (itemWidth - inset * 2f).coerceAtLeast(1f)
-    val lensHeight = (size.height - inset * 2f).coerceAtLeast(1f)
-    val radius = lensHeight * 0.5f
-    val topLeft = Offset(left + inset, inset)
-    val lensSize = Size(lensWidth, lensHeight)
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                tint.copy(alpha = 0.30f),
-                secondaryTint.copy(alpha = 0.15f),
-                tint.copy(alpha = 0.22f),
-            ),
-            start = topLeft,
-            end = Offset(topLeft.x + lensWidth, topLeft.y + lensHeight),
-        ),
-        topLeft = topLeft,
-        size = lensSize,
-        cornerRadius = CornerRadius(radius, radius),
-    )
-    drawRoundRect(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.18f),
-                Color.Transparent,
-            ),
-            center = Offset(topLeft.x + lensWidth * 0.28f, topLeft.y + lensHeight * 0.12f),
-            radius = lensWidth * 0.75f,
-        ),
-        topLeft = topLeft,
-        size = lensSize,
-        cornerRadius = CornerRadius(radius, radius),
-    )
-    drawRoundRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color.Black.copy(alpha = 0.10f),
-            ),
-            startY = topLeft.y,
-            endY = topLeft.y + lensHeight,
-        ),
-        topLeft = topLeft,
-        size = lensSize,
-        cornerRadius = CornerRadius(radius, radius),
-    )
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.52f),
-                tint.copy(alpha = 0.45f),
-                Color.White.copy(alpha = 0.10f),
-            ),
-            start = topLeft,
-            end = Offset(topLeft.x + lensWidth, topLeft.y + lensHeight),
-        ),
-        topLeft = topLeft,
-        size = lensSize,
-        cornerRadius = CornerRadius(radius, radius),
-        style = Stroke(width = 0.9.dp.toPx()),
-    )
-}
 @Composable
 private fun NavItem(
     tab: GlassTab,
@@ -297,7 +154,7 @@ private fun NavItem(
                 onClick = onClick,
             )
             .then(label)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -314,7 +171,16 @@ private fun NavItem(
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier.padding(top = 1.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .padding(top = 3.dp)
+                    .size(3.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) colors.accent else androidx.compose.ui.graphics.Color.Transparent,
+                    ),
             )
         }
     }

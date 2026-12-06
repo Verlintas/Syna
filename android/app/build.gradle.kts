@@ -13,7 +13,6 @@ import org.w3c.dom.Element
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -29,7 +28,8 @@ plugins {
 val synaApplicationId = "com.syna.app"
 val synaMinSdk = 28
 val synaTargetSdk = 36
-val synaCompileSdk = 36
+val synaCompileSdk = 37
+val synaCompileSdkMinor = 2
 
 val synaVersionCode = providers.gradleProperty("syna.versionCode").orNull
     ?.toIntOrNull()
@@ -261,7 +261,11 @@ abstract class VerifyReleaseConfigTask : DefaultTask() {
 
 android {
     namespace = synaApplicationId
-    compileSdk = synaCompileSdk
+    compileSdk {
+        version = release(synaCompileSdk) {
+            minorApiLevel = synaCompileSdkMinor
+        }
+    }
 
     defaultConfig {
         applicationId = synaApplicationId
@@ -375,6 +379,19 @@ kotlin {
     }
 }
 
+// Backdrop 2.0.2 is a Compose Multiplatform artifact. Its Android AAR is built
+// against the current CMP train (Compose 1.13 on Android); the app consumes the
+// equivalent AndroidX Compose BOM release. Excluding the CMP wrapper modules
+// keeps the dependency graph on the AndroidX artifacts instead of resolving a
+// second copy of Compose.
+configurations.configureEach {
+    exclude(group = "org.jetbrains.compose.foundation")
+    exclude(group = "org.jetbrains.compose.ui")
+    exclude(group = "org.jetbrains.compose.runtime")
+    exclude(group = "org.jetbrains.compose.animation")
+    exclude(group = "org.jetbrains.compose.collection-internal")
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.core.ktx)
@@ -392,6 +409,7 @@ dependencies {
     implementation("org.unifiedpush.android:connector:3.1.0")
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
     implementation(libs.zxing.core)
+    implementation(libs.backdrop)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation("junit:junit:4.13.2")
