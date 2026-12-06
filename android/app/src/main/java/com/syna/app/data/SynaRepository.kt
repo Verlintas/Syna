@@ -8621,26 +8621,43 @@ class SynaRepository(context: Context) {
             return client.fetchEnvelopes(mailboxId, afterSeq, token, FETCH_BATCH)
         }
         mutex.unlock()
-        val batch = try {
-            client.fetchEnvelopes(mailboxId, afterSeq, token, FETCH_BATCH)
+        val result = try {
+            Result.success(
+                client.fetchEnvelopes(mailboxId, afterSeq, token, FETCH_BATCH),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Result.failure(failure)
         } finally {
             // Re-lock even when the polling job is cancelled. The enclosing
             // mutex.withLock must always see a locked mutex in its finally, or
             // it could release a lock now owned by another coroutine.
             withContext(NonCancellable) { mutex.lock() }
         }
-        return batch.takeIf {
-            pollFetchScopeIsCurrent(
-                expectedServerId = serverId,
-                expectedIdentityId = mailboxId,
-                expectedApi = client,
-                currentServerId = current.serverIdHex,
-                currentIdentityId = identity?.synaIdHex().orEmpty(),
-                currentApi = api,
-                activeServerId = current.activeServerId,
-                backgroundSyncing = backgroundSyncing,
-            )
+        val scopeIsCurrent = pollFetchScopeIsCurrent(
+            expectedServerId = serverId,
+            expectedIdentityId = mailboxId,
+            expectedApi = client,
+            currentServerId = current.serverIdHex,
+            currentIdentityId = identity?.synaIdHex().orEmpty(),
+            currentApi = api,
+            activeServerId = current.activeServerId,
+            backgroundSyncing = backgroundSyncing,
+        )
+        if (!scopeIsCurrent) {
+            // The request used an API instance that a server switch, reconnect,
+            // or reviewed certificate re-pin has since replaced. Its failure
+            // belongs to the old scope: never clear the new token, reopen a pin
+            // review, or merge the page.
+            if (BuildConfig.DEBUG) {
+                result.exceptionOrNull()?.let {
+                    Log.d(TAG, "Discarded stale poll failure: ${it.javaClass.simpleName}")
+                }
+            }
+            return null
         }
+        return result.getOrThrow()
     }
 
     private suspend fun processBlockedDirectLocked(
