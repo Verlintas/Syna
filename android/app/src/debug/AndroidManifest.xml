@@ -7,6 +7,44 @@
         android:usesCleartextTraffic="true"
         tools:replace="android:usesCleartextTraffic">
 
+        <!-- Debug-only Liquid Glass preview. Installing the debug variant as
+             com.syna.app.glass puts it side by side with the release app.
+             Exported so adb can launch it explicitly; the launcher filter makes
+             the preview the natural entry point for this prototype branch. -->
+        <activity
+            android:name=".debug.GlassPreviewActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Syna.GlassPreview"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- This prototype is a single preview surface. Hide the release
+             launcher aliases in the .glass variant so there is exactly one
+             icon and it opens GlassPreviewActivity. -->
+        <activity-alias
+            android:name=".LauncherBlackBlend"
+            tools:node="remove" />
+        <activity-alias
+            android:name=".LauncherBlackMelting"
+            tools:node="remove" />
+        <activity-alias
+            android:name=".LauncherWhiteBlend"
+            tools:node="remove" />
+        <activity-alias
+            android:name=".LauncherWhiteWave"
+            tools:node="remove" />
+        <activity-alias
+            android:name=".LauncherSpecialGold"
+            tools:node="remove" />
+        <activity-alias
+            android:name=".LauncherSpecialTrans"
+            tools:node="remove" />
+
         <!-- Separate-process writer for the SIGKILL last-good snapshot test.
              The type is never used (this service never calls startForeground);
              it keeps the ForegroundServiceType lint check quiet when lint looks

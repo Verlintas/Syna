@@ -79,7 +79,7 @@ client without review.
 
 | Family / examples | Likely license | Notes |
 | --- | --- | --- |
-| Instrument Serif, Instrument Sans (`site/assets/fonts/`) | SIL OFL 1.1 | Self-hosted webfonts. Keep `site/assets/fonts/OFL.txt` with the font files. |
+| Instrument Serif, Instrument Sans (`site/assets/fonts/`, `android/app/src/main/res/font/`) | SIL OFL 1.1 | Self-hosted webfonts and Android TTF instances. Keep `site/assets/fonts/OFL.txt` and `android/app/src/main/assets/fonts/OFL.txt` with the font files. |
 | Syna logo/mark (`site/assets/syna-logo.png`, `site/assets/syna-mark.png`) | Project branding | Not licensed for reuse as a mark; see [docs/licensing.md](docs/licensing.md). |
 
 ## Licensing cautions

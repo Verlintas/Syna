@@ -300,6 +300,9 @@ android {
 
     buildTypes {
         debug {
+            // The Liquid Glass preview installs beside the release app without
+            // sharing its package. Release identity stays com.syna.app.
+            applicationIdSuffix = ".glass"
             isMinifyEnabled = false
             isShrinkResources = false
             isDebuggable = true
