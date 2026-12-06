@@ -22,27 +22,30 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.kyant.backdrop.Backdrop
 import com.syna.app.R
 
 // ---------------------------------------------------------------------------
-// Liquid Glass v0.2.1 — optical material, neutral canvas
+// Liquid Glass v3 — glass controls over a living light field
 //
-// There is exactly one chromatic accent (coral). Everything else is black,
-// white or grey. Glass gets its colour from the content behind it, not from
-// painted gradients. Instrument Serif is reserved for the Chats masthead;
-// Instrument Sans carries every other piece of text.
+// The canvas is near-black or pearl grey. A single AGSL aurora field supplies
+// all colour and light; the app itself uses one coral accent. Glass is reserved
+// for interactive controls, never for rows, bubbles or settings. Space Grotesk
+// is used for titles and labels, Instrument Sans for body copy.
 // ---------------------------------------------------------------------------
 
-val GlassCoral = Color(0xFFFF7A68)
+val GlassCoral = Color(0xFFFF6B5F)
+val GlassMint = Color(0xFF5EF2C4)
+val GlassCyan = Color(0xFF4DE1FF)
 
 @Immutable
 data class GlassColors(
@@ -60,73 +63,76 @@ data class GlassColors(
     val accentSoft: Color,
     val bubbleIncoming: Color,
     val bubbleOutgoing: Color,
+    val bubbleIncomingEdge: Color,
     val bubbleOutgoingEdge: Color,
     val avatarFill: Color,
     val avatarEdge: Color,
+    val onlineRingStart: Color,
+    val onlineRingEnd: Color,
     val glassFill: Color,
     val glassFillStrong: Color,
-    val glassSheet: Color,
     val glassEdge: Color,
     val glassShadow: Color,
-    val glassLens: Color,
-    val glassLensEdge: Color,
+    val sheet: Color,
     val scrim: Color,
 )
 
 private val DarkGlassColors = GlassColors(
     isDark = true,
-    canvas = Color(0xFF000000),
-    surface = Color(0xFF0C0C0D),
-    surfaceRaised = Color(0xFF161617),
-    surfaceSunken = Color(0xFF070708),
-    ink = Color(0xFFF4F2EE),
-    inkSecondary = Color(0xFFA8A49D),
-    inkTertiary = Color(0xFF74716B),
-    hairline = Color.White.copy(alpha = 0.09f),
+    canvas = Color(0xFF050506),
+    surface = Color(0xFF0F0F11),
+    surfaceRaised = Color(0xFF161619),
+    surfaceSunken = Color(0xFF08080A),
+    ink = Color(0xFFF5F5F7),
+    inkSecondary = Color(0xFFA2A2AA),
+    inkTertiary = Color(0xFF7A7A84),
+    hairline = Color.White.copy(alpha = 0.07f),
     accent = GlassCoral,
-    onAccent = Color(0xFF2A0C07),
-    accentSoft = Color(0xFF2A1613),
-    bubbleIncoming = Color(0xFF151516),
-    bubbleOutgoing = Color(0xFF2B1714),
-    bubbleOutgoingEdge = GlassCoral.copy(alpha = 0.20f),
-    avatarFill = Color(0xFF1D1D1E),
-    avatarEdge = Color.White.copy(alpha = 0.10f),
-    glassFill = Color.White.copy(alpha = 0.075f),
-    glassFillStrong = Color.White.copy(alpha = 0.115f),
-    glassSheet = Color(0xFF141414).copy(alpha = 0.72f),
-    glassEdge = Color.White.copy(alpha = 0.72f),
-    glassShadow = Color.Black.copy(alpha = 0.55f),
-    glassLens = Color.White.copy(alpha = 0.085f),
-    glassLensEdge = Color.White.copy(alpha = 0.14f),
-    scrim = Color.Black.copy(alpha = 0.56f),
+    onAccent = Color(0xFF1A0705),
+    accentSoft = Color(0xFF2A1513),
+    bubbleIncoming = Color(0xFF141417),
+    bubbleOutgoing = Color(0xFF2A1614),
+    bubbleIncomingEdge = Color.White.copy(alpha = 0.055f),
+    bubbleOutgoingEdge = GlassCoral.copy(alpha = 0.18f),
+    avatarFill = Color(0xFF1B1B1E),
+    avatarEdge = Color.White.copy(alpha = 0.08f),
+    onlineRingStart = GlassMint,
+    onlineRingEnd = GlassCyan,
+    glassFill = Color.White.copy(alpha = 0.060f),
+    glassFillStrong = Color.White.copy(alpha = 0.100f),
+    glassEdge = Color.White.copy(alpha = 0.55f),
+    glassShadow = Color.Black.copy(alpha = 0.50f),
+    sheet = Color(0xFF121214),
+    scrim = Color.Black.copy(alpha = 0.55f),
 )
 
 private val LightGlassColors = GlassColors(
     isDark = false,
-    canvas = Color(0xFFFFFFFF),
-    surface = Color(0xFFF6F5F2),
-    surfaceRaised = Color(0xFFEFEDE9),
-    surfaceSunken = Color(0xFFFBFAF8),
-    ink = Color(0xFF141311),
-    inkSecondary = Color(0xFF5F5B55),
-    inkTertiary = Color(0xFF8B867F),
-    hairline = Color(0xFF141311).copy(alpha = 0.10f),
+    canvas = Color(0xFFF7F7F8),
+    surface = Color(0xFFFFFFFF),
+    surfaceRaised = Color(0xFFF0F0F2),
+    surfaceSunken = Color(0xFFFAFAFB),
+    ink = Color(0xFF111113),
+    inkSecondary = Color(0xFF5D5D66),
+    inkTertiary = Color(0xFF6F6F78),
+    hairline = Color(0xFF111113).copy(alpha = 0.08f),
     accent = Color(0xFFD94B3A),
-    onAccent = Color(0xFFFFFFFF),
-    accentSoft = Color(0xFFFBE7E3),
-    bubbleIncoming = Color(0xFFF2F0EC),
-    bubbleOutgoing = Color(0xFFFFE6E0),
-    bubbleOutgoingEdge = Color(0xFFD94B3A).copy(alpha = 0.16f),
-    avatarFill = Color(0xFFEAE7E2),
-    avatarEdge = Color.Black.copy(alpha = 0.08f),
-    glassFill = Color.White.copy(alpha = 0.58f),
-    glassFillStrong = Color.White.copy(alpha = 0.70f),
-    glassSheet = Color.White.copy(alpha = 0.84f),
+    onAccent = Color.White,
+    accentSoft = Color(0xFFFCE7E3),
+    bubbleIncoming = Color(0xFFEFEFF2),
+    bubbleOutgoing = Color(0xFFFFE7E2),
+    bubbleIncomingEdge = Color.Black.copy(alpha = 0.045f),
+    bubbleOutgoingEdge = Color(0xFFD94B3A).copy(alpha = 0.14f),
+    avatarFill = Color(0xFFECECEF),
+    avatarEdge = Color.Black.copy(alpha = 0.07f),
+    onlineRingStart = Color(0xFF21B894),
+    onlineRingEnd = Color(0xFF1E9FC4),
+    glassFill = Color(0xFFDDE3E8).copy(alpha = 0.30f),
+    glassFillStrong = Color(0xFFD7DEE5).copy(alpha = 0.46f),
     glassEdge = Color.White.copy(alpha = 0.92f),
-    glassShadow = Color.Black.copy(alpha = 0.16f),
-    glassLens = Color.Black.copy(alpha = 0.055f),
-    glassLensEdge = Color.Black.copy(alpha = 0.07f),
-    scrim = Color.Black.copy(alpha = 0.26f),
+    glassShadow = Color.Black.copy(alpha = 0.18f),
+    sheet = Color(0xFFFBFBFC),
+    scrim = Color.Black.copy(alpha = 0.22f),
 )
 
 fun glassColorsFor(dark: Boolean): GlassColors = if (dark) DarkGlassColors else LightGlassColors
@@ -135,28 +141,41 @@ val LocalGlassColors = staticCompositionLocalOf { DarkGlassColors }
 val LocalGlassType = staticCompositionLocalOf { GlassType() }
 val LocalGlassIsDark = staticCompositionLocalOf { true }
 
+/**
+ * The one shared, live backdrop. It records the aurora field only, so every
+ * glass control refracts light instead of the text underneath it. This also
+ * keeps the controls siblings of the recorded layer, never descendants.
+ */
+val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
+
 /** True when the user is running a large font setting; used for layout choices. */
 @Composable
 fun isLargeGlassFont(threshold: Float = 1.45f): Boolean =
-    androidx.compose.ui.platform.LocalDensity.current.fontScale >= threshold
+    LocalDensity.current.fontScale >= threshold
 
 /**
- * Display type is already oversized, so it scales to at most 1.35x while body
- * copy continues to honour the full system scale (including 200%).
+ * Screen titles are already large, so they scale to at most 1.5x. Body copy,
+ * labels and buttons continue to honour the full system scale (up to 200%).
  */
 @Composable
-fun glassDisplaySp(base: Float, maxScale: Float = 1.35f): androidx.compose.ui.unit.TextUnit {
-    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(0.01f)
+fun glassDisplaySp(base: Float, maxScale: Float = 1.5f): androidx.compose.ui.unit.TextUnit {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.01f)
     return (base * minOf(fontScale, maxScale) / fontScale).sp
 }
 
+/** Touch targets grow with the font setting, but never below 48dp. */
+@Composable
+fun glassControlScale(): Float = LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+
 // ---------------------------------------------------------------------------
-// Type: Instrument Serif for the Chats masthead, Instrument Sans everywhere.
+// Type: Space Grotesk for titles/labels, Instrument Sans for body.
 // ---------------------------------------------------------------------------
 
-val InstrumentSerif = FontFamily(
-    Font(R.font.instrument_serif_regular, FontWeight.Normal, FontStyle.Normal),
-    Font(R.font.instrument_serif_italic, FontWeight.Normal, FontStyle.Italic),
+val SpaceGrotesk = FontFamily(
+    Font(R.font.space_grotesk_regular, FontWeight.Normal),
+    Font(R.font.space_grotesk_medium, FontWeight.Medium),
+    Font(R.font.space_grotesk_semibold, FontWeight.SemiBold),
+    Font(R.font.space_grotesk_bold, FontWeight.Bold),
 )
 
 val InstrumentSans = FontFamily(
@@ -168,39 +187,39 @@ val InstrumentSans = FontFamily(
 
 @Immutable
 data class GlassType(
-    val masthead: TextStyle = TextStyle(
-        fontFamily = InstrumentSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 54.sp,
-        lineHeight = 57.sp,
-        letterSpacing = (-1.2).sp,
-    ),
     val screenTitle: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = SpaceGrotesk,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 32.sp,
-        lineHeight = 37.sp,
-        letterSpacing = (-0.7).sp,
+        fontSize = 30.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.9).sp,
     ),
     val name: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = SpaceGrotesk,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 27.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.4).sp,
+        fontSize = 24.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.5).sp,
     ),
     val heading: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = SpaceGrotesk,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp,
+        lineHeight = 25.sp,
+        letterSpacing = (-0.3).sp,
     ),
     val title: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = SpaceGrotesk,
+        fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
-        lineHeight = 21.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.15).sp,
+    ),
+    val label: TextStyle = TextStyle(
+        fontFamily = SpaceGrotesk,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 19.sp,
         letterSpacing = (-0.1).sp,
     ),
     val subtitle: TextStyle = TextStyle(
@@ -226,21 +245,14 @@ data class GlassType(
         fontWeight = FontWeight.Medium,
         fontSize = 11.5.sp,
         lineHeight = 15.sp,
-        letterSpacing = 0.1.sp,
+        letterSpacing = 0.05.sp,
     ),
     val micro: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = SpaceGrotesk,
         fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 13.sp,
-        letterSpacing = 0.3.sp,
-    ),
-    val overline: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 10.sp,
-        lineHeight = 13.sp,
-        letterSpacing = 1.6.sp,
+        letterSpacing = 0.25.sp,
     ),
     val bubble: TextStyle = TextStyle(
         fontFamily = InstrumentSans,
@@ -254,34 +266,34 @@ data class GlassType(
         fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 12.sp,
-        letterSpacing = 0.2.sp,
+        letterSpacing = 0.15.sp,
     ),
     val button: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
+        fontFamily = SpaceGrotesk,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
-        letterSpacing = 0.15.sp,
+        letterSpacing = 0.1.sp,
     ),
     val navLabel: TextStyle = TextStyle(
-        fontFamily = InstrumentSans,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = SpaceGrotesk,
+        fontWeight = FontWeight.Medium,
         fontSize = 10.5.sp,
         lineHeight = 12.sp,
-        letterSpacing = 0.35.sp,
+        letterSpacing = 0.2.sp,
     ),
 )
 
 private val materialTypography = Typography(
-    displayLarge = GlassType().masthead,
+    displayLarge = GlassType().screenTitle,
     displayMedium = GlassType().screenTitle,
     displaySmall = GlassType().screenTitle,
     headlineLarge = GlassType().heading,
     headlineMedium = GlassType().heading,
     headlineSmall = GlassType().title,
-    titleLarge = GlassType().title,
+    titleLarge = GlassType().name,
     titleMedium = GlassType().title,
-    titleSmall = GlassType().subtitle,
+    titleSmall = GlassType().label,
     bodyLarge = GlassType().body,
     bodyMedium = GlassType().callout,
     bodySmall = GlassType().caption,
@@ -295,29 +307,29 @@ private val materialTypography = Typography(
 // ---------------------------------------------------------------------------
 
 val GlassShapes = Shapes(
-    extraSmall = RoundedCornerShape(12.dp),
-    small = RoundedCornerShape(16.dp),
-    medium = RoundedCornerShape(22.dp),
-    large = RoundedCornerShape(26.dp),
-    extraLarge = RoundedCornerShape(30.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
-val GlassCardShape = RoundedCornerShape(22.dp)
+val GlassPanelShape = RoundedCornerShape(20.dp)
 val GlassLargeShape = RoundedCornerShape(26.dp)
 val GlassNavShape = CircleShape
 val GlassComposerShape = RoundedCornerShape(28.dp)
-val GlassSheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+val GlassSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 val GlassBubbleIncomingShape = RoundedCornerShape(
-    topStart = 19.dp,
-    topEnd = 19.dp,
-    bottomEnd = 19.dp,
-    bottomStart = 7.dp,
+    topStart = 18.dp,
+    topEnd = 18.dp,
+    bottomEnd = 18.dp,
+    bottomStart = 6.dp,
 )
 val GlassBubbleOutgoingShape = RoundedCornerShape(
-    topStart = 19.dp,
-    topEnd = 19.dp,
-    bottomEnd = 7.dp,
-    bottomStart = 19.dp,
+    topStart = 18.dp,
+    topEnd = 18.dp,
+    bottomEnd = 6.dp,
+    bottomStart = 18.dp,
 )
 
 /**
@@ -328,17 +340,18 @@ object GlassMotion {
     const val MICRO_MS = 120
     const val STANDARD_MS = 240
     const val SCREEN_MS = 320
+    const val HALO_MS = 3600
 
     val ComfortableEase = CubicBezierEasing(0.22f, 0.9f, 0.24f, 1f)
     val ExitEase = CubicBezierEasing(0.4f, 0f, 0.7f, 0.2f)
 
     val Press = spring<Float>(
-        dampingRatio = 0.52f,
+        dampingRatio = 0.55f,
         stiffness = 1100f,
         visibilityThreshold = 0.001f,
     )
     val Release = spring<Float>(
-        dampingRatio = 0.72f,
+        dampingRatio = 0.76f,
         stiffness = 620f,
         visibilityThreshold = 0.001f,
     )

@@ -1,3 +1,7 @@
+> **Superseded by v3.** The v2 prototype was real optical glass but still read as
+> an editorial masthead with large glass panels. See
+> [`liquid-glass-v3.md`](liquid-glass-v3.md) for the control-first rebuild.
+
 # Liquid Glass v0.2.1 — preview notes
 
 This branch is a design-led Android prototype for Syna's next visual language.

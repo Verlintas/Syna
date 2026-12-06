@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,16 +46,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.delay
 
 /**
- * Chats: a neutral list on the canvas, one large Instrument Serif masthead, and
- * no glass conversation cards. The glass search field is a floating control
- * owned by the root so it can refract the live list behind it.
+ * Chats: a flat, content-first list on the living field. Twenty-dp margins,
+ * 76dp minimum rows, 48dp monogram avatars, one coral unread cue and no glass
+ * row cards. Search and theme are small glass controls in the header; the
+ * search field itself is a neutral surface.
  */
 @Composable
 fun GlassChatsScreen(
@@ -62,7 +64,9 @@ fun GlassChatsScreen(
     searchOpen: Boolean,
     query: String,
     onToggleTheme: () -> Unit,
-    onToggleSearch: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onQueryChange: (String) -> Unit,
     onOpenChat: (GlassConversation) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -80,10 +84,9 @@ fun GlassChatsScreen(
     }
     val pinned = filtered.filter { it.pinned }
     val recent = filtered.filterNot { it.pinned }
-    val totalUnread = MockConversations.sumOf { it.unread }
-    val titleStyle = type.masthead.copy(
-        fontSize = glassDisplaySp(54f),
-        lineHeight = glassDisplaySp(57f),
+    val titleStyle = type.screenTitle.copy(
+        fontSize = glassDisplaySp(30f),
+        lineHeight = glassDisplaySp(34f),
     )
 
     LazyColumn(
@@ -93,46 +96,40 @@ fun GlassChatsScreen(
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
-            top = if (searchOpen) 76.dp else 14.dp,
-            bottom = 136.dp,
+            top = 18.dp,
+            bottom = 200.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
-        if (!searchOpen) {
-            item(key = "header") {
+        item(key = "header") {
+            if (searchOpen) {
+                SearchHeader(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    onClose = onCloseSearch,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+            } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp),
-                    verticalAlignment = Alignment.Top,
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        GlassEyebrow(text = "PRIVATE MESSAGING")
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text(
-                            text = "Chats",
-                            style = titleStyle,
-                            color = colors.ink,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "Wednesday, 6 December · $totalUnread unread",
-                            style = type.callout,
-                            color = colors.inkTertiary,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.padding(top = 1.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        NeutralIconButton(
-                            icon = Icons.Rounded.Search,
-                            contentDescription = "Search conversations",
-                            onClick = onToggleSearch,
-                        )
-                        GlassThemeToggle(dark = dark, onToggle = onToggleTheme)
-                    }
+                    Text(
+                        text = "Chats",
+                        style = titleStyle,
+                        color = colors.ink,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassIconButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "Search conversations",
+                        onClick = onOpenSearch,
+                        iconSize = 19.dp,
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    GlassThemeToggle(dark = dark, onToggle = onToggleTheme)
                 }
             }
         }
@@ -142,24 +139,16 @@ fun GlassChatsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp),
+                        .padding(top = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceRaised),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SearchOff,
-                            contentDescription = null,
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.SearchOff,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Column {
                         Text(
                             text = "No conversations found",
@@ -170,58 +159,29 @@ fun GlassChatsScreen(
                             text = "Try a name or a word from a preview.",
                             style = type.callout,
                             color = colors.inkSecondary,
-                            modifier = Modifier.padding(top = 3.dp),
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }
             }
         } else {
-            if (pinned.isNotEmpty()) {
-                if (query.isBlank()) {
-                    item(key = "label-pinned") { GlassSectionLabel("Pinned") }
-                }
-                items(pinned, key = { "pinned-${it.id}" }) { conversation ->
-                    ConversationRow(
-                        conversation = conversation,
-                        onClick = { onOpenChat(conversation) },
-                    )
-                }
+            items(pinned, key = { "pinned-${it.id}" }) { conversation ->
+                ConversationRow(
+                    conversation = conversation,
+                    onClick = { onOpenChat(conversation) },
+                )
             }
-            if (recent.isNotEmpty()) {
-                if (query.isBlank()) {
-                    item(key = "label-recent") { GlassSectionLabel("Recent") }
-                }
-                items(recent, key = { it.id }) { conversation ->
-                    ConversationRow(
-                        conversation = conversation,
-                        onClick = { onOpenChat(conversation) },
-                    )
-                }
+            if (pinned.isNotEmpty() && recent.isNotEmpty()) {
+                item(key = "group-gap") { Spacer(modifier = Modifier.height(14.dp)) }
+            }
+            items(recent, key = { it.id }) { conversation ->
+                ConversationRow(
+                    conversation = conversation,
+                    onClick = { onOpenChat(conversation) },
+                )
             }
         }
 
-        item(key = "encryption") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 18.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = colors.inkTertiary,
-                    modifier = Modifier.size(11.dp),
-                )
-                Text(
-                    text = "Messages are end-to-end encrypted",
-                    style = type.caption,
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(start = 5.dp),
-                )
-            }
-        }
     }
 }
 
@@ -240,9 +200,10 @@ private fun ConversationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glassPress(interaction, pressedScale = 0.986f)
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (pressed) colors.surfaceRaised else androidx.compose.ui.graphics.Color.Transparent)
+            .heightIn(min = 76.dp)
+            .glassPress(interaction, pressedScale = 0.988f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (pressed) colors.ink.copy(alpha = 0.04f) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -253,8 +214,12 @@ private fun ConversationRow(
                     onClick()
                 },
             )
-            .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 10.dp, vertical = 13.dp),
+            .semantics(mergeDescendants = true) {
+                if (unread) {
+                    stateDescription = "${conversation.unread} unread"
+                }
+            }
+            .padding(horizontal = 0.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -277,7 +242,7 @@ private fun ConversationRow(
                     Icon(
                         imageVector = Icons.Rounded.PushPin,
                         contentDescription = "Pinned",
-                        tint = colors.inkTertiary,
+                        tint = colors.accent,
                         modifier = Modifier
                             .padding(start = 5.dp)
                             .size(12.dp),
@@ -298,35 +263,35 @@ private fun ConversationRow(
                 text = conversation.preview,
                 style = type.callout,
                 color = if (unread) colors.inkSecondary else colors.inkTertiary,
-                maxLines = if (isLargeGlassFont()) 3 else 2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
         Column(
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = conversation.time,
                 style = type.caption,
-                color = if (unread) colors.accent else colors.inkTertiary,
+                color = colors.inkTertiary,
                 maxLines = 1,
             )
             if (unread) {
-                GlassUnreadBadge(count = conversation.unread)
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent),
+                )
             }
         }
     }
 }
 
-/**
- * The floating search control. It is placed by the root outside the content
- * layer so the backdrop records the conversation list behind it.
- */
 @Composable
-fun GlassSearchPill(
-    backdrop: Backdrop,
+private fun SearchHeader(
     query: String,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
@@ -339,24 +304,23 @@ fun GlassSearchPill(
     val haptic = rememberGlassHaptic()
 
     LaunchedEffect(Unit) {
-        delay(100)
+        delay(80)
         focusRequester.requestFocus()
         keyboard?.show()
     }
 
-    GlassSurface(
-        backdrop = backdrop,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 50.dp),
-        shape = CircleShape,
-        surfaceTint = colors.glassFillStrong,
-        contentPadding = PaddingValues(start = 14.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 42.dp),
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.surfaceRaised)
+                .padding(horizontal = 13.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -392,33 +356,20 @@ fun GlassSearchPill(
                     }
                 },
             )
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClick = {
-                            haptic.tap()
-                            if (query.isNotEmpty()) {
-                                onQueryChange("")
-                            } else {
-                                keyboard?.hide()
-                                onClose()
-                            }
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = if (query.isEmpty()) "Close search" else "Clear search",
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
         }
+        GlassIconButton(
+            icon = Icons.Rounded.Close,
+            contentDescription = if (query.isEmpty()) "Close search" else "Clear search",
+            onClick = {
+                if (query.isNotEmpty()) {
+                    haptic.tap()
+                    onQueryChange("")
+                } else {
+                    keyboard?.hide()
+                    onClose()
+                }
+            },
+            iconSize = 18.dp,
+        )
     }
 }

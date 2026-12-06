@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,17 +34,17 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
 
 /**
- * Entry point for the debug-only Liquid Glass preview.
+ * Entry point for the debug-only Liquid Glass v3 preview.
  *
- * The root records one backdrop of the neutral canvas and the current screen.
- * Every glass control is a sibling above that layer, so the nav, composer,
- * search field, relay status and sheet all refract genuinely live content
- * instead of painting a synthetic reflection.
+ * One root layer records the aurora field. Every glass control is a sibling of
+ * that layer, so buttons refract live light rather than text. The content
+ * surfaces themselves are neutral solids.
  */
 @Composable
 fun GlassPreviewApp() {
     var dark by rememberSaveable { mutableStateOf(true) }
     var tabName by rememberSaveable { mutableStateOf(GlassTab.CHATS.name) }
+    var chatOpen by rememberSaveable { mutableStateOf(false) }
     var selectedConversationId by rememberSaveable {
         mutableStateOf(MockConversations.first().id)
     }
@@ -69,14 +69,14 @@ fun GlassPreviewApp() {
         }
     }
 
-    BackHandler(enabled = searchOpen || (tab == GlassTab.CHAT && !showPrivacy)) {
+    BackHandler(enabled = searchOpen || chatOpen) {
         when {
             searchOpen -> {
                 searchOpen = false
                 query = ""
             }
 
-            tab == GlassTab.CHAT -> tabName = GlassTab.CHATS.name
+            chatOpen -> chatOpen = false
         }
     }
 
@@ -90,33 +90,43 @@ fun GlassPreviewApp() {
             }
             block
         }
-        val backdrop = rememberLayerBackdrop(onDraw = backdropOnDraw)
+        val fieldBackdrop = rememberLayerBackdrop(onDraw = backdropOnDraw)
+        val chatIntensity = when {
+            dark && chatOpen -> 0.120f
+            dark -> 0.160f
+            chatOpen -> 0.062f
+            else -> 0.085f
+        }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(canvasColor),
-        ) {
+        CompositionLocalProvider(LocalGlassBackdrop provides fieldBackdrop) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding(),
+                    .background(canvasColor),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(backdrop),
+                        .layerBackdrop(fieldBackdrop),
                 ) {
-                    AuroraBackground(
+                    AuroraField(
                         dark = dark,
+                        intensity = chatIntensity,
+                        readability = if (chatOpen) 1f else 0f,
                         modifier = Modifier.fillMaxSize(),
                     )
+                }
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                ) {
+                    val destination = if (chatOpen) "chat" else tab.name
                     AnimatedContent(
-                        targetState = tab,
+                        targetState = destination,
                         modifier = Modifier.fillMaxSize(),
                         transitionSpec = {
-                            val movingRight = targetState.ordinal > initialState.ordinal
                             val enter = fadeIn(
                                 animationSpec = tween(
                                     durationMillis = GlassMotion.SCREEN_MS,
@@ -127,9 +137,7 @@ fun GlassPreviewApp() {
                                     durationMillis = GlassMotion.SCREEN_MS,
                                     easing = GlassMotion.ComfortableEase,
                                 ),
-                                initialOffsetX = { width ->
-                                    if (movingRight) width / 14 else -width / 14
-                                },
+                                initialOffsetX = { width -> width / 18 },
                             )
                             val exit = fadeOut(
                                 animationSpec = tween(
@@ -141,122 +149,90 @@ fun GlassPreviewApp() {
                                     durationMillis = GlassMotion.STANDARD_MS,
                                     easing = GlassMotion.ExitEase,
                                 ),
-                                targetOffsetX = { width ->
-                                    if (movingRight) -width / 24 else width / 24
-                                },
+                                targetOffsetX = { width -> -width / 24 },
                             )
                             enter togetherWith exit
                         },
-                        label = "glass-tab",
+                        label = "glass-screen",
                     ) { target ->
-                        val toggleTheme = { dark = !dark }
                         when (target) {
-                            GlassTab.CHATS -> GlassChatsScreen(
+                            "chat" -> GlassChatScreen(
+                                conversation = selectedConversation,
+                                session = session,
+                                contentBottomPadding = if (imeVisible) 96.dp else 126.dp,
+                                onBack = { chatOpen = false },
+                            )
+
+                            GlassTab.PROFILE.name -> GlassProfileScreen(
+                                dark = dark,
+                                onToggleTheme = { dark = !dark },
+                                onOpenPrivacy = { showPrivacy = true },
+                            )
+
+                            else -> GlassChatsScreen(
                                 dark = dark,
                                 searchOpen = searchOpen,
                                 query = query,
-                                onToggleTheme = toggleTheme,
-                                onToggleSearch = {
+                                onToggleTheme = { dark = !dark },
+                                onOpenSearch = {
                                     searchOpen = true
                                 },
+                                onCloseSearch = {
+                                    searchOpen = false
+                                    query = ""
+                                },
+                                onQueryChange = { query = it },
                                 onOpenChat = { conversation ->
                                     selectedConversationId = conversation.id
                                     searchOpen = false
                                     query = ""
-                                    tabName = GlassTab.CHAT.name
+                                    chatOpen = true
                                 },
-                            )
-
-                            GlassTab.CHAT -> GlassChatScreen(
-                                conversation = selectedConversation,
-                                session = session,
-                                dark = dark,
-                                contentBottomPadding = if (imeVisible) 78.dp else 168.dp,
-                                onToggleTheme = toggleTheme,
-                                onBack = { tabName = GlassTab.CHATS.name },
-                            )
-
-                            GlassTab.PROFILE -> GlassProfileScreen(
-                                dark = dark,
-                                onToggleTheme = toggleTheme,
-                                onOpenPrivacy = { showPrivacy = true },
                             )
                         }
                     }
-                }
 
-                if (tab == GlassTab.CHATS && searchOpen) {
-                    GlassSearchPill(
-                        backdrop = backdrop,
-                        query = query,
-                        onQueryChange = { query = it },
-                        onClose = {
-                            searchOpen = false
-                            query = ""
-                        },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(horizontal = 20.dp)
-                            .padding(top = 12.dp),
-                    )
-                }
+                    if (chatOpen) {
+                        GlassComposer(
+                            value = session.draft(selectedConversation),
+                            onValueChange = { session.setDraft(selectedConversation, it) },
+                            onSend = {
+                                val draft = session.draft(selectedConversation)
+                                if (draft.isNotBlank()) {
+                                    session.send(selectedConversation, draft)
+                                    session.setDraft(selectedConversation, "")
+                                    pendingReply = true
+                                }
+                            },
+                            contactName = selectedConversation.name.substringBefore(' '),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = if (imeVisible) 8.dp else 12.dp),
+                        )
+                    }
 
-                if (tab == GlassTab.PROFILE) {
-                    GlassRelayStatus(
-                        backdrop = backdrop,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 90.dp),
-                    )
-                }
-
-                if (tab == GlassTab.CHAT) {
-                    GlassComposer(
-                        backdrop = backdrop,
-                        value = session.draft(selectedConversation),
-                        onValueChange = { session.setDraft(selectedConversation, it) },
-                        onSend = {
-                            val draft = session.draft(selectedConversation)
-                            if (draft.isNotBlank()) {
-                                session.send(selectedConversation, draft)
-                                session.setDraft(selectedConversation, "")
-                                pendingReply = true
-                            }
-                        },
-                        contactName = selectedConversation.name.substringBefore(' '),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = if (imeVisible) 8.dp else 90.dp),
-                    )
-                }
-
-                if (!imeVisible) {
-                    GlassNav(
-                        backdrop = backdrop,
-                        selected = tab,
-                        onSelect = { nextTab ->
-                            if (nextTab == GlassTab.CHATS) {
+                    if (!chatOpen && !imeVisible) {
+                        GlassNav(
+                            selected = tab,
+                            onSelect = { nextTab ->
                                 searchOpen = false
                                 query = ""
-                            }
-                            tabName = nextTab.name
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 12.dp),
-                    )
+                                tabName = nextTab.name
+                            },
+                            showUnread = MockConversations.any { it.unread > 0 },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 12.dp),
+                        )
+                    }
                 }
 
                 GlassSheet(
                     visible = showPrivacy,
-                    backdrop = backdrop,
                     onDismissRequest = { showPrivacy = false },
                 ) {
                     PrivacySheetContent(onClose = { showPrivacy = false })

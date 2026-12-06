@@ -80,7 +80,7 @@ client without review.
 
 | Family / examples | Likely license | Notes |
 | --- | --- | --- |
-| Instrument Serif, Instrument Sans (`site/assets/fonts/`, `android/app/src/main/res/font/`) | SIL OFL 1.1 | Self-hosted webfonts and Android TTF instances. Keep `site/assets/fonts/OFL.txt` and `android/app/src/main/assets/fonts/OFL.txt` with the font files. |
+| Space Grotesk, Instrument Sans (Android TTF instances), Instrument Serif (site webfont) | SIL OFL 1.1 | Space Grotesk and Instrument Sans are bundled under `android/app/src/main/res/font/`; Instrument Serif remains a website font under `site/assets/fonts/`. Keep `android/app/src/main/assets/fonts/OFL.txt` and `site/assets/fonts/OFL.txt` with the font files. |
 | Syna logo/mark (`site/assets/syna-logo.png`, `site/assets/syna-mark.png`) | Project branding | Not licensed for reuse as a mark; see [docs/licensing.md](docs/licensing.md). |
 
 ## Licensing cautions

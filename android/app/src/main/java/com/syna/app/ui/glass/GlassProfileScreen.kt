@@ -3,14 +3,8 @@ package com.syna.app.ui.glass
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,7 +26,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
@@ -53,18 +47,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.delay
 
 /**
- * Profile: typographic identity, neutral grouped settings, and a single
- * floating glass relay/status card above the navigation. The privacy sheet is
- * the one showcase for the lens material.
+ * Profile: solid grouped surfaces, generous spacing and one glass control in
+ * the header. The relay status is one quiet line inside the identity card, not
+ * a floating glass card, and there are no decorative section labels.
  */
 @Composable
 fun GlassProfileScreen(
@@ -81,6 +73,10 @@ fun GlassProfileScreen(
         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     }
     val copyHaptic = rememberGlassHaptic()
+    val titleStyle = type.screenTitle.copy(
+        fontSize = glassDisplaySp(30f),
+        lineHeight = glassDisplaySp(34f),
+    )
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -96,89 +92,93 @@ fun GlassProfileScreen(
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
-            top = 14.dp,
-            bottom = 236.dp,
+            top = 18.dp,
+            bottom = 200.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "profile-title") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp),
-                verticalAlignment = Alignment.Top,
+                    .padding(bottom = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    GlassEyebrow(text = "YOUR SPACE")
-                    Spacer(modifier = Modifier.size(7.dp))
-                    Text(
-                        text = "Profile",
-                        style = type.screenTitle,
-                        color = colors.ink,
-                        maxLines = 1,
-                    )
-                }
-                GlassThemeToggle(
-                    dark = dark,
-                    onToggle = onToggleTheme,
-                    modifier = Modifier.padding(top = 1.dp),
+                Text(
+                    text = "Profile",
+                    style = titleStyle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
+                GlassThemeToggle(dark = dark, onToggle = onToggleTheme)
             }
         }
 
         item(key = "identity") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            GlassPanel(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
             ) {
-                GlassAvatar(
-                    initials = PreviewProfileInitials,
-                    size = 86.dp,
-                )
-                Spacer(modifier = Modifier.size(13.dp))
-                Text(
-                    text = PreviewProfileName,
-                    style = type.name,
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = PreviewHandle,
-                    style = type.callout,
-                    color = colors.inkSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Row(
-                    modifier = Modifier.padding(top = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    GlassPresenceDot()
-                    Text(
-                        text = "Available · Paris",
-                        style = type.caption,
-                        color = colors.inkSecondary,
+                    GlassAvatar(
+                        initials = PreviewProfileInitials,
+                        size = 72.dp,
+                        online = true,
                     )
+                    Spacer(modifier = Modifier.size(14.dp))
+                    Text(
+                        text = PreviewProfileName,
+                        style = type.name,
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = PreviewHandle,
+                        style = type.callout,
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                    Row(
+                        modifier = Modifier.padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TinyStatusDot()
+                        Text(
+                            text = "Amber Relay · 24 ms",
+                            style = type.caption,
+                            color = colors.inkSecondary,
+                        )
+                    }
                 }
-            }
-        }
-
-        item(key = "syna-id") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 46.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(colors.surface)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(15.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClickLabel = "Copy Syna ID",
+                Spacer(modifier = Modifier.height(18.dp))
+                GlassDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Fingerprint,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = PreviewSynaId,
+                        style = type.micro.copy(letterSpacing = 0.7.sp),
+                        color = colors.inkSecondary,
+                        maxLines = 2,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassIconButton(
+                        icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = if (copied) "Syna ID copied" else "Copy Syna ID",
                         onClick = {
                             copyHaptic.confirm()
                             clipboard?.setPrimaryClip(
@@ -186,73 +186,25 @@ fun GlassProfileScreen(
                             )
                             copied = true
                         },
+                        size = 44.dp,
+                        iconSize = 17.dp,
+                        tint = if (copied) colors.accent else colors.inkSecondary,
+                        onClickLabel = "Copy Syna ID",
                     )
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Fingerprint,
-                    contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(17.dp),
-                )
-                Text(
-                    text = PreviewSynaId,
-                    style = type.micro.copy(letterSpacing = 0.7.sp),
-                    color = colors.inkSecondary,
-                    maxLines = 2,
-                    modifier = Modifier.weight(1f),
-                )
-                AnimatedContent(
-                    targetState = copied,
-                    transitionSpec = {
-                        fadeIn(androidx.compose.animation.core.tween(160)) togetherWith
-                            fadeOut(androidx.compose.animation.core.tween(120))
-                    },
-                    label = "copy-state",
-                ) { isCopied ->
-                    if (isCopied) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "Copied",
-                                style = type.caption,
-                                color = colors.accent,
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = null,
-                            tint = colors.inkTertiary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
                 }
             }
         }
 
-        item(key = "preferences-label") { GlassSectionLabel("Preferences") }
-        item(key = "preferences-card") {
-            NeutralCard(
-                contentPadding = PaddingValues(6.dp),
-            ) {
+        item(key = "preferences") {
+            Spacer(modifier = Modifier.height(24.dp))
+            GlassPanel(contentPadding = PaddingValues(vertical = 2.dp)) {
                 GlassSettingRow(
                     icon = Icons.Rounded.Palette,
                     title = "Appearance",
-                    subtitle = if (dark) "Midnight · dark canvas" else "Porcelain · light canvas",
+                    subtitle = if (dark) "Midnight · dark canvas" else "Pearl · light canvas",
                     onClick = onToggleTheme,
                 )
-                GlassDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 GlassSettingRow(
                     icon = Icons.Rounded.NotificationsNone,
                     title = "Notifications",
@@ -262,25 +214,23 @@ fun GlassProfileScreen(
             }
         }
 
-        item(key = "security-label") { GlassSectionLabel("Security") }
-        item(key = "security-card") {
-            NeutralCard(
-                contentPadding = PaddingValues(6.dp),
-            ) {
+        item(key = "security") {
+            Spacer(modifier = Modifier.height(12.dp))
+            GlassPanel(contentPadding = PaddingValues(vertical = 2.dp)) {
                 GlassSettingRow(
                     icon = Icons.Rounded.Shield,
                     title = "Privacy & security",
                     subtitle = "End-to-end · App lock on",
                     onClick = onOpenPrivacy,
                 )
-                GlassDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 GlassSettingRow(
                     icon = Icons.Rounded.Devices,
                     title = "Linked devices",
                     subtitle = "2 active · this phone",
                     onClick = {},
                 )
-                GlassDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 GlassSettingRow(
                     icon = Icons.Rounded.Storage,
                     title = "Data & storage",
@@ -290,108 +240,6 @@ fun GlassProfileScreen(
             }
         }
 
-        item(key = "footer") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = colors.inkTertiary,
-                        modifier = Modifier.size(11.dp),
-                    )
-                    Text(
-                        text = "Messages are sealed on this device",
-                        style = type.caption,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(start = 5.dp),
-                    )
-                }
-                Text(
-                    text = "LIQUID GLASS PREVIEW · V0.2.1",
-                    style = type.overline,
-                    color = colors.inkTertiary,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * The profile's one glass card: a floating relay status. It is placed by the
- * root above the nav so the profile list can scroll behind the lens.
- */
-@Composable
-fun GlassRelayStatus(
-    backdrop: Backdrop,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalGlassColors.current
-    val type = LocalGlassType.current
-    GlassSurface(
-        backdrop = backdrop,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        surfaceTint = colors.glassFillStrong,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 13.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.glassLens)
-                    .border(1.dp, colors.glassLensEdge, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Dns,
-                    contentDescription = null,
-                    tint = colors.ink,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Amber Relay",
-                    style = type.title,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    modifier = Modifier.padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    GlassPresenceDot()
-                    Text(
-                        text = "Connected · 24 ms",
-                        style = type.caption,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Text(
-                text = "TLS 1.3",
-                style = type.micro,
-                color = colors.inkTertiary,
-                maxLines = 1,
-            )
-        }
     }
 }
 
@@ -405,8 +253,6 @@ fun PrivacySheetContent(onClose: () -> Unit) {
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                GlassEyebrow(text = "SECURITY")
-                Spacer(modifier = Modifier.size(6.dp))
                 Text(
                     text = "Privacy & security",
                     style = type.heading,
@@ -419,11 +265,12 @@ fun PrivacySheetContent(onClose: () -> Unit) {
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
-            NeutralIconButton(
+            GlassIconButton(
                 icon = Icons.Rounded.Close,
                 contentDescription = "Close privacy and security",
                 onClick = onClose,
-                size = 38.dp,
+                size = 44.dp,
+                iconSize = 18.dp,
             )
         }
 
@@ -433,7 +280,7 @@ fun PrivacySheetContent(onClose: () -> Unit) {
                 .padding(top = 16.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(colors.accentSoft)
-                .border(1.dp, colors.accent.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
+                .border(0.5.dp, colors.accent.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -442,7 +289,7 @@ fun PrivacySheetContent(onClose: () -> Unit) {
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(colors.canvas.copy(alpha = 0.18f)),
+                    .background(colors.surface.copy(alpha = 0.65f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -455,7 +302,7 @@ fun PrivacySheetContent(onClose: () -> Unit) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Protected",
-                    style = type.title,
+                    style = type.label,
                     color = colors.ink,
                 )
                 Text(
@@ -467,25 +314,26 @@ fun PrivacySheetContent(onClose: () -> Unit) {
             }
         }
 
-        Column(modifier = Modifier.padding(top = 10.dp)) {
+        Spacer(modifier = Modifier.height(12.dp))
+        GlassPanel(contentPadding = PaddingValues(vertical = 2.dp)) {
             PrivacyRow(
                 icon = Icons.Rounded.Fingerprint,
                 title = "Safety number",
                 subtitle = "Verified on 14 October",
             )
-            GlassDivider(modifier = Modifier.padding(horizontal = 14.dp))
+            GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
             PrivacyRow(
                 icon = Icons.Rounded.Schedule,
                 title = "Disappearing messages",
                 subtitle = "Off · available per chat",
             )
-            GlassDivider(modifier = Modifier.padding(horizontal = 14.dp))
+            GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
             PrivacyRow(
                 icon = Icons.Rounded.Lock,
                 title = "App lock",
                 subtitle = "On · Face unlock",
             )
-            GlassDivider(modifier = Modifier.padding(horizontal = 14.dp))
+            GlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
             PrivacyRow(
                 icon = Icons.Rounded.Key,
                 title = "Recovery key",
@@ -493,8 +341,9 @@ fun PrivacySheetContent(onClose: () -> Unit) {
             )
         }
 
-        AccentButton(
+        GlassActionButton(
             text = "Done",
+            icon = Icons.Rounded.Check,
             onClick = onClose,
             modifier = Modifier
                 .fillMaxWidth()

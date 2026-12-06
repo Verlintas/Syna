@@ -11,13 +11,13 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,26 +37,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
+import com.syna.app.ui.isReducedMotion
 import kotlinx.coroutines.delay
 
 /**
- * A real glass bottom sheet, composed in the same window as the screen so it
- * can sample the root backdrop. The content behind the sheet stays visible
- * through the lens; the surface tint is raised just enough to keep long
- * security copy readable.
+ * A neutral bottom sheet. Large surfaces are not glass in v3; the sheet is a
+ * quiet solid surface whose close and confirm buttons carry the glass. The
+ * spring materialisation and scrim are unchanged.
  */
 @Composable
 fun GlassSheet(
     visible: Boolean,
-    backdrop: Backdrop,
     onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalGlassColors.current
+    val reduced = isReducedMotion()
     var rendered by remember { mutableStateOf(visible) }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -93,58 +93,60 @@ fun GlassSheet(
         AnimatedVisibility(
             visible = visible,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = 0.84f,
-                    stiffness = 320f,
-                ),
-                initialOffsetY = { it },
-            ) + fadeIn(tween(180)) + scaleIn(
-                animationSpec = spring(dampingRatio = 0.9f, stiffness = 360f),
-                initialScale = 0.98f,
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f),
-            ),
-            exit = slideOutVertically(
-                animationSpec = tween(220, easing = GlassMotion.ExitEase),
-                targetOffsetY = { it },
-            ) + fadeOut(tween(150)),
+            enter = if (reduced) {
+                fadeIn(tween(140, easing = GlassMotion.ComfortableEase))
+            } else {
+                slideInVertically(
+                    animationSpec = spring(
+                        dampingRatio = 0.84f,
+                        stiffness = 320f,
+                    ),
+                    initialOffsetY = { it },
+                ) + fadeIn(tween(180)) + scaleIn(
+                    animationSpec = spring(dampingRatio = 0.9f, stiffness = 360f),
+                    initialScale = 0.98f,
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f),
+                )
+            },
+            exit = if (reduced) {
+                fadeOut(tween(120))
+            } else {
+                slideOutVertically(
+                    animationSpec = tween(220, easing = GlassMotion.ExitEase),
+                    targetOffsetY = { it },
+                ) + fadeOut(tween(150))
+            },
         ) {
-            GlassSurface(
-                backdrop = backdrop,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxHeight * 0.92f)
+                    .clip(GlassSheetShape)
+                    .background(colors.sheet.copy(alpha = 0.985f))
+                    .border(0.5.dp, colors.hairline, GlassSheetShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
-                    ),
-                shape = GlassSheetShape,
-                surfaceTint = colors.glassSheet,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 22.dp)
-                        .padding(top = 10.dp, bottom = 22.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .width(36.dp)
-                            .height(4.dp)
-                            .background(
-                                color = colors.inkTertiary.copy(alpha = 0.40f),
-                                shape = RoundedCornerShape(2.dp),
-                            ),
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    content()
-                    Spacer(modifier = Modifier.height(6.dp))
-                }
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp)
+                    .padding(top = 10.dp, bottom = 22.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .background(
+                            color = colors.inkTertiary.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(2.dp),
+                        ),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                content()
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }

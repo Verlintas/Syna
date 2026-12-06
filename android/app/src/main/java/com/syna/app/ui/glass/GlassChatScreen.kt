@@ -1,5 +1,10 @@
 package com.syna.app.ui.glass
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,12 +17,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -34,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,29 +51,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.isReducedMotion
 import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Chat: a neutral header and soft neutral/coral-washed bubbles. The only
- * optical layers on this screen are the root-level composer and the floating
- * navigation; the thread itself is solid and quiet.
+ * Chat: a transparent header that becomes a neutral tint once the thread
+ * scrolls, solid neutral/coral bubbles, and a single glass composer overlay.
+ * The thread itself never uses glass.
  */
 @Composable
 fun GlassChatScreen(
     conversation: GlassConversation,
     session: GlassPreviewSession,
-    dark: Boolean,
     contentBottomPadding: Dp,
-    onToggleTheme: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -73,6 +85,19 @@ fun GlassChatScreen(
     val typing = session.isTyping(conversation)
     val listState = rememberLazyListState()
     var initialScrollDone by remember(conversation.id) { mutableStateOf(false) }
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerHeight = if (isLargeGlassFont()) 84.dp else 58.dp
+    val headerBlockHeight = statusBarTop + headerHeight + 20.dp
+    val scrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 3
+        }
+    }
+    val headerAlpha by animateFloatAsState(
+        targetValue = if (scrolled) 1f else 0f,
+        animationSpec = tween(180, easing = GlassMotion.ComfortableEase),
+        label = "chat-header-tint",
+    )
 
     val typingLabel = if (conversation.isGroup) {
         "${conversation.autoReplySender ?: "Someone"} is typing"
@@ -90,91 +115,30 @@ fun GlassChatScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            NeutralIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to chats",
-                onClick = onBack,
-            )
-            GlassAvatar(
-                initials = conversation.initials,
-                size = 38.dp,
-                online = conversation.online,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = conversation.name,
-                    style = type.title,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    modifier = Modifier.padding(top = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    GlassPresenceDot(
-                        color = if (conversation.online) colors.accent else colors.inkTertiary,
-                    )
-                    Text(
-                        text = conversation.presence,
-                        style = type.caption,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            GlassThemeToggle(dark = dark, onToggle = onToggleTheme)
-        }
-        GlassDivider()
-
+    Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
                 .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
-                top = 12.dp,
+                top = headerBlockHeight + 8.dp,
                 bottom = contentBottomPadding,
             ),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item(key = "security") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 2.dp),
+                        .padding(bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     SecurityCaption(text = "End-to-end encrypted · TLS pinned")
                 }
-            }
-            item(key = "day") {
-                Text(
-                    text = "TODAY",
-                    style = type.overline,
-                    color = colors.inkTertiary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 3.dp),
-                )
             }
             items(messages, key = { it.id }) { message ->
                 MessageEntry {
@@ -188,10 +152,69 @@ fun GlassChatScreen(
                 item(key = "typing") {
                     GlassTypingRow(
                         label = typingLabel,
-                        initials = conversation.initials,
-                        modifier = Modifier.padding(top = 3.dp),
+                        modifier = Modifier.padding(top = 3.dp, start = 2.dp),
                     )
                 }
+            }
+        }
+
+        // Neutral header tint appears only after the thread moves. No glass.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(headerBlockHeight)
+                .background(colors.canvas.copy(alpha = headerAlpha)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(colors.hairline.copy(alpha = 0.65f * headerAlpha)),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .heightIn(min = headerHeight)
+                .padding(start = 8.dp, end = 12.dp)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlassIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back to chats",
+                onClick = onBack,
+                iconSize = 20.dp,
+                onClickLabel = "Back to chats",
+            )
+            GlassAvatar(
+                initials = conversation.initials,
+                size = 36.dp,
+                online = conversation.online,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = conversation.name,
+                    style = type.title.copy(
+                        fontSize = glassDisplaySp(17f, maxScale = 1.65f),
+                        lineHeight = glassDisplaySp(21f, maxScale = 1.65f),
+                    ),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = conversation.presence,
+                    style = type.caption,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
             }
         }
     }
@@ -200,19 +223,31 @@ fun GlassChatScreen(
 @Composable
 private fun MessageEntry(content: @Composable () -> Unit) {
     var entered by remember { mutableStateOf(false) }
+    val reduced = isReducedMotion()
     LaunchedEffect(Unit) { entered = true }
-    val rise by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (entered) 0.dp else 7.dp,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.86f,
-            stiffness = 420f,
-        ),
+    val alpha by animateFloatAsState(
+        targetValue = if (entered || reduced) 1f else 0f,
+        animationSpec = tween(220, easing = GlassMotion.ComfortableEase),
+        label = "message-fade",
+    )
+    val entryScale by animateFloatAsState(
+        targetValue = if (entered || reduced) 1f else 0.975f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 430f),
+        label = "message-scale",
+    )
+    val rise by animateDpAsState(
+        targetValue = if (entered || reduced) 0.dp else 6.dp,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f),
         label = "message-entry",
     )
     Box(
-        modifier = Modifier.offset {
-            androidx.compose.ui.unit.IntOffset(0, rise.roundToPx())
-        },
+        modifier = Modifier
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = entryScale
+                scaleY = entryScale
+            }
+            .offset { IntOffset(0, rise.roundToPx()) },
     ) {
         content()
     }
@@ -226,7 +261,7 @@ private fun MessageBubble(
     val colors = LocalGlassColors.current
     val type = LocalGlassType.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val maxBubbleWidth = maxWidth * if (isLargeGlassFont()) 0.92f else 0.79f
+        val maxBubbleWidth = maxWidth * if (isLargeGlassFont()) 0.92f else 0.78f
         val alignment = if (message.fromMe) Alignment.CenterEnd else Alignment.CenterStart
         val shape = if (message.fromMe) GlassBubbleOutgoingShape else GlassBubbleIncomingShape
         Column(
@@ -237,29 +272,62 @@ private fun MessageBubble(
             if (!message.fromMe && message.sender != null) {
                 Text(
                     text = message.sender,
-                    style = type.caption,
+                    style = type.caption.copy(
+                        fontFamily = SpaceGrotesk,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    ),
                     color = colors.inkSecondary,
                     modifier = Modifier.padding(start = 9.dp, bottom = 3.dp),
                 )
             }
+            val freshOutgoing = message.fromMe && message.id.contains("-out-")
+            val glow = remember { Animatable(0f) }
+            LaunchedEffect(freshOutgoing) {
+                if (freshOutgoing) {
+                    glow.snapTo(1f)
+                    glow.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(720, easing = GlassMotion.ComfortableEase),
+                    )
+                }
+            }
             Column(
                 modifier = Modifier
+                    .drawBehind {
+                        val amount = glow.value
+                        if (amount > 0.01f) {
+                            val spread = 5.dp.toPx()
+                            drawRoundRect(
+                                color = colors.accent.copy(alpha = amount * 0.22f),
+                                topLeft = Offset(-spread, -spread),
+                                size = androidx.compose.ui.geometry.Size(
+                                    width = size.width + spread * 2f,
+                                    height = size.height + spread * 2f,
+                                ),
+                                cornerRadius = CornerRadius(
+                                    x = 22.dp.toPx(),
+                                    y = 22.dp.toPx(),
+                                ),
+                                style = Stroke(width = 7.dp.toPx()),
+                            )
+                        }
+                    }
                     .clip(shape)
                     .background(
                         if (message.fromMe) colors.bubbleOutgoing else colors.bubbleIncoming,
                     )
                     .border(
-                        width = 1.dp,
-                        color = if (message.fromMe) colors.bubbleOutgoingEdge else colors.hairline,
+                        width = 0.5.dp,
+                        color = if (message.fromMe) colors.bubbleOutgoingEdge else colors.bubbleIncomingEdge,
                         shape = shape,
                     )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
             ) {
                 if (message.kind == GlassMessageKind.VOICE) {
                     VoiceContent(
                         message = message,
                         contentColor = colors.ink,
-                        accentColor = colors.accent,
+                        accentColor = if (message.fromMe) colors.accent else colors.inkSecondary,
                     )
                 } else {
                     Text(
@@ -328,7 +396,7 @@ private fun VoiceContent(
                 .size(34.dp)
                 .clip(CircleShape)
                 .background(colors.ink.copy(alpha = 0.07f))
-                .border(1.dp, colors.hairline, CircleShape)
+                .border(0.5.dp, colors.hairline, CircleShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
