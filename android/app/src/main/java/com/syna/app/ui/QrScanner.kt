@@ -1,5 +1,6 @@
 package com.syna.app.ui
 
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -17,6 +18,8 @@ const val SYNA_QR_SCAN_ACTION_LABEL = "Scan a Syna ID or invite QR"
 
 private const val CAMERA_PERMISSION_MESSAGE =
     "Camera access is needed to scan a Syna ID or invite QR."
+
+private const val QR_SCANNER_LOG_TAG = "SynaQrScanner"
 
 /** Failures the embedded ZXing capture activity can report back to us. */
 enum class SynaQrScanError {
@@ -65,10 +68,14 @@ class SynaQrScanLauncher internal constructor(
         lastError = null
         try {
             launchBlock()
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
             // The capture activity can be unavailable while the host is stopping,
-            // or if the app's manifest entry is missing. Never crash on a tap.
+            // or if the app's manifest entry is missing. Never crash on a tap, but
+            // leave a diagnostic trail for device-specific launch failures.
             lastError = SynaQrScanError.LAUNCH_FAILED
+            runCatching {
+                Log.e(QR_SCANNER_LOG_TAG, "Could not launch the Syna QR scanner", error)
+            }
         }
     }
 }

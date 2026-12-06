@@ -51,8 +51,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
@@ -67,12 +70,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.google.zxing.common.BitMatrix
 import dev.syna.servergui.core.BinaryResolution
 import dev.syna.servergui.core.BinarySource
 import dev.syna.servergui.core.BinaryStatus
@@ -80,8 +81,10 @@ import dev.syna.servergui.core.CodeFormatting
 import dev.syna.servergui.core.ServerPhase
 import dev.syna.servergui.core.ServerSnapshot
 import dev.syna.servergui.core.buildSetupQrPayload
+import dev.syna.servergui.core.generateQrMatrix
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image as SkiaImage
 
@@ -741,19 +744,13 @@ private fun QrCodeBlock(
 ) {
     val strings = LocalUiStrings.current
     val resolvedDescription = contentDescription ?: strings[StringKey.QR_CODE]
-    val matrix = remember(payload) {
-        runCatching {
-            QRCodeWriter().encode(
-                payload,
-                BarcodeFormat.QR_CODE,
-                512,
-                512,
-                mapOf(
-                    EncodeHintType.MARGIN to 2,
-                    EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-                ),
-            )
-        }.getOrNull()
+    // Normalize the payload once at its native module size, then scale a single
+    // image. Drawing the old 512x512 expanded matrix as one rect per pixel took
+    // over 130k draw calls and left the pairing panel blank or frozen.
+    val bitmap = remember(payload) {
+        generateQrMatrix(payload)?.let { matrix ->
+            runCatching { matrix.toQrImageBitmap() }.getOrNull()
+        }
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -761,14 +758,14 @@ private fun QrCodeBlock(
         modifier = Modifier
             .size(size)
             .semantics {
-                this.contentDescription = if (matrix == null) {
+                this.contentDescription = if (bitmap == null) {
                     strings.format(StringKey.QR_UNAVAILABLE_DESC, resolvedDescription)
                 } else {
                     resolvedDescription
                 }
             },
     ) {
-        if (matrix == null) {
+        if (bitmap == null) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size)) {
                 Text(
                     strings[StringKey.QR_UNAVAILABLE],
@@ -778,21 +775,37 @@ private fun QrCodeBlock(
             }
         } else {
             Canvas(modifier = Modifier.size(size).padding(10.dp)) {
-                val cell = this.size.minDimension / matrix.width
-                for (y in 0 until matrix.height) {
-                    for (x in 0 until matrix.width) {
-                        if (matrix.get(x, y)) {
-                            drawRect(
-                                color = Color(0xFF101114),
-                                topLeft = Offset(x * cell, y * cell),
-                                size = Size(cell + 0.5f, cell + 0.5f),
-                            )
-                        }
-                    }
-                }
+                drawImage(
+                    image = bitmap,
+                    dstSize = IntSize(this.size.width.roundToInt(), this.size.height.roundToInt()),
+                    filterQuality = FilterQuality.None,
+                )
             }
         }
     }
+}
+
+/** Rasterizes one bitmap pixel per QR module; scaling is left to the draw call. */
+private fun BitMatrix.toQrImageBitmap(): ImageBitmap {
+    val bitmap = ImageBitmap(width, height)
+    val canvas = GraphicsCanvas(bitmap)
+    val background = Paint().apply { color = Color.White }
+    val foreground = Paint().apply { color = Color(0xFF101114) }
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), background)
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            if (get(x, y)) {
+                canvas.drawRect(
+                    x.toFloat(),
+                    y.toFloat(),
+                    (x + 1).toFloat(),
+                    (y + 1).toFloat(),
+                    foreground,
+                )
+            }
+        }
+    }
+    return bitmap
 }
 
 @Composable
