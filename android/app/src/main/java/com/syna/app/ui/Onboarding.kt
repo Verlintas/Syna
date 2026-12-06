@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -55,12 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.rememberSynaQrScanner
 import com.syna.app.data.PatternStyle
@@ -232,26 +228,11 @@ private fun WelcomeStep(onContinue: () -> Unit) {
             .weight(1f)
             .verticalScroll(rememberScrollState()),
     ) {
-        Spacer(Modifier.height(34.dp))
-        Box(contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(150.dp)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.radialGradient(
-                            listOf(visuals.accent.copy(alpha = 0.16f), Color.Transparent),
-                        ),
-                        CircleShape,
-                    ),
-            )
-            BrandMark(size = 86.dp)
-        }
-        Spacer(Modifier.height(30.dp))
+        Spacer(Modifier.height(28.dp))
+        BrandMark(size = 86.dp)
+        Spacer(Modifier.height(26.dp))
         Text(
-            text = buildAnnotatedString {
-                append("A private place\nfor ")
-                withStyle(SpanStyle(color = visuals.accent)) { append("your people.") }
-            },
+            text = "A private place\nfor your people.",
             style = MaterialTheme.typography.displaySmall,
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.headingSemantics(),
@@ -263,35 +244,31 @@ private fun WelcomeStep(onContinue: () -> Unit) {
             style = MaterialTheme.typography.bodyLarge,
             color = visuals.mutedText,
         )
-        Spacer(Modifier.height(26.dp))
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = visuals.surface,
-            border = BorderStroke(1.dp, visuals.outline.copy(alpha = 0.6f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                WelcomePoint(
-                    icon = Icons.Outlined.Lock,
-                    title = "No accounts",
-                    body = "No phone number, email, or password.",
-                )
-                WelcomePoint(
-                    icon = Icons.Outlined.Shield,
-                    title = "End-to-end encrypted",
-                    body = "Messages and keys stay on your devices.",
-                )
-                WelcomePoint(
-                    icon = Icons.Outlined.Lock,
-                    title = "No recovery",
-                    body = "No cloud backup and no device sync in v1.",
-                )
-                WelcomePoint(
-                    icon = Icons.Outlined.Public,
-                    title = "Self-host for strongest trust",
-                    body = "Run your own server so no third-party operator sees metadata.",
-                )
-            }
+        Spacer(Modifier.height(24.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            WelcomePoint(
+                icon = Icons.Outlined.Lock,
+                title = "No accounts",
+                body = "No phone number, email, or password.",
+            )
+            WelcomeDivider()
+            WelcomePoint(
+                icon = Icons.Outlined.Shield,
+                title = "End-to-end encrypted",
+                body = "Messages and keys stay on your devices.",
+            )
+            WelcomeDivider()
+            WelcomePoint(
+                icon = Icons.Outlined.Lock,
+                title = "No recovery",
+                body = "No cloud backup and no device sync in v1.",
+            )
+            WelcomeDivider()
+            WelcomePoint(
+                icon = Icons.Outlined.Public,
+                title = "Self-host for strongest trust",
+                body = "Run your own server so no third-party operator sees metadata.",
+            )
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -320,23 +297,43 @@ private fun WelcomePoint(
 ) {
     val visuals = LocalSynaVisuals.current
     Row(
-        modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .background(visuals.accent.copy(alpha = 0.12f), RoundedCornerShape(11.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = visuals.accent, modifier = Modifier.size(17.dp))
-        }
-        Spacer(Modifier.width(12.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = visuals.mutedText,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(14.dp))
         Column {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(body, style = MaterialTheme.typography.bodySmall, color = visuals.mutedText)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = visuals.mutedText,
+            )
         }
     }
+}
+
+@Composable
+private fun WelcomeDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp)
+            .height(0.5.dp)
+            .background(LocalSynaVisuals.current.outline.copy(alpha = 0.55f)),
+    )
 }
 
 @Composable

@@ -17,6 +17,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.defaultMinSize
@@ -82,8 +84,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -109,7 +109,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -251,6 +250,10 @@ fun HomeScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
     val reducedMotion = isReducedMotion()
+    val openSearch: () -> Unit = {
+        searchQuery = ""
+        searchOpen = true
+    }
     val systemDark = isSystemInDarkTheme()
     val glassAppearance = state.settings.appearance.toGlassAppearance(systemDark)
     val glassAccent = state.settings.accent.toGlassAccent()
@@ -293,10 +296,6 @@ fun HomeScreen(
                         onManageServers = { showServersSheet = true },
                         onOpenServer = { showServerSheet = true },
                         onReconnect = onReconnect,
-                        onSearch = {
-                            searchQuery = ""
-                            searchOpen = true
-                        },
                         onAdd = { showAddSheet = true },
                         onNewGroup = { showCreateGroupSheet = true },
                     )
@@ -359,6 +358,7 @@ fun HomeScreen(
                                 onOpenChat = onOpenChat,
                                 onAddContact = { showAddSheet = true },
                                 onCreateGroup = { showCreateGroupSheet = true },
+                                onSearch = openSearch,
                                 onReconnect = onReconnect,
                                 onSetArchived = onSetArchived,
                                 onUpdateSettings = onUpdateSettings,
@@ -370,6 +370,7 @@ fun HomeScreen(
                                 snapshot = snapshot,
                                 onOpenChat = onOpenChat,
                                 onAddContact = { showAddSheet = true },
+                                onSearch = openSearch,
                                 onShowIdentity = { showIdentitySheet = true },
                                 onDeleteContact = onDeleteContact,
                             )
@@ -379,6 +380,7 @@ fun HomeScreen(
                                 onUpdateAvatar = onUpdateAvatar,
                                 onClearAvatar = onClearAvatar,
                                 onUpdateSettings = onUpdateSettings,
+                                onSearch = openSearch,
                                 onShowIdentity = { showIdentitySheet = true },
                                 onShowServer = { showServerSheet = true },
                                 onShowAppearance = { showAppearanceSheet = true },
@@ -718,7 +720,6 @@ private fun HomeHeader(
     onManageServers: () -> Unit,
     onOpenServer: () -> Unit,
     onReconnect: () -> Unit,
-    onSearch: () -> Unit,
     onAdd: () -> Unit,
     onNewGroup: () -> Unit,
 ) {
@@ -730,10 +731,10 @@ private fun HomeHeader(
         modifier = Modifier
             .fillMaxWidth()
             .displayCutoutPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 20.dp, end = 12.dp, top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.weight(1f, fill = false)) {
+        Box(modifier = Modifier.weight(1f)) {
             ServerChip(
                 serverName = state.serverName,
                 connected = snapshot.connected,
@@ -858,11 +859,6 @@ private fun HomeHeader(
             }
         }
         Spacer(Modifier.width(4.dp))
-        HeaderIconButton(
-            icon = Icons.Outlined.Search,
-            contentDescription = "Search",
-            onClick = onSearch,
-        )
         Box {
             HeaderIconButton(
                 icon = Icons.Outlined.MoreVert,
@@ -980,9 +976,8 @@ private fun PageTitle(
             ),
             color = colors.ink,
             maxLines = 1,
-            modifier = Modifier
-                .headingSemantics()
-                .weight(1f, fill = false),
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.headingSemantics(),
         )
         if (count != null) {
             Spacer(Modifier.width(8.dp))
@@ -1001,6 +996,58 @@ private fun PageTitle(
         }
         Spacer(Modifier.weight(1f))
         actions()
+    }
+}
+
+@Composable
+private fun ChatFilterControl(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
+    val labels = listOf("All", "Unread", "Groups")
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(50))
+            .background(colors.surfaceRaised)
+            .border(0.5.dp, colors.hairline, RoundedCornerShape(50))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        labels.forEachIndexed { index, label ->
+            val isSelected = index == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(if (isSelected) colors.surface else Color.Transparent)
+                    .then(
+                        if (isSelected) {
+                            Modifier.border(0.5.dp, colors.hairline, CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = type.caption.copy(fontWeight = FontWeight.Medium),
+                    color = if (isSelected) colors.ink else colors.inkSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -1062,6 +1109,7 @@ private fun ChatsTab(
     onOpenChat: (String) -> Unit,
     onAddContact: () -> Unit,
     onCreateGroup: () -> Unit,
+    onSearch: () -> Unit,
     onReconnect: () -> Unit,
     onSetArchived: suspend (String, Boolean) -> Unit,
     onUpdateSettings: (Settings) -> Unit,
@@ -1095,11 +1143,19 @@ private fun ChatsTab(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             PageTitle(
                 title = "Chats",
                 count = if (chatFilter == 0) activeConversations.size else filteredConversations.size,
                 actions = {
+                    GlassIconButton(
+                        icon = Icons.Outlined.Search,
+                        contentDescription = "Search conversations",
+                        onClick = onSearch,
+                        iconSize = 19.dp,
+                        onClickLabel = "Search conversations",
+                    )
+                    Spacer(Modifier.width(2.dp))
                     GlassIconButton(
                         icon = Icons.Outlined.Add,
                         contentDescription = "New message",
@@ -1111,38 +1167,23 @@ private fun ChatsTab(
                     )
                 },
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             if (snapshot.syncError != null && snapshot.serverReady) {
                 InlineNotice(
                     text = snapshot.syncError,
                     action = "Retry",
                     onAction = onReconnect,
                     tone = NoticeTone.WARNING,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
             }
-            val chipColors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = glassColors.surfaceRaised,
-                selectedLabelColor = glassColors.ink,
-                labelColor = glassColors.inkSecondary,
+            ChatFilterControl(
+                selected = chatFilter,
+                onSelect = { chatFilter = it },
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf("All", "Unread", "Groups").forEachIndexed { index, label ->
-                    FilterChip(
-                        selected = chatFilter == index,
-                        onClick = { chatFilter = index },
-                        label = { Text(label) },
-                        colors = chipColors,
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             if (activeConversations.isEmpty() && archivedConversations.isEmpty()) {
                 EmptyChats(onAddContact = onAddContact, modifier = Modifier.weight(1f))
             } else if (filteredConversations.isEmpty()) {
@@ -1788,33 +1829,6 @@ private fun ContactNicknameDialog(
 }
 
 @Composable
-private fun FloatingAddButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val visuals = LocalSynaVisuals.current
-    val shape = RoundedCornerShape(17.dp)
-    Box(
-        modifier = modifier
-            .size(54.dp)
-            .shadow(
-                elevation = 18.dp,
-                shape = shape,
-                ambientColor = visuals.accent.copy(alpha = 0.55f),
-                spotColor = visuals.accent.copy(alpha = 0.65f),
-            )
-            .clip(shape)
-            .background(visuals.accent)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Add,
-            contentDescription = "Add contact",
-            tint = visuals.onAccent,
-            modifier = Modifier.size(25.dp),
-        )
-    }
-}
-
-@Composable
 private fun EmptyChats(onAddContact: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalGlassColors.current
     val accent = LocalGlassAccent.current
@@ -1857,6 +1871,7 @@ private fun ContactsTab(
     snapshot: UiSnapshot,
     onOpenChat: (String) -> Unit,
     onAddContact: () -> Unit,
+    onSearch: () -> Unit,
     onShowIdentity: () -> Unit,
     onDeleteContact: suspend (String) -> Unit,
 ) {
@@ -1868,11 +1883,19 @@ private fun ContactsTab(
     var deleteTarget by remember { mutableStateOf<Contact?>(null) }
     var deleting by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         PageTitle(
             title = "Contacts",
             count = contacts.size,
             actions = {
+                GlassIconButton(
+                    icon = Icons.Outlined.Search,
+                    contentDescription = "Search messages and contacts",
+                    onClick = onSearch,
+                    iconSize = 19.dp,
+                    onClickLabel = "Search messages and contacts",
+                )
+                Spacer(Modifier.width(2.dp))
                 GlassIconButton(
                     icon = Icons.Outlined.Add,
                     contentDescription = "Add contact",
@@ -1882,7 +1905,7 @@ private fun ContactsTab(
                 )
             },
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -2161,6 +2184,7 @@ private fun ProfileTab(
     onUpdateAvatar: suspend (Uri) -> Unit,
     onClearAvatar: suspend () -> Unit,
     onUpdateSettings: (Settings) -> Unit,
+    onSearch: () -> Unit,
     onShowIdentity: () -> Unit,
     onShowServer: () -> Unit,
     onShowAppearance: () -> Unit,
@@ -2201,10 +2225,18 @@ private fun ProfileTab(
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         PageTitle(
             title = "Profile",
             actions = {
+                GlassIconButton(
+                    icon = Icons.Outlined.Search,
+                    contentDescription = "Search messages and contacts",
+                    onClick = onSearch,
+                    iconSize = 19.dp,
+                    onClickLabel = "Search messages and contacts",
+                )
+                Spacer(Modifier.width(2.dp))
                 GlassIconButton(
                     icon = Icons.Outlined.Palette,
                     contentDescription = "Appearance",
@@ -2214,7 +2246,7 @@ private fun ProfileTab(
                 )
             },
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),

@@ -138,6 +138,7 @@ import com.syna.app.ui.glass.GlassButton
 import com.syna.app.ui.glass.GlassIconButton
 import com.syna.app.ui.glass.LocalGlassAccent
 import com.syna.app.ui.glass.LocalGlassColors
+import com.syna.app.ui.glass.LocalGlassType
 import com.syna.app.ui.glass.glassAccentInk
 import com.syna.app.ui.glass.glassControlScale
 import com.syna.app.ui.glass.rememberGlassAccentBrush
@@ -663,38 +664,35 @@ fun ServerChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier
-            .widthIn(min = 96.dp, max = 180.dp)
-            .clickable(
-                onClickLabel = "Open server menu",
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, LocalSynaVisuals.current.outline.copy(alpha = 0.8f)),
+    val colors = LocalGlassColors.current
+    val type = LocalGlassType.current
+    GlassButton(
+        onClick = onClick,
+        modifier = modifier.widthIn(min = 92.dp, max = 220.dp),
+        shape = CircleShape,
+        minWidth = 0.dp,
+        minHeight = 48.dp,
+        tint = colors.glassFill,
+        contentPadding = PaddingValues(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+        onClickLabel = "Open server menu",
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Row(
-            modifier = Modifier.padding(start = 6.dp, end = 9.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             ServerAvatar(size = 23.dp, connected = connected, avatarPath = avatarPath)
             Spacer(Modifier.width(7.dp))
             Text(
                 text = serverName.ifBlank { "No server" },
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = type.caption.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = null,
-                tint = LocalSynaVisuals.current.mutedText,
+                tint = colors.inkTertiary,
                 modifier = Modifier.size(14.dp),
             )
         }
@@ -1085,21 +1083,23 @@ fun SynaComposer(
                     },
                 )
                 Spacer(Modifier.width(4.dp))
-                GlassIconButton(
-                    icon = Icons.Outlined.Mic,
-                    contentDescription = "Record voice message",
-                    onClick = onVoice,
-                    enabled = active,
-                    iconSize = 19.dp,
-                )
-                Spacer(Modifier.width(2.dp))
-                ComposerSendOrb(
-                    enabled = canSend,
-                    onClick = {
-                        val body = text.trim()
-                        if (body.isNotEmpty()) onSend(body)
-                    },
-                )
+                if (text.isNotBlank()) {
+                    ComposerSendOrb(
+                        enabled = canSend,
+                        onClick = {
+                            val body = text.trim()
+                            if (body.isNotEmpty()) onSend(body)
+                        },
+                    )
+                } else {
+                    GlassIconButton(
+                        icon = Icons.Outlined.Mic,
+                        contentDescription = "Record voice message",
+                        onClick = onVoice,
+                        enabled = active,
+                        iconSize = 19.dp,
+                    )
+                }
             }
         }
     }
