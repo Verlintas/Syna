@@ -1,0 +1,947 @@
+package com.syna.app.ui.next.screens.chat
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.controls.GlassBadge
+import com.syna.app.ui.next.controls.GlassBadgeTone
+import com.syna.app.ui.next.controls.GlassButton
+import com.syna.app.ui.next.controls.GlassChip
+import com.syna.app.ui.next.controls.GlassIconButton
+import com.syna.app.ui.next.controls.GlassLinearProgress
+import com.syna.app.ui.next.controls.SynaButtonSize
+import com.syna.app.ui.next.controls.SynaButtonVariant
+import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.screens.composer.VoiceWaveformBars
+import com.syna.app.ui.next.state.chat.AttachmentTransfer
+import com.syna.app.ui.next.state.chat.BurnUi
+import com.syna.app.ui.next.state.chat.ChatMessageUi
+import com.syna.app.ui.next.state.chat.DeliveryState
+import com.syna.app.ui.next.state.chat.MessageContent
+import com.syna.app.ui.next.state.chat.ReactionUi
+import com.syna.app.ui.next.state.chat.ReplySnippet
+import com.syna.app.ui.next.state.chat.formatClock
+import com.syna.app.ui.next.state.chat.formatDuration
+import com.syna.app.ui.next.state.chat.formatFileSize
+import com.syna.app.ui.next.state.chat.formatShortCountdown
+import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.LocalSynaSpacing
+import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
+import com.syna.app.ui.next.theme.tintedSurface
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * The message bubble kit.
+ *
+ * Bubbles are content, not controls: they use the reserved bubble tokens and a
+ * hairline, never the glass shader. Controls inside a bubble (play, download,
+ * reveal) are the real glass controls. Every type shares the same metadata row,
+ * so a delivery tick cannot drift between text and attachments.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun ChatMessageItem(
+    message: ChatMessageUi,
+    modifier: Modifier = Modifier,
+    isGroup: Boolean = false,
+    showSenderHeader: Boolean = false,
+    showAvatar: Boolean = true,
+    highlighted: Boolean = false,
+    onLongPress: () -> Unit = {},
+    onToggleReaction: (String) -> Unit = {},
+    onRevealBurn: () -> Unit = {},
+    onOpenAttachment: () -> Unit = {},
+    onOpenMedia: () -> Unit = {},
+    onDownload: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    onCancelQueued: () -> Unit = {},
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val haptics = rememberSynaHaptics()
+    val incoming = !message.outgoing
+    val showGroupAvatar = isGroup && incoming
+    val bubbleShape = RoundedCornerShape(
+        topStart = radii.bubble,
+        topEnd = radii.bubble,
+        bottomStart = if (message.outgoing) radii.bubble else radii.bubbleTail,
+        bottomEnd = if (message.outgoing) radii.bubbleTail else radii.bubble,
+    )
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val avatarLane = sizes.avatarSm + spacing.sm
+        val maxBubbleWidth = if (showGroupAvatar) {
+            (maxWidth - avatarLane) * 0.86f
+        } else {
+            maxWidth * 0.84f
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
+        ) {
+            if (showGroupAvatar && showSenderHeader) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = spacing.xxs, bottom = spacing.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    GlassAvatar(
+                        initials = message.senderInitials,
+                        size = sizes.avatarSm,
+                        contentDescription = message.senderName,
+                    )
+                    Text(
+                        text = message.senderName,
+                        style = type.caption,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = if (message.outgoing) {
+                    Arrangement.End
+                } else {
+                    Arrangement.Start
+                },
+            ) {
+                if (showGroupAvatar) {
+                    if (showSenderHeader) {
+                        Spacer(Modifier.width(avatarLane))
+                    } else {
+                        Spacer(Modifier.width(avatarLane))
+                    }
+                }
+                Column(
+                    modifier = Modifier.widthIn(max = maxBubbleWidth),
+                    horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(bubbleShape)
+                            .background(
+                                if (message.outgoing) {
+                                    colors.bubbleOutgoing
+                                } else {
+                                    colors.bubbleIncoming
+                                },
+                            )
+                            .border(
+                                width = if (highlighted) sizes.strokeFocus else sizes.strokeHairline,
+                                color = when {
+                                    highlighted -> colors.accent
+                                    message.outgoing -> colors.bubbleOutgoingEdge
+                                    else -> colors.bubbleIncomingEdge
+                                },
+                                shape = bubbleShape,
+                            )
+                            .combinedClickable(
+                                interactionSource = null,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    if (message.burn?.revealed == false) onRevealBurn()
+                                },
+                                onLongClick = {
+                                    haptics.longPress()
+                                    onLongPress()
+                                },
+                                onLongClickLabel = "Message actions",
+                            )
+                            .padding(spacing.sm),
+                    ) {
+                        Column {
+                            MessageBody(
+                                message = message,
+                                outgoing = message.outgoing,
+                                onRevealBurn = onRevealBurn,
+                                onOpenAttachment = onOpenAttachment,
+                                onOpenMedia = onOpenMedia,
+                                onDownload = onDownload,
+                                onRetry = onRetry,
+                            )
+                            MessageMeta(
+                                message = message,
+                                alignEnd = message.outgoing,
+                            )
+                        }
+                    }
+                    if (message.reactions.isNotEmpty()) {
+                        ReactionRow(
+                            reactions = message.reactions,
+                            onToggle = onToggleReaction,
+                        )
+                    }
+                    if (message.outgoing && message.isPending) {
+                        PendingLine(message = message, onRetry = onRetry, onCancelQueued = onCancelQueued)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Reactions are real controls: 48dp targets, glass press and the active accent. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReactionRow(
+    reactions: List<ReactionUi>,
+    onToggle: (String) -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
+    ) {
+        reactions.forEach { reaction ->
+            GlassChip(
+                label = "${reaction.emoji} ${reaction.count}",
+                onClick = { onToggle(reaction.emoji) },
+                selected = reaction.selfReacted,
+                variant = com.syna.app.ui.next.controls.GlassChipVariant.FILTER,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageMeta(
+    message: ChatMessageUi,
+    alignEnd: Boolean,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val sizes = LocalSynaSizes.current
+    val ink = if (message.outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    val quiet = ink.copy(alpha = 0.56f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+    ) {
+        if (message.pinned) {
+            Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = "Pinned",
+                tint = quiet,
+                modifier = Modifier
+                    .padding(end = 2.dp)
+                    .size(sizes.badgeIcon),
+            )
+        }
+        Text(
+            text = formatClock(message.timestampMs),
+            style = type.micro,
+            color = quiet,
+            maxLines = 1,
+        )
+        if (message.isEdited) {
+            Text(
+                text = " · edited",
+                style = type.micro,
+                color = quiet,
+                maxLines = 1,
+            )
+        }
+        if (message.outgoing) {
+            Spacer(Modifier.width(3.dp))
+            DeliveryMark(message = message)
+        }
+    }
+}
+
+@Composable
+private fun DeliveryMark(message: ChatMessageUi) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    val tint = when {
+        message.delivery == DeliveryState.FAILED -> colors.danger
+        message.delivery == DeliveryState.READ -> colors.accent
+        else -> colors.bubbleOutgoingInk.copy(alpha = 0.56f)
+    }
+    val icon = when (message.delivery) {
+        DeliveryState.QUEUED -> Icons.Rounded.Schedule
+        DeliveryState.SENDING -> Icons.Rounded.AccessTime
+        DeliveryState.FAILED -> Icons.Rounded.ErrorOutline
+        DeliveryState.READ -> Icons.Rounded.DoneAll
+        DeliveryState.DELIVERED -> Icons.Rounded.DoneAll
+        DeliveryState.SENT -> Icons.Rounded.Done
+    }
+    val label = when (message.delivery) {
+        DeliveryState.QUEUED -> "Queued"
+        DeliveryState.SENDING -> "Sending"
+        DeliveryState.FAILED -> "Not sent"
+        DeliveryState.READ -> "Read"
+        DeliveryState.DELIVERED -> "Delivered"
+        DeliveryState.SENT -> "Sent"
+    }
+    Icon(
+        imageVector = icon,
+        contentDescription = label,
+        tint = tint,
+        modifier = Modifier.size(sizes.iconXs),
+    )
+}
+
+@Composable
+private fun PendingLine(
+    message: ChatMessageUi,
+    onRetry: () -> Unit,
+    onCancelQueued: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val sizes = LocalSynaSizes.current
+    Row(
+        modifier = Modifier.padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = when (message.delivery) {
+                DeliveryState.FAILED -> Icons.Rounded.ErrorOutline
+                DeliveryState.QUEUED -> Icons.Rounded.Schedule
+                else -> Icons.Rounded.AccessTime
+            },
+            contentDescription = null,
+            tint = if (message.delivery == DeliveryState.FAILED) colors.danger else colors.inkTertiary,
+            modifier = Modifier.size(sizes.badgeIcon),
+        )
+        Text(
+            text = when (message.delivery) {
+                DeliveryState.FAILED -> "Not sent"
+                DeliveryState.QUEUED -> "Queued"
+                else -> "Sending"
+            },
+            style = type.micro,
+            color = if (message.delivery == DeliveryState.FAILED) colors.danger else colors.inkTertiary,
+            modifier = Modifier.padding(start = 3.dp),
+        )
+        if (message.delivery == DeliveryState.FAILED) {
+            Text(
+                text = " · Retry",
+                style = type.micro,
+                color = colors.danger,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(role = Role.Button, onClick = onRetry)
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
+            )
+        } else if (message.delivery == DeliveryState.QUEUED) {
+            Text(
+                text = " · Cancel",
+                style = type.micro,
+                color = colors.inkTertiary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(role = Role.Button, onClick = onCancelQueued)
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageBody(
+    message: ChatMessageUi,
+    outgoing: Boolean,
+    onRevealBurn: () -> Unit,
+    onOpenAttachment: () -> Unit,
+    onOpenMedia: () -> Unit,
+    onDownload: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    val burn = message.burn
+    Column {
+        message.reply?.let { reply ->
+            ReplyQuote(
+                reply = reply,
+                outgoing = outgoing,
+                modifier = Modifier.padding(bottom = spacing.xs),
+            )
+        }
+        if (burn != null && !burn.revealed) {
+            BurnLocked(
+                burn = burn,
+                onReveal = onRevealBurn,
+            )
+        } else {
+            when (val content = message.content) {
+                is MessageContent.Text -> Text(
+                    text = content.text,
+                    style = type.body,
+                    color = ink,
+                )
+
+                is MessageContent.Voice -> VoiceMessageBody(
+                    content = content,
+                    outgoing = outgoing,
+                )
+
+                is MessageContent.Image -> {
+                    PhotoArtwork(
+                        seed = content.seed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .aspectRatio(content.aspectRatio.coerceIn(0.72f, 1.9f))
+                            .clip(RoundedCornerShape(radii.sm))
+                            .clickable(role = Role.Button, onClickLabel = "Open photo", onClick = onOpenMedia),
+                        overlay = {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = "Photo",
+                                tint = colors.ink.copy(alpha = 0.72f),
+                                modifier = Modifier.size(sizes.iconLg),
+                            )
+                        },
+                    )
+                    if (!content.caption.isNullOrBlank()) {
+                        Text(
+                            text = content.caption,
+                            style = type.body,
+                            color = ink,
+                            modifier = Modifier.padding(top = spacing.xs),
+                        )
+                    }
+                }
+
+                is MessageContent.Media -> {
+                    Box {
+                        PhotoArtwork(
+                            seed = content.seed,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(radii.sm))
+                                .clickable(role = Role.Button, onClickLabel = "Open video", onClick = onOpenMedia),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(sizes.fab)
+                                    .clip(CircleShape)
+                                    .background(colors.scrim.copy(alpha = 0.46f))
+                                    .clickable(role = Role.Button, onClick = onOpenMedia),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play video",
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(sizes.iconLg),
+                                )
+                            }
+                        }
+                        GlassBadge(
+                            text = formatDuration(content.durationMs),
+                            tone = GlassBadgeTone.NEUTRAL,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(spacing.xs),
+                        )
+                    }
+                    if (!content.caption.isNullOrBlank()) {
+                        Text(
+                            text = content.caption,
+                            style = type.body,
+                            color = ink,
+                            modifier = Modifier.padding(top = spacing.xs),
+                        )
+                    }
+                }
+
+                is MessageContent.File -> FileMessageBody(
+                    content = content,
+                    message = message,
+                    outgoing = outgoing,
+                    onOpen = onOpenAttachment,
+                    onDownload = onDownload,
+                    onRetry = onRetry,
+                )
+            }
+        }
+        if (burn != null && burn.revealed) {
+            BurnBadge(burn = burn, outgoing = outgoing)
+        }
+    }
+}
+
+@Composable
+private fun ReplyQuote(
+    reply: ReplySnippet,
+    outgoing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(radii.xs))
+            .background(ink.copy(alpha = 0.08f))
+            .padding(horizontal = spacing.sm, vertical = spacing.xs),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .heightIn(min = 18.dp)
+                .clip(CircleShape)
+                .background(colors.accent),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = spacing.xs),
+        ) {
+            Text(
+                text = reply.senderName,
+                style = type.caption,
+                color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = reply.preview,
+                style = type.bodySmall,
+                color = ink.copy(alpha = 0.82f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BurnLocked(
+    burn: BurnUi,
+    onReveal: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(radii.sm))
+            .background(colors.warning.copy(alpha = 0.10f))
+            .padding(spacing.md),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.LocalFireDepartment,
+                contentDescription = null,
+                tint = colors.warning,
+                modifier = Modifier.size(LocalSynaSizes.current.iconMd),
+            )
+            Text(
+                text = "Burn after read",
+                style = type.label,
+                color = colors.warning,
+                modifier = Modifier.padding(start = spacing.xs),
+            )
+        }
+        Text(
+            text = burn.remainingMs?.let { "Disappears ${formatShortCountdown(it)} after you reveal it." }
+                ?: "This message disappears after it is read.",
+            style = type.bodySmall,
+            color = colors.inkSecondary,
+            modifier = Modifier.padding(top = spacing.xxs),
+        )
+        GlassButton(
+            text = "Reveal once",
+            onClick = onReveal,
+            variant = SynaButtonVariant.TONAL,
+            size = SynaButtonSize.SMALL,
+            leadingIcon = Icons.Rounded.LocalFireDepartment,
+            modifier = Modifier.padding(top = spacing.sm),
+        )
+    }
+}
+
+@Composable
+private fun BurnBadge(
+    burn: BurnUi,
+    outgoing: Boolean,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    Row(
+        modifier = Modifier.padding(top = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.LocalFireDepartment,
+            contentDescription = null,
+            tint = colors.warning,
+            modifier = Modifier.size(LocalSynaSizes.current.badgeIcon),
+        )
+        Text(
+            text = burn.remainingMs?.let { "Hides in ${formatShortCountdown(it)}" }
+                ?: "Burn after read",
+            style = type.micro,
+            color = if (colors.isDark) colors.warning else ink.copy(alpha = 0.72f),
+            modifier = Modifier.padding(start = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun VoiceMessageBody(
+    content: MessageContent.Voice,
+    outgoing: Boolean,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    var playing by remember(content.durationMs) { mutableStateOf(false) }
+    var positionMs by remember(content.durationMs) { mutableLongStateOf(0L) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        while (positionMs < content.durationMs) {
+            delay(120)
+            positionMs = (positionMs + 120L).coerceAtMost(content.durationMs)
+        }
+        playing = false
+    }
+    Column(modifier = Modifier.widthIn(min = 196.dp, max = 288.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassIconButton(
+                icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (playing) "Pause voice message" else "Play voice message",
+                onClick = {
+                    if (positionMs >= content.durationMs) positionMs = 0L
+                    playing = !playing
+                },
+                size = sizes.controlSmall,
+                iconSize = sizes.iconMd,
+                tone = if (outgoing) SynaIconTone.GLASS else SynaIconTone.GLASS,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                VoiceWaveformBars(
+                    amplitudes = content.waveform,
+                    progress = if (content.durationMs == 0L) 0f else {
+                        (positionMs.toFloat() / content.durationMs.toFloat()).coerceIn(0f, 1f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
+                    activeColor = colors.accent,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatDuration(positionMs),
+                        style = type.micro,
+                        color = ink.copy(alpha = 0.64f),
+                    )
+                    Text(
+                        text = formatDuration(content.durationMs),
+                        style = type.micro,
+                        color = ink.copy(alpha = 0.64f),
+                    )
+                }
+            }
+        }
+        if (!content.transcript.isNullOrBlank()) {
+            Text(
+                text = content.transcript,
+                style = type.bodySmall,
+                color = ink.copy(alpha = 0.84f),
+                modifier = Modifier
+                    .padding(top = spacing.xs)
+                    .clip(RoundedCornerShape(radii.xs))
+                    .background(ink.copy(alpha = 0.06f))
+                    .padding(horizontal = spacing.xs, vertical = spacing.xxs),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileMessageBody(
+    content: MessageContent.File,
+    message: ChatMessageUi,
+    outgoing: Boolean,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    Column(modifier = Modifier.widthIn(min = 200.dp, max = 300.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(sizes.avatarMd)
+                    .clip(RoundedCornerShape(radii.xs))
+                    .background(ink.copy(alpha = 0.08f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.InsertDriveFile,
+                    contentDescription = null,
+                    tint = ink,
+                    modifier = Modifier.size(sizes.iconMd),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacing.sm),
+            ) {
+                Text(
+                    text = content.fileName,
+                    style = type.label,
+                    color = ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${formatFileSize(content.bytes)} · ${mimeLabel(content.mime)}",
+                    style = type.micro,
+                    color = ink.copy(alpha = 0.62f),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (!content.caption.isNullOrBlank()) {
+            Text(
+                text = content.caption,
+                style = type.bodySmall,
+                color = ink.copy(alpha = 0.84f),
+                modifier = Modifier.padding(top = spacing.xs),
+            )
+        }
+        when (message.transfer) {
+            AttachmentTransfer.DOWNLOADING -> {
+                GlassLinearProgress(
+                    progress = message.transferProgress,
+                    modifier = Modifier.padding(top = spacing.sm),
+                    height = 4.dp,
+                    contentDescription = "Downloading ${content.fileName}",
+                )
+                Text(
+                    text = "Downloading · ${(message.transferProgress * 100).toInt()}%",
+                    style = type.micro,
+                    color = ink.copy(alpha = 0.62f),
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+
+            AttachmentTransfer.FAILED -> {
+                Text(
+                    text = "Download failed",
+                    style = type.micro,
+                    color = colors.danger,
+                    modifier = Modifier.padding(top = spacing.xs),
+                )
+                GlassButton(
+                    text = "Try again",
+                    onClick = onRetry,
+                    variant = SynaButtonVariant.GHOST,
+                    size = SynaButtonSize.SMALL,
+                    leadingIcon = Icons.Rounded.Refresh,
+                    modifier = Modifier.padding(top = spacing.xs),
+                )
+            }
+
+            AttachmentTransfer.READY -> GlassButton(
+                text = "Open",
+                onClick = onOpen,
+                variant = SynaButtonVariant.SECONDARY,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.OpenInNew,
+                modifier = Modifier.padding(top = spacing.sm),
+            )
+
+            AttachmentTransfer.NONE -> GlassButton(
+                text = "Download",
+                onClick = onDownload,
+                variant = SynaButtonVariant.SECONDARY,
+                size = SynaButtonSize.SMALL,
+                modifier = Modifier.padding(top = spacing.sm),
+            )
+        }
+    }
+}
+
+internal fun mimeLabel(mime: String): String {
+    val subtype = mime.substringAfter('/', "").uppercase()
+    return when {
+        mime.startsWith("image/") -> "Image"
+        mime.startsWith("video/") -> "Video"
+        mime.startsWith("audio/") -> "Audio"
+        subtype.isNotEmpty() -> subtype
+        else -> "File"
+    }
+}
+
+/**
+ * A photo stand-in painted from the active theme. This is content art, not a
+ * glass panel: it uses the accent stops and a deterministic seed so every
+ * preview and every screenshot shows the same composition. Real photos replace
+ * this node one-for-one in milestone 4.
+ */
+@Composable
+fun PhotoArtwork(
+    seed: Int,
+    modifier: Modifier = Modifier,
+    overlay: (@Composable () -> Unit)? = null,
+) {
+    val colors = LocalSynaColors.current
+    val radii = LocalSynaRadii.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(radii.sm))
+            .background(colors.surfaceRaised),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stops = colors.accentStops.ifEmpty { listOf(colors.accent, colors.onlineEnd) }
+            val base = Brush.linearGradient(
+                colors = listOf(
+                    colors.tintedSurface(0.22f),
+                    colors.surfaceSunken,
+                    colors.surfaceRaised,
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height),
+            )
+            drawRect(brush = base)
+            val phase = (seed % 7) / 7f * (2f * PI.toFloat())
+            repeat(5) { index ->
+                val fraction = (index + 1) / 6f
+                val center = Offset(
+                    x = size.width * (0.16f + fraction * 0.70f + 0.05f * cos(phase + index)),
+                    y = size.height * (0.20f + fraction * 0.58f + 0.06f * sin(phase + index)),
+                )
+                drawCircle(
+                    color = stops[index % stops.size].copy(alpha = 0.12f + 0.05f * index),
+                    radius = size.minDimension * (0.22f + 0.06f * index),
+                    center = center,
+                )
+            }
+            drawGlowLine(
+                color = colors.specularSoft,
+                y = size.height * 0.24f,
+                width = size.width,
+            )
+            drawGlowLine(
+                color = stops.first().copy(alpha = 0.34f),
+                y = size.height * 0.78f,
+                width = size.width,
+            )
+        }
+        overlay?.invoke()
+    }
+}
+
+private fun DrawScope.drawGlowLine(color: Color, y: Float, width: Float) {
+    drawRect(
+        color = color,
+        topLeft = Offset(width * 0.08f, y),
+        size = androidx.compose.ui.geometry.Size(width * 0.84f, 1.4f),
+    )
+}

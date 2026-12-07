@@ -1,0 +1,512 @@
+package com.syna.app.ui.next.screens.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.controls.GlassBadge
+import com.syna.app.ui.next.controls.GlassBadgeTone
+import com.syna.app.ui.next.controls.GlassIconButton
+import com.syna.app.ui.next.controls.GlassListHeader
+import com.syna.app.ui.next.controls.GlassSettingsRow
+import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.state.chat.SettingsActions
+import com.syna.app.ui.next.state.chat.SettingsUiState
+import com.syna.app.ui.next.state.chat.WallpaperStyle
+import com.syna.app.ui.next.state.chat.formatFileSize
+import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.LocalSynaSpacing
+import com.syna.app.ui.next.theme.LocalSynaTypography
+
+/**
+ * The settings hub.
+ *
+ * It is a set of neutral sections, not a wall of glass cards. Every actual
+ * decision opens a new sheet built from the same control kit; the hub only
+ * summarises the current state. Live values (accent, wallpaper, storage, device
+ * count) are read from [SettingsUiState], never from a hidden local copy.
+ */
+@Composable
+fun SettingsScreen(
+    state: SettingsUiState,
+    actions: SettingsActions = SettingsActions(),
+    modifier: Modifier = Modifier,
+) {
+    var appearanceOpen by remember { mutableStateOf(false) }
+    var privacyOpen by remember { mutableStateOf(false) }
+    var notificationsOpen by remember { mutableStateOf(false) }
+    var wallpaperOpen by remember { mutableStateOf(false) }
+    var devicesOpen by remember { mutableStateOf(false) }
+    var storageOpen by remember { mutableStateOf(false) }
+    var resetOpen by remember { mutableStateOf(false) }
+    var signOutOpen by remember { mutableStateOf(false) }
+
+    SynaScaffold(
+        modifier = modifier,
+        header = {
+            SettingsTopBar(
+                state = state,
+                onBack = actions.onBack,
+                onOpenProfile = actions.onOpenProfile,
+                onOpenQr = actions.onOpenQr,
+            )
+        },
+    ) { contentModifier ->
+        Box(
+            modifier = contentModifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = LocalSynaSizes.current.contentMaxWidth)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    bottom = LocalSynaSpacing.current.xxxl,
+                ),
+            ) {
+                item(key = "identity") {
+                    IdentityCard(
+                        state = state,
+                        onCopy = actions.onCopyId,
+                        onOpenQr = actions.onOpenQr,
+                        onOpenProfile = actions.onOpenProfile,
+                    )
+                }
+                item(key = "chat-header") {
+                    GlassListHeader(label = "Chat")
+                }
+                item(key = "chat") {
+                    SettingsGroup {
+                        SettingsRow(
+                            icon = Icons.Rounded.DarkMode,
+                            title = "Appearance",
+                            subtitle = "${state.appearance.label} · ${state.accent.label}",
+                            onClick = { appearanceOpen = true },
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.Wallpaper,
+                            title = "Chat background",
+                            subtitle = state.wallpaper.style.label +
+                                if (state.wallpaper.isNone) "" else {
+                                    " · ${(state.wallpaper.intensity * 100).toInt()}%"
+                                },
+                            onClick = { wallpaperOpen = true },
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.Notifications,
+                            title = "Notifications",
+                            subtitle = if (state.notifications.enabled) {
+                                "${state.notifications.messageLevel.label} · " +
+                                    state.notifications.pushStatus
+                            } else {
+                                "Off"
+                            },
+                            onClick = { notificationsOpen = true },
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.Lock,
+                            title = "Privacy and security",
+                            subtitle = if (state.privacy.appLockEnabled) {
+                                "App lock on · receipts customised"
+                            } else {
+                                "App lock off · receipts customised"
+                            },
+                            onClick = { privacyOpen = true },
+                        )
+                    }
+                }
+                item(key = "data-header") {
+                    GlassListHeader(label = "Devices and data")
+                }
+                item(key = "data") {
+                    SettingsGroup {
+                        SettingsRow(
+                            icon = Icons.Rounded.Devices,
+                            title = "Linked devices",
+                            subtitle = when (state.otherDeviceCount) {
+                                0 -> "This device only"
+                                1 -> "This device and 1 other"
+                                else -> "This device and ${state.otherDeviceCount} others"
+                            },
+                            onClick = { devicesOpen = true },
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.Storage,
+                            title = "Storage",
+                            subtitle = "${formatFileSize(state.storage.totalBytes)} · " +
+                                "${state.storage.attachmentCount} attachments",
+                            onClick = { storageOpen = true },
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.VerifiedUser,
+                            title = "Safety number",
+                            subtitle = "Verify this conversation on both devices",
+                            onClick = actions.onOpenProfile,
+                        )
+                    }
+                }
+                item(key = "about-header") {
+                    GlassListHeader(label = "About")
+                }
+                item(key = "about") {
+                    SettingsGroup {
+                        SettingsRow(
+                            icon = Icons.Rounded.Info,
+                            title = "About Syna",
+                            subtitle = "Version ${state.versionName} (${state.versionCode})",
+                            onClick = actions.onOpenAbout,
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.RestartAlt,
+                            title = "Reset local data",
+                            subtitle = "Remove this device's messages and keys",
+                            onClick = { resetOpen = true },
+                            danger = true,
+                        )
+                        SettingsRow(
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            title = "Sign out",
+                            subtitle = "Unlink this account without deleting history",
+                            onClick = { signOutOpen = true },
+                            danger = true,
+                        )
+                    }
+                }
+                item(key = "footer") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LocalSynaSpacing.current.xxl, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "Syna ${state.versionName} · ${state.buildType}",
+                            style = LocalSynaTypography.current.mono,
+                            color = LocalSynaColors.current.inkTertiary,
+                        )
+                        Text(
+                            text = state.serverName,
+                            style = LocalSynaTypography.current.caption,
+                            color = LocalSynaColors.current.inkTertiary,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    AppearanceSettingsSheet(
+        visible = appearanceOpen,
+        state = state,
+        actions = actions,
+        onDismiss = { appearanceOpen = false },
+    )
+    PrivacySettingsSheet(
+        visible = privacyOpen,
+        state = state,
+        actions = actions,
+        onDismiss = { privacyOpen = false },
+    )
+    NotificationSettingsSheet(
+        visible = notificationsOpen,
+        state = state,
+        actions = actions,
+        onDismiss = { notificationsOpen = false },
+    )
+    WallpaperSettingsSheet(
+        visible = wallpaperOpen,
+        state = state,
+        actions = actions,
+        onDismiss = { wallpaperOpen = false },
+    )
+    DevicesSettingsSheet(
+        visible = devicesOpen,
+        state = state,
+        actions = actions,
+        onDismiss = { devicesOpen = false },
+    )
+    StorageSettingsSheet(
+        visible = storageOpen,
+        state = state,
+        actions = actions,
+        onDismiss = { storageOpen = false },
+    )
+    ResetAppDialog(
+        visible = resetOpen,
+        onDismiss = { resetOpen = false },
+        onConfirm = actions.onReset,
+    )
+    SignOutDialog(
+        visible = signOutOpen,
+        onDismiss = { signOutOpen = false },
+        onConfirm = actions.onSignOut,
+    )
+}
+
+@Composable
+private fun SettingsTopBar(
+    state: SettingsUiState,
+    onBack: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenQr: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val sizes = LocalSynaSizes.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.canvas.copy(alpha = 0.94f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacing.sm, vertical = spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconLg,
+                tone = SynaIconTone.GLASS,
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = spacing.xs),
+            ) {
+                Text(
+                    text = "Settings",
+                    style = type.heading,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${state.displayName} · ${state.serverName}",
+                    style = type.caption,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            GlassIconButton(
+                icon = Icons.Rounded.QrCode2,
+                contentDescription = "Show identity QR code",
+                onClick = onOpenQr,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconMd,
+                tone = SynaIconTone.GLASS,
+            )
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = sizes.touchTarget, minHeight = sizes.touchTarget)
+                    .clip(RoundedCornerShape(sizes.avatarMd))
+                    .clickable(role = Role.Button, onClick = onOpenProfile)
+                    .padding(start = spacing.xs),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassAvatar(
+                    initials = state.initials,
+                    size = sizes.avatarMd,
+                    online = true,
+                    contentDescription = "Open profile",
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(sizes.strokeHairline)
+                .background(colors.hairline),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IdentityCard(
+    state: SettingsUiState,
+    onCopy: () -> Unit,
+    onOpenQr: () -> Unit,
+    onOpenProfile: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacing.lg, vertical = spacing.lg)
+            .clip(RoundedCornerShape(radii.lg))
+            .background(colors.surface)
+            .clickable(role = Role.Button, onClick = onOpenProfile)
+            .padding(spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlassAvatar(
+            initials = state.initials,
+            size = sizes.avatarXl,
+            online = true,
+            contentDescription = state.displayName,
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = spacing.md),
+        ) {
+            Text(
+                text = state.displayName,
+                style = type.title,
+                color = colors.ink,
+                maxLines = 2,
+            )
+            Text(
+                text = state.synaId,
+                style = type.mono,
+                color = colors.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            FlowRow(
+                modifier = Modifier.padding(top = spacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                GlassBadge(
+                    text = state.serverName,
+                    tone = GlassBadgeTone.NEUTRAL,
+                    icon = Icons.Rounded.Info,
+                )
+                if (state.privacy.screenshotProtection) {
+                    GlassBadge(
+                        text = "Screens protected",
+                        tone = GlassBadgeTone.SUCCESS,
+                        icon = Icons.Rounded.Lock,
+                    )
+                }
+            }
+        }
+        Column {
+            GlassIconButton(
+                icon = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy Syna ID",
+                onClick = onCopy,
+                size = sizes.controlSmall,
+                iconSize = sizes.iconSm,
+                tone = SynaIconTone.GLASS,
+            )
+            Spacer(Modifier.height(spacing.xs))
+            GlassIconButton(
+                icon = Icons.Rounded.QrCode2,
+                contentDescription = "Show QR code",
+                onClick = onOpenQr,
+                size = sizes.controlSmall,
+                iconSize = sizes.iconSm,
+                tone = SynaIconTone.GLASS,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val radii = LocalSynaRadii.current
+    val spacing = LocalSynaSpacing.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacing.md, vertical = spacing.xxs)
+            .clip(RoundedCornerShape(radii.lg))
+            .background(colors.surface)
+            .padding(horizontal = spacing.xs, vertical = spacing.xxs),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    danger: Boolean = false,
+) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    GlassSettingsRow(
+        icon = icon,
+        title = title,
+        subtitle = subtitle,
+        onClick = onClick,
+        trailing = {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (danger) colors.danger else colors.inkTertiary,
+                modifier = Modifier.size(sizes.iconSm),
+            )
+        },
+    )
+}

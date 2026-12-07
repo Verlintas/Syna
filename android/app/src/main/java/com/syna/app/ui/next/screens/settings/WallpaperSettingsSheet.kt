@@ -1,0 +1,344 @@
+package com.syna.app.ui.next.screens.settings
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.controls.GlassButton
+import com.syna.app.ui.next.controls.GlassSheet
+import com.syna.app.ui.next.controls.GlassSliderRow
+import com.syna.app.ui.next.controls.SynaButtonSize
+import com.syna.app.ui.next.controls.SynaButtonVariant
+import com.syna.app.ui.next.state.chat.SettingsActions
+import com.syna.app.ui.next.state.chat.SettingsUiState
+import com.syna.app.ui.next.state.chat.WallpaperStyle
+import com.syna.app.ui.next.state.chat.WallpaperUi
+import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.LocalSynaSpacing
+import com.syna.app.ui.next.theme.LocalSynaTypography
+
+/**
+ * Chat wallpaper. The swatches are drawn from theme tokens, never from a
+ * bundled image, so switching accent changes the tint of every non-neutral
+ * wallpaper as well. The pattern is static; there is no parallax while scrolling.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WallpaperSettingsSheet(
+    visible: Boolean,
+    state: SettingsUiState,
+    actions: SettingsActions,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val wallpaper = state.wallpaper
+    GlassSheet(
+        visible = true,
+        onDismissRequest = onDismiss,
+        title = "Chat background",
+        description = "A quiet backdrop behind every conversation. Patterns stay still.",
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 190.dp)
+                .clip(RoundedCornerShape(LocalSynaRadii.current.lg))
+                .background(colors.canvas),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                WallpaperBackground(
+                    wallpaper = wallpaper,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(spacing.md),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(210.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.bubbleIncoming)
+                            .padding(spacing.sm),
+                    ) {
+                        Text(
+                            text = "The background never competes with a message.",
+                            style = type.bodySmall,
+                            color = colors.bubbleIncomingInk,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = spacing.xs),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(170.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.bubbleOutgoing)
+                                .padding(spacing.sm),
+                        ) {
+                            Text(
+                                text = "Read receipts stay readable.",
+                                style = type.bodySmall,
+                                color = colors.bubbleOutgoingInk,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(spacing.md))
+        Text(
+            text = "Pattern",
+            style = type.label,
+            color = colors.ink,
+        )
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            WallpaperStyle.entries.forEach { style ->
+                WallpaperChoice(
+                    style = style,
+                    selected = wallpaper.style == style,
+                    intensity = wallpaper.intensity,
+                    onClick = {
+                        actions.onWallpaperChange(
+                            wallpaper.copy(
+                                style = style,
+                                customName = if (style == WallpaperStyle.CUSTOM) {
+                                    "Syna accent"
+                                } else {
+                                    null
+                                },
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(spacing.md))
+        GlassSliderRow(
+            label = "Pattern intensity",
+            value = wallpaper.intensity,
+            onValueChange = { value ->
+                actions.onWallpaperChange(wallpaper.copy(intensity = value))
+            },
+            valueText = "${(wallpaper.intensity * 100).toInt()}%",
+            enabled = !wallpaper.isNone,
+            valueRange = 0.1f..1f,
+        )
+        if (!wallpaper.isNone) {
+            GlassButton(
+                text = "Remove background",
+                onClick = { actions.onWallpaperChange(WallpaperUi()) },
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.SMALL,
+                modifier = Modifier.padding(top = spacing.xs),
+            )
+        } else {
+            Row(
+                modifier = Modifier.padding(top = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Wallpaper,
+                    contentDescription = null,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(LocalSynaSizes.current.iconXs),
+                )
+                Text(
+                    text = "No pattern: the pure canvas shows through.",
+                    style = type.caption,
+                    color = colors.inkTertiary,
+                    modifier = Modifier.padding(start = spacing.xs),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WallpaperChoice(
+    style: WallpaperStyle,
+    selected: Boolean,
+    intensity: Float,
+    onClick: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    Column(
+        modifier = Modifier
+            .width(96.dp)
+            .clip(RoundedCornerShape(radii.sm))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(spacing.xxs),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .clip(RoundedCornerShape(radii.xs))
+                .border(
+                    width = if (selected) 2.dp else 0.8.dp,
+                    color = if (selected) colors.accent else colors.hairline,
+                    shape = RoundedCornerShape(radii.xs),
+                ),
+        ) {
+            WallpaperBackground(
+                wallpaper = WallpaperUi(style, intensity, seed = style.ordinal),
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            text = style.label,
+            style = type.micro,
+            color = if (selected) colors.ink else colors.inkSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
+/**
+ * The shared wallpaper paint. It is also used by the chat preview so the sheet
+ * cannot show a pattern the actual conversation will not render.
+ */
+@Composable
+fun WallpaperBackground(
+    wallpaper: WallpaperUi,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSynaColors.current
+    if (wallpaper.style == WallpaperStyle.NONE) {
+        Box(modifier = modifier.background(colors.canvas))
+        return
+    }
+    val stops = colors.accentStops.ifEmpty { listOf(colors.accent) }
+    Canvas(modifier = modifier) {
+        drawRect(color = colors.canvas)
+        val intensity = wallpaper.intensity.coerceIn(0.1f, 1f)
+        val warm = colors.warning
+        val cool = colors.onlineEnd
+        val sage = colors.success
+        val primary = when (wallpaper.style) {
+            WallpaperStyle.WARM -> warm
+            WallpaperStyle.COOL -> cool
+            WallpaperStyle.SAGE -> sage
+            WallpaperStyle.MIDNIGHT -> stops.getOrElse(1) { colors.accent }
+            WallpaperStyle.CUSTOM -> stops.first()
+            WallpaperStyle.NONE -> colors.accent
+        }
+        val secondary = when (wallpaper.style) {
+            WallpaperStyle.WARM -> stops.getOrElse(4) { colors.accent }
+            WallpaperStyle.COOL -> stops.first()
+            WallpaperStyle.SAGE -> colors.onlineStart
+            WallpaperStyle.MIDNIGHT -> cool
+            WallpaperStyle.CUSTOM -> stops.getOrElse(2) { colors.onlineEnd }
+            WallpaperStyle.NONE -> colors.onlineEnd
+        }
+        val radius = size.maxDimension * 0.55f
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    primary.copy(alpha = 0.22f * intensity),
+                    colors.transparent,
+                ),
+                center = Offset(size.width * 0.18f, size.height * 0.16f),
+                radius = radius,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    secondary.copy(alpha = 0.16f * intensity),
+                    colors.transparent,
+                ),
+                center = Offset(size.width * 0.86f, size.height * 0.84f),
+                radius = radius * 0.9f,
+            ),
+        )
+        if (wallpaper.style != WallpaperStyle.MIDNIGHT) {
+            val step = 28f
+            var x = step / 2f
+            while (x < size.width) {
+                var y = step / 2f
+                while (y < size.height) {
+                    drawCircle(
+                        color = colors.ink.copy(alpha = 0.035f * intensity),
+                        radius = 1.1f,
+                        center = Offset(x, y),
+                    )
+                    y += step
+                }
+                x += step
+            }
+        }
+    }
+}

@@ -1,0 +1,686 @@
+package com.syna.app.ui.next.screens.composer
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.InsertPhoto
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VoiceChat
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.controls.GlassButton
+import com.syna.app.ui.next.controls.GlassIconButton
+import com.syna.app.ui.next.controls.GlassLinearProgress
+import com.syna.app.ui.next.controls.SynaButtonSize
+import com.syna.app.ui.next.controls.SynaButtonVariant
+import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.synaGlass
+import com.syna.app.ui.next.state.chat.AttachmentOption
+import com.syna.app.ui.next.state.chat.EditTargetUi
+import com.syna.app.ui.next.state.chat.PendingAttachmentUi
+import com.syna.app.ui.next.state.chat.ReplyTargetUi
+import com.syna.app.ui.next.state.chat.SettingsActions
+import com.syna.app.ui.next.state.chat.VoiceRecordingUi
+import com.syna.app.ui.next.state.chat.formatFileSize
+import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.LocalSynaSpacing
+import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
+import kotlin.math.roundToInt
+
+/**
+ * Shared composer kit.
+ *
+ * The composer is a content-adjacent control surface, not a floating glass
+ * slab: its tray is neutral, the text field and every actionable glyph use the
+ * new glass kit. This file owns the pieces both the direct and group chats use
+ * so a voice note cannot look different depending on which screen sent it.
+ */
+
+/** The neutral tray under a conversation. The IME inset is applied by SynaScaffold. */
+@Composable
+fun ComposerTray(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val spacing = LocalSynaSpacing.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.sheet),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(LocalSynaSizes.current.strokeHairline)
+                .background(colors.hairline),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = spacing.md,
+                    end = spacing.md,
+                    top = spacing.sm,
+                    bottom = spacing.sm,
+                ),
+            content = content,
+        )
+    }
+}
+
+/**
+ * The chat text field. It is a hand-decorated BasicTextField: no Material
+ * TextField participates, the placeholder is ours, and focus is surfaced so the
+ * caller can expand the field and hide the attach action.
+ */
+@Composable
+fun ComposerField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Message",
+    enabled: Boolean = true,
+    onSendKeyboard: () -> Unit = {},
+    onFocusChange: (Boolean) -> Unit = {},
+    minLines: Int = 1,
+    maxLines: Int = 5,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(radii.lg)
+    LaunchedEffect(focused) { onFocusChange(focused) }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = sizes.touchTarget)
+            .synaGlass(
+                shape = shape,
+                tint = colors.fieldFill,
+                emphasized = focused,
+                elevation = 3.dp,
+            )
+            .clip(shape)
+            .border(
+                width = if (focused) sizes.strokeFocus else sizes.strokeHairline,
+                color = if (focused) colors.accent else colors.hairline,
+                shape = shape,
+            )
+            .padding(horizontal = spacing.md, vertical = spacing.sm),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.CenterStart)
+                .then(
+                    if (focusRequester != null) {
+                        Modifier.focusRequester(focusRequester)
+                    } else {
+                        Modifier
+                    },
+                ),
+            enabled = enabled,
+            textStyle = type.body.copy(color = colors.ink),
+            cursorBrush = SolidColor(colors.accent),
+            interactionSource = interaction,
+            minLines = minLines,
+            maxLines = maxLines,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Send,
+            ),
+            keyboardActions = KeyboardActions(onSend = { onSendKeyboard() }),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = type.body,
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+    }
+}
+
+/** Attach + voice/send. The send control is the only accent-filled control in the tray. */
+@Composable
+fun ComposerActions(
+    onAttach: () -> Unit,
+    onVoiceMode: () -> Unit,
+    onSend: () -> Unit,
+    canSend: Boolean,
+    modifier: Modifier = Modifier,
+    attachEnabled: Boolean = true,
+    voiceEnabled: Boolean = true,
+    showAttach: Boolean = true,
+) {
+    val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
+    val spacing = LocalSynaSpacing.current
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        if (showAttach) {
+            GlassIconButton(
+                icon = Icons.Rounded.Add,
+                contentDescription = "Add attachment",
+                onClick = onAttach,
+                enabled = attachEnabled,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconLg,
+                tone = SynaIconTone.GLASS,
+            )
+        }
+        Crossfade(
+            targetState = canSend,
+            animationSpec = tween(if (reduced) 1 else 140),
+            label = "syna-composer-action",
+        ) { sending ->
+            if (sending) {
+                GlassIconButton(
+                    icon = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "Send message",
+                    onClick = onSend,
+                    size = sizes.touchTarget,
+                    iconSize = sizes.iconLg,
+                    tone = SynaIconTone.ACCENT,
+                )
+            } else {
+                GlassIconButton(
+                    icon = Icons.Rounded.Mic,
+                    contentDescription = "Record a voice message",
+                    onClick = onVoiceMode,
+                    enabled = voiceEnabled,
+                    size = sizes.touchTarget,
+                    iconSize = sizes.iconLg,
+                    tone = SynaIconTone.GLASS,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Attachment choices. It is a FlowRow inside the tray, so at 200% font the
+ * choices wrap instead of scrolling off the right edge.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ComposerAttachTray(
+    onPick: (AttachmentOption) -> Unit,
+    modifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
+) {
+    val spacing = LocalSynaSpacing.current
+    val colors = LocalSynaColors.current
+    FlowRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = spacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        AttachChoice("Photos", Icons.Rounded.InsertPhoto, onPick, AttachmentOption.PHOTO)
+        AttachChoice("Camera", Icons.Rounded.PhotoCamera, onPick, AttachmentOption.CAMERA)
+        AttachChoice("File", Icons.Rounded.Folder, onPick, AttachmentOption.FILE)
+        AttachChoice("Audio", Icons.Rounded.VoiceChat, onPick, AttachmentOption.AUDIO)
+        AttachChoice("Contact", Icons.Rounded.Person, onPick, AttachmentOption.CONTACT)
+        GlassButton(
+            text = "Close",
+            onClick = onDismiss,
+            variant = SynaButtonVariant.GHOST,
+            size = SynaButtonSize.SMALL,
+            leadingIcon = Icons.Rounded.Close,
+        )
+    }
+}
+
+@Composable
+private fun AttachChoice(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onPick: (AttachmentOption) -> Unit,
+    option: AttachmentOption,
+) {
+    GlassButton(
+        text = label,
+        onClick = { onPick(option) },
+        variant = SynaButtonVariant.SECONDARY,
+        size = SynaButtonSize.SMALL,
+        leadingIcon = icon,
+    )
+}
+
+/** A reply quote above the field. The close action remains a 48dp target. */
+@Composable
+fun ReplyEditBar(
+    reply: ReplyTargetUi?,
+    edit: EditTargetUi?,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (reply == null && edit == null) return
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val accent = edit != null
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = spacing.xs)
+            .clip(RoundedCornerShape(radii.sm))
+            .background(if (accent) colors.accentSoft else colors.surfaceRaised)
+            .padding(start = spacing.md, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(sizes.strokeStrong)
+                .height(sizes.iconLg)
+                .clip(CircleShape)
+                .background(if (accent) colors.accent else colors.hairlineStrong),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = spacing.sm),
+        ) {
+            Text(
+                text = when {
+                    edit != null -> "Editing message"
+                    reply?.outgoing == true -> "Replying to yourself"
+                    else -> "Replying to ${reply?.senderName.orEmpty()}"
+                },
+                style = type.caption,
+                color = if (accent) colors.accent else colors.inkSecondary,
+                maxLines = 1,
+            )
+            Text(
+                text = edit?.originalText ?: reply?.preview.orEmpty(),
+                style = type.bodySmall,
+                color = colors.ink,
+                maxLines = 2,
+            )
+        }
+        GlassIconButton(
+            icon = Icons.Rounded.Close,
+            contentDescription = if (accent) "Cancel editing" else "Cancel reply",
+            onClick = onClear,
+            size = sizes.controlSmall,
+            iconSize = sizes.iconSm,
+            tone = SynaIconTone.GLASS,
+        )
+    }
+}
+
+/** Pending uploads live above the field, each with its own progress or error. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PendingAttachments(
+    pending: List<PendingAttachmentUi>,
+    onRemove: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (pending.isEmpty()) return
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    FlowRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        pending.forEach { item ->
+            Row(
+                modifier = Modifier
+                    .width(212.dp)
+                    .clip(RoundedCornerShape(radii.sm))
+                    .background(colors.surfaceRaised)
+                    .padding(start = spacing.sm, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (item.option == AttachmentOption.PHOTO ||
+                        item.option == AttachmentOption.CAMERA
+                    ) {
+                        Icons.Rounded.InsertPhoto
+                    } else {
+                        Icons.Rounded.Folder
+                    },
+                    contentDescription = null,
+                    tint = if (item.failed) colors.danger else colors.accent,
+                    modifier = Modifier.size(sizes.iconMd),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = spacing.sm),
+                ) {
+                    Text(
+                        text = item.name,
+                        style = type.caption,
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = when {
+                            item.failed -> "Upload failed · tap send to retry"
+                            item.isUploading -> formatFileSize(item.bytes)
+                            else -> formatFileSize(item.bytes)
+                        },
+                        style = type.micro,
+                        color = if (item.failed) colors.danger else colors.inkSecondary,
+                        maxLines = 1,
+                    )
+                    if (item.isUploading) {
+                        GlassLinearProgress(
+                            progress = item.progress,
+                            modifier = Modifier.padding(top = 3.dp),
+                            height = 3.dp,
+                            contentDescription = "Uploading ${item.name}",
+                        )
+                    }
+                }
+                GlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Remove ${item.name}",
+                    onClick = { onRemove(item.id) },
+                    size = sizes.controlSmall,
+                    iconSize = sizes.iconSm,
+                    tone = SynaIconTone.GLASS,
+                )
+            }
+        }
+    }
+}
+
+/** Burn-after-read policy is visible while composing, not hidden in a menu. */
+@Composable
+fun BurnPolicyChip(
+    policyMs: Long,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (policyMs <= 0L) return
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    Row(
+        modifier = modifier
+            .padding(bottom = spacing.xs)
+            .clip(RoundedCornerShape(radii.pill))
+            .background(colors.warning.copy(alpha = 0.12f))
+            .border(0.6.dp, colors.warning.copy(alpha = 0.34f), RoundedCornerShape(radii.pill)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.LocalFireDepartment,
+            contentDescription = null,
+            tint = colors.warning,
+            modifier = Modifier
+                .padding(start = spacing.sm, end = spacing.xs)
+                .size(sizes.iconXs),
+        )
+        Text(
+            text = "Burns after read · ${burnLabel(policyMs)}",
+            style = type.caption,
+            color = colors.warning,
+            maxLines = 2,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(end = spacing.xs),
+        )
+        GlassIconButton(
+            icon = Icons.Rounded.Close,
+            contentDescription = "Turn off burn after read",
+            onClick = onClear,
+            size = sizes.controlSmall,
+            iconSize = sizes.iconXs,
+            tone = SynaIconTone.GLASS,
+        )
+    }
+}
+
+fun burnLabel(policyMs: Long): String = when {
+    policyMs <= 0L -> "Off"
+    policyMs < 60_000L -> "${policyMs / 1000}s"
+    policyMs < 3_600_000L -> "${policyMs / 60_000}m"
+    policyMs < 86_400_000L -> "${policyMs / 3_600_000}h"
+    else -> "${policyMs / 86_400_000L}d"
+}
+
+/**
+ * Recording state. The bars are drawn, not an animated gradient; the elapsed
+ * clock is mono so the row does not jump as digits change.
+ */
+@Composable
+fun VoiceRecorderBar(
+    recording: VoiceRecordingUi,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLock: (() -> Unit)? = null,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val cancel = recording.cancelArmed
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(radii.lg))
+            .background(if (cancel) colors.danger.copy(alpha = 0.12f) else colors.surfaceRaised)
+            .padding(start = spacing.md, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(if (cancel) colors.danger else colors.accent),
+        )
+        Text(
+            text = formatElapsed(recording.elapsedMs),
+            style = type.monoStrong,
+            color = if (cancel) colors.danger else colors.ink,
+        )
+        VoiceWaveformBars(
+            amplitudes = recording.amplitudes,
+            progress = 1f,
+            modifier = Modifier
+                .weight(1f)
+                .height(30.dp),
+            activeColor = if (cancel) colors.danger else colors.accent,
+        )
+        if (recording.locked) {
+            GlassIconButton(
+                icon = Icons.Rounded.Stop,
+                contentDescription = "Stop recording",
+                onClick = onCancel,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconSm,
+                tone = SynaIconTone.GLASS,
+            )
+        } else if (onLock != null) {
+            GlassIconButton(
+                icon = Icons.Rounded.Lock,
+                contentDescription = "Lock recording",
+                onClick = onLock,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconSm,
+                tone = SynaIconTone.GLASS,
+            )
+        }
+        GlassButton(
+            text = if (cancel) "Discard" else "Send",
+            onClick = if (cancel) onCancel else onSend,
+            variant = if (cancel) SynaButtonVariant.DANGER else SynaButtonVariant.PRIMARY,
+            size = SynaButtonSize.SMALL,
+        )
+    }
+}
+
+fun formatElapsed(elapsedMs: Long): String {
+    val total = (elapsedMs.coerceAtLeast(0L) / 1000L).toInt()
+    return "%d:%02d".format(total / 60, total % 60)
+}
+
+/**
+ * A compact waveform used by voice bubbles and the recorder. The inactive bars
+ * are secondary ink; the played portion is the active accent. It is a plain
+ * Canvas so a long recording does not allocate one composable per bar.
+ */
+@Composable
+fun VoiceWaveformBars(
+    amplitudes: List<Float>,
+    progress: Float,
+    modifier: Modifier = Modifier,
+    activeColor: androidx.compose.ui.graphics.Color? = null,
+    barCount: Int = 32,
+) {
+    val colors = LocalSynaColors.current
+    val active = activeColor ?: colors.accent
+    val inactive = colors.inkTertiary.copy(alpha = 0.46f)
+    val values = remember(amplitudes, barCount) {
+        if (amplitudes.isEmpty()) {
+            List(barCount) { index -> 0.22f + ((index * 37) % 71) / 100f }
+        } else {
+            List(barCount) { index ->
+                amplitudes[index % amplitudes.size].coerceIn(0.08f, 1f)
+            }
+        }
+    }
+    Canvas(modifier = modifier) {
+        val count = values.size
+        val gap = size.width * 0.012f
+        val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1f)
+        val played = progress.coerceIn(0f, 1f)
+        val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+        values.forEachIndexed { index, amplitude ->
+            val fraction = (index + 0.5f) / count
+            val height = (size.height * (0.18f + amplitude * 0.82f)).coerceAtLeast(2f)
+            drawRoundRect(
+                color = if (fraction <= played) active else inactive,
+                topLeft = Offset(index * (barWidth + gap), (size.height - height) / 2f),
+                size = Size(barWidth, height),
+                cornerRadius = corner,
+            )
+        }
+    }
+}
+
+/** A small glass disc used by attachment cards outside the composer. */
+@Composable
+fun AttachmentKindIcon(
+    option: AttachmentOption,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    val icon = when (option) {
+        AttachmentOption.PHOTO, AttachmentOption.CAMERA -> Icons.Rounded.InsertPhoto
+        AttachmentOption.FILE -> Icons.Rounded.Folder
+        AttachmentOption.AUDIO -> Icons.Rounded.VoiceChat
+        AttachmentOption.CONTACT -> Icons.Rounded.Person
+    }
+    Box(
+        modifier = modifier
+            .size(sizes.avatarSm)
+            .clip(CircleShape)
+            .background(colors.accentSoft),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(sizes.iconSm),
+        )
+    }
+}
+
+/** Internal spacing helper kept here so the tray and field share one gap. */
+internal val ComposerFieldGap: Dp = 8.dp
+
+/** A no-op action bundle used by isolated previews. */
+internal val PreviewSettingsActions = SettingsActions()
