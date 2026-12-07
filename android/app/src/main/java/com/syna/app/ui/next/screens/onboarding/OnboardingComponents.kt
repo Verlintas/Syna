@@ -28,11 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.accent.drawAccentFill
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
@@ -49,6 +51,7 @@ import com.syna.app.ui.next.state.home.OnboardingStep
 import com.syna.app.ui.next.state.home.PairingTrust
 import com.syna.app.ui.next.state.home.formatFingerprint
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
+import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
@@ -131,6 +134,7 @@ fun OnboardingProgressBars(
     val colors = LocalSynaColors.current
     val radii = LocalSynaRadii.current
     val accentBrush = LocalSynaAccentBrush.current
+    val accentFill = LocalSynaAccentFill.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -145,8 +149,18 @@ fun OnboardingProgressBars(
                     .weight(1f)
                     .height(3.dp)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(radii.pill))
-                    .background(
-                        if (index <= currentIndex) accentBrush else androidx.compose.ui.graphics.SolidColor(colors.hairline),
+                    .then(
+                        if (index <= currentIndex) {
+                            if (accentFill != null) {
+                                Modifier.drawBehind {
+                                    drawAccentFill(accentFill)
+                                }
+                            } else {
+                                Modifier.background(accentBrush)
+                            }
+                        } else {
+                            Modifier.background(colors.hairline)
+                        },
                     ),
             )
         }

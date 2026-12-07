@@ -1,6 +1,5 @@
 package com.syna.app.ui.next.screens.about
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,14 +32,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
@@ -56,12 +51,12 @@ import com.syna.app.ui.next.state.chat.AboutActions
 import com.syna.app.ui.next.state.chat.AboutLibraryUi
 import com.syna.app.ui.next.state.chat.AboutLinkUi
 import com.syna.app.ui.next.state.chat.AboutUiState
-import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaLogoMark
 
 /**
  * About is a privacy and build-integrity page, not a marketing page. It states
@@ -195,7 +190,10 @@ private fun AboutHero(state: AboutUiState) {
             .padding(horizontal = spacing.xl, vertical = spacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SynaMark(size = 92.dp)
+        SynaLogoMark(
+            modifier = Modifier.size(92.dp),
+            rainbow = true,
+        )
         Text(
             text = state.appName,
             style = type.display,
@@ -260,52 +258,6 @@ private fun AboutHero(state: AboutUiState) {
                 icon = Icons.Rounded.Language,
             )
         }
-    }
-}
-
-/**
- * The app mark is painted from the active accent, so the about page follows an
- * accent change instead of shipping a fixed-colour logo.
- */
-@Composable
-private fun SynaMark(size: Dp, modifier: Modifier = Modifier) {
-    val colors = LocalSynaColors.current
-    val brush = LocalSynaAccentBrush.current
-    Box(
-        modifier = modifier.size(size),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                color = colors.surfaceRaised,
-            )
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    colors.accentStops.ifEmpty { listOf(colors.accent, colors.accent) },
-                ),
-                radius = this.size.minDimension * 0.42f,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = this.size.minDimension * 0.055f,
-                ),
-            )
-            drawArc(
-                color = colors.surfaceRaised,
-                startAngle = 200f,
-                sweepAngle = 150f,
-                useCenter = false,
-                topLeft = Offset(this.size.width * 0.18f, this.size.height * 0.18f),
-                size = Size(this.size.width * 0.64f, this.size.height * 0.64f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = this.size.minDimension * 0.12f,
-                ),
-            )
-        }
-        Text(
-            text = "S",
-            style = LocalSynaTypography.current.display.copy(
-                brush = brush,
-            ),
-        )
     }
 }
 

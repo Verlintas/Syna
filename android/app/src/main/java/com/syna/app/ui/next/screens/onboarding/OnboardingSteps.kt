@@ -43,7 +43,7 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
-import com.syna.app.ui.next.screens.home.TokenOrnament
+import com.syna.app.ui.next.theme.SynaLogoMark
 import com.syna.app.ui.next.state.home.OnboardingCallbacks
 import com.syna.app.ui.next.state.home.OnboardingFormState
 import com.syna.app.ui.next.state.home.OnboardingStep
@@ -99,10 +99,11 @@ private fun WelcomeStep(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        TokenOrnament(
+        SynaLogoMark(
             modifier = Modifier
                 .padding(top = spacing.sm)
-                .size(102.dp),
+                .size(96.dp),
+            rainbow = true,
         )
         Text(
             text = "A quieter place for your people.",

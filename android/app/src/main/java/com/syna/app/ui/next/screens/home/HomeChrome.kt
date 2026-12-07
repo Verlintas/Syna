@@ -1,6 +1,5 @@
 package com.syna.app.ui.next.screens.home
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +28,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -263,8 +259,9 @@ fun ServerGlyph(
 }
 
 /**
- * A still token illustration used by empty states and onboarding. The arcs use
- * the live accent brush; the ring uses the online token. Nothing moves.
+ * The secondary brand mark used by empty states, app lock and loading chrome.
+ * The onboarding hero uses the rainbow mask; secondary surfaces use the same
+ * ring mark in quiet ink so the brand is present without competing with content.
  */
 @Composable
 fun TokenOrnament(
@@ -272,51 +269,11 @@ fun TokenOrnament(
     compact: Boolean = false,
 ) {
     val colors = LocalSynaColors.current
-    val accentBrush = LocalSynaAccentBrush.current
-    val sizes = LocalSynaSizes.current
-    Canvas(modifier = modifier) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val maxRadius = size.minDimension / 2f
-        val outer = maxRadius * 0.92f
-        val middle = maxRadius * 0.64f
-        val inner = maxRadius * 0.36f
-        drawCircle(
-            color = colors.hairline,
-            radius = outer,
-            center = center,
-            style = Stroke(width = sizes.strokeHairline.toPx()),
-        )
-        drawArc(
-            brush = accentBrush,
-            startAngle = 205f,
-            sweepAngle = 96f,
-            useCenter = false,
-            topLeft = Offset(center.x - middle, center.y - middle),
-            size = Size(middle * 2f, middle * 2f),
-            style = Stroke(width = sizes.strokeStrong.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
-        )
-        drawArc(
-            color = colors.onlineEnd.copy(alpha = 0.42f),
-            startAngle = 20f,
-            sweepAngle = 62f,
-            useCenter = false,
-            topLeft = Offset(center.x - inner, center.y - inner),
-            size = Size(inner * 2f, inner * 2f),
-            style = Stroke(width = sizes.strokeHairline.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
-        )
-        if (!compact) {
-            drawCircle(
-                color = colors.accent,
-                radius = (sizes.badgeDot.toPx()) * 0.7f,
-                center = Offset(center.x + middle * 0.78f, center.y - middle * 0.62f),
-            )
-            drawCircle(
-                color = colors.onlineStart.copy(alpha = 0.7f),
-                radius = (sizes.badgeDot.toPx()) * 0.45f,
-                center = Offset(center.x - middle * 0.8f, center.y + middle * 0.42f),
-            )
-        }
-    }
+    com.syna.app.ui.next.theme.SynaLogoMark(
+        modifier = modifier,
+        rainbow = false,
+        tint = if (compact) colors.inkTertiary else colors.inkSecondary,
+    )
 }
 
 /**
