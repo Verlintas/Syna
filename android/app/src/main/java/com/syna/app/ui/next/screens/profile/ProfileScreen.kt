@@ -106,7 +106,7 @@ fun ProfileScreen(
                             start = viewport.gutter + contentPadding.calculateStartPadding(layoutDirection),
                             end = viewport.gutter + contentPadding.calculateEndPadding(layoutDirection),
                             top = contentPadding.calculateTopPadding() + spacing.sm,
-                            bottom = contentPadding.calculateBottomPadding() + spacing.giant,
+                            bottom = contentPadding.calculateBottomPadding() + spacing.giant + spacing.xxl,
                         ),
                     ) {
                         if (state.error != null) {

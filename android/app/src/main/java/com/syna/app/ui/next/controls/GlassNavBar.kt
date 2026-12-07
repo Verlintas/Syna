@@ -37,8 +37,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.synaAccentLens
 import com.syna.app.ui.next.glass.synaGlass
-import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
@@ -120,16 +120,10 @@ fun GlassNavBar(
                 }
                 .width(itemWidth)
                 .height(lensHeight)
-                .synaGlass(
+                .synaAccentLens(
                     shape = RoundedCornerShape(radii.pill),
-                    tint = colors.transparent,
                     accentFill = accentFill,
-                    emphasized = true,
-                    elevation = 4.dp,
-                )
-                .synaRim(
-                    shape = RoundedCornerShape(radii.pill),
-                    intensity = 1.15f,
+                    tint = colors.accent,
                 ),
         )
 

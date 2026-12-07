@@ -118,7 +118,7 @@ fun ChatsScreen(
                             start = viewport.gutter + contentPadding.calculateStartPadding(layoutDirection),
                             end = viewport.gutter + contentPadding.calculateEndPadding(layoutDirection),
                             top = contentPadding.calculateTopPadding(),
-                            bottom = contentPadding.calculateBottomPadding() + spacing.giant,
+                            bottom = contentPadding.calculateBottomPadding() + spacing.giant + spacing.xxl,
                         ),
                     ) {
                         item(key = "search") {
@@ -212,13 +212,6 @@ fun ChatsScreen(
                                 val pinned = state.pinnedChats
                                 val unpinned = state.unpinnedChats
                                 if (pinned.isNotEmpty()) {
-                                    item(key = "pinned-label") {
-                                        HomeSectionLabel(
-                                            text = "Pinned",
-                                            count = pinned.size,
-                                            modifier = Modifier.padding(top = LocalSynaSpacing.current.sm),
-                                        )
-                                    }
                                     items(pinned, key = { "pinned-${it.id}" }) { chat ->
                                         ChatRow(
                                             chat = chat,
@@ -229,13 +222,6 @@ fun ChatsScreen(
                                     }
                                 }
                                 if (unpinned.isNotEmpty()) {
-                                    item(key = "conversations-label") {
-                                        HomeSectionLabel(
-                                            text = if (pinned.isEmpty()) "Conversations" else "More conversations",
-                                            count = unpinned.size,
-                                            modifier = Modifier.padding(top = LocalSynaSpacing.current.sm),
-                                        )
-                                    }
                                     items(unpinned, key = { "chat-${it.id}" }) { chat ->
                                         ChatRow(
                                             chat = chat,
@@ -259,12 +245,6 @@ fun ChatsScreen(
                                 }
                                 if (state.showArchived && state.archivedChats.isNotEmpty()) {
                                     val archived = state.visibleArchived()
-                                    item(key = "archived-label") {
-                                        HomeSectionLabel(
-                                            text = "Archived",
-                                            count = archived.size,
-                                        )
-                                    }
                                     items(archived, key = { "archived-${it.id}" }) { chat ->
                                         ChatRow(
                                             chat = chat,
@@ -274,12 +254,6 @@ fun ChatsScreen(
                                             modifier = Modifier.padding(horizontal = LocalSynaSpacing.current.xs),
                                         )
                                     }
-                                }
-                                item(key = "footnote") {
-                                    ScreenFootnote(
-                                        text = "Conversations are stored on this device. " +
-                                            "Unread counts include muted conversations.",
-                                    )
                                 }
                             }
                         }

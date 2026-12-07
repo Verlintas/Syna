@@ -685,8 +685,12 @@ fun UiSnapshot.chatUiState(
         header = ChatHeaderUi(
             title = title,
             initials = initialsFor(title),
-            subtitle = if (isGroup) "$memberCount members" else contact?.synaIdHuman
-                ?: shortSynaId(peerIdHex),
+            subtitle = if (isGroup) {
+                "$memberCount members"
+            } else {
+                "${state.serverName.ifBlank { "Syna" }} · " +
+                    if (connected) "Connected" else "Offline"
+            },
             presence = ChatPresence.OFFLINE,
             isGroup = isGroup,
             memberCount = memberCount,

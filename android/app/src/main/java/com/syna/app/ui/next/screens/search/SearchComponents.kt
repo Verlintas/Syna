@@ -259,7 +259,7 @@ fun MessageResultRow(
                     modifier = Modifier.weight(1f),
                 )
                 if (message.group) {
-                    GlassBadge(text = "GROUP", tone = GlassBadgeTone.NEUTRAL)
+                    GlassBadge(text = "Group", tone = GlassBadgeTone.NEUTRAL)
                 }
                 Text(
                     text = message.timeLabel,

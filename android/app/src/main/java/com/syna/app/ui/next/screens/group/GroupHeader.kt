@@ -108,6 +108,7 @@ fun GroupInfoStrip(
             .padding(horizontal = spacing.md, vertical = spacing.xs),
     ) {
         val compact = maxWidth < 380.dp
+        val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -127,6 +128,8 @@ fun GroupInfoStrip(
                         Text(
                             text = if (group.permissions.isReadOnly) {
                                 "Read-only group"
+                            } else if (largeText) {
+                                "${group.memberCount} members"
                             } else {
                                 "${group.memberCount} members · ${group.onlineCount} online"
                             },
@@ -148,13 +151,15 @@ fun GroupInfoStrip(
                             )
                         }
                     }
-                    Text(
-                        text = groupMembersSummary(group),
-                        style = type.micro,
-                        color = colors.inkTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (!largeText) {
+                        Text(
+                            text = groupMembersSummary(group),
+                            style = type.micro,
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             FlowRow(

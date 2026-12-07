@@ -75,6 +75,7 @@ fun ChatHeader(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
     var menuOpen by remember { mutableStateOf(false) }
 
     Column(
@@ -84,6 +85,7 @@ fun ChatHeader(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 420.dp && !header.isGroup
+            val compact = maxWidth < 380.dp || fontScale >= 1.45f
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -121,7 +123,7 @@ fun ChatHeader(
                             text = header.title,
                             style = type.title,
                             color = colors.ink,
-                            maxLines = 2,
+                            maxLines = if (compact) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -146,7 +148,13 @@ fun ChatHeader(
                             )
                         }
                     }
-                    val status = if (typing.isTyping) typing.label else header.subtitle
+                    val status = if (typing.isTyping) {
+                        typing.label
+                    } else if (compact && !header.isGroup) {
+                        header.subtitle.substringAfterLast(" · ")
+                    } else {
+                        header.subtitle
+                    }
                     val statusColor = when {
                         typing.isTyping -> colors.accent
                         header.presence == ChatPresence.ONLINE -> colors.success
@@ -155,7 +163,7 @@ fun ChatHeader(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = status,
-                            style = type.bodySmall,
+                            style = if (compact) type.caption else type.bodySmall,
                             color = statusColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -183,14 +191,16 @@ fun ChatHeader(
                         tone = SynaIconTone.GLASS,
                     )
                 }
-                GlassIconButton(
-                    icon = Icons.Rounded.Search,
-                    contentDescription = "Search in conversation",
-                    onClick = onSearch,
-                    size = sizes.touchTarget,
-                    iconSize = sizes.iconMd,
-                    tone = SynaIconTone.GLASS,
-                )
+                if (!compact) {
+                    GlassIconButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "Search in conversation",
+                        onClick = onSearch,
+                        size = sizes.touchTarget,
+                        iconSize = sizes.iconMd,
+                        tone = SynaIconTone.GLASS,
+                    )
+                }
                 GlassMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
@@ -207,6 +217,16 @@ fun ChatHeader(
                                 ),
                             )
                         }
+                        add(
+                            GlassMenuItem(
+                                label = "Search in conversation",
+                                onClick = {
+                                    menuOpen = false
+                                    onSearch()
+                                },
+                                icon = Icons.Rounded.Search,
+                            ),
+                        )
                         add(
                             GlassMenuItem(
                                 label = "Conversation info",

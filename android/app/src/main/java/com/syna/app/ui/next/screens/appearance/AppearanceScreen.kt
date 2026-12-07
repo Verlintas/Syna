@@ -106,15 +106,6 @@ fun AppearanceScreen(
                             bottom = contentPadding.calculateBottomPadding() + spacing.giant,
                         ),
                     ) {
-                        item(key = "intro") {
-                            Text(
-                                text = "The canvas stays quiet. Glass belongs to controls, and the accent " +
-                                    "is the only thing allowed to move by default.",
-                                style = type.body,
-                                color = colors.inkSecondary,
-                            )
-                        }
-
                         item(key = "canvas-label") {
                             HomeSectionLabel(
                                 text = "Canvas",
@@ -141,16 +132,6 @@ fun AppearanceScreen(
                                 }
                             }
                         }
-                        item(key = "canvas-note") {
-                            Text(
-                                text = "Pure Black, Deep Grey and Paper are flat OLED or daylight canvases. " +
-                                    "Nebula Ion and Nebula Ember add a still atmospheric field; nothing animates there.",
-                                style = type.caption,
-                                color = colors.inkTertiary,
-                                modifier = Modifier.padding(top = spacing.sm),
-                            )
-                        }
-
                         item(key = "accent-label") {
                             HomeSectionLabel(
                                 text = "Accent",
@@ -177,16 +158,6 @@ fun AppearanceScreen(
                                 }
                             }
                         }
-                        item(key = "accent-note") {
-                            Text(
-                                text = "Rainbow is a seamless periodic field. Ember, Aurora and Mono are " +
-                                    "deliberately still. Text and icons use the same closed palette as the fills.",
-                                style = type.caption,
-                                color = colors.inkTertiary,
-                                modifier = Modifier.padding(top = spacing.sm),
-                            )
-                        }
-
                         item(key = "motion-label") {
                             HomeSectionLabel(
                                 text = "Motion",
@@ -197,9 +168,9 @@ fun AppearanceScreen(
                             GlassSwitchRow(
                                 label = "Reduce motion",
                                 supporting = if (state.systemReducedMotion) {
-                                    "The system Reduce Motion setting is on, so the accent is already frozen."
+                                    "System Reduce Motion is on."
                                 } else {
-                                    "Freeze the accent, progress and loading motion. Layout changes stay instant."
+                                    null
                                 },
                                 checked = state.reducedMotion,
                                 onCheckedChange = callbacks.onReducedMotionChange,
@@ -207,23 +178,6 @@ fun AppearanceScreen(
                                 leadingIcon = Icons.Rounded.Palette,
                             )
                         }
-                        if (state.systemReducedMotion) {
-                            item(key = "system-motion-note") {
-                                InlineNotice(
-                                    text = "This device asked every app to reduce motion. The appearance " +
-                                        "picker honors that request even when the local switch is off.",
-                                    tone = InlineNoticeTone.INFO,
-                                )
-                            }
-                        }
-
-                        item(key = "proof") {
-                            ThemeTokenProof(
-                                state = state,
-                                modifier = Modifier.padding(top = spacing.xl),
-                            )
-                        }
-
                         item(key = "actions") {
                             FlowRow(
                                 modifier = Modifier
@@ -245,12 +199,6 @@ fun AppearanceScreen(
                                     fullWidth = false,
                                 )
                             }
-                        }
-                        item(key = "footnote") {
-                            ScreenFootnote(
-                                text = "Applied: ${state.appearance.label} · ${state.accent.label} · " +
-                                    if (state.motionFrozen) "motion frozen" else "motion allowed",
-                            )
                         }
                     }
                 }
@@ -290,12 +238,6 @@ private fun AppearanceHeader(
                 color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "Changes apply to this screen immediately",
-                style = type.bodySmall,
-                color = colors.inkSecondary,
-                maxLines = 2,
             )
         }
     }

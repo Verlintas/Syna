@@ -605,7 +605,7 @@ private fun ReviewStep(
                     color = colors.inkTertiary,
                 )
             }
-            GlassBadge(text = "NEW", tone = GlassBadgeTone.ACCENT)
+            GlassBadge(text = "New", tone = GlassBadgeTone.ACCENT)
         }
 
         Box(

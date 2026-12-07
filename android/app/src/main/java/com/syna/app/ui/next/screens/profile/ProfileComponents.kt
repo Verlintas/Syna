@@ -126,7 +126,6 @@ fun IdentityHero(
                 ) {
                     IdentityAvatar(
                         identity = identity,
-                        onEditPhoto = onEditPhoto,
                         avatarSize = sizes.avatarLg,
                     )
                     IdentityDetails(
@@ -142,7 +141,6 @@ fun IdentityHero(
                 ) {
                     IdentityAvatar(
                         identity = identity,
-                        onEditPhoto = onEditPhoto,
                         avatarSize = sizes.avatarXl,
                     )
                     IdentityDetails(
@@ -216,42 +214,21 @@ fun IdentityHero(
             )
         }
 
-        if (identity.securityLabel.isNotBlank()) {
-            Text(
-                text = identity.securityLabel,
-                style = type.caption,
-                color = colors.inkTertiary,
-                modifier = Modifier.padding(top = spacing.md),
-            )
-        }
     }
 }
 
 @Composable
 private fun IdentityAvatar(
     identity: ProfileIdentityUi,
-    onEditPhoto: () -> Unit,
     avatarSize: androidx.compose.ui.unit.Dp,
 ) {
-    val spacing = LocalSynaSpacing.current
-    Box {
-        GlassAvatar(
-            initials = identity.initials,
-            size = avatarSize,
-            selected = true,
-            image = rememberAvatarImage(identity.avatarPath, maxPx = 640),
-            contentDescription = "Profile photo for ${identity.displayName}",
-        )
-        GlassIconButton(
-            icon = Icons.Rounded.CameraAlt,
-            contentDescription = "Change profile photo",
-            onClick = onEditPhoto,
-            modifier = Modifier.align(Alignment.BottomEnd),
-            size = 34.dp,
-            iconSize = 15.dp,
-            tone = SynaIconTone.GLASS,
-        )
-    }
+    GlassAvatar(
+        initials = identity.initials,
+        size = avatarSize,
+        selected = true,
+        image = rememberAvatarImage(identity.avatarPath, maxPx = 640),
+        contentDescription = "Profile photo for ${identity.displayName}",
+    )
 }
 
 @Composable
@@ -347,7 +324,7 @@ fun ProfileServerCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (server.active) {
-                        GlassBadge(text = "ACTIVE", tone = GlassBadgeTone.ACCENT)
+                        GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT)
                     }
                 }
                 Text(
@@ -364,11 +341,11 @@ fun ProfileServerCard(
                     verticalArrangement = Arrangement.spacedBy(spacing.xs),
                 ) {
                     GlassBadge(
-                        text = server.roleLabel.uppercase(),
+                        text = server.roleLabel,
                         tone = GlassBadgeTone.NEUTRAL,
                     )
                     GlassBadge(
-                        text = serverHealthLabel(server.health).uppercase(),
+                        text = serverHealthLabel(server.health),
                         tone = when (server.health) {
                             ServerHealth.HEALTHY -> GlassBadgeTone.SUCCESS
                             ServerHealth.SYNCING -> GlassBadgeTone.WARNING
@@ -376,7 +353,7 @@ fun ProfileServerCard(
                             ServerHealth.UNKNOWN -> GlassBadgeTone.NEUTRAL
                         },
                     )
-                    GlassBadge(text = server.memberLabel.uppercase(), tone = GlassBadgeTone.NEUTRAL)
+                    GlassBadge(text = server.memberLabel, tone = GlassBadgeTone.NEUTRAL)
                 }
             }
         }
@@ -408,14 +385,6 @@ fun ProfileServerCard(
                     maxLines = 1,
                 )
             }
-            Text(
-                text = serverRoleDescription(server.roleLabel),
-                style = type.caption,
-                color = colors.inkTertiary,
-                textAlign = TextAlign.End,
-                maxLines = 2,
-                modifier = Modifier.widthIn(max = 140.dp),
-            )
         }
         FlowRow(
             modifier = Modifier
@@ -424,13 +393,6 @@ fun ProfileServerCard(
             horizontalArrangement = Arrangement.spacedBy(spacing.sm, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            GlassButton(
-                text = "Server settings",
-                onClick = onOpenServer,
-                variant = SynaButtonVariant.GHOST,
-                size = SynaButtonSize.SMALL,
-                leadingIcon = Icons.Rounded.Dns,
-            )
             GlassButton(
                 text = "Manage server",
                 onClick = onOpenServer,

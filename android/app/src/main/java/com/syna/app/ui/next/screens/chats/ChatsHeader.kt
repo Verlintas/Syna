@@ -122,20 +122,6 @@ fun ChatsHeader(
                 )
             }
         }
-        Text(
-            text = buildString {
-                append(conversationCountLabel(state.activeChats.size))
-                if (state.unreadTotal > 0) {
-                    append(" · ").append(unreadTotalLabel(state.unreadTotal))
-                }
-                append(" · ").append(state.server.name)
-            },
-            style = type.bodySmall,
-            color = colors.inkSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacing.xs),
-        )
     }
 }
 

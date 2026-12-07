@@ -186,14 +186,6 @@ fun AppearanceOptionTile(
                     )
                 }
             }
-            Text(
-                text = option.description,
-                style = type.caption,
-                color = colors.inkTertiary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp),
-            )
         }
     }
 }
@@ -264,16 +256,11 @@ fun AccentOptionTile(
             }
             Text(
                 text = option.label,
-                style = type.title,
+                style = type.label,
                 color = colors.ink,
-                maxLines = 2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = spacing.sm),
-            )
-            Text(
-                text = option.description,
-                style = type.caption,
-                color = colors.inkTertiary,
-                maxLines = 2,
             )
         }
     }
@@ -308,7 +295,7 @@ fun ThemeTokenProof(
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
                 )
-                GlassBadge(text = "LIVE", tone = GlassBadgeTone.ACCENT)
+                GlassBadge(text = "Live", tone = GlassBadgeTone.ACCENT)
             }
             Text(
                 text = "Text, glyphs, badges, presence and the illustration below all resolve from " +
