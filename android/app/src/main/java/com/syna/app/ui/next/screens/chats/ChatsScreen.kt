@@ -198,14 +198,6 @@ fun ChatsScreen(
                                         modifier = Modifier.padding(top = LocalSynaSpacing.current.xxl),
                                     )
                                 }
-                                item(key = "archived-empty-state") {
-                                    ArchivedChatRow(
-                                        count = state.archivedChats.size,
-                                        expanded = state.showArchived,
-                                        onClick = callbacks.onToggleArchived,
-                                        modifier = Modifier.padding(top = LocalSynaSpacing.current.md),
-                                    )
-                                }
                             }
 
                             else -> {
@@ -290,6 +282,7 @@ private fun ChatsSearchRow(
 ) {
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -300,7 +293,7 @@ private fun ChatsSearchRow(
         GlassSearchField(
             value = query,
             onValueChange = onQueryChange,
-            placeholder = "Search conversations",
+            placeholder = if (largeText) "Search" else "Search conversations",
             onSearch = onSearch,
             modifier = Modifier.weight(1f),
         )
@@ -369,10 +362,11 @@ private fun ChatsEmptyPanel(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
     val title = when (reason) {
         ChatsEmptyReason.NO_CONVERSATIONS -> "A quiet server"
         ChatsEmptyReason.NO_SEARCH_MATCHES -> "No conversations match"
-        ChatsEmptyReason.NO_UNREAD -> "You are all caught up"
+        ChatsEmptyReason.NO_UNREAD -> if (largeText) "All caught up" else "You are all caught up"
         ChatsEmptyReason.NO_GROUPS -> "No groups yet"
         ChatsEmptyReason.ERROR -> "Chats could not load"
     }
@@ -381,8 +375,11 @@ private fun ChatsEmptyPanel(
             "This server has no conversations yet. Start a direct message or ask someone for their Syna ID."
         ChatsEmptyReason.NO_SEARCH_MATCHES ->
             "Nothing in this server matches “${query.trim()}”. Try a display name or a word from the last message."
-        ChatsEmptyReason.NO_UNREAD ->
+        ChatsEmptyReason.NO_UNREAD -> if (largeText) {
+            "No unread conversations."
+        } else {
             "Every conversation has been read. New unread messages will collect here."
+        }
         ChatsEmptyReason.NO_GROUPS ->
             "Groups keep several people in one encrypted conversation. Create the first one."
         ChatsEmptyReason.ERROR ->
@@ -394,19 +391,22 @@ private fun ChatsEmptyPanel(
             .padding(horizontal = spacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        TokenOrnament(
-            modifier = Modifier.size(118.dp),
-        )
+        // A decorative mark must not push the only recovery action below the
+        // fold at 320dp/200%. At that scale the words carry the state and the
+        // ornament is dropped entirely.
+        if (!largeText) {
+            TokenOrnament(modifier = Modifier.size(118.dp))
+        }
         Text(
             text = title,
-            style = type.heading,
+            style = if (largeText) type.title else type.heading,
             color = colors.ink,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = spacing.lg),
+            modifier = Modifier.padding(top = if (largeText) spacing.sm else spacing.lg),
         )
         Text(
             text = body,
-            style = type.body,
+            style = if (largeText) type.bodySmall else type.body,
             color = colors.inkSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier

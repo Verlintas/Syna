@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -52,9 +53,12 @@ import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
+import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassListHeader
 import com.syna.app.ui.next.controls.GlassSettingsRow
+import com.syna.app.ui.next.controls.SynaButtonSize
+import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.state.chat.SettingsActions
@@ -111,8 +115,12 @@ fun SettingsScreen(
                 modifier = Modifier
                     .widthIn(max = LocalSynaSizes.current.contentMaxWidth)
                     .fillMaxWidth(),
+                // The hub scrolls independently of the system bar; keep enough
+                // room that the last destructive action and the build footer are
+                // fully visible at the end of the scroll, not clipped by it.
                 contentPadding = PaddingValues(
-                    bottom = LocalSynaSpacing.current.xxxl,
+                    bottom = LocalSynaSpacing.current.giant +
+                        LocalSynaSpacing.current.xxl,
                 ),
             ) {
                 item(key = "identity") {
@@ -318,6 +326,7 @@ private fun SettingsTopBar(
                 iconSize = sizes.iconLg,
                 tone = SynaIconTone.GLASS,
             )
+            val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -330,13 +339,17 @@ private fun SettingsTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${state.displayName} · ${state.serverName}",
-                    style = type.caption,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // At 200% font the identity/server pair cannot fit beside the
+                // title; the same information is already in the card below.
+                if (!largeText) {
+                    Text(
+                        text = "${state.displayName} · ${state.serverName}",
+                        style = type.caption,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             GlassIconButton(
                 icon = Icons.Rounded.QrCode2,
@@ -384,78 +397,175 @@ private fun IdentityCard(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.lg, vertical = spacing.lg)
-            .clip(RoundedCornerShape(radii.lg))
-            .background(colors.surface)
-            .clickable(role = Role.Button, onClick = onOpenProfile)
-            .padding(spacing.md),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = spacing.lg, vertical = spacing.lg),
     ) {
-        GlassAvatar(
-            initials = state.initials,
-            size = sizes.avatarXl,
-            online = true,
-            contentDescription = state.displayName,
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = spacing.md),
-        ) {
-            Text(
-                text = state.displayName,
-                style = type.title,
-                color = colors.ink,
-                maxLines = 2,
-            )
-            Text(
-                text = state.synaId,
-                style = type.mono,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            FlowRow(
-                modifier = Modifier.padding(top = spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+        val compact = maxWidth < 360.dp ||
+            androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
+        val cardShape = RoundedCornerShape(radii.lg)
+        if (compact) {
+            // At 320dp/200% the avatar, identity and two action buttons cannot
+            // share one row without squeezing the badges into ellipses. Stack
+            // the identity, the badges and the explicit actions instead.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(colors.surface)
+                    .padding(spacing.md),
             ) {
-                GlassBadge(
-                    text = state.serverName,
-                    tone = GlassBadgeTone.NEUTRAL,
-                    icon = Icons.Rounded.Info,
-                )
-                if (state.privacy.screenshotProtection) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onOpenProfile),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassAvatar(
+                        initials = state.initials,
+                        size = sizes.avatarLg,
+                        online = true,
+                        contentDescription = state.displayName,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = spacing.md),
+                    ) {
+                        Text(
+                            text = state.displayName,
+                            style = type.title,
+                            color = colors.ink,
+                            maxLines = 2,
+                        )
+                        Text(
+                            text = state.synaId,
+                            style = type.mono,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
                     GlassBadge(
-                        text = "Screens protected",
-                        tone = GlassBadgeTone.SUCCESS,
-                        icon = Icons.Rounded.Lock,
+                        text = state.serverName,
+                        tone = GlassBadgeTone.NEUTRAL,
+                        icon = Icons.Rounded.Info,
+                    )
+                    if (state.privacy.screenshotProtection) {
+                        GlassBadge(
+                            text = "Screens protected",
+                            tone = GlassBadgeTone.SUCCESS,
+                            icon = Icons.Rounded.Lock,
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    GlassButton(
+                        text = "Copy ID",
+                        onClick = onCopy,
+                        variant = SynaButtonVariant.GHOST,
+                        size = SynaButtonSize.SMALL,
+                        leadingIcon = Icons.Rounded.ContentCopy,
+                    )
+                    GlassButton(
+                        text = "Show QR",
+                        onClick = onOpenQr,
+                        variant = SynaButtonVariant.SECONDARY,
+                        size = SynaButtonSize.SMALL,
+                        leadingIcon = Icons.Rounded.QrCode2,
                     )
                 }
             }
-        }
-        Column {
-            GlassIconButton(
-                icon = Icons.Rounded.ContentCopy,
-                contentDescription = "Copy Syna ID",
-                onClick = onCopy,
-                size = sizes.controlSmall,
-                iconSize = sizes.iconSm,
-                tone = SynaIconTone.GLASS,
-            )
-            Spacer(Modifier.height(spacing.xs))
-            GlassIconButton(
-                icon = Icons.Rounded.QrCode2,
-                contentDescription = "Show QR code",
-                onClick = onOpenQr,
-                size = sizes.controlSmall,
-                iconSize = sizes.iconSm,
-                tone = SynaIconTone.GLASS,
-            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(colors.surface)
+                    .clickable(role = Role.Button, onClick = onOpenProfile)
+                    .padding(spacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassAvatar(
+                    initials = state.initials,
+                    size = sizes.avatarXl,
+                    online = true,
+                    contentDescription = state.displayName,
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = spacing.md),
+                ) {
+                    Text(
+                        text = state.displayName,
+                        style = type.title,
+                        color = colors.ink,
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = state.synaId,
+                        style = type.mono,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    FlowRow(
+                        modifier = Modifier.padding(top = spacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        GlassBadge(
+                            text = state.serverName,
+                            tone = GlassBadgeTone.NEUTRAL,
+                            icon = Icons.Rounded.Info,
+                        )
+                        if (state.privacy.screenshotProtection) {
+                            GlassBadge(
+                                text = "Screens protected",
+                                tone = GlassBadgeTone.SUCCESS,
+                                icon = Icons.Rounded.Lock,
+                            )
+                        }
+                    }
+                }
+                Column {
+                    GlassIconButton(
+                        icon = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy Syna ID",
+                        onClick = onCopy,
+                        size = sizes.controlSmall,
+                        iconSize = sizes.iconSm,
+                        tone = SynaIconTone.GLASS,
+                    )
+                    Spacer(Modifier.height(spacing.xs))
+                    GlassIconButton(
+                        icon = Icons.Rounded.QrCode2,
+                        contentDescription = "Show QR code",
+                        onClick = onOpenQr,
+                        size = sizes.controlSmall,
+                        iconSize = sizes.iconSm,
+                        tone = SynaIconTone.GLASS,
+                    )
+                }
+            }
         }
     }
 }

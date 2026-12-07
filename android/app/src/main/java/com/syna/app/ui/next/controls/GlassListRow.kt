@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.theme.LocalSynaColors
@@ -61,6 +62,7 @@ fun GlassListRow(
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     val haptics = rememberSynaHaptics()
+    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressTint by animateColorAsState(
@@ -108,14 +110,18 @@ fun GlassListRow(
                     text = title,
                     style = type.label,
                     color = if (enabled) colors.ink else colors.inkTertiary,
-                    maxLines = 2,
+                    // Rows grow with the font instead of clipping words. At
+                    // 320dp/200% a short subtitle needs four to six lines.
+                    maxLines = if (largeText) 3 else 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
                         style = type.bodySmall,
                         color = colors.inkSecondary,
-                        maxLines = 3,
+                        maxLines = if (largeText) 6 else 3,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 1.dp),
                     )
                 }

@@ -56,15 +56,15 @@ fun SynaBottomActionBar(
 }
 
 /**
- * A floating glass dock used by navigation and quick actions. It is a control
- * surface, not a content panel, so the glass material is appropriate here.
+ * Positions a floating control at the bottom of a screen. The control owns its
+ * own glass material; this dock must not wrap it in a second glass pill, or the
+ * two rims read as a nested double capsule.
  */
 @Composable
 fun SynaFloatingDock(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val radii = LocalSynaRadii.current
     val spacing = LocalSynaSpacing.current
     Box(
         modifier = modifier
@@ -72,17 +72,6 @@ fun SynaFloatingDock(
             .padding(horizontal = spacing.xl, vertical = spacing.sm),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .synaGlass(
-                    shape = RoundedCornerShape(radii.pill),
-                    emphasized = true,
-                    elevation = 14.dp,
-                )
-                .padding(horizontal = spacing.xs, vertical = spacing.xs),
-        ) {
-            content()
-        }
+        content()
     }
 }

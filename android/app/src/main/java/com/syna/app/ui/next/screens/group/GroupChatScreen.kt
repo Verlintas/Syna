@@ -196,7 +196,6 @@ fun GroupChatScreen(
                     groupActions = actions,
                     onOpenInfo = { openInfo(0) },
                     onOpenMembers = { openInfo(0) },
-                    onOpenInvites = { openInfo(1) },
                     onSearch = { openSearch() },
                 )
             }

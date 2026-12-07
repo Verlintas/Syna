@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,10 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassSearchField
 import com.syna.app.ui.next.controls.GlassToastHost
-import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.controls.rememberGlassToastState
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.layout.SynaWithViewport
@@ -49,7 +45,6 @@ import com.syna.app.ui.next.state.home.HomeFixtures
 import com.syna.app.ui.next.state.home.Presence
 import com.syna.app.ui.next.state.home.initialsFor
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaAccent
@@ -76,7 +71,7 @@ fun ContactsScreen(
     }
     val layoutDirection = LocalLayoutDirection.current
     val spacing = LocalSynaSpacing.current
-    val sizes = LocalSynaSizes.current
+    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
 
     SynaWithViewport(modifier = modifier) { viewport ->
         SynaScaffold(
@@ -104,26 +99,15 @@ fun ContactsScreen(
                         ),
                     ) {
                         item(key = "search") {
-                            Row(
+                            // One add action lives in the header. A second one
+                            // beside the search field was a duplicate target and
+                            // squeezed the query at 320dp.
+                            GlassSearchField(
+                                value = state.query,
+                                onValueChange = callbacks.onQueryChange,
+                                placeholder = if (largeText) "Search" else "Search contacts",
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                            ) {
-                                GlassSearchField(
-                                    value = state.query,
-                                    onValueChange = callbacks.onQueryChange,
-                                    placeholder = "Search contacts",
-                                    modifier = Modifier.weight(1f),
-                                )
-                                GlassIconButton(
-                                    icon = Icons.Rounded.PersonAdd,
-                                    contentDescription = "Add contact",
-                                    onClick = { addContactOpen = true },
-                                    size = sizes.controlMedium,
-                                    iconSize = sizes.iconMd,
-                                    tone = SynaIconTone.ACCENT,
-                                )
-                            }
+                            )
                         }
 
                         if (state.requests.isNotEmpty() && state.query.isBlank()) {
