@@ -61,6 +61,8 @@ fun GroupChatScreen(
     state: GroupUiState,
     actions: GroupActions = GroupActions(),
     modifier: Modifier = Modifier,
+    wallpaper: com.syna.app.ui.next.state.chat.WallpaperUi =
+        com.syna.app.ui.next.state.chat.WallpaperUi(),
 ) {
     val chat = state.chat
     val chatActions: ChatActions = actions.chat
@@ -215,6 +217,12 @@ fun GroupChatScreen(
             modifier = contentModifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            if (wallpaper.style != com.syna.app.ui.next.state.chat.WallpaperStyle.NONE) {
+                com.syna.app.ui.next.screens.settings.WallpaperBackground(
+                    wallpaper = wallpaper,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxHeight()

@@ -61,8 +61,8 @@ fun SignOutDialog(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Sign out of Syna?",
-        body = "This unlinks the account from this device but keeps the encrypted " +
-            "history until you reset it. Other devices stay signed in.",
+        body = "This unlinks the active server from this device and removes its local " +
+            "state. The identity and other servers stay on this device.",
         icon = Icons.AutoMirrored.Rounded.Logout,
         actions = {
             GlassButton(

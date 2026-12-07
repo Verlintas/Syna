@@ -190,16 +190,28 @@ fun GroupInfoSheet(
                     }
                 }
                 if (group.permissions.canInvite) {
-                    GlassButton(
-                        text = "Invite someone",
-                        onClick = { tab = 1 },
-                        variant = SynaButtonVariant.SECONDARY,
-                        size = SynaButtonSize.MEDIUM,
-                        leadingIcon = Icons.Rounded.PersonAdd,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = spacing.sm),
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    ) {
+                        GlassButton(
+                            text = "Add member",
+                            onClick = actions.onOpenAddMember,
+                            variant = SynaButtonVariant.SECONDARY,
+                            size = SynaButtonSize.MEDIUM,
+                            leadingIcon = Icons.Rounded.PersonAdd,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassButton(
+                            text = "Invite link",
+                            onClick = { tab = 1 },
+                            variant = SynaButtonVariant.GHOST,
+                            size = SynaButtonSize.MEDIUM,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
@@ -469,14 +481,16 @@ private fun InviteCard(
             color = colors.inkSecondary,
             modifier = Modifier.padding(top = 2.dp),
         )
-        Text(
-            text = invite.link,
-            style = type.mono,
-            color = colors.inkTertiary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacing.xs),
-        )
+        if (invite.link.isNotBlank()) {
+            Text(
+                text = invite.link,
+                style = type.mono,
+                color = colors.inkTertiary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacing.xs),
+            )
+        }
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -484,7 +498,7 @@ private fun InviteCard(
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
             verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            if (!invite.revoked) {
+            if (!invite.revoked && invite.link.isNotBlank()) {
                 GlassButton(
                     text = "Copy",
                     onClick = onCopy,
@@ -541,31 +555,15 @@ private fun SettingsTab(
             showCounter = true,
             modifier = Modifier.padding(top = spacing.xs),
         )
-        GlassTextField(
-            value = descriptionDraft,
-            onValueChange = { descriptionDraft = it.take(280) },
-            label = "Description",
-            placeholder = "What is this group for?",
-            enabled = canEdit,
-            singleLine = false,
-            minLines = 2,
-            maxLines = 4,
-            maxLength = 280,
-            modifier = Modifier.padding(top = spacing.sm),
-        )
         if (canEdit) {
             GlassButton(
-                text = "Save changes",
+                text = "Save name",
                 onClick = {
                     if (nameDraft != group.name) actions.onUpdateName(nameDraft.trim())
-                    if (descriptionDraft != group.description) {
-                        actions.onUpdateDescription(descriptionDraft.trim())
-                    }
                 },
                 variant = SynaButtonVariant.SECONDARY,
                 size = SynaButtonSize.SMALL,
-                enabled = nameDraft.isNotBlank() &&
-                    (nameDraft != group.name || descriptionDraft != group.description),
+                enabled = nameDraft.isNotBlank() && nameDraft != group.name,
                 modifier = Modifier.padding(top = spacing.xs),
             )
         }

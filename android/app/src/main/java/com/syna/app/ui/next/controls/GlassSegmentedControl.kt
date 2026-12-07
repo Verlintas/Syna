@@ -88,7 +88,7 @@ fun <T> GlassSegmentedControl(
                 elevation = 8.dp,
             ),
     ) {
-        val stacked = maxWidth < sizes.stackBreakpoint && fontScale >= 1.45f
+        val stacked = maxWidth < 240.dp && fontScale >= 1.45f
         if (stacked) {
             Column(
                 modifier = Modifier

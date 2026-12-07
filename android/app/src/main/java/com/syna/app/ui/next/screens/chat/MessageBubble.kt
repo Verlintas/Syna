@@ -1,6 +1,8 @@
 package com.syna.app.ui.next.screens.chat
 
+import android.media.MediaPlayer
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -56,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.Role
@@ -74,6 +78,8 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.media.rememberAttachmentFile
+import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.composer.VoiceWaveformBars
 import com.syna.app.ui.next.state.chat.AttachmentTransfer
 import com.syna.app.ui.next.state.chat.BurnUi
@@ -94,6 +100,7 @@ import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.tintedSurface
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
@@ -462,26 +469,64 @@ private fun MessageBody(
                 is MessageContent.Voice -> VoiceMessageBody(
                     content = content,
                     outgoing = outgoing,
+                    onDownload = onDownload,
                 )
 
                 is MessageContent.Image -> {
-                    PhotoArtwork(
-                        seed = content.seed,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .aspectRatio(content.aspectRatio.coerceIn(0.72f, 1.9f))
-                            .clip(RoundedCornerShape(radii.sm))
-                            .clickable(role = Role.Button, onClickLabel = "Open photo", onClick = onOpenMedia),
-                        overlay = {
-                            Icon(
-                                imageVector = Icons.Rounded.Image,
-                                contentDescription = "Photo",
-                                tint = colors.ink.copy(alpha = 0.72f),
-                                modifier = Modifier.size(sizes.iconLg),
-                            )
-                        },
-                    )
+                    val bitmap = rememberAttachmentImage(content.blobId, content.serverId)
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = "Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                                .aspectRatio(content.aspectRatio.coerceIn(0.72f, 1.9f))
+                                .clip(RoundedCornerShape(radii.sm))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Open photo",
+                                    onClick = onOpenMedia,
+                                ),
+                        )
+                    } else {
+                        PhotoArtwork(
+                            seed = content.seed,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .aspectRatio(content.aspectRatio.coerceIn(0.72f, 1.9f))
+                                .clip(RoundedCornerShape(radii.sm))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = if (content.blobId != null) {
+                                        "Download photo"
+                                    } else {
+                                        "Open photo"
+                                    },
+                                    onClick = onOpenMedia,
+                                ),
+                            overlay = {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Image,
+                                        contentDescription = null,
+                                        tint = colors.ink.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(sizes.iconLg),
+                                    )
+                                    if (content.blobId != null) {
+                                        Text(
+                                            text = "Tap to download",
+                                            style = type.micro,
+                                            color = colors.ink.copy(alpha = 0.72f),
+                                            modifier = Modifier.padding(top = spacing.xxs),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
                     if (!content.caption.isNullOrBlank()) {
                         Text(
                             text = content.caption,
@@ -682,6 +727,7 @@ private fun BurnBadge(
 private fun VoiceMessageBody(
     content: MessageContent.Voice,
     outgoing: Boolean,
+    onDownload: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -689,28 +735,91 @@ private fun VoiceMessageBody(
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
-    var playing by remember(content.durationMs) { mutableStateOf(false) }
-    var positionMs by remember(content.durationMs) { mutableLongStateOf(0L) }
-    LaunchedEffect(playing) {
-        if (!playing) return@LaunchedEffect
-        while (positionMs < content.durationMs) {
-            delay(120)
-            positionMs = (positionMs + 120L).coerceAtMost(content.durationMs)
-        }
+    val file: File? = rememberAttachmentFile(content.blobId, content.serverId)
+    var playing by remember(content.durationMs, file?.absolutePath) { mutableStateOf(false) }
+    var positionMs by remember(content.durationMs, file?.absolutePath) { mutableLongStateOf(0L) }
+    var player by remember(file?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
+
+    fun releasePlayer() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
         playing = false
+        positionMs = 0L
     }
+
+    DisposableEffect(file?.absolutePath) {
+        onDispose { releasePlayer() }
+    }
+
+    LaunchedEffect(playing, player) {
+        val active = player ?: return@LaunchedEffect
+        while (playing) {
+            positionMs = runCatching { active.currentPosition.toLong() }
+                .getOrDefault(positionMs)
+                .coerceAtMost(content.durationMs)
+            if (runCatching { active.isPlaying }.getOrDefault(false).not()) {
+                if (positionMs >= content.durationMs) {
+                    playing = false
+                    positionMs = 0L
+                    runCatching { active.seekTo(0) }
+                }
+            }
+            delay(100)
+        }
+    }
+
+    fun toggle() {
+        val path = file ?: run {
+            onDownload()
+            return
+        }
+        if (playing) {
+            runCatching { player?.pause() }
+            playing = false
+            return
+        }
+        if (player == null) {
+            player = runCatching {
+                MediaPlayer().apply {
+                    setDataSource(path.absolutePath)
+                    prepare()
+                    setOnCompletionListener {
+                        playing = false
+                        positionMs = 0L
+                    }
+                }
+            }.getOrNull()
+        }
+        val active = player ?: run {
+            onDownload()
+            return
+        }
+        if (positionMs >= content.durationMs) {
+            runCatching { active.seekTo(0) }
+            positionMs = 0L
+        }
+        runCatching { active.start() }
+        playing = true
+    }
+
     Column(modifier = Modifier.widthIn(min = 196.dp, max = 288.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             GlassIconButton(
-                icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playing) "Pause voice message" else "Play voice message",
-                onClick = {
-                    if (positionMs >= content.durationMs) positionMs = 0L
-                    playing = !playing
+                icon = when {
+                    file == null -> Icons.Rounded.Mic
+                    playing -> Icons.Rounded.Pause
+                    else -> Icons.Rounded.PlayArrow
                 },
+                contentDescription = when {
+                    file == null -> "Download voice message"
+                    playing -> "Pause voice message"
+                    else -> "Play voice message"
+                },
+                onClick = { toggle() },
                 size = sizes.controlSmall,
                 iconSize = sizes.iconMd,
-                tone = if (outgoing) SynaIconTone.GLASS else SynaIconTone.GLASS,
+                tone = SynaIconTone.GLASS,
             )
             Column(modifier = Modifier.weight(1f)) {
                 VoiceWaveformBars(
@@ -728,7 +837,7 @@ private fun VoiceMessageBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = formatDuration(positionMs),
+                        text = if (file == null) "Voice · tap to download" else formatDuration(positionMs),
                         style = type.micro,
                         color = ink.copy(alpha = 0.64f),
                     )

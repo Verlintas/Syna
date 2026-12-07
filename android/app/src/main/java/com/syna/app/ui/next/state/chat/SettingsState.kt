@@ -33,6 +33,7 @@ data class WallpaperUi(
     val intensity: Float = 0.5f,
     val seed: Int = 0,
     val customName: String? = null,
+    val path: String? = null,
 ) {
     val isNone: Boolean get() = style == WallpaperStyle.NONE
 }
@@ -49,6 +50,7 @@ data class PrivacySettingsUi(
     val linkPreviews: Boolean = true,
     val disappearingDefaultMs: Long = 0L,
     val blockedCount: Int = 0,
+    val deviceSecure: Boolean = true,
 )
 
 @Immutable
@@ -94,6 +96,15 @@ data class StorageUsageUi(
     val mediaFraction: Float get() = fraction(mediaBytes)
     val filesFraction: Float get() = fraction(filesBytes)
     val cacheFraction: Float get() = fraction(cacheBytes)
+}
+
+enum class SettingsSection {
+    APPEARANCE,
+    NOTIFICATIONS,
+    PRIVACY,
+    WALLPAPER,
+    DEVICES,
+    STORAGE,
 }
 
 @Immutable
@@ -196,6 +207,7 @@ data class SettingsActions(
     val onLinkPreviewsChange: (Boolean) -> Unit = {},
     val onDisappearingDefaultChange: (Long) -> Unit = {},
     val onOpenBlockedContacts: () -> Unit = {},
+    val onOpenSystemNotifications: () -> Unit = {},
     val onNotificationsEnabledChange: (Boolean) -> Unit = {},
     val onMessageLevelChange: (NotificationLevel) -> Unit = {},
     val onGroupLevelChange: (NotificationLevel) -> Unit = {},

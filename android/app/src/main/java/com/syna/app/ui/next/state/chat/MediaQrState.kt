@@ -39,6 +39,8 @@ data class MediaItemUi(
     val seed: Int = 0,
     val isFavorite: Boolean = false,
     val availableLocally: Boolean = true,
+    val blobId: String? = null,
+    val serverId: String = "",
 ) {
     val aspectRatio: Float
         get() = if (width <= 0 || height <= 0) 4f / 3f else width.toFloat() / height.toFloat()

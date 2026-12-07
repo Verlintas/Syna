@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
@@ -157,6 +158,7 @@ fun PersonResultRow(
             initials = person.initials,
             size = sizes.avatarMd,
             online = person.presence == Presence.ONLINE,
+            image = rememberAvatarImage(person.avatarPath),
         )
         Column(modifier = Modifier.weight(1f)) {
             Row(

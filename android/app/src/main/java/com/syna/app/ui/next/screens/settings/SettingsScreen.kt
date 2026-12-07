@@ -58,6 +58,7 @@ import com.syna.app.ui.next.controls.GlassSettingsRow
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.state.chat.SettingsActions
+import com.syna.app.ui.next.state.chat.SettingsSection
 import com.syna.app.ui.next.state.chat.SettingsUiState
 import com.syna.app.ui.next.state.chat.WallpaperStyle
 import com.syna.app.ui.next.state.chat.formatFileSize
@@ -80,13 +81,14 @@ fun SettingsScreen(
     state: SettingsUiState,
     actions: SettingsActions = SettingsActions(),
     modifier: Modifier = Modifier,
+    initialSection: SettingsSection? = null,
 ) {
-    var appearanceOpen by remember { mutableStateOf(false) }
-    var privacyOpen by remember { mutableStateOf(false) }
-    var notificationsOpen by remember { mutableStateOf(false) }
-    var wallpaperOpen by remember { mutableStateOf(false) }
-    var devicesOpen by remember { mutableStateOf(false) }
-    var storageOpen by remember { mutableStateOf(false) }
+    var appearanceOpen by remember { mutableStateOf(initialSection == SettingsSection.APPEARANCE) }
+    var privacyOpen by remember { mutableStateOf(initialSection == SettingsSection.PRIVACY) }
+    var notificationsOpen by remember { mutableStateOf(initialSection == SettingsSection.NOTIFICATIONS) }
+    var wallpaperOpen by remember { mutableStateOf(initialSection == SettingsSection.WALLPAPER) }
+    var devicesOpen by remember { mutableStateOf(initialSection == SettingsSection.DEVICES) }
+    var storageOpen by remember { mutableStateOf(initialSection == SettingsSection.STORAGE) }
     var resetOpen by remember { mutableStateOf(false) }
     var signOutOpen by remember { mutableStateOf(false) }
 
@@ -145,20 +147,19 @@ fun SettingsScreen(
                             icon = Icons.Rounded.Notifications,
                             title = "Notifications",
                             subtitle = if (state.notifications.enabled) {
-                                "${state.notifications.messageLevel.label} · " +
-                                    state.notifications.pushStatus
+                                state.notifications.pushStatus
                             } else {
-                                "Off"
+                                "Notifications are blocked in Android settings"
                             },
                             onClick = { notificationsOpen = true },
                         )
                         SettingsRow(
                             icon = Icons.Rounded.Lock,
                             title = "Privacy and security",
-                            subtitle = if (state.privacy.appLockEnabled) {
-                                "App lock on · receipts customised"
-                            } else {
-                                "App lock off · receipts customised"
+                            subtitle = buildString {
+                                append(if (state.privacy.appLockEnabled) "App lock on" else "App lock off")
+                                append(" · read receipts ")
+                                append(if (state.privacy.readReceipts) "on" else "off")
                             },
                             onClick = { privacyOpen = true },
                         )
@@ -185,12 +186,6 @@ fun SettingsScreen(
                             subtitle = "${formatFileSize(state.storage.totalBytes)} · " +
                                 "${state.storage.attachmentCount} attachments",
                             onClick = { storageOpen = true },
-                        )
-                        SettingsRow(
-                            icon = Icons.Rounded.VerifiedUser,
-                            title = "Safety number",
-                            subtitle = "Verify this conversation on both devices",
-                            onClick = actions.onOpenProfile,
                         )
                     }
                 }

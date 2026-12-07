@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.media.rememberAvatarImage
+import com.syna.app.ui.next.screens.qr.QrCodeImage
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
@@ -237,6 +239,7 @@ private fun IdentityAvatar(
             initials = identity.initials,
             size = avatarSize,
             selected = true,
+            image = rememberAvatarImage(identity.avatarPath, maxPx = 640),
             contentDescription = "Profile photo for ${identity.displayName}",
         )
         GlassIconButton(
@@ -803,8 +806,11 @@ fun ShareCodeSheet(
                 leadingIcon = Icons.Rounded.ContentCopy,
             )
             GlassButton(
-                text = "Share",
-                onClick = onShare,
+                text = "Open QR",
+                onClick = {
+                    onDismiss()
+                    onShare()
+                },
                 size = SynaButtonSize.SMALL,
                 leadingIcon = Icons.Rounded.QrCode2,
             )
@@ -814,10 +820,12 @@ fun ShareCodeSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ContactCodePreview(
-                seed = identity.synaIdHuman + identity.displayName,
-                modifier = Modifier.size(220.dp),
-                contentDescription = "QR preview for ${identity.displayName}",
+            QrCodeImage(
+                payload = "syna:${identity.synaIdHuman.removePrefix("syna:")}",
+                modifier = Modifier
+                    .widthIn(max = 248.dp)
+                    .padding(horizontal = spacing.xs),
+                contentDescription = "Syna ID QR code for ${identity.displayName}",
             )
             Text(
                 text = identity.displayName,
@@ -827,25 +835,20 @@ fun ShareCodeSheet(
                 modifier = Modifier.padding(top = spacing.md),
             )
             Text(
-                text = "syna:${identity.shortId}",
+                text = "syna:${identity.synaIdHuman.removePrefix("syna:")}",
                 style = type.mono,
                 color = colors.inkSecondary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = spacing.xs),
             )
-            GlassBadge(
-                text = "PREVIEW CODE",
-                tone = GlassBadgeTone.NEUTRAL,
-                modifier = Modifier.padding(top = spacing.sm),
-            )
             Text(
-                text = "The scannable encoder is provided by the QR data layer during integration. " +
-                    "This preview uses the active ink and surface tokens.",
+                text = "Anyone with this code can add you on this server. It contains no message " +
+                    "content or account password.",
                 style = type.caption,
                 color = colors.inkTertiary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .padding(top = spacing.md)
+                    .padding(top = spacing.sm)
                     .widthIn(max = 320.dp),
             )
         }

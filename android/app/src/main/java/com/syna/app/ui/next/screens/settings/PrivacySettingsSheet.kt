@@ -2,7 +2,7 @@ package com.syna.app.ui.next.screens.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -11,15 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,24 +37,21 @@ import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 
+/**
+ * Privacy controls that map one-to-one onto repository settings.
+ *
+ * Screenshot protection is shown as always on because the activity installs
+ * FLAG_SECURE before any Compose content exists. Features the protocol does not
+ * have (link previews, presence sharing, default disappearing) are not offered
+ * as dead switches.
+ */
 private val LockTimeouts = listOf(
     "Immediately" to 0L,
-    "After 1 min" to 60_000L,
-    "After 5 min" to 300_000L,
-    "After 1 hour" to 3_600_000L,
+    "30 seconds" to 30_000L,
+    "1 minute" to 60_000L,
+    "5 minutes" to 300_000L,
 )
 
-private val DisappearingOptions = listOf(
-    "Off" to 0L,
-    "24 hours" to 86_400_000L,
-    "7 days" to 604_800_000L,
-    "30 days" to 2_592_000_000L,
-)
-
-/**
- * Privacy and security controls. Every toggle is a real callback; the sheet
- * never pretends a security preference was saved locally.
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrivacySettingsSheet(
@@ -91,32 +86,24 @@ fun PrivacySettingsSheet(
             supporting = "Share when you are composing a message. Nothing is sent " +
                 "until you press send.",
         )
-        GlassSwitchRow(
-            label = "Share last seen",
-            checked = privacy.shareLastSeen,
-            onCheckedChange = actions.onShareLastSeenChange,
-            supporting = "Uses a coarse presence state, never an exact location.",
-        )
-        GlassSwitchRow(
-            label = "Link previews",
-            checked = privacy.linkPreviews,
-            onCheckedChange = actions.onLinkPreviewsChange,
-            supporting = "When off, links are never fetched until you open them.",
-        )
         Spacer(Modifier.height(spacing.md))
         PrivacySection("Device protection")
-        GlassSwitchRow(
-            label = "Screenshot protection",
-            checked = privacy.screenshotProtection,
-            onCheckedChange = actions.onScreenshotProtectionChange,
-            supporting = "Protects open chats from screenshots and the recents preview.",
-            leadingIcon = Icons.Rounded.Screenshot,
+        GlassListRow(
+            title = "Screenshot protection",
+            subtitle = "Always on. Syna uses FLAG_SECURE, so chats are hidden from screenshots " +
+                "and the system recents preview.",
+            leading = { PrivacyLead(Icons.Rounded.Screenshot) },
         )
         GlassSwitchRow(
             label = "App lock",
             checked = privacy.appLockEnabled,
             onCheckedChange = actions.onAppLockChange,
-            supporting = "Ask for your device lock before opening Syna.",
+            enabled = privacy.deviceSecure,
+            supporting = if (privacy.deviceSecure) {
+                "Ask Android to confirm this device's screen lock before opening Syna."
+            } else {
+                "Set a device screen lock in Android settings before enabling App lock."
+            },
             leadingIcon = Icons.Rounded.Lock,
         )
         Text(
@@ -145,98 +132,50 @@ fun PrivacySettingsSheet(
         }
         Spacer(Modifier.height(spacing.md))
         PrivacySection("Conversations")
-        GlassSwitchRow(
-            label = "Block unknown senders",
-            checked = privacy.blockUnknown,
-            onCheckedChange = actions.onBlockUnknownChange,
-            supporting = "Only people you have added can start a new conversation.",
-            leadingIcon = Icons.Rounded.DoNotDisturbOn,
-        )
-        Text(
-            text = "Default disappearing messages",
-            style = type.label,
-            color = colors.ink,
-            modifier = Modifier.padding(start = spacing.xs, end = spacing.xs, top = spacing.sm),
-        )
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            DisappearingOptions.forEach { (label, value) ->
-                GlassChip(
-                    label = label,
-                    onClick = { actions.onDisappearingDefaultChange(value) },
-                    selected = privacy.disappearingDefaultMs == value,
-                    variant = GlassChipVariant.FILTER,
-                )
-            }
-        }
-        Spacer(Modifier.height(spacing.md))
         GlassListRow(
             title = "Blocked contacts",
             subtitle = "${privacy.blockedCount} blocked on this account",
             onClick = actions.onOpenBlockedContacts,
-            leading = {
-                Row(
-                    modifier = Modifier
-                        .size(sizes.listIconDisc)
-                        .clip(CircleShape)
-                        .background(colors.surfaceRaised),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Block,
-                        contentDescription = null,
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(sizes.listIcon),
-                    )
-                }
-            },
-        )
-        GlassListRow(
-            title = "Safety number",
-            subtitle = "Verify encryption on both devices",
-            onClick = actions.onOpenProfile,
-            leading = {
-                Row(
-                    modifier = Modifier
-                        .size(sizes.listIconDisc)
-                        .clip(CircleShape)
-                        .background(colors.accentSoft),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhonelinkLock,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(sizes.listIcon),
-                    )
-                }
-            },
+            leading = { PrivacyLead(Icons.Rounded.Block) },
         )
         Row(
             modifier = Modifier.padding(top = spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Visibility,
-                contentDescription = null,
-                tint = colors.inkTertiary,
-                modifier = Modifier.size(sizes.iconXs),
+            Box(
+                modifier = Modifier
+                    .size(sizes.strokeStrong)
+                    .clip(CircleShape)
+                    .background(colors.accent),
             )
             Text(
-                text = "Visibility settings are shared with contacts. Turning one off " +
+                text = "Read receipts and typing state are shared with contacts. Turning one off " +
                     "stops future updates; it cannot retract old receipts.",
                 style = type.caption,
                 color = colors.inkTertiary,
                 modifier = Modifier.padding(start = spacing.xs),
             )
         }
+    }
+}
+
+@Composable
+private fun PrivacyLead(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    Box(
+        modifier = Modifier
+            .size(sizes.listIconDisc)
+            .clip(CircleShape)
+            .background(colors.surfaceRaised),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.inkSecondary,
+            modifier = Modifier.size(sizes.listIcon),
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.screens.media
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,7 @@ import com.syna.app.ui.next.controls.GlassLinearProgress
 import com.syna.app.ui.next.controls.GlassListRow
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.GlassTabs
+import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.chat.PhotoArtwork
 import com.syna.app.ui.next.screens.chat.mimeLabel
 import com.syna.app.ui.next.state.chat.MediaGalleryUiState
@@ -218,10 +220,24 @@ private fun PhotoTile(
                 .clip(RoundedCornerShape(radii.sm))
                 .clickable(role = Role.Button, onClick = onClick),
         ) {
-            PhotoArtwork(
-                seed = item.seed,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+            val bitmap = rememberAttachmentImage(
+                item.blobId,
+                item.serverId,
+                maxPx = 640,
             )
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = item.title,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                )
+            } else {
+                PhotoArtwork(
+                    seed = item.seed,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                )
+            }
             if (item.isVideo) {
                 Box(
                     modifier = Modifier

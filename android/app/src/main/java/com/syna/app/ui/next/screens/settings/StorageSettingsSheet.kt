@@ -115,8 +115,8 @@ fun StorageSettingsSheet(
         }
         Spacer(Modifier.height(spacing.md))
         GlassListRow(
-            title = "Manage downloads",
-            subtitle = "Choose when media is kept on this device",
+            title = "Android app storage",
+            subtitle = "Open the system app info page for this build",
             onClick = actions.onManageStorage,
             leading = {
                 Icon(

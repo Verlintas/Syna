@@ -362,7 +362,9 @@ private fun SecurityCard(state: AboutUiState) {
                 color = colors.inkSecondary,
             )
             Text(
-                text = security.safetyNumber.ifBlank { "Not generated yet" },
+                text = security.safetyNumber.ifBlank {
+                    "Per-contact; open a contact profile to compare"
+                },
                 style = type.mono,
                 color = colors.ink,
             )

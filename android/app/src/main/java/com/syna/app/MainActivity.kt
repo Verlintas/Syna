@@ -17,7 +17,7 @@ import com.syna.app.ui.ShareAttachmentRules
 import com.syna.app.ui.ShareTargetInbox
 import com.syna.app.ui.ShareTextRules
 import com.syna.app.ui.SharedPayload
-import com.syna.app.ui.SynaApp
+import com.syna.app.ui.next.app.SynaNextApp
 import com.syna.app.ui.releaseSharedAttachmentGrant
 
 class MainActivity : ComponentActivity() {
@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
         // Retry in case a distributor was installed after process start.
         UnifiedPushRegistration.ensureRegistered(this)
         setContent {
-            SynaApp(repository)
+            SynaNextApp(repository)
         }
     }
 

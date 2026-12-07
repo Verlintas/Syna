@@ -1,0 +1,978 @@
+package com.syna.app.ui.next.app
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.syna.app.data.CreatedGroupInvite
+import com.syna.app.data.GroupInviteSummary
+import com.syna.app.data.LocalAttachmentStore
+import com.syna.app.data.MUTE_DURATION_ALWAYS
+import com.syna.app.data.ReplyTo
+import com.syna.app.data.SynaRepository
+import com.syna.app.data.UiSnapshot
+import com.syna.app.data.contactFor
+import com.syna.app.data.displayNameFor
+import com.syna.app.data.forwardTargets
+import com.syna.app.data.groupFor
+import com.syna.app.data.isMutedNow
+import com.syna.app.data.reactionTargetRef
+import com.syna.app.data.visibleContacts
+import com.syna.app.ui.next.controls.rememberGlassToastState
+import com.syna.app.ui.next.media.openLocalAttachment
+import com.syna.app.ui.next.media.shareLocalAttachment
+import com.syna.app.ui.next.screens.chat.ChatScreen
+import com.syna.app.ui.next.screens.group.GroupChatScreen
+import com.syna.app.ui.next.screens.media.MediaViewerScreen
+import com.syna.app.ui.next.screens.settings.WallpaperBackground
+import com.syna.app.ui.next.state.chat.AttachmentOption
+import com.syna.app.ui.next.state.chat.ChatActions
+import com.syna.app.ui.next.state.chat.ChatMessageUi
+import com.syna.app.ui.next.state.chat.ChatUiState
+import com.syna.app.ui.next.state.chat.ComposerUiState
+import com.syna.app.ui.next.state.chat.DeliveryState
+import com.syna.app.ui.next.state.chat.GroupActions
+import com.syna.app.ui.next.state.chat.GroupInviteUi
+import com.syna.app.ui.next.state.chat.GroupMemberAction
+import com.syna.app.ui.next.state.chat.GroupMemberUi
+import com.syna.app.ui.next.state.chat.MediaItemUi
+import com.syna.app.ui.next.state.chat.MediaTransferState
+import com.syna.app.ui.next.state.chat.MediaTransferUi
+import com.syna.app.ui.next.state.chat.MediaViewerActions
+import com.syna.app.ui.next.state.chat.MediaViewerUiState
+import com.syna.app.ui.next.state.chat.MessageContent
+import com.syna.app.ui.next.state.chat.PendingAttachmentUi
+import com.syna.app.ui.next.state.chat.ReplyTargetUi
+import com.syna.app.ui.next.state.chat.VoiceRecordingUi
+import com.syna.app.ui.next.state.chat.WallpaperUi
+import com.syna.app.ui.next.state.chat.previewForMessage
+import com.syna.app.ui.next.theme.LocalSynaColors
+import java.io.File
+import java.util.UUID
+import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private class NextChatSession(initialDraft: String) {
+    var draft by mutableStateOf(initialDraft)
+    var reply by mutableStateOf<ReplySnippetTarget?>(null)
+    var edit by mutableStateOf<EditTarget?>(null)
+    var searchOpen by mutableStateOf(false)
+    var searchQuery by mutableStateOf("")
+    var pending by mutableStateOf<List<PendingAttachmentUi>>(emptyList())
+    var mediaViewer by mutableStateOf<MediaViewerUiState?>(null)
+    var forwardSource by mutableStateOf<ChatMessageUi?>(null)
+    var forwardBusy by mutableStateOf(false)
+    var forwardError by mutableStateOf<String?>(null)
+    var addMemberOpen by mutableStateOf(false)
+    var groupBusy by mutableStateOf(false)
+    var groupError by mutableStateOf<String?>(null)
+}
+
+@Composable
+fun NextChatRoute(
+    snapshot: UiSnapshot,
+    repository: SynaRepository,
+    peerIdHex: String,
+    expectedServerId: String?,
+    targetMessageId: String?,
+    wallpaper: WallpaperUi,
+    onBack: () -> Unit,
+    onOpenContact: (String) -> Unit,
+    onOpenConversation: (String) -> Unit,
+    onShowToast: (String, String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state = snapshot.state
+    val isGroup = state.groupFor(peerIdHex) != null
+    val store = remember(context) { LocalAttachmentStore.forContext(context) }
+    val prefs = remember(context) { NextUiPreferences(context) }
+    val session = remember(peerIdHex) {
+        NextChatSession(state.draftsByPeer[peerIdHex].orEmpty())
+    }
+    val recorder = rememberNextVoiceRecorder()
+    var pendingVoiceStart by remember { mutableStateOf(false) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingSave by remember { mutableStateOf<Pair<MediaItemUi, File>?>(null) }
+    var faved by remember { mutableStateOf(prefs.favoriteMediaIds) }
+    var groupInvites by remember(peerIdHex) { mutableStateOf<List<GroupInviteUi>>(emptyList()) }
+    val group = state.groupFor(peerIdHex)
+
+    LaunchedEffect(peerIdHex, group?.updatedAt, group?.revision) {
+        if (group != null) {
+            runCatching { repository.listGroupInvites(group.groupIdHex) }
+                .onSuccess { summaries ->
+                    groupInvites = summaries.map { it.toGroupInviteUi(peerIdHex, group.name) }
+                }
+        }
+    }
+    LaunchedEffect(peerIdHex, state.messages.size, snapshot.connected) {
+        repository.markRead(peerIdHex, expectedServerId = expectedServerId)
+    }
+    LaunchedEffect(session.draft, peerIdHex) {
+        if (session.draft == state.draftsByPeer[peerIdHex].orEmpty()) return@LaunchedEffect
+        delay(300)
+        runCatching {
+            repository.setDraft(peerIdHex, session.draft, expectedServerId = expectedServerId)
+        }
+    }
+    DisposableEffect(peerIdHex) {
+        onDispose {
+            recorder.cancel()
+            val draft = session.draft
+            if (draft.isNotBlank()) {
+                scope.launch {
+                    runCatching {
+                        repository.setDraft(
+                            peerIdHex,
+                            draft,
+                            expectedServerId = expectedServerId,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    fun sendAttachment(uri: Uri, option: AttachmentOption) {
+        val reply = session.reply?.toReplyTo()
+        session.reply = null
+        val pending = PendingAttachmentUi(
+            id = UUID.randomUUID().toString(),
+            name = when (option) {
+                AttachmentOption.PHOTO, AttachmentOption.CAMERA -> "Photo"
+                AttachmentOption.AUDIO -> "Audio"
+                AttachmentOption.CONTACT -> "Contact"
+                AttachmentOption.FILE -> "File"
+            },
+            mime = context.contentResolver.getType(uri).orEmpty(),
+            bytes = 0L,
+            option = option,
+            progress = 0.5f,
+        )
+        session.pending = listOf(pending)
+        session.draft = ""
+        scope.launch {
+            val failure = runCatching {
+                if (isGroup) {
+                    repository.sendGroupAttachment(
+                        peerIdHex,
+                        uri,
+                        reply,
+                        expectedServerId = expectedServerId,
+                    )
+                } else {
+                    repository.sendAttachment(
+                        peerIdHex,
+                        uri,
+                        reply,
+                        expectedServerId = expectedServerId,
+                    )
+                }
+            }.exceptionOrNull()
+            session.pending = emptyList()
+            if (failure != null) {
+                onShowToast(
+                    failure.message?.takeIf { it.isNotBlank() } ?: "Could not send the attachment",
+                    null,
+                )
+            }
+        }
+    }
+
+    fun launchSendVoice(file: File, durationMs: Long) {
+        val reply = session.reply?.toReplyTo()
+        session.reply = null
+        scope.launch {
+            val failure = runCatching {
+                if (isGroup) {
+                    repository.sendGroupVoice(
+                        peerIdHex,
+                        file.absolutePath,
+                        durationMs,
+                        reply,
+                        expectedServerId = expectedServerId,
+                    )
+                } else {
+                    repository.sendVoice(
+                        peerIdHex,
+                        file.absolutePath,
+                        durationMs,
+                        reply,
+                        expectedServerId = expectedServerId,
+                    )
+                }
+            }.exceptionOrNull()
+            runCatching { file.delete() }
+            if (failure != null) {
+                onShowToast(
+                    failure.message?.takeIf { it.isNotBlank() } ?: "Could not send the voice message",
+                    null,
+                )
+            }
+        }
+    }
+
+    fun sendVoiceNow() {
+        val recorded = recorder.stop()
+        if (recorded == null) {
+            onShowToast("Hold the microphone a little longer", null)
+        } else {
+            launchSendVoice(recorded.file, recorded.durationMs)
+        }
+    }
+
+    LaunchedEffect(recorder.recording != null) {
+        while (recorder.recording != null) {
+            delay(80)
+            recorder.tick()
+            if ((recorder.recording?.elapsedMs ?: 0L) >= 300_000L) {
+                val recorded = recorder.stop() ?: break
+                launchSendVoice(recorded.file, recorded.durationMs)
+                break
+            }
+        }
+    }
+
+    val audioPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted && pendingVoiceStart) {
+            pendingVoiceStart = false
+            if (!recorder.start()) {
+                onShowToast("Could not start the microphone", null)
+            }
+        }
+    }
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) sendAttachment(uri, AttachmentOption.PHOTO)
+    }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) sendAttachment(uri, AttachmentOption.FILE)
+    }
+    val audioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) sendAttachment(uri, AttachmentOption.AUDIO)
+    }
+    val takePicture = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { ok ->
+        val uri = cameraUri
+        cameraUri = null
+        if (ok && uri != null) sendAttachment(uri, AttachmentOption.CAMERA)
+    }
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val pending = pendingSave
+        pendingSave = null
+        if (uri != null && pending != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val output = context.contentResolver.openOutputStream(uri)
+                            ?: error("No output stream")
+                        output.use { out -> pending.second.inputStream().use { it.copyTo(out) } }
+                    }.isSuccess
+                }
+                onShowToast(
+                    if (ok) "Saved ${pending.first.title}" else "Could not save the file",
+                    null,
+                )
+            }
+        }
+    }
+
+    fun launchCamera() {
+        val directory = File(context.cacheDir, "syna-open").apply { mkdirs() }
+        val file = File(directory, "camera-${UUID.randomUUID()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        }.getOrNull()
+        if (uri == null) {
+            onShowToast("The camera could not be opened", null)
+            return
+        }
+        cameraUri = uri
+        runCatching { takePicture.launch(uri) }.onFailure {
+            cameraUri = null
+            onShowToast("The camera could not be opened", null)
+        }
+    }
+
+    fun beginVoice() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (!recorder.start()) onShowToast("Could not start the microphone", null)
+        } else {
+            pendingVoiceStart = true
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun openAttachment(message: ChatMessageUi) {
+        val (blobId, mime, name) = when (val content = message.content) {
+            is MessageContent.File -> Triple(content.blobId, content.mime, content.fileName)
+            is MessageContent.Image -> Triple(content.blobId, "image/*", "Photo")
+            is MessageContent.Voice -> Triple(content.blobId, "audio/mp4", "Voice message")
+            else -> Triple(null, "", "")
+        }
+        if (blobId.isNullOrBlank()) {
+            onShowToast("This message has no attachment", null)
+            return
+        }
+        scope.launch {
+            var file = withContext(Dispatchers.IO) {
+                runCatching { store.materialize(blobId, expectedServerId.orEmpty()) }.getOrNull()
+            }
+            if (file == null) {
+                val failure = runCatching { repository.downloadAttachment(message.id) }
+                    .exceptionOrNull()
+                if (failure != null) {
+                    onShowToast(
+                        failure.message?.takeIf { it.isNotBlank() } ?: "Could not download $name",
+                        null,
+                    )
+                    return@launch
+                }
+                file = withContext(Dispatchers.IO) {
+                    runCatching { store.materialize(blobId, expectedServerId.orEmpty()) }.getOrNull()
+                }
+            }
+            val opened = file?.let { openLocalAttachment(context, it, mime) } == true
+            if (!opened) onShowToast("$name could not be opened", null)
+        }
+    }
+
+    fun openMedia(message: ChatMessageUi?) {
+        val items = snapshot.mediaItemsFor(peerIdHex)
+        if (items.isEmpty()) {
+            onShowToast("No media in this conversation yet", null)
+            return
+        }
+        val index = message?.let { target ->
+            items.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+        } ?: 0
+        session.mediaViewer = MediaViewerUiState(
+            title = state.displayNameFor(peerIdHex),
+            items = items,
+            initialIndex = index,
+            loading = message?.content is MessageContent.Image,
+        )
+        val image = message?.content as? MessageContent.Image
+        if (image?.blobId != null) {
+            scope.launch {
+                val local = withContext(Dispatchers.IO) {
+                    runCatching {
+                        store.materialize(image.blobId, image.serverId)
+                    }.getOrNull()
+                }
+                if (local == null) {
+                    runCatching { repository.downloadAttachment(message.id) }
+                }
+                session.mediaViewer = session.mediaViewer?.copy(loading = false)
+            }
+        }
+    }
+
+    fun copyMessage(message: ChatMessageUi) {
+        val text = when (val content = message.content) {
+            is MessageContent.Text -> content.text
+            is MessageContent.File -> content.fileName
+            is MessageContent.Voice -> content.transcript
+            is MessageContent.Image -> content.caption
+            is MessageContent.Media -> content.title
+        }
+        if (!text.isNullOrBlank()) {
+            val manager = context.getSystemService(ClipboardManager::class.java)
+            manager?.setPrimaryClip(ClipData.newPlainText("Message", text))
+            onShowToast("Copied", null)
+        }
+    }
+
+    fun toggleReaction(messageId: String, emoji: String) {
+        val message = state.messages.firstOrNull { it.id == messageId }
+        val target = message?.reactionTargetRef()
+        if (target == null) {
+            onShowToast("This message cannot hold a reaction", null)
+            return
+        }
+        scope.launch { runCatching { repository.toggleReaction(peerIdHex, target, emoji) } }
+    }
+
+    val chatState: ChatUiState = snapshot.chatUiState(
+        peerIdHex = peerIdHex,
+        draft = session.draft,
+        reply = session.reply,
+        edit = session.edit,
+        recording = recorder.recording,
+        searchOpen = session.searchOpen,
+        searchQuery = session.searchQuery,
+    )
+
+    val chatActions = ChatActions(
+        onBack = {
+            recorder.cancel()
+            repository.setActiveChat(null)
+            onBack()
+        },
+        onOpenProfile = { onOpenContact(peerIdHex) },
+        onOpenInfo = {},
+        onStartCall = { onShowToast("Calls are not available in this build", null) },
+        onToggleMute = {
+            scope.launch {
+                val nowMuted = state.isMutedNow(peerIdHex)
+                runCatching {
+                    repository.setMuteDuration(
+                        peerIdHex,
+                        if (nowMuted) null else MUTE_DURATION_ALWAYS,
+                    )
+                }
+            }
+        },
+        onToggleArchive = {
+            scope.launch {
+                runCatching {
+                    repository.setArchived(
+                        peerIdHex,
+                        peerIdHex !in state.archivedPeerIds,
+                        expectedServerId = expectedServerId,
+                    )
+                }
+            }
+        },
+        onToggleBlock = {
+            scope.launch {
+                runCatching {
+                    repository.setBlocked(peerIdHex, peerIdHex !in state.blockedPeerIds)
+                }
+            }
+        },
+        onSearch = {
+            session.searchOpen = true
+            session.searchQuery = ""
+        },
+        onSearchQueryChange = { session.searchQuery = it },
+        onSearchDismiss = { session.searchOpen = false },
+        onSearchHit = { session.searchOpen = false },
+        onDraftChange = { value ->
+            session.draft = value
+            if (!isGroup && value.isNotBlank()) repository.sendTyping(peerIdHex)
+        },
+        onSend = { text, reply, edit ->
+            if (edit != null) {
+                scope.launch {
+                    val failure = runCatching {
+                        repository.editMessage(edit.messageId, text.trim())
+                    }.exceptionOrNull()
+                    if (failure == null) {
+                        session.edit = null
+                        session.draft = ""
+                    } else {
+                        onShowToast(failure.message ?: "Could not edit the message", null)
+                    }
+                }
+            } else if (text.isNotBlank()) {
+                val replyTo = session.reply?.toReplyTo()
+                session.draft = ""
+                session.reply = null
+                scope.launch {
+                    val failure = runCatching {
+                        if (isGroup) {
+                            repository.sendGroupMessage(
+                                peerIdHex,
+                                text.trim(),
+                                reply = replyTo,
+                                expectedServerId = expectedServerId,
+                            )
+                        } else {
+                            repository.sendMessage(
+                                peerIdHex,
+                                text.trim(),
+                                replyTo,
+                                expectedServerId = expectedServerId,
+                            )
+                        }
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        session.draft = text
+                        onShowToast(
+                            failure.message?.takeIf { it.isNotBlank() } ?: "Could not send",
+                            null,
+                        )
+                    }
+                }
+            }
+        },
+        onTyping = { if (!isGroup) repository.sendTyping(peerIdHex) },
+        onReply = { message ->
+            session.reply = ReplySnippetTarget(
+                messageId = message.id,
+                senderId = message.senderId,
+                senderName = message.senderName,
+                preview = previewForMessage(message),
+                outgoing = message.outgoing,
+            )
+        },
+        onReplyDismiss = { session.reply = null },
+        onEdit = { message ->
+            val text = (message.content as? MessageContent.Text)?.text ?: ""
+            session.edit = EditTarget(message.id, text)
+            session.draft = text
+            session.reply = null
+        },
+        onCancelEdit = { session.edit = null },
+        onDelete = { message ->
+            scope.launch {
+                runCatching { repository.deleteMessageForMe(message.id) }
+            }
+        },
+        onCopy = ::copyMessage,
+        onForward = { message ->
+            session.forwardSource = message
+            session.forwardError = null
+        },
+        onPin = { message ->
+            scope.launch {
+                runCatching { repository.togglePinnedMessage(peerIdHex, message.id) }
+            }
+        },
+        onUnpin = { messageId ->
+            scope.launch {
+                runCatching { repository.togglePinnedMessage(peerIdHex, messageId) }
+            }
+        },
+        onToggleReaction = ::toggleReaction,
+        onRevealBurn = { messageId ->
+            scope.launch {
+                runCatching {
+                    if (isGroup) {
+                        repository.markGroupBurnVisible(peerIdHex, setOf(messageId))
+                    } else {
+                        repository.markBurnVisible(peerIdHex, setOf(messageId))
+                    }
+                }
+            }
+        },
+        onDownload = { message ->
+            scope.launch {
+                val failure = runCatching { repository.downloadAttachment(message.id) }
+                    .exceptionOrNull()
+                if (failure != null) {
+                    onShowToast(
+                        failure.message?.takeIf { it.isNotBlank() } ?: "Could not download",
+                        null,
+                    )
+                }
+            }
+        },
+        onOpenAttachment = ::openAttachment,
+        onOpenMedia = { openMedia(it) },
+        onOpenMediaGallery = { openMedia(null) },
+        onRetry = { message ->
+            scope.launch { runCatching { repository.retryMessage(message.id) } }
+        },
+        onCancelQueued = { message ->
+            scope.launch {
+                runCatching {
+                    repository.cancelQueuedMessage(message.id, expectedServerId = expectedServerId)
+                }
+            }
+        },
+        onAttach = { option ->
+            when (option) {
+                AttachmentOption.PHOTO -> photoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+                AttachmentOption.CAMERA -> launchCamera()
+                AttachmentOption.FILE -> filePicker.launch(arrayOf("*/*"))
+                AttachmentOption.AUDIO -> audioPicker.launch("audio/*")
+                AttachmentOption.CONTACT -> {
+                    val contact = state.contactFor(peerIdHex)
+                    if (contact != null) {
+                        session.draft = (session.draft + " " + contact.synaIdHuman).trim()
+                    } else {
+                        onShowToast("Open a contact profile to share their ID", null)
+                    }
+                }
+            }
+        },
+        onRemovePending = { id ->
+            session.pending = session.pending.filterNot { it.id == id }
+        },
+        onVoiceStart = ::beginVoice,
+        onVoiceLock = { recorder.setLocked(true) },
+        onVoiceCancel = { recorder.cancel() },
+        onVoiceSend = { sendVoiceNow() },
+        onJumpToLatest = {},
+        onOpenPinned = {},
+        onSetBurnAfterRead = { ms ->
+            scope.launch {
+                runCatching { repository.setBurnAfterRead(peerIdHex, ms) }
+            }
+        },
+        onClearChat = {
+            scope.launch {
+                runCatching { repository.clearChat(peerIdHex) }
+            }
+        },
+        onExportChat = { onShowToast("Chat export is not available yet", null) },
+    )
+
+    val groupActions = GroupActions(
+        chat = chatActions,
+        onBack = chatActions.onBack,
+        onOpenInfo = {},
+        onOpenMembers = {},
+        onOpenInvites = {},
+        onToggleMute = chatActions.onToggleMute,
+        onCreateInvite = {
+            session.groupBusy = true
+            session.groupError = null
+            scope.launch {
+                val created = runCatching {
+                    repository.createGroupInvite(peerIdHex)
+                }.getOrNull()
+                if (created != null) {
+                    groupInvites = (listOf(created.toInviteUi()) + groupInvites).distinctBy { it.id }
+                    onShowToast("Invite created", null)
+                } else {
+                    session.groupError = "Only owners and admins can create invites."
+                }
+                session.groupBusy = false
+            }
+        },
+        onCopyInvite = { invite ->
+            val manager = context.getSystemService(ClipboardManager::class.java)
+            val text = invite.link.ifBlank { invite.code }
+            manager?.setPrimaryClip(ClipData.newPlainText("Group invite", text))
+            onShowToast("Invite copied", null)
+        },
+        onShareInvite = { invite ->
+            val text = invite.link.ifBlank { invite.code }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            runCatching { context.startActivity(Intent.createChooser(intent, "Share invite")) }
+        },
+        onRevokeInvite = { invite ->
+            scope.launch {
+                val failure = runCatching {
+                    repository.revokeGroupInvite(peerIdHex, invite.id)
+                }.exceptionOrNull()
+                if (failure == null) {
+                    groupInvites = groupInvites.map {
+                        if (it.id == invite.id) it.copy(revoked = true) else it
+                    }
+                } else {
+                    onShowToast(failure.message ?: "Could not revoke the invite", null)
+                }
+            }
+        },
+        onMemberAction = { member, action ->
+            when (action) {
+                GroupMemberAction.PROFILE -> {
+                    if (state.contactFor(member.id) != null) {
+                        onOpenContact(member.id)
+                    } else {
+                        val manager = context.getSystemService(ClipboardManager::class.java)
+                        manager?.setPrimaryClip(ClipData.newPlainText("Syna ID", member.id))
+                        onShowToast("Syna ID copied", null)
+                    }
+                }
+                GroupMemberAction.MESSAGE -> onOpenConversation(member.id)
+                else -> Unit
+            }
+        },
+        onUpdateName = { name ->
+            scope.launch {
+                runCatching { repository.renameGroup(peerIdHex, name) }
+            }
+        },
+        onUpdateDescription = {},
+        onOpenAddMember = { session.addMemberOpen = true },
+        onAddMember = { memberId ->
+            session.groupBusy = true
+            session.groupError = null
+            scope.launch {
+                val failure = runCatching {
+                    repository.addMemberToGroup(peerIdHex, memberId)
+                }.exceptionOrNull()
+                session.groupBusy = false
+                if (failure == null) {
+                    session.addMemberOpen = false
+                    onShowToast("Member added", null)
+                } else {
+                    session.groupError = failure.message ?: "Could not add the member"
+                }
+            }
+        },
+        onLeaveGroup = {
+            scope.launch {
+                val failure = runCatching { repository.leaveGroup(peerIdHex) }.exceptionOrNull()
+                if (failure == null) {
+                    repository.setActiveChat(null)
+                    onBack()
+                } else {
+                    onShowToast(failure.message ?: "Could not leave the group", null)
+                }
+            }
+        },
+        onTransferOwnership = { member ->
+            scope.launch {
+                val failure = runCatching {
+                    repository.transferGroupOwner(peerIdHex, member.id)
+                }.exceptionOrNull()
+                if (failure != null) {
+                    onShowToast(failure.message ?: "Could not transfer ownership", null)
+                }
+            }
+        },
+        onRemoveMember = { member ->
+            scope.launch {
+                val failure = runCatching {
+                    repository.removeMemberFromGroup(peerIdHex, member.id)
+                }.exceptionOrNull()
+                if (failure != null) {
+                    onShowToast(failure.message ?: "Could not remove the member", null)
+                }
+            }
+        },
+        onMakeAdmin = { member, makeAdmin ->
+            scope.launch {
+                val failure = runCatching {
+                    repository.setGroupMemberRole(
+                        peerIdHex,
+                        member.id,
+                        if (makeAdmin) "admin" else "member",
+                    )
+                }.exceptionOrNull()
+                if (failure != null) {
+                    onShowToast(failure.message ?: "Could not change the role", null)
+                }
+            }
+        },
+        onOpenMedia = { openMedia(null) },
+        onRetry = { scope.launch { runCatching { repository.reconnect() } } },
+    )
+
+    val media = session.mediaViewer
+    if (media != null) {
+        MediaViewerScreen(
+            state = media.copy(
+                transfers = media.transfers + media.items.associate { item ->
+                    item.id to MediaTransferUi(
+                        state = if (item.availableLocally) {
+                            MediaTransferState.READY
+                        } else {
+                            MediaTransferState.IDLE
+                        },
+                    )
+                },
+                favedIds = faved,
+            ),
+            actions = MediaViewerActions(
+                onBack = { session.mediaViewer = null },
+                onDownload = { item ->
+                    scope.launch {
+                        val failure = runCatching { repository.downloadAttachment(item.id) }
+                            .exceptionOrNull()
+                        if (failure == null) {
+                            session.mediaViewer = session.mediaViewer?.let { current ->
+                                current.copy(
+                                    items = current.items.map {
+                                        if (it.id == item.id) it.copy(availableLocally = true) else it
+                                    },
+                                )
+                            }
+                            onShowToast("Downloaded", null)
+                        } else {
+                            onShowToast(failure.message ?: "Could not download", null)
+                        }
+                    }
+                },
+                onOpen = { item ->
+                    scope.launch {
+                        val file = withContext(Dispatchers.IO) {
+                            item.blobId?.let {
+                                runCatching { store.materialize(it, item.serverId) }.getOrNull()
+                            }
+                        }
+                        if (file == null) {
+                            onShowToast("Download this file first", null)
+                        } else {
+                            openLocalAttachment(context, file, item.mime)
+                        }
+                    }
+                },
+                onSave = { item ->
+                    scope.launch {
+                        val file = withContext(Dispatchers.IO) {
+                            item.blobId?.let {
+                                runCatching { store.materialize(it, item.serverId) }.getOrNull()
+                            }
+                        }
+                        if (file == null) {
+                            onShowToast("Download this file first", null)
+                        } else {
+                            pendingSave = item to file
+                            saveLauncher.launch(item.title)
+                        }
+                    }
+                },
+                onShare = { item ->
+                    scope.launch {
+                        val file = withContext(Dispatchers.IO) {
+                            item.blobId?.let {
+                                runCatching { store.materialize(it, item.serverId) }.getOrNull()
+                            }
+                        }
+                        if (file == null) {
+                            onShowToast("Download this file first", null)
+                        } else if (!shareLocalAttachment(context, file, item.mime)) {
+                            onShowToast("No app can share this file", null)
+                        }
+                    }
+                },
+                onDelete = { item ->
+                    scope.launch {
+                        val failure = runCatching {
+                            repository.deleteMessageForMe(item.id)
+                        }.exceptionOrNull()
+                        if (failure == null) {
+                            session.mediaViewer = session.mediaViewer?.let { current ->
+                                val remaining = current.items.filterNot { it.id == item.id }
+                                if (remaining.isEmpty()) null
+                                else current.copy(
+                                    items = remaining,
+                                    initialIndex = current.initialIndex.coerceAtMost(remaining.lastIndex),
+                                )
+                            }
+                        } else {
+                            onShowToast(failure.message ?: "Could not delete", null)
+                        }
+                    }
+                },
+                onToggleFavorite = { item ->
+                    faved = prefs.toggleMediaFavorite(item.id)
+                },
+                onRetry = { item ->
+                    scope.launch { runCatching { repository.downloadAttachment(item.id) } }
+                },
+                onMore = { onShowToast("Use Save or Share", null) },
+                onOpenGallery = {},
+            ),
+        )
+        return
+    }
+
+    if (isGroup) {
+        val groupState = snapshot.groupUiState(
+            groupIdHex = peerIdHex,
+            draft = session.draft,
+            reply = session.reply,
+            edit = session.edit,
+            recording = recorder.recording,
+            searchOpen = session.searchOpen,
+            searchQuery = session.searchQuery,
+            invites = groupInvites,
+        )
+        if (groupState != null) {
+            GroupChatScreen(
+                state = groupState,
+                actions = groupActions,
+                wallpaper = wallpaper,
+            )
+        }
+    } else {
+        ChatScreen(
+            state = chatState,
+            actions = chatActions,
+            wallpaper = wallpaper,
+            initialHighlightedMessageId = targetMessageId,
+        )
+    }
+
+    session.forwardSource?.let { source ->
+        NextForwardSheet(
+            visible = true,
+            targets = state.forwardTargets(excludeConversationId = peerIdHex),
+            busy = session.forwardBusy,
+            error = session.forwardError,
+            onDismiss = { session.forwardSource = null },
+            onSelect = { target ->
+                session.forwardBusy = true
+                session.forwardError = null
+                scope.launch {
+                    val failure = runCatching {
+                        repository.forwardMessage(
+                            source.id,
+                            target.conversationId,
+                            expectedServerId = expectedServerId,
+                        )
+                    }.exceptionOrNull()
+                    session.forwardBusy = false
+                    if (failure == null) {
+                        session.forwardSource = null
+                        onShowToast("Forwarded to ${target.name}", null)
+                    } else {
+                        session.forwardError = failure.message ?: "Forwarding failed"
+                    }
+                }
+            },
+        )
+    }
+
+    if (isGroup) {
+        NextAddMemberSheet(
+            visible = session.addMemberOpen,
+            contacts = state.visibleContacts().map { it.toContactUi(state) },
+            existingIds = group?.members?.map { it.synaIdHex }?.toSet().orEmpty(),
+            busy = session.groupBusy,
+            error = session.groupError,
+            onDismiss = { session.addMemberOpen = false },
+            onAdd = groupActions.onAddMember,
+        )
+    }
+}
+
+private fun ReplySnippetTarget.toReplyTo(): ReplyTo = ReplyTo(
+    senderIdHex = senderId,
+    preview = preview.take(200),
+)
+
+private fun CreatedGroupInvite.toInviteUi(): GroupInviteUi = GroupInviteUi(
+    id = inviteId,
+    code = code,
+    link = link,
+    createdAtMs = createdAt,
+    expiresAtMs = expiresAt.takeIf { it > 0L },
+    usesLeft = maxUses,
+    revoked = false,
+)

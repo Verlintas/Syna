@@ -103,7 +103,8 @@ fun DevicesSettingsSheet(
         }
         if (others.isEmpty()) {
             Text(
-                text = "No other devices. Link one to read your messages on desktop.",
+                text = "No other devices. Syna v0.1 keeps one active device per identity; " +
+                    "multi-device linking is not part of this release.",
                 style = type.bodySmall,
                 color = colors.inkSecondary,
                 modifier = Modifier.padding(vertical = spacing.md),
@@ -118,18 +119,6 @@ fun DevicesSettingsSheet(
                 )
             }
         }
-        Spacer(Modifier.height(spacing.sm))
-        GlassButton(
-            text = "Link a device",
-            onClick = {
-                onDismiss()
-                actions.onLinkDevice()
-            },
-            variant = SynaButtonVariant.SECONDARY,
-            size = SynaButtonSize.MEDIUM,
-            leadingIcon = Icons.Rounded.QrCode2,
-            fullWidth = true,
-        )
         Row(
             modifier = Modifier.padding(top = spacing.sm),
             verticalAlignment = Alignment.CenterVertically,

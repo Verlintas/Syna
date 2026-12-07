@@ -85,6 +85,8 @@ sealed interface MessageContent {
         val durationMs: Long,
         val waveform: List<Float>,
         val transcript: String? = null,
+        val blobId: String? = null,
+        val serverId: String = "",
     ) : MessageContent {
         override val kind: MessageKind = MessageKind.VOICE
         override val searchableText: String
@@ -98,6 +100,8 @@ sealed interface MessageContent {
         val caption: String? = null,
         val aspectRatio: Float = 4f / 3f,
         val seed: Int = 0,
+        val blobId: String? = null,
+        val serverId: String = "",
     ) : MessageContent {
         override val kind: MessageKind = MessageKind.IMAGE
         override val searchableText: String
@@ -111,6 +115,8 @@ sealed interface MessageContent {
         val mime: String,
         val bytes: Long,
         val caption: String? = null,
+        val blobId: String? = null,
+        val serverId: String = "",
     ) : MessageContent {
         override val kind: MessageKind = MessageKind.FILE
         override val searchableText: String

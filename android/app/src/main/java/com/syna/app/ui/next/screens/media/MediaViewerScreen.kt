@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.screens.media
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -48,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,6 +67,7 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.chat.PhotoArtwork
 import com.syna.app.ui.next.screens.chat.mimeLabel
 import com.syna.app.ui.next.state.chat.MediaItemKind
@@ -325,17 +328,34 @@ private fun ZoomablePhoto(
             },
         contentAlignment = Alignment.Center,
     ) {
-        PhotoArtwork(
-            seed = item.seed,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y,
-                ),
-        )
+        val bitmap = rememberAttachmentImage(item.blobId, item.serverId)
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = item.title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                    ),
+            )
+        } else {
+            PhotoArtwork(
+                seed = item.seed,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                    ),
+            )
+        }
         Text(
             text = if (scale > 1.01f) "Double-tap to fit" else "Double-tap to zoom",
             style = LocalSynaTypography.current.micro,

@@ -25,6 +25,9 @@ data class ChatHeaderUi(
     val muted: Boolean = false,
     val blocked: Boolean = false,
     val avatarSeed: Int = 0,
+    val avatarPath: String? = null,
+    val canCall: Boolean = false,
+    val canVideo: Boolean = false,
 )
 
 @Immutable

@@ -9,8 +9,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -87,12 +89,13 @@ fun NextHomeScreen(
     appearance: AppearanceScreenState,
     callbacks: HomeShellCallbacks,
     modifier: Modifier = Modifier,
+    contactsAddContactOpen: Boolean = false,
 ) {
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
     val reducedMotion = LocalSynaReducedMotion.current
     val overlayOpen = searchOpen || appearanceOpen
-    val contentPadding = PaddingValues(bottom = sizes.navHeight + spacing.md)
+    val contentPadding = PaddingValues(bottom = spacing.md)
     val navItems = remember {
         listOf(
             SynaNavItem("chats", "Chats", Icons.AutoMirrored.Rounded.Chat),
@@ -146,9 +149,12 @@ fun NextHomeScreen(
             )
 
             else -> {
+                Column(modifier = Modifier.fillMaxSize()) {
                 AnimatedContent(
                     targetState = destination,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     transitionSpec = {
                         if (reducedMotion) {
                             fadeIn(tween(1)) togetherWith fadeOut(tween(1))
@@ -175,6 +181,7 @@ fun NextHomeScreen(
                             state = contacts,
                             callbacks = callbacks.contacts,
                             contentPadding = contentPadding,
+                            initialAddContactOpen = contactsAddContactOpen,
                         )
 
                         HomeDestination.YOU -> ProfileScreen(
@@ -185,9 +192,7 @@ fun NextHomeScreen(
                     }
                 }
                 SynaFloatingDock(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
+                    modifier = Modifier.navigationBarsPadding(),
                 ) {
                     GlassNavBar(
                         items = navItems,
@@ -197,6 +202,7 @@ fun NextHomeScreen(
                             if (target != null) callbacks.onDestinationChange(target)
                         },
                     )
+                }
                 }
             }
         }

@@ -7,13 +7,13 @@
         android:usesCleartextTraffic="true"
         tools:replace="android:usesCleartextTraffic">
 
-        <!-- Debug-only new-UI gallery. The old v6 preview launcher is removed:
-             v6 is frozen and is not the design under review. This activity
-             installs as com.syna.app.glass, side by side with the release app. -->
+        <!-- Debug-only foundation gallery. The full application launcher (the
+             Syna Debug aliases in the main manifest) opens the integrated new
+             UI; this separate icon only opens the component gallery. -->
         <activity
             android:name=".ui.next.preview.NextGalleryActivity"
             android:exported="true"
-            android:label="Syna Next"
+            android:label="Syna Next Gallery"
             android:theme="@style/Theme.Syna.GlassPreview"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

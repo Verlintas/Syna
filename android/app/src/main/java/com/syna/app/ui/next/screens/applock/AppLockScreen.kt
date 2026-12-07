@@ -147,53 +147,107 @@ fun AppLockScreen(
                                     modifier = Modifier.padding(top = spacing.xs),
                                 )
                             }
-                            item(key = "pin-dots") {
-                                if (state.mode == AppLockMode.PIN) {
-                                    PinDots(
-                                        state = state,
-                                        modifier = Modifier.padding(top = spacing.xl),
+                            if (state.deviceCredentialOnly) {
+                                item(key = "device-unlock") {
+                                    GlassButton(
+                                        text = if (state.unlocking) {
+                                            "Waiting for device unlock…"
+                                        } else {
+                                            "Unlock with device screen lock"
+                                        },
+                                        onClick = callbacks.onBiometric,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = spacing.xl),
+                                        size = SynaButtonSize.LARGE,
+                                        fullWidth = true,
+                                        loading = state.unlocking,
+                                        leadingIcon = Icons.Rounded.CheckCircle,
                                     )
                                 }
-                            }
-                            item(key = "status") {
-                                AppLockStatus(
-                                    state = state,
-                                    modifier = Modifier.padding(top = spacing.md),
-                                )
-                            }
-                            item(key = "unlock-control") {
-                                if (state.mode == AppLockMode.PIN) {
-                                    PinKeypad(
+                                item(key = "status") {
+                                    AppLockStatus(
                                         state = state,
-                                        callbacks = callbacks,
-                                        modifier = Modifier.padding(top = spacing.xl),
-                                    )
-                                } else {
-                                    PasscodeUnlock(
-                                        state = state,
-                                        callbacks = callbacks,
-                                        modifier = Modifier.padding(top = spacing.xl),
+                                        modifier = Modifier.padding(top = spacing.md),
                                     )
                                 }
-                            }
-                            item(key = "mode") {
-                                AppLockModeSwitch(
-                                    state = state,
-                                    callbacks = callbacks,
-                                    modifier = Modifier.padding(top = spacing.md),
-                                )
-                            }
-                            item(key = "footnote") {
-                                Text(
-                                    text = "The PIN is checked by the platform-backed lock on this device. " +
-                                        "Syna never stores it in the message database.",
-                                    style = type.caption,
-                                    color = colors.inkTertiary,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .padding(top = spacing.xl)
-                                        .widthIn(max = 340.dp),
-                                )
+                                item(key = "security-settings") {
+                                    GlassButton(
+                                        text = "Open device security settings",
+                                        onClick = callbacks.onOpenDeviceSecurity,
+                                        variant = com.syna.app.ui.next.controls.SynaButtonVariant.GHOST,
+                                        size = SynaButtonSize.SMALL,
+                                        modifier = Modifier.padding(top = spacing.sm),
+                                    )
+                                    GlassButton(
+                                        text = "Disable App lock",
+                                        onClick = callbacks.onDisableLock,
+                                        variant = com.syna.app.ui.next.controls.SynaButtonVariant.DANGER,
+                                        size = SynaButtonSize.SMALL,
+                                        modifier = Modifier.padding(top = spacing.xs),
+                                    )
+                                }
+                                item(key = "footnote") {
+                                    Text(
+                                        text = "Android confirms the screen lock already set on this " +
+                                            "device. Syna never stores a PIN or passcode in its database.",
+                                        style = type.caption,
+                                        color = colors.inkTertiary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .padding(top = spacing.xl)
+                                            .widthIn(max = 340.dp),
+                                    )
+                                }
+                            } else {
+                                item(key = "pin-dots") {
+                                    if (state.mode == AppLockMode.PIN) {
+                                        PinDots(
+                                            state = state,
+                                            modifier = Modifier.padding(top = spacing.xl),
+                                        )
+                                    }
+                                }
+                                item(key = "status") {
+                                    AppLockStatus(
+                                        state = state,
+                                        modifier = Modifier.padding(top = spacing.md),
+                                    )
+                                }
+                                item(key = "unlock-control") {
+                                    if (state.mode == AppLockMode.PIN) {
+                                        PinKeypad(
+                                            state = state,
+                                            callbacks = callbacks,
+                                            modifier = Modifier.padding(top = spacing.xl),
+                                        )
+                                    } else {
+                                        PasscodeUnlock(
+                                            state = state,
+                                            callbacks = callbacks,
+                                            modifier = Modifier.padding(top = spacing.xl),
+                                        )
+                                    }
+                                }
+                                item(key = "mode") {
+                                    AppLockModeSwitch(
+                                        state = state,
+                                        callbacks = callbacks,
+                                        modifier = Modifier.padding(top = spacing.md),
+                                    )
+                                }
+                                item(key = "footnote") {
+                                    Text(
+                                        text = "The PIN is checked by the platform-backed lock on this " +
+                                            "device. Syna never stores it in the message database.",
+                                        style = type.caption,
+                                        color = colors.inkTertiary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .padding(top = spacing.xl)
+                                            .widthIn(max = 340.dp),
+                                    )
+                                }
                             }
                         }
                     }

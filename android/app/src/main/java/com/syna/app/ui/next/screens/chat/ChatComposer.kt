@@ -69,24 +69,7 @@ fun ChatComposer(
     val focusRequester = remember { FocusRequester() }
     var attachOpen by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
-    var recorder by remember { mutableStateOf<VoiceRecordingUi?>(composer.recording) }
-
-    LaunchedEffect(recorder != null) {
-        while (recorder != null) {
-            delay(100)
-            val current = recorder ?: break
-            recorder = current.copy(
-                elapsedMs = current.elapsedMs + 100L,
-                amplitudes = buildList {
-                    val count = 32
-                    repeat(count) { index ->
-                        val seconds = (current.elapsedMs / 1000.0) + index * 0.11
-                        add((0.24 + 0.62 * abs(sin(seconds * 2.1 + index * 0.7))).toFloat())
-                    }
-                },
-            )
-        }
-    }
+    val recorder = composer.recording
 
     LaunchedEffect(composer.reply?.messageId, composer.edit?.messageId) {
         if (composer.reply != null || composer.edit != null) {
@@ -96,7 +79,6 @@ fun ChatComposer(
 
     fun startVoice() {
         if (recorder != null) return
-        recorder = VoiceRecordingUi(elapsedMs = 0L, locked = false)
         actions.onVoiceStart()
     }
 
@@ -126,19 +108,9 @@ fun ChatComposer(
         if (recorder != null) {
             VoiceRecorderBar(
                 recording = recorder ?: VoiceRecordingUi(0L),
-                onCancel = {
-                    recorder = null
-                                actions.onVoiceCancel()
-                },
-                onSend = {
-                    val duration = recorder?.elapsedMs ?: 0L
-                    recorder = null
-                                actions.onVoiceSend(duration)
-                },
-                onLock = {
-                    recorder = recorder?.copy(locked = true)
-                    actions.onVoiceLock()
-                },
+                onCancel = actions.onVoiceCancel,
+                onSend = { actions.onVoiceSend(recorder?.elapsedMs ?: 0L) },
+                onLock = actions.onVoiceLock,
             )
         } else if (disabledReason != null || composer.disabledReason != null) {
             ComposerDisabled(

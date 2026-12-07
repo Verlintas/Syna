@@ -112,6 +112,7 @@ data class ChatSummary(
     val typing: Boolean = false,
     val sentBySelf: Boolean = false,
     val hasAttachment: Boolean = false,
+    val avatarPath: String? = null,
 ) {
     val isGroup: Boolean get() = kind == ChatKind.GROUP
     val hasUnread: Boolean get() = unreadCount > 0
@@ -272,6 +273,7 @@ data class ContactUi(
     val nickname: String? = null,
     val sharedServerLabel: String = "",
     val lastSeenLabel: String = "",
+    val avatarPath: String? = null,
 ) {
     val hasNickname: Boolean get() = !nickname.isNullOrBlank()
 
@@ -389,6 +391,7 @@ data class ProfileIdentityUi(
     val joinedLabel: String = "",
     val photoAvailable: Boolean = false,
     val securityLabel: String = "",
+    val avatarPath: String? = null,
 ) {
     val shortId: String
         get() = if (synaIdHuman.length <= 22) {
@@ -415,9 +418,9 @@ data class ProfileServerUi(
         get() = name.trim().take(1).uppercase().ifBlank { "S" }
 
     val memberLabel: String
-        get() = when (memberCount) {
-            0 -> "No members"
-            1 -> "1 member"
+        get() = when {
+            memberCount <= 0 -> "Server"
+            memberCount == 1 -> "1 member"
             else -> "$memberCount members"
         }
 }
@@ -503,9 +506,13 @@ data class SearchPersonUi(
     val presence: Presence = Presence.UNKNOWN,
     val sharedServerLabel: String = "",
     val verified: Boolean = false,
+    val avatarPath: String? = null,
 ) {
     val handle: String
-        get() = if (synaId.length <= 16) "syna:$synaId" else "syna:${synaId.take(6)}…${synaId.takeLast(4)}"
+        get() {
+            val bare = synaId.removePrefix("syna:")
+            return if (bare.length <= 16) "syna:$bare" else "syna:${bare.take(6)}…${bare.takeLast(4)}"
+        }
 }
 
 data class SearchMessageUi(

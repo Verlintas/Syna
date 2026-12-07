@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
@@ -341,10 +342,30 @@ private fun PairingStep(
             color = colors.inkTertiary,
             modifier = Modifier.padding(top = spacing.xs),
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Setup link",
+                style = type.caption,
+                color = colors.inkTertiary,
+            )
+            GlassButton(
+                text = "Scan QR",
+                onClick = callbacks.onScanSetupLink,
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.QrCode2,
+            )
+        }
         GlassTextField(
             value = state.serverUrl,
             onValueChange = callbacks.onServerUrlChange,
-            modifier = Modifier.padding(top = spacing.md),
+            modifier = Modifier.padding(top = spacing.xs),
             label = "Server address",
             placeholder = "relay.example.com",
             leadingIcon = Icons.Rounded.Public,

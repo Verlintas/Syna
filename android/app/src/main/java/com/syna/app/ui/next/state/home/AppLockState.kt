@@ -28,6 +28,8 @@ data class AppLockUiState(
     val biometricBusy: Boolean = false,
     val unlocking: Boolean = false,
     val unlocked: Boolean = false,
+    /** The platform device credential is the verifier; no app PIN is stored. */
+    val deviceCredentialOnly: Boolean = false,
 ) {
     val enteredCount: Int get() = entered.length
     val isLockedOut: Boolean get() = lockoutSeconds > 0
@@ -121,4 +123,6 @@ data class AppLockCallbacks(
     val onSwitchMode: (AppLockMode) -> Unit = {},
     val onLockoutFinished: () -> Unit = {},
     val onContinue: () -> Unit = {},
+    val onOpenDeviceSecurity: () -> Unit = {},
+    val onDisableLock: () -> Unit = {},
 )

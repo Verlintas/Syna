@@ -134,16 +134,8 @@ fun AppearanceSettingsSheet(
             value = state.interfaceScale,
             onValueChange = actions.onInterfaceScaleChange,
             valueText = "${(state.interfaceScale * 100).toInt()}%",
-            valueRange = 1f..2f,
-            steps = 9,
-        )
-        GlassSliderRow(
-            label = "Message text size",
-            value = state.messageScale,
-            onValueChange = actions.onMessageScaleChange,
-            valueText = "${(state.messageScale * 100).toInt()}%",
-            valueRange = 1f..2f,
-            steps = 9,
+            valueRange = 0.85f..1.30f,
+            steps = 2,
         )
         GlassSwitchRow(
             label = "Reduce motion",

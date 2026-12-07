@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.screens.settings
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.GlassSliderRow
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.state.chat.SettingsActions
@@ -278,6 +280,19 @@ fun WallpaperBackground(
     val colors = LocalSynaColors.current
     if (wallpaper.style == WallpaperStyle.NONE) {
         Box(modifier = modifier.background(colors.canvas))
+        return
+    }
+    val customImage = rememberAvatarImage(
+        wallpaper.path.takeIf { wallpaper.style == WallpaperStyle.CUSTOM },
+        maxPx = 2048,
+    )
+    if (customImage != null) {
+        Image(
+            bitmap = customImage,
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = modifier,
+        )
         return
     }
     val stops = colors.accentStops.ifEmpty { listOf(colors.accent) }

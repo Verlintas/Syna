@@ -48,6 +48,9 @@ fun ChatScreen(
     state: ChatUiState,
     actions: ChatActions = ChatActions(),
     modifier: Modifier = Modifier,
+    wallpaper: com.syna.app.ui.next.state.chat.WallpaperUi =
+        com.syna.app.ui.next.state.chat.WallpaperUi(),
+    initialHighlightedMessageId: String? = null,
 ) {
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
@@ -55,7 +58,9 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     var searchOpen by remember(state.search.open) { mutableStateOf(state.search.open) }
     var searchQuery by remember(state.search.query) { mutableStateOf(state.search.query) }
-    var highlightedId by remember { mutableStateOf<String?>(null) }
+    var highlightedId by remember(initialHighlightedMessageId) {
+        mutableStateOf(initialHighlightedMessageId)
+    }
     var selectedMessage by remember { mutableStateOf<ChatMessageUi?>(null) }
     var detailsOpen by remember { mutableStateOf(false) }
     var pinnedOpen by remember { mutableStateOf(false) }
@@ -188,6 +193,12 @@ fun ChatScreen(
             modifier = modifierContent.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            if (wallpaper.style != com.syna.app.ui.next.state.chat.WallpaperStyle.NONE) {
+                com.syna.app.ui.next.screens.settings.WallpaperBackground(
+                    wallpaper = wallpaper,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxHeight()

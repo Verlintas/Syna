@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
@@ -184,6 +185,7 @@ fun ContactRow(
                 initials = contact.initials.ifBlank { initialsFor(contact.displayName) },
                 size = sizes.avatarMd,
                 online = contact.presence == Presence.ONLINE,
+                image = rememberAvatarImage(contact.avatarPath),
             )
             Column(
                 modifier = Modifier

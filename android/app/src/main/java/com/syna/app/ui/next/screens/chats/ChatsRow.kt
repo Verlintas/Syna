@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.controls.GlassCount
 import com.syna.app.ui.next.controls.GlassDivider
 import com.syna.app.ui.next.controls.GlassUnreadCount
@@ -125,6 +126,7 @@ fun ChatRow(
                 size = sizes.avatarLg,
                 online = chat.kind == ChatKind.DIRECT &&
                     chat.presence == Presence.ONLINE,
+                image = rememberAvatarImage(chat.avatarPath),
                 contentDescription = null,
             )
             Column(modifier = Modifier.weight(1f)) {

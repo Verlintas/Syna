@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassMenu
 import com.syna.app.ui.next.controls.GlassMenuItem
@@ -109,6 +110,7 @@ fun ChatHeader(
                         initials = header.initials,
                         size = sizes.avatarMd,
                         online = header.presence == ChatPresence.ONLINE,
+                        image = rememberAvatarImage(header.avatarPath),
                         contentDescription = "${header.title} profile",
                     )
                 }
@@ -171,7 +173,7 @@ fun ChatHeader(
                         }
                     }
                 }
-                if (wide) {
+                if (wide && header.canVideo) {
                     GlassIconButton(
                         icon = Icons.Rounded.Videocam,
                         contentDescription = "Start video call",
@@ -193,7 +195,7 @@ fun ChatHeader(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                     items = buildList {
-                        if (!wide && !header.isGroup) {
+                        if (!wide && !header.isGroup && header.canVideo) {
                             add(
                                 GlassMenuItem(
                                     label = "Video call",

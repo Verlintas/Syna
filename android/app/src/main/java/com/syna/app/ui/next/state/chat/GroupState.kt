@@ -146,6 +146,8 @@ data class GroupActions(
     val onMemberAction: (GroupMemberUi, GroupMemberAction) -> Unit = { _, _ -> },
     val onUpdateName: (String) -> Unit = {},
     val onUpdateDescription: (String) -> Unit = {},
+    val onAddMember: (String) -> Unit = {},
+    val onOpenAddMember: () -> Unit = {},
     val onLeaveGroup: () -> Unit = {},
     val onTransferOwnership: (GroupMemberUi) -> Unit = {},
     val onRemoveMember: (GroupMemberUi) -> Unit = {},
