@@ -155,3 +155,28 @@ v6 APK.
   logic, or `main`.
 - Each milestone commits new files; no amend of old commits.
 - The old debug package remains as a baseline but is not the deliverable.
+
+## Final implementation status
+
+Delivered on `ui/next` at `8c71a2c`; `main` remains at `bc7fdfb` (v0.1.3) and is
+not merged.
+
+- **36,439 Kotlin code lines / 109 files** under `ui/next` (cloc, excluding
+  blanks/comments); `git diff --numstat main..ui/next` shows +39,466 raw lines.
+- Full app wired through `SynaNextApp(repository)`: onboarding, app lock,
+  servers, chats, contacts, profile, appearance, search, 1:1/group chat,
+  composer, attachments/voice, QR, settings, media, about.
+- Debug package `com.syna.app.glass` 0.1.3 (5), launcher **Syna Debug**; separate
+  **Syna Next Gallery** launcher; no v6 preview launcher.
+- Final gates: `assembleDebug`, `testDebugUnitTest`, `lintDebug` pass; token
+  audit passes 109 files; API 35 and API 30 launch; 412/320dp, 100/200% font,
+  reduced motion and end-of-scroll states captured.
+- Final visual-QA corrections: no membership strip repeating the group header;
+  one glass surface for the nav (no nested capsule); adaptive Settings identity
+  card; rows grow to six subtitle lines at 200% instead of clipping; compact
+  empty states keep their action above the floating nav; one Contacts add action.
+- Screenshots and the exact SHA are in `android/app/build/next-final-screenshots/`
+  and `proof-gates.txt`.
+
+Protocol gaps are unchanged and listed in the final screenshot README; none are
+mocked in the UI.
