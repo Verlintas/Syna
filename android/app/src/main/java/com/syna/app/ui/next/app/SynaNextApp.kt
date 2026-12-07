@@ -684,7 +684,7 @@ fun SynaNextApp(repository: SynaRepository) {
                             form = onboardingForm,
                             repository = repository,
                             scope = scope,
-                            onForm = { onboardingForm = it },
+                            onForm = { transform -> onboardingForm = transform(onboardingForm) },
                             onScan = { scanner.launch() },
                             onCopyFingerprint = {
                                 val value = onboardingForm.reviewFingerprint
@@ -1945,12 +1945,12 @@ private fun nextOnboardingCallbacks(
     form: OnboardingFormState,
     repository: SynaRepository,
     scope: kotlinx.coroutines.CoroutineScope,
-    onForm: (OnboardingFormState) -> Unit,
+    onForm: ((OnboardingFormState) -> OnboardingFormState) -> Unit,
     onScan: () -> Unit,
     onCopyFingerprint: () -> Unit,
 ): OnboardingCallbacks {
     fun update(block: (OnboardingFormState) -> OnboardingFormState) {
-        onForm(block(form))
+        onForm(block)
     }
 
     fun failure(throwable: Throwable, kind: OnboardingFailureKind): OnboardingFailureUi =
