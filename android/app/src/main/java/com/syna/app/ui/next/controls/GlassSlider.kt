@@ -1,0 +1,264 @@
+package com.syna.app.ui.next.controls
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Text
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.theme.LocalSynaAccentBrush
+import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.LocalSynaSpacing
+import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
+import kotlin.math.roundToInt
+
+/**
+ * A continuous or stepped slider built on pointer input. The track is a plain
+ * rounded bar; the active portion uses the active accent. The thumb has a
+ * 48dp touch target even though its visual size is 20dp.
+ */
+@Composable
+fun GlassSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+    contentDescription: String? = null,
+) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    val accentBrush = LocalSynaAccentBrush.current
+    val reduced = LocalSynaReducedMotion.current
+    val press = rememberSynaPressState(enabled = enabled, releaseHaptic = false)
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+    val normalized = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    fun valueForX(x: Float): Float {
+        val fraction = (x / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        var raw = valueRange.start + fraction * span
+        if (steps > 0) {
+            val stepCount = steps + 1
+            val step = span / stepCount
+            raw = valueRange.start + ((raw - valueRange.start) / step).roundToInt() * step
+        }
+        return raw.coerceIn(valueRange.start, valueRange.endInclusive)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = sizes.touchTarget)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(enabled, valueRange, steps, widthPx) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pressInteraction = PressInteraction.Press(down.position)
+                    press.interactionSource.tryEmit(pressInteraction)
+                    onValueChange(valueForX(down.position.x))
+                    down.consume()
+                    var event = awaitPointerEvent()
+                    while (event.changes.any { it.pressed }) {
+                        val change = event.changes.firstOrNull { it.pressed }
+                        if (change != null) {
+                            onValueChange(valueForX(change.position.x))
+                            change.consume()
+                        }
+                        event = awaitPointerEvent()
+                    }
+                    press.interactionSource.tryEmit(PressInteraction.Release(pressInteraction))
+                    onValueChangeFinished?.invoke()
+                }
+            }
+            .semantics {
+                contentDescription?.let { this.contentDescription = it }
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = value.coerceIn(valueRange.start, valueRange.endInclusive),
+                    range = valueRange,
+                    steps = steps,
+                )
+                setProgress { target ->
+                    if (enabled) {
+                        onValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
+                        onValueChangeFinished?.invoke()
+                        true
+                    } else {
+                        false
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(sizes.touchTarget)
+                .padding(horizontal = sizes.sliderThumb / 2f),
+        ) {
+            val trackHeight = sizes.sliderTrack.toPx()
+            val top = (this.size.height - trackHeight) / 2f
+            val thumbRadius = sizes.sliderThumb.toPx() / 2f
+            val usable = (this.size.width - thumbRadius * 2f).coerceAtLeast(1f)
+            val thumbX = thumbRadius + usable * normalized
+            val trackStart = 0f
+            val trackEnd = this.size.width
+            val canvasSize = this.size
+            val trackRadius = trackHeight / 2f
+            drawRoundRect(
+                color = colors.surfaceSunken,
+                topLeft = Offset(trackStart, top),
+                size = Size(trackEnd - trackStart, trackHeight),
+                cornerRadius = CornerRadius(trackRadius),
+            )
+            val activeRight = thumbX.coerceAtLeast(trackStart + trackHeight)
+            val activePath = Path().apply {
+                addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = trackStart,
+                        top = top,
+                        right = activeRight,
+                        bottom = top + trackHeight,
+                        radiusX = trackRadius,
+                        radiusY = trackRadius,
+                    ),
+                )
+            }
+            clipPath(activePath) {
+                drawRect(
+                    brush = accentBrush,
+                    topLeft = Offset(0f, 0f),
+                    size = canvasSize,
+                )
+            }
+            if (steps > 0) {
+                val stepCount = steps + 1
+                for (index in 0..stepCount) {
+                    val x = trackStart + (trackEnd - trackStart) * (index.toFloat() / stepCount)
+                    drawCircle(
+                        color = colors.inkTertiary.copy(alpha = 0.55f),
+                        radius = 1.2.dp.toPx(),
+                        center = Offset(x, this.size.height / 2f),
+                    )
+                }
+            }
+            val swell = if (press.glow.value > 0.01f) 1.14f else 1f
+            drawCircle(
+                color = colors.glassShadow.copy(alpha = 0.20f),
+                radius = thumbRadius * swell + 1.5.dp.toPx(),
+                center = Offset(thumbX, this.size.height / 2f),
+            )
+            drawCircle(
+                color = colors.surfaceRaised,
+                radius = thumbRadius * swell,
+                center = Offset(thumbX, this.size.height / 2f),
+            )
+            drawCircle(
+                color = colors.accent,
+                radius = thumbRadius * swell,
+                center = Offset(thumbX, this.size.height / 2f),
+                style = Stroke(width = sizes.strokeStrong.toPx()),
+            )
+            drawCircle(
+                color = colors.accent,
+                radius = sizes.strokeRim.toPx() * 2f,
+                center = Offset(thumbX, this.size.height / 2f),
+            )
+        }
+    }
+}
+
+/** A labelled slider with a live numeric value on the right. */
+@Composable
+fun GlassSliderRow(
+    label: String,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueText: String? = null,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+) {
+    val colors = LocalSynaColors.current
+    val spacing = LocalSynaSpacing.current
+    val type = LocalSynaTypography.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacing.lg, vertical = spacing.sm),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = type.label,
+                color = if (enabled) colors.ink else colors.inkTertiary,
+                modifier = Modifier.weight(1f),
+            )
+            if (valueText != null) {
+                Text(
+                    text = valueText,
+                    style = type.mono,
+                    color = colors.inkSecondary,
+                    modifier = Modifier.padding(start = spacing.sm),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.xs),
+        ) {
+            GlassSlider(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                valueRange = valueRange,
+                steps = steps,
+                contentDescription = label,
+            )
+        }
+    }
+}

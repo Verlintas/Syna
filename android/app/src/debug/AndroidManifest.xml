@@ -7,15 +7,13 @@
         android:usesCleartextTraffic="true"
         tools:replace="android:usesCleartextTraffic">
 
-        <!-- Debug-only Liquid Glass preview. Installing the debug variant as
-             com.syna.app.glass puts it side by side with the release app.
-             The production launcher (Syna) and this secondary "Syna v6 Preview"
-             icon are both available; the production app remains the full-featured
-             entry point. -->
+        <!-- Debug-only new-UI gallery. The old v6 preview launcher is removed:
+             v6 is frozen and is not the design under review. This activity
+             installs as com.syna.app.glass, side by side with the release app. -->
         <activity
-            android:name=".debug.GlassPreviewActivity"
+            android:name=".ui.next.preview.NextGalleryActivity"
             android:exported="true"
-            android:label="Syna v6 Preview"
+            android:label="Syna Next"
             android:theme="@style/Theme.Syna.GlassPreview"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
