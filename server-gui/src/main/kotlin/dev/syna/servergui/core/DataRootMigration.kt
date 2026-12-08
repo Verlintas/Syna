@@ -111,7 +111,7 @@ object DataRootMigration {
             source.copy(
                 storageRoot = "",
                 databasePath = resolved.toString(),
-                tlsEnabled = true,
+                tlsEnabled = source.tlsEnabled,
                 tlsDirectory = parent.resolve(DataRootLayout.TLS_DIRECTORY).toString(),
                 blobDirectory = parent.resolve(DataRootLayout.BLOB_DIRECTORY).toString(),
                 avatarDirectory = parent.resolve(DataRootLayout.AVATAR_DIRECTORY).toString(),
