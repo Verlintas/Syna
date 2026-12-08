@@ -60,13 +60,15 @@ Minimal foreground run:
 sudo -u syna env \
   SYNA_BIND=0.0.0.0:8443 \
   SYNA_TLS=1 \
-  SYNA_TLS_DIR=/var/lib/syna/tls \
-  SYNA_DB=/var/lib/syna/syna.db \
-  SYNA_BLOBS=/var/lib/syna/blobs \
-  SYNA_AVATARS=/var/lib/syna/avatars \
+  SYNA_DATA_ROOT=/var/lib/syna \
   SYNA_ADVERTISE_URL=https://relay.example.net:8443 \
   /usr/local/bin/syna-server
 ```
+
+`SYNA_DATA_ROOT` derives `/var/lib/syna/syna.db`, `/var/lib/syna/tls`,
+`/var/lib/syna/blobs`, and `/var/lib/syna/avatars`. An existing deployment can
+keep using `SYNA_DB`, `SYNA_TLS_DIR`, `SYNA_BLOBS`, and `SYNA_AVATARS`; each
+explicit variable overrides its root-derived default.
 
 `SYNA_ADVERTISE_URL` only controls the printed setup link/QR; it does not change
 the listener. The scheme must match TLS (`https` when TLS is on).
@@ -86,10 +88,7 @@ Group=syna
 WorkingDirectory=/var/lib/syna
 Environment=SYNA_BIND=0.0.0.0:8443
 Environment=SYNA_TLS=1
-Environment=SYNA_TLS_DIR=/var/lib/syna/tls
-Environment=SYNA_DB=/var/lib/syna/syna.db
-Environment=SYNA_BLOBS=/var/lib/syna/blobs
-Environment=SYNA_AVATARS=/var/lib/syna/avatars
+Environment=SYNA_DATA_ROOT=/var/lib/syna
 Environment=SYNA_ADVERTISE_URL=https://relay.example.net:8443
 Environment=RUST_LOG=syna_server=info
 ExecStart=/usr/local/bin/syna-server

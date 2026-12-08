@@ -3,6 +3,7 @@ package dev.syna.servergui.ui
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.syna.servergui.core.BackupSchedule
 import dev.syna.servergui.core.BinarySource
+import dev.syna.servergui.core.DataRootMigrationStage
 import dev.syna.servergui.core.BinaryStatus
 import dev.syna.servergui.core.RestoreStage
 import dev.syna.servergui.core.UiLanguage
@@ -359,6 +360,38 @@ enum class StringKey {
     SETTINGS_BINARY_SUPPORT,
     SECTION_BINARY_DETECTION,
     SECTION_STORAGE_NETWORK,
+    SETTINGS_DATA_ROOT_LABEL,
+    SETTINGS_DATA_ROOT_SUPPORT,
+    SETTINGS_DATA_ROOT_PATHS,
+    BUTTON_USE_SEPARATE_PATHS,
+    SETTINGS_ROOT_CHANGE_NEEDS_MIGRATION,
+    SECTION_DATA_MIGRATION,
+    MIGRATION_DESCRIPTION,
+    MIGRATION_TARGET_LABEL,
+    MIGRATION_TARGET_SUPPORT,
+    MIGRATION_SAFETY_NOTE,
+    BUTTON_MIGRATE_DATA,
+    MIGRATION_CONFIRM_LABEL,
+    MIGRATION_CONFIRM_SUPPORT,
+    BUTTON_START_MIGRATION,
+    MIGRATION_STAGE_PREPARING,
+    MIGRATION_STAGE_SAFETY,
+    MIGRATION_STAGE_DATABASE,
+    MIGRATION_STAGE_TLS,
+    MIGRATION_STAGE_BLOBS,
+    MIGRATION_STAGE_AVATARS,
+    MIGRATION_STAGE_VERIFYING,
+    MIGRATION_STAGE_FINALIZING,
+    MIGRATION_STAGE_DONE,
+    MIGRATION_COMPLETE,
+    MIGRATION_FAILED,
+    LABEL_MIGRATION_TARGET,
+    LABEL_MIGRATION_SAFETY,
+    MIGRATION_OLD_DATA_NOTE,
+    MIGRATION_NO_DATABASE,
+    MIGRATION_SAVE_FAILED,
+    WIZARD_DATA_ROOT_SUPPORT,
+    WIZARD_EXISTING_DATA_MOVED,
     SETTINGS_DATABASE_LABEL,
     SETTINGS_DATABASE_SUPPORT,
     SETTINGS_BIND_LABEL,
@@ -754,6 +787,38 @@ private val englishStrings: Map<StringKey, String> = mapOf(
     StringKey.SETTINGS_BINARY_SUPPORT to "Blank uses the detection order below.",
     StringKey.SECTION_BINARY_DETECTION to "Binary detection",
     StringKey.SECTION_STORAGE_NETWORK to "Storage & network",
+    StringKey.SETTINGS_DATA_ROOT_LABEL to "Data root (optional)",
+    StringKey.SETTINGS_DATA_ROOT_SUPPORT to "Put the database, TLS keys, attachments, and avatars under one folder. Leave blank to keep the separate paths below.",
+    StringKey.SETTINGS_DATA_ROOT_PATHS to "The server will use: %1\$s/syna.db, %1\$s/tls, %1\$s/blobs, and %1\$s/avatars.",
+    StringKey.BUTTON_USE_SEPARATE_PATHS to "Use separate paths",
+    StringKey.SETTINGS_ROOT_CHANGE_NEEDS_MIGRATION to "The new root does not contain the existing database yet. Use Move data to copy it, or point the paths back.",
+    StringKey.SECTION_DATA_MIGRATION to "Data migration",
+    StringKey.MIGRATION_DESCRIPTION to "Move the current database, TLS keys, attachments, and avatars into a single folder. The old data is kept, and a safety copy of the database and TLS keys is written first.",
+    StringKey.MIGRATION_TARGET_LABEL to "New data root",
+    StringKey.MIGRATION_TARGET_SUPPORT to "Choose a new or empty folder. It must not overlap the live data.",
+    StringKey.MIGRATION_SAFETY_NOTE to "The relay must be stopped. The old folder is not deleted.",
+    StringKey.BUTTON_MIGRATE_DATA to "Move data to this folder",
+    StringKey.MIGRATION_CONFIRM_LABEL to "Type MIGRATE to confirm",
+    StringKey.MIGRATION_CONFIRM_SUPPORT to "This copies the current data. The relay stays stopped.",
+    StringKey.BUTTON_START_MIGRATION to "Start migration",
+    StringKey.MIGRATION_STAGE_PREPARING to "Preparing…",
+    StringKey.MIGRATION_STAGE_SAFETY to "Copying the database and TLS safety backup…",
+    StringKey.MIGRATION_STAGE_DATABASE to "Copying the database…",
+    StringKey.MIGRATION_STAGE_TLS to "Copying TLS keys…",
+    StringKey.MIGRATION_STAGE_BLOBS to "Copying attachments…",
+    StringKey.MIGRATION_STAGE_AVATARS to "Copying avatars…",
+    StringKey.MIGRATION_STAGE_VERIFYING to "Verifying the copy…",
+    StringKey.MIGRATION_STAGE_FINALIZING to "Finishing…",
+    StringKey.MIGRATION_STAGE_DONE to "Migration complete",
+    StringKey.MIGRATION_COMPLETE to "Data migrated",
+    StringKey.MIGRATION_FAILED to "Migration failed",
+    StringKey.LABEL_MIGRATION_TARGET to "New data root",
+    StringKey.LABEL_MIGRATION_SAFETY to "Safety copy",
+    StringKey.MIGRATION_OLD_DATA_NOTE to "The old data is still at its original paths. The relay now uses the new root.",
+    StringKey.MIGRATION_NO_DATABASE to "No existing database was found to migrate.",
+    StringKey.MIGRATION_SAVE_FAILED to "The data was copied, but the configuration could not be saved. The old configuration is still active.",
+    StringKey.WIZARD_DATA_ROOT_SUPPORT to "Optional: keep everything under one folder. Leave blank to set each path separately.",
+    StringKey.WIZARD_EXISTING_DATA_MOVED to "An existing database is at %1\$s. Changing the data root here does not copy it. Finish setup with the detected folder, then use Settings → Data migration.",
     StringKey.SETTINGS_DATABASE_LABEL to "Database file",
     StringKey.SETTINGS_DATABASE_SUPPORT to "The server creates this SQLite database. The GUI never opens it.",
     StringKey.SETTINGS_BIND_LABEL to "Bind address",
@@ -1147,6 +1212,38 @@ private val simplifiedChineseStrings: Map<StringKey, String> = mapOf(
     StringKey.SETTINGS_BINARY_SUPPORT to "留空则使用下方的检测顺序。",
     StringKey.SECTION_BINARY_DETECTION to "程序检测",
     StringKey.SECTION_STORAGE_NETWORK to "存储与网络",
+    StringKey.SETTINGS_DATA_ROOT_LABEL to "数据根目录（可选）",
+    StringKey.SETTINGS_DATA_ROOT_SUPPORT to "将数据库、TLS 密钥、附件和头像放在同一个文件夹下。留空则继续使用下方的独立路径。",
+    StringKey.SETTINGS_DATA_ROOT_PATHS to "服务器将使用：%1\$s/syna.db、%1\$s/tls、%1\$s/blobs 和 %1\$s/avatars。",
+    StringKey.BUTTON_USE_SEPARATE_PATHS to "使用独立路径",
+    StringKey.SETTINGS_ROOT_CHANGE_NEEDS_MIGRATION to "新的根目录中还没有现有数据库。请使用“迁移数据”复制，或将路径改回。",
+    StringKey.SECTION_DATA_MIGRATION to "数据迁移",
+    StringKey.MIGRATION_DESCRIPTION to "将当前数据库、TLS 密钥、附件和头像移动到一个文件夹。旧数据会保留，并会先复制一份数据库和 TLS 密钥的安全副本。",
+    StringKey.MIGRATION_TARGET_LABEL to "新的数据根目录",
+    StringKey.MIGRATION_TARGET_SUPPORT to "选择一个新文件夹或空文件夹。不能与现有数据重叠。",
+    StringKey.MIGRATION_SAFETY_NOTE to "必须先停止服务器。旧文件夹不会被删除。",
+    StringKey.BUTTON_MIGRATE_DATA to "将数据迁移到此文件夹",
+    StringKey.MIGRATION_CONFIRM_LABEL to "输入 MIGRATE 确认",
+    StringKey.MIGRATION_CONFIRM_SUPPORT to "此操作会复制当前数据。服务器保持停止状态。",
+    StringKey.BUTTON_START_MIGRATION to "开始迁移",
+    StringKey.MIGRATION_STAGE_PREPARING to "准备中…",
+    StringKey.MIGRATION_STAGE_SAFETY to "正在复制数据库和 TLS 安全副本…",
+    StringKey.MIGRATION_STAGE_DATABASE to "正在复制数据库…",
+    StringKey.MIGRATION_STAGE_TLS to "正在复制 TLS 密钥…",
+    StringKey.MIGRATION_STAGE_BLOBS to "正在复制附件…",
+    StringKey.MIGRATION_STAGE_AVATARS to "正在复制头像…",
+    StringKey.MIGRATION_STAGE_VERIFYING to "正在校验副本…",
+    StringKey.MIGRATION_STAGE_FINALIZING to "正在完成…",
+    StringKey.MIGRATION_STAGE_DONE to "迁移完成",
+    StringKey.MIGRATION_COMPLETE to "数据已迁移",
+    StringKey.MIGRATION_FAILED to "迁移失败",
+    StringKey.LABEL_MIGRATION_TARGET to "新的数据根目录",
+    StringKey.LABEL_MIGRATION_SAFETY to "安全副本",
+    StringKey.MIGRATION_OLD_DATA_NOTE to "旧数据仍保留在原路径。服务器现在使用新的根目录。",
+    StringKey.MIGRATION_NO_DATABASE to "未找到可迁移的现有数据库。",
+    StringKey.MIGRATION_SAVE_FAILED to "数据已复制，但配置保存失败。旧配置仍然生效。",
+    StringKey.WIZARD_DATA_ROOT_SUPPORT to "可选：将所有数据放在一个文件夹下。留空则分别设置每个路径。",
+    StringKey.WIZARD_EXISTING_DATA_MOVED to "现有数据库位于 %1\$s。在此更改数据根目录不会复制它。请使用检测到的文件夹完成设置，然后在“设置 → 数据迁移”中迁移。",
     StringKey.SETTINGS_DATABASE_LABEL to "数据库文件",
     StringKey.SETTINGS_DATABASE_SUPPORT to "服务器会创建此 SQLite 数据库。GUI 绝不会打开它。",
     StringKey.SETTINGS_BIND_LABEL to "绑定地址",
@@ -1273,6 +1370,18 @@ class UiStrings internal constructor(
         BinaryStatus.NOT_EXECUTABLE -> get(StringKey.BINARY_STATUS_NOT_EXECUTABLE)
         BinaryStatus.INVALID_PATH -> get(StringKey.BINARY_STATUS_INVALID_PATH)
         BinaryStatus.REPOSITORY_NOT_FOUND -> get(StringKey.BINARY_STATUS_REPO_NOT_FOUND)
+    }
+
+    fun migrationStageMessage(stage: DataRootMigrationStage): String = when (stage) {
+        DataRootMigrationStage.PREPARING -> get(StringKey.MIGRATION_STAGE_PREPARING)
+        DataRootMigrationStage.SAFETY_BACKUP -> get(StringKey.MIGRATION_STAGE_SAFETY)
+        DataRootMigrationStage.DATABASE -> get(StringKey.MIGRATION_STAGE_DATABASE)
+        DataRootMigrationStage.TLS -> get(StringKey.MIGRATION_STAGE_TLS)
+        DataRootMigrationStage.BLOBS -> get(StringKey.MIGRATION_STAGE_BLOBS)
+        DataRootMigrationStage.AVATARS -> get(StringKey.MIGRATION_STAGE_AVATARS)
+        DataRootMigrationStage.VERIFYING -> get(StringKey.MIGRATION_STAGE_VERIFYING)
+        DataRootMigrationStage.FINALIZING -> get(StringKey.MIGRATION_STAGE_FINALIZING)
+        DataRootMigrationStage.DONE -> get(StringKey.MIGRATION_STAGE_DONE)
     }
 
     fun restoreStageMessage(stage: RestoreStage): String = when (stage) {

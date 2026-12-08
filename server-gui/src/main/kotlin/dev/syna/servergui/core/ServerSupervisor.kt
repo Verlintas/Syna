@@ -732,6 +732,26 @@ class ServerSupervisor(
         }
 
         val effectiveLive = normalized.resolveLivePaths()
+        if (!Files.exists(effectiveLive.database, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            val discovered = ExistingDataDiscovery.discover()
+            if (discovered != null &&
+                discovered.database.toAbsolutePath().normalize() !=
+                effectiveLive.database.toAbsolutePath().normalize()
+            ) {
+                val message = "An existing Syna database was found at " +
+                    "${discovered.database.toAbsolutePath().normalize()}, but the configured " +
+                    "database ${effectiveLive.database.toAbsolutePath().normalize()} does not exist. " +
+                    "Use the data migration in Settings or point the database path at the existing file."
+                _snapshot.value = ServerSnapshot(
+                    phase = ServerPhase.FAULT,
+                    error = message,
+                    databasePath = effectiveDatabasePath.toString(),
+                    bindAddress = normalized.bindAddress,
+                )
+                appendLog(message, LogLevel.ERROR)
+                return
+            }
+        }
         try {
             effectiveLive.database.parent?.let(Files::createDirectories)
             Files.createDirectories(effectiveLive.blobDirectory)
@@ -797,6 +817,10 @@ class ServerSupervisor(
             "SYNA_AVATARS" to effectiveLive.avatarDirectory.toString(),
             "SYNA_TLS" to if (normalized.tlsEnabled) "1" else "0",
         )
+        normalized.storageRoot.takeIf { it.isNotBlank() }?.let { root ->
+            overrides["SYNA_DATA_ROOT"] =
+                runCatching { PlatformPaths.resolveUserPath(root).toString() }.getOrDefault(root)
+        }
         if (normalized.tlsEnabled && effectiveTlsDirectory != null) {
             overrides["SYNA_TLS_DIR"] = effectiveTlsDirectory
         }

@@ -14,11 +14,53 @@ The Rust server has one TCP listener:
 | --- | --- | --- |
 | `SYNA_BIND` | `127.0.0.1:8443` | IP literal and port. Hostnames are not resolved. |
 | `SYNA_TLS` | off in the binary, on in the GUI | `1`/`true`/`yes` enables HTTPS with the persisted self-signed certificate. |
-| `SYNA_TLS_DIR` | `./tls` | `cert.pem` and `key.pem`, generated together if either is missing. |
-| `SYNA_DB` | `syna.db` | SQLite database. |
-| `SYNA_BLOBS` | `./blobs` | Encrypted attachments. |
-| `SYNA_AVATARS` | `./avatars` | Server-visible avatar images. |
+| `SYNA_DATA_ROOT` | unset | One folder for all live data. Derives the four paths below. |
+| `SYNA_TLS_DIR` | `<root>/tls` or `./tls` | `cert.pem` and `key.pem`, generated together if either is missing. |
+| `SYNA_DB` | `<root>/syna.db` or `syna.db` | SQLite database. |
+| `SYNA_BLOBS` | `<root>/blobs` or `./blobs` | Encrypted attachments. |
+| `SYNA_AVATARS` | `<root>/avatars` or `./avatars` | Server-visible avatar images. |
 | `SYNA_ADVERTISE_URL` | unset | Optional phone-reachable origin used only to print a headless `syna://setup` link. |
+
+`SYNA_DATA_ROOT` is the simple layout. The older per-component variables still
+win, so an existing deployment does not need to move its files:
+
+```sh
+SYNA_DATA_ROOT=/srv/syna SYNA_TLS=1 SYNA_BIND=0.0.0.0:8443 ./syna-server
+# database: /srv/syna/syna.db, TLS: /srv/syna/tls,
+# blobs: /srv/syna/blobs, avatars: /srv/syna/avatars
+```
+
+`SYNA_DB`, `SYNA_TLS_DIR`, `SYNA_BLOBS`, and `SYNA_AVATARS` each override their
+root-derived path. This is also how the Server GUI migrates an existing layout
+without changing the relay protocol.
+
+## Runtime sizing
+
+The binary sizes its Tokio runtime and SQLite connections from the host it is
+running on. No machine-specific values are compiled in. The defaults scale with
+logical CPUs and total RAM:
+
+- SQLite readers: about half the logical CPUs, bounded to 2–16 (1 on a
+  single-CPU host).
+- Tokio workers: about twice the reader count, bounded by the logical CPU count
+  and capped at 32.
+- SQLite page cache: RAM/128 per connection, bounded to 16–512 MiB.
+- SQLite mmap: RAM/32 per connection, bounded to 64 MiB–1 GiB.
+- WAL autocheckpoint: derived from the page cache, bounded to 1,000–10,000
+  pages.
+- The busy timeout remains 5 seconds so a concurrent writer waits instead of
+  failing immediately.
+
+The startup log prints the detected profile. SQLite still has a single writer;
+the pool only parallelizes reads. Writes remain serialized by SQLite itself.
+
+| Variable | Meaning |
+| --- | --- |
+| `SYNA_DB_POOL_SIZE` | Override the reader count (1–64). |
+| `SYNA_WORKER_THREADS` | Override the Tokio worker count (1–256). |
+| `SYNA_SQLITE_CACHE_MB` | Override the per-connection page cache. |
+| `SYNA_SQLITE_MMAP_MB` | Override the per-connection mmap target. |
+| `SYNA_DB_BUSY_TIMEOUT_MS` | Override the writer busy timeout (100–60000 ms). |
 
 Examples:
 

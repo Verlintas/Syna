@@ -166,7 +166,9 @@ internal object ChildEnvironment {
             .filter { it.startsWith("SYNA_") }
             .forEach { name ->
                 environment.remove(name)
-                if (base[name]?.isNotBlank() == true) removed += name
+                if (base[name]?.isNotBlank() == true && name !in overrides) {
+                    removed += name
+                }
             }
         environment.putAll(overrides)
         return SanitizedEnvironment(environment, removed.sorted())

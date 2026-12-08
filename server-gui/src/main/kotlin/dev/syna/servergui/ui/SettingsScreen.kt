@@ -6,17 +6,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,8 +30,20 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.syna.servergui.core.AppConfig
+import dev.syna.servergui.core.DataRootMigration
+import dev.syna.servergui.core.DataRootMigrationProgress
+import dev.syna.servergui.core.DataRootMigrationResult
+import dev.syna.servergui.core.DataRootMigrationStage
 import dev.syna.servergui.core.LanguagePreference
+import dev.syna.servergui.core.PlatformPaths
 import dev.syna.servergui.core.ServerBinaryResolver
+import dev.syna.servergui.core.resolveLivePaths
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -46,12 +64,116 @@ fun SettingsScreen(
     var saveMessage by remember { mutableStateOf<String?>(null) }
     var saveFailed by remember { mutableStateOf(false) }
     var languageSaveResult by remember { mutableStateOf<Boolean?>(null) }
+    val migrationScope = rememberCoroutineScope()
+    var migrationTarget by remember { mutableStateOf("") }
+    var migrationConfirm by remember { mutableStateOf("") }
+    var migrationExpanded by remember { mutableStateOf(false) }
+    var migrationRunning by remember { mutableStateOf(false) }
+    val migrationProgress = remember { MutableStateFlow<DataRootMigrationProgress?>(null) }
+    val migrationProgressValue by migrationProgress.collectAsState()
+    var migrationResult by remember { mutableStateOf<DataRootMigrationResult?>(null) }
 
     val resolution = remember(draft.serverBinaryPath, refresh) {
         resolver.resolve(draft.serverBinaryPath)
     }
     val validation = draft.validate()
     val dirty = !draft.normalized().editableEquals(config)
+    val savedLive = remember(config) {
+        runCatching { config.normalized().resolveLivePaths(includeDisabledTls = true) }.getOrNull()
+    }
+    val liveDatabaseExists = savedLive?.database?.let {
+        Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS)
+    } == true
+    val draftDatabase = runCatching { PlatformPaths.resolveUserPath(draft.databasePath) }.getOrNull()
+    val targetHasDatabase = draftDatabase?.let {
+        Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS)
+    } == true
+    val databaseChanged = draftDatabase != null && savedLive?.database != draftDatabase
+    val requiresMigration = liveDatabaseExists && databaseChanged && !targetHasDatabase
+    val canMigrate = liveDatabaseExists && !locked && !migrationRunning
+    LaunchedEffect(draft.storageRoot) {
+        if (migrationTarget.isBlank() &&
+            draft.storageRoot.isNotBlank() &&
+            draft.storageRoot.trim() != config.storageRoot.trim()
+        ) {
+            migrationTarget = draft.storageRoot
+        }
+    }
+
+    val chooseMigrationTarget: () -> Unit = {
+        if (!locked && !migrationRunning) {
+            val selected = BackupDirectoryChooser.chooseParent(
+                initialDirectory = runCatching {
+                    PlatformPaths.resolveUserPath(migrationTarget)
+                }.getOrNull() ?: savedLive?.database?.parent,
+                title = strings[StringKey.MIGRATION_TARGET_LABEL],
+                approveText = strings[StringKey.BUTTON_CHOOSE_FOLDER_NATIVE],
+            )
+            if (selected != null) {
+                migrationTarget = selected.toString()
+                migrationConfirm = ""
+                migrationResult = null
+            }
+        }
+    }
+
+    val beginMigration: () -> Unit = begin@{
+        if (locked || migrationRunning || migrationConfirm != "MIGRATE") return@begin
+        val target = runCatching {
+            PlatformPaths.resolveUserPath(migrationTarget)
+        }.getOrElse { error ->
+            migrationResult = DataRootMigrationResult(
+                success = false,
+                message = error.message ?: strings[StringKey.MIGRATION_FAILED],
+            )
+            return@begin
+        }
+        migrationScope.launch {
+            migrationRunning = true
+            migrationResult = null
+            migrationProgress.value = DataRootMigrationProgress(
+                DataRootMigrationStage.PREPARING,
+                "",
+            )
+            val plan = withContext(Dispatchers.IO) {
+                DataRootMigration.plan(config, target)
+            }.getOrElse { error ->
+                migrationRunning = false
+                migrationProgress.value = null
+                migrationResult = DataRootMigrationResult(
+                    success = false,
+                    message = error.message ?: strings[StringKey.MIGRATION_FAILED],
+                )
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                DataRootMigration.execute(plan) { progress ->
+                    migrationProgress.value = progress
+                }
+            }
+            migrationRunning = false
+            migrationProgress.value = null
+            val targetConfig = result.targetConfig
+            if (result.success && targetConfig != null) {
+                if (onSave(targetConfig)) {
+                    draft = targetConfig
+                    migrationTarget = targetConfig.storageRoot
+                    migrationConfirm = ""
+                    migrationExpanded = false
+                    migrationResult = result
+                    saveMessage = null
+                    saveFailed = false
+                } else {
+                    migrationResult = result.copy(
+                        success = false,
+                        message = strings[StringKey.MIGRATION_SAVE_FAILED],
+                    )
+                }
+            } else {
+                migrationResult = result
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -177,15 +299,63 @@ fun SettingsScreen(
             SectionLabel(strings[StringKey.SECTION_STORAGE_NETWORK], heading = true)
             Spacer(Modifier.height(14.dp))
             SynaTextField(
-                value = draft.databasePath,
-                onValueChange = { draft = draft.copy(databasePath = it) },
-                label = strings[StringKey.SETTINGS_DATABASE_LABEL],
+                value = draft.storageRoot,
+                onValueChange = { draft = draft.withStorageRoot(it) },
+                label = strings[StringKey.SETTINGS_DATA_ROOT_LABEL],
                 enabled = !locked,
                 mono = true,
-                supportingText = strings[StringKey.SETTINGS_DATABASE_SUPPORT],
-                isError = validation?.contains("database") == true,
+                supportingText = strings[StringKey.SETTINGS_DATA_ROOT_SUPPORT],
+                isError = validation?.contains("data root") == true,
             )
             Spacer(Modifier.height(12.dp))
+            if (draft.storageRoot.isNotBlank()) {
+                Notice(
+                    message = strings.format(
+                        StringKey.SETTINGS_DATA_ROOT_PATHS,
+                        draft.storageRoot.trim(),
+                    ),
+                    color = SynaColors.Blue,
+                    title = strings[StringKey.SETTINGS_DATA_ROOT_LABEL],
+                )
+                Spacer(Modifier.height(6.dp))
+                GhostButton(
+                    text = strings[StringKey.BUTTON_USE_SEPARATE_PATHS],
+                    onClick = { draft = draft.copy(storageRoot = "") },
+                    enabled = !locked,
+                )
+                Spacer(Modifier.height(12.dp))
+            } else {
+                SynaTextField(
+                    value = draft.databasePath,
+                    onValueChange = { draft = draft.copy(databasePath = it) },
+                    label = strings[StringKey.SETTINGS_DATABASE_LABEL],
+                    enabled = !locked,
+                    mono = true,
+                    supportingText = strings[StringKey.SETTINGS_DATABASE_SUPPORT],
+                    isError = validation?.contains("database") == true,
+                )
+                Spacer(Modifier.height(12.dp))
+                SynaTextField(
+                    value = draft.blobDirectory,
+                    onValueChange = { draft = draft.copy(blobDirectory = it) },
+                    label = strings[StringKey.SETTINGS_BLOB_LABEL],
+                    enabled = !locked,
+                    mono = true,
+                    supportingText = strings[StringKey.SETTINGS_BLOB_SUPPORT],
+                    isError = validation?.contains("blob") == true,
+                )
+                Spacer(Modifier.height(12.dp))
+                SynaTextField(
+                    value = draft.avatarDirectory,
+                    onValueChange = { draft = draft.copy(avatarDirectory = it) },
+                    label = strings[StringKey.SETTINGS_AVATAR_LABEL],
+                    enabled = !locked,
+                    mono = true,
+                    supportingText = strings[StringKey.SETTINGS_AVATAR_SUPPORT],
+                    isError = validation?.contains("avatar") == true,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             SynaTextField(
                 value = draft.bindAddress,
                 onValueChange = { draft = draft.copy(bindAddress = it) },
@@ -195,29 +365,19 @@ fun SettingsScreen(
                 supportingText = strings[StringKey.SETTINGS_BIND_SUPPORT],
                 isError = validation?.contains("bind") == true || validation?.contains("port") == true,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             ServerReachabilityNotice(draft.bindAddress, draft.advertisedUrl, draft.tlsEnabled)
             Spacer(Modifier.height(8.dp))
             TunnelClientLinks()
             Spacer(Modifier.height(12.dp))
             SynaTextField(
-                value = draft.blobDirectory,
-                onValueChange = { draft = draft.copy(blobDirectory = it) },
-                label = strings[StringKey.SETTINGS_BLOB_LABEL],
+                value = draft.advertisedUrl,
+                onValueChange = { draft = draft.copy(advertisedUrl = it) },
+                label = strings[StringKey.SETTINGS_URL_LABEL],
                 enabled = !locked,
                 mono = true,
-                supportingText = strings[StringKey.SETTINGS_BLOB_SUPPORT],
-                isError = validation?.contains("blob") == true,
-            )
-            Spacer(Modifier.height(12.dp))
-            SynaTextField(
-                value = draft.avatarDirectory,
-                onValueChange = { draft = draft.copy(avatarDirectory = it) },
-                label = strings[StringKey.SETTINGS_AVATAR_LABEL],
-                enabled = !locked,
-                mono = true,
-                supportingText = strings[StringKey.SETTINGS_AVATAR_SUPPORT],
-                isError = validation?.contains("avatar") == true,
+                supportingText = strings[StringKey.SETTINGS_URL_SUPPORT],
+                isError = validation?.contains("advertised") == true,
             )
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -242,7 +402,7 @@ fun SettingsScreen(
                     },
                 )
             }
-            if (draft.tlsEnabled) {
+            if (draft.tlsEnabled && draft.storageRoot.isBlank()) {
                 Spacer(Modifier.height(10.dp))
                 SynaTextField(
                     value = draft.tlsDirectory,
@@ -254,16 +414,16 @@ fun SettingsScreen(
                     isError = validation?.contains("TLS") == true,
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            SynaTextField(
-                value = draft.advertisedUrl,
-                onValueChange = { draft = draft.copy(advertisedUrl = it) },
-                label = strings[StringKey.SETTINGS_URL_LABEL],
-                enabled = !locked,
-                mono = true,
-                supportingText = strings[StringKey.SETTINGS_URL_SUPPORT],
-                isError = validation?.contains("advertised") == true,
-            )
+
+            if (requiresMigration) {
+                Spacer(Modifier.height(12.dp))
+                Notice(
+                    message = strings[StringKey.SETTINGS_ROOT_CHANGE_NEEDS_MIGRATION],
+                    color = SynaColors.Gold,
+                    title = strings[StringKey.SETTINGS_DATA_ROOT_LABEL],
+                    liveRegion = true,
+                )
+            }
 
             if (validation != null) {
                 Spacer(Modifier.height(12.dp))
@@ -295,7 +455,7 @@ fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryButton(
                     text = strings[StringKey.BUTTON_SAVE_SETTINGS],
-                    enabled = !locked && validation == null && dirty,
+                    enabled = !locked && validation == null && dirty && !requiresMigration,
                     onClick = {
                         val candidate = draft.normalized()
                         val saved = onSave(candidate)
@@ -318,6 +478,146 @@ fun SettingsScreen(
                         saveFailed = false
                     },
                 )
+            }
+
+            Spacer(Modifier.height(18.dp))
+            HorizontalDivider(color = SynaColors.Border)
+            Spacer(Modifier.height(14.dp))
+            SectionLabel(strings[StringKey.SECTION_DATA_MIGRATION], heading = true)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                strings[StringKey.MIGRATION_DESCRIPTION],
+                color = SynaColors.Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(10.dp))
+            Notice(
+                message = strings[StringKey.MIGRATION_SAFETY_NOTE],
+                color = SynaColors.Gold,
+                title = strings[StringKey.SECTION_DATA_MIGRATION],
+            )
+            Spacer(Modifier.height(12.dp))
+            SynaTextField(
+                value = migrationTarget,
+                onValueChange = {
+                    migrationTarget = it
+                    migrationConfirm = ""
+                    migrationResult = null
+                },
+                label = strings[StringKey.MIGRATION_TARGET_LABEL],
+                enabled = !locked && !migrationRunning,
+                mono = true,
+                supportingText = strings[StringKey.MIGRATION_TARGET_SUPPORT],
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(
+                    text = strings[StringKey.BUTTON_CHOOSE_FOLDER_NATIVE],
+                    onClick = chooseMigrationTarget,
+                    enabled = !locked && !migrationRunning,
+                )
+                if (!migrationExpanded) {
+                    PrimaryButton(
+                        text = strings[StringKey.BUTTON_MIGRATE_DATA],
+                        enabled = canMigrate && migrationTarget.isNotBlank(),
+                        onClick = {
+                            migrationExpanded = true
+                            migrationConfirm = ""
+                            migrationResult = null
+                        },
+                    )
+                }
+            }
+            if (!liveDatabaseExists) {
+                Spacer(Modifier.height(8.dp))
+                Notice(
+                    message = strings[StringKey.MIGRATION_NO_DATABASE],
+                    color = SynaColors.Muted,
+                    title = strings[StringKey.SECTION_DATA_MIGRATION],
+                )
+            }
+            if (migrationExpanded) {
+                Spacer(Modifier.height(10.dp))
+                SynaTextField(
+                    value = migrationConfirm,
+                    onValueChange = { migrationConfirm = it },
+                    label = strings[StringKey.MIGRATION_CONFIRM_LABEL],
+                    enabled = !locked && !migrationRunning,
+                    mono = true,
+                    supportingText = strings[StringKey.MIGRATION_CONFIRM_SUPPORT],
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        text = strings[StringKey.BUTTON_START_MIGRATION],
+                        enabled = canMigrate && migrationConfirm == "MIGRATE" &&
+                            migrationTarget.isNotBlank(),
+                        onClick = beginMigration,
+                    )
+                    SecondaryButton(
+                        text = strings[StringKey.BUTTON_CANCEL],
+                        enabled = !migrationRunning,
+                        onClick = {
+                            migrationExpanded = false
+                            migrationConfirm = ""
+                        },
+                    )
+                }
+            }
+            if (migrationRunning) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.mergedPoliteLiveRegion(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = SynaColors.Gold,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        migrationProgressValue?.let {
+                            strings.migrationStageMessage(it.stage)
+                        } ?: strings[StringKey.MIGRATION_STAGE_PREPARING],
+                        color = SynaColors.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            migrationResult?.let { result ->
+                Spacer(Modifier.height(10.dp))
+                Notice(
+                    message = if (result.success) {
+                        strings[StringKey.MIGRATION_OLD_DATA_NOTE]
+                    } else {
+                        result.message
+                    },
+                    color = if (result.success) SynaColors.Green else SynaColors.CoralBright,
+                    title = if (result.success) {
+                        strings[StringKey.MIGRATION_COMPLETE]
+                    } else {
+                        strings[StringKey.MIGRATION_FAILED]
+                    },
+                    liveRegion = true,
+                )
+                result.targetRoot?.let { target ->
+                    Spacer(Modifier.height(4.dp))
+                    DetailRow(
+                        label = strings[StringKey.LABEL_MIGRATION_TARGET],
+                        value = target.toString(),
+                        copyValue = target.toString(),
+                        mono = true,
+                    )
+                }
+                result.safetyBackup?.let { safety ->
+                    DetailRow(
+                        label = strings[StringKey.LABEL_MIGRATION_SAFETY],
+                        value = safety.toString(),
+                        copyValue = safety.toString(),
+                        mono = true,
+                    )
+                }
             }
         }
 

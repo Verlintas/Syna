@@ -66,7 +66,7 @@ class AppConfigStoreTest {
         assertFalse(config.autoBackupLastSucceeded)
         assertEquals("", config.autoBackupLastResult)
         assertEquals(LanguagePreference.SYSTEM, config.language)
-        assertEquals(4, config.schemaVersion)
+        assertEquals(5, config.schemaVersion)
     }
 
     @Test

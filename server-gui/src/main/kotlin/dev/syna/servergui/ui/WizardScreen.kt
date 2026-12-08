@@ -37,9 +37,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.syna.servergui.core.AppConfig
 import dev.syna.servergui.core.BinaryResolution
+import dev.syna.servergui.core.PlatformPaths
 import dev.syna.servergui.core.ServerBinaryResolver
 import dev.syna.servergui.core.ServerPhase
 import dev.syna.servergui.core.ServerSnapshot
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 private val stepNames = listOf(
     StringKey.WIZARD_STEP_BINARY,
@@ -75,6 +78,17 @@ fun FirstRunWizard(
     }
     val validation = draft.validate()
     val locked = snapshot.phase.isActive || recoveryBlocking
+    val existingDatabase = remember(initialConfig.databasePath) {
+        runCatching { PlatformPaths.resolveUserPath(initialConfig.databasePath) }.getOrNull()
+            ?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
+    }
+    val draftDatabase = remember(draft.databasePath) {
+        runCatching { PlatformPaths.resolveUserPath(draft.databasePath) }.getOrNull()
+    }
+    val movingAwayFromExisting = existingDatabase != null &&
+        draftDatabase != existingDatabase &&
+        (draftDatabase == null ||
+            !Files.isRegularFile(draftDatabase, LinkOption.NOFOLLOW_LINKS))
 
     Column(
         modifier = modifier
@@ -148,6 +162,8 @@ fun FirstRunWizard(
                             draft = draft,
                             snapshot = snapshot,
                             resolution = resolution,
+                            existingDatabase = existingDatabase,
+                            movingAwayFromExisting = movingAwayFromExisting,
                             onStart = {
                                 val candidate = draft.normalized()
                                 draft = candidate
@@ -200,6 +216,7 @@ fun FirstRunWizard(
                             else -> {
                                 PrimaryButton(
                                     text = strings[StringKey.BUTTON_FINISH_SETUP],
+                                    enabled = !movingAwayFromExisting,
                                     onClick = {
                                         onFinish(draft.normalized().copy(wizardCompleted = true))
                                     },
@@ -356,15 +373,65 @@ private fun WizardStepNetwork(
     Spacer(Modifier.height(18.dp))
 
     SynaTextField(
-        value = draft.databasePath,
-        onValueChange = { onDraftChange(draft.copy(databasePath = it)) },
-        label = strings[StringKey.SETTINGS_DATABASE_LABEL],
+        value = draft.storageRoot,
+        onValueChange = { onDraftChange(draft.withStorageRoot(it)) },
+        label = strings[StringKey.SETTINGS_DATA_ROOT_LABEL],
         enabled = !locked,
         mono = true,
-        supportingText = strings[StringKey.SETTINGS_DATABASE_SUPPORT],
-        isError = validation?.contains("database") == true,
+        supportingText = strings[StringKey.WIZARD_DATA_ROOT_SUPPORT],
+        isError = validation?.contains("data root") == true,
     )
     Spacer(Modifier.height(14.dp))
+
+    if (draft.storageRoot.isNotBlank()) {
+        Notice(
+            message = strings.format(
+                StringKey.SETTINGS_DATA_ROOT_PATHS,
+                draft.storageRoot.trim(),
+            ),
+            color = SynaColors.Blue,
+            title = strings[StringKey.SETTINGS_DATA_ROOT_LABEL],
+        )
+        Spacer(Modifier.height(6.dp))
+        GhostButton(
+            text = strings[StringKey.BUTTON_USE_SEPARATE_PATHS],
+            onClick = { onDraftChange(draft.copy(storageRoot = "")) },
+            enabled = !locked,
+        )
+        Spacer(Modifier.height(14.dp))
+    } else {
+        SynaTextField(
+            value = draft.databasePath,
+            onValueChange = { onDraftChange(draft.copy(databasePath = it)) },
+            label = strings[StringKey.SETTINGS_DATABASE_LABEL],
+            enabled = !locked,
+            mono = true,
+            supportingText = strings[StringKey.SETTINGS_DATABASE_SUPPORT],
+            isError = validation?.contains("database") == true,
+        )
+        Spacer(Modifier.height(14.dp))
+        SynaTextField(
+            value = draft.blobDirectory,
+            onValueChange = { onDraftChange(draft.copy(blobDirectory = it)) },
+            label = strings[StringKey.SETTINGS_BLOB_LABEL],
+            enabled = !locked,
+            mono = true,
+            supportingText = strings[StringKey.WIZARD_BLOB_SUPPORT],
+            isError = validation?.contains("blob") == true,
+        )
+        Spacer(Modifier.height(14.dp))
+        SynaTextField(
+            value = draft.avatarDirectory,
+            onValueChange = { onDraftChange(draft.copy(avatarDirectory = it)) },
+            label = strings[StringKey.SETTINGS_AVATAR_LABEL],
+            enabled = !locked,
+            mono = true,
+            supportingText = strings[StringKey.WIZARD_AVATAR_SUPPORT],
+            isError = validation?.contains("avatar") == true,
+        )
+        Spacer(Modifier.height(14.dp))
+    }
+
     SynaTextField(
         value = draft.bindAddress,
         onValueChange = { onDraftChange(draft.copy(bindAddress = it)) },
@@ -373,26 +440,6 @@ private fun WizardStepNetwork(
         mono = true,
         supportingText = strings[StringKey.WIZARD_BIND_SUPPORT],
         isError = validation?.contains("bind") == true || validation?.contains("port") == true,
-    )
-    Spacer(Modifier.height(14.dp))
-    SynaTextField(
-        value = draft.blobDirectory,
-        onValueChange = { onDraftChange(draft.copy(blobDirectory = it)) },
-        label = strings[StringKey.SETTINGS_BLOB_LABEL],
-        enabled = !locked,
-        mono = true,
-        supportingText = strings[StringKey.WIZARD_BLOB_SUPPORT],
-        isError = validation?.contains("blob") == true,
-    )
-    Spacer(Modifier.height(14.dp))
-    SynaTextField(
-        value = draft.avatarDirectory,
-        onValueChange = { onDraftChange(draft.copy(avatarDirectory = it)) },
-        label = strings[StringKey.SETTINGS_AVATAR_LABEL],
-        enabled = !locked,
-        mono = true,
-        supportingText = strings[StringKey.WIZARD_AVATAR_SUPPORT],
-        isError = validation?.contains("avatar") == true,
     )
     Spacer(Modifier.height(14.dp))
     SynaTextField(
@@ -430,7 +477,7 @@ private fun WizardStepNetwork(
             },
         )
     }
-    if (draft.tlsEnabled) {
+    if (draft.tlsEnabled && draft.storageRoot.isBlank()) {
         Spacer(Modifier.height(12.dp))
         SynaTextField(
             value = draft.tlsDirectory,
@@ -473,6 +520,8 @@ private fun WizardStepStart(
     draft: AppConfig,
     snapshot: ServerSnapshot,
     resolution: BinaryResolution,
+    existingDatabase: java.nio.file.Path?,
+    movingAwayFromExisting: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -522,6 +571,19 @@ private fun WizardStepStart(
         )
     }
 
+    if (movingAwayFromExisting && existingDatabase != null) {
+        Spacer(Modifier.height(14.dp))
+        Notice(
+            message = strings.format(
+                StringKey.WIZARD_EXISTING_DATA_MOVED,
+                existingDatabase.toString(),
+            ),
+            color = SynaColors.Gold,
+            title = strings[StringKey.SECTION_DATA_MIGRATION],
+            liveRegion = true,
+        )
+    }
+
     Spacer(Modifier.height(16.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         StatusPill(snapshot.phase)
@@ -542,7 +604,11 @@ private fun WizardStepStart(
 
         when (snapshot.phase) {
             ServerPhase.STOPPED, ServerPhase.FAULT -> {
-                PrimaryButton(strings[StringKey.BUTTON_START_SERVER], onClick = onStart)
+                PrimaryButton(
+                    text = strings[StringKey.BUTTON_START_SERVER],
+                    enabled = !movingAwayFromExisting,
+                    onClick = onStart,
+                )
             }
             ServerPhase.STARTING, ServerPhase.RUNNING -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -24,6 +24,13 @@ import kotlinx.serialization.json.Json
 @Serializable
 data class AppConfig(
     val schemaVersion: Int = SCHEMA_VERSION,
+    /**
+     * Optional single folder for all live components. When set, [databasePath],
+     * [tlsDirectory], [blobDirectory], and [avatarDirectory] are derived from
+     * `syna.db`, `tls/`, `blobs/`, and `avatars/` under this root. Empty keeps
+     * the older per-component layout.
+     */
+    val storageRoot: String = "",
     val databasePath: String = PlatformPaths.defaultDatabasePath().toString(),
     val bindAddress: String = DEFAULT_BIND,
     val tlsEnabled: Boolean = true,
@@ -45,25 +52,54 @@ data class AppConfig(
     val autoBackupLastSucceeded: Boolean = false,
     val autoBackupLastResult: String = "",
 ) {
-    fun normalized(): AppConfig = copy(
-        databasePath = normalizePathField(databasePath),
-        bindAddress = bindAddress.trim(),
-        tlsDirectory = normalizePathField(tlsDirectory),
-        blobDirectory = normalizePathField(blobDirectory),
-        avatarDirectory = normalizePathField(avatarDirectory),
-        advertisedUrl = advertisedUrl.trim().trimEnd('/'),
-        serverBinaryPath = normalizePathField(serverBinaryPath),
-        autoBackupDestination = normalizePathField(autoBackupDestination),
-        autoBackupIntervalHours = BackupSchedule.clampIntervalHours(autoBackupIntervalHours),
-        autoBackupRetention = BackupSchedule.clampRetention(autoBackupRetention),
-        autoBackupLastRunEpochMs = autoBackupLastRunEpochMs.coerceAtLeast(0L),
-        autoBackupNextRunEpochMs = if (autoBackupEnabled) {
-            autoBackupNextRunEpochMs.coerceAtLeast(0L)
-        } else {
-            0L
-        },
-        autoBackupLastResult = autoBackupLastResult.trim().take(MAX_BACKUP_RESULT_CHARS),
-    )
+    fun normalized(): AppConfig {
+        val root = normalizePathField(storageRoot)
+        val layout = root.takeIf { it.isNotEmpty() }?.let { value ->
+            runCatching {
+                DataRootLayout.forRoot(PlatformPaths.resolveUserPath(value))
+            }.getOrNull()
+        }
+        return copy(
+            // A root that cannot be resolved must not linger beside unrelated
+            // per-component paths in the same config.
+            storageRoot = if (layout != null) root else "",
+            databasePath = layout?.database?.toString() ?: normalizePathField(databasePath),
+            bindAddress = bindAddress.trim(),
+            tlsDirectory = layout?.tlsDirectory?.toString() ?: normalizePathField(tlsDirectory),
+            blobDirectory = layout?.blobDirectory?.toString() ?: normalizePathField(blobDirectory),
+            avatarDirectory = layout?.avatarDirectory?.toString() ?: normalizePathField(avatarDirectory),
+            advertisedUrl = advertisedUrl.trim().trimEnd('/'),
+            serverBinaryPath = normalizePathField(serverBinaryPath),
+            autoBackupDestination = normalizePathField(autoBackupDestination),
+            autoBackupIntervalHours = BackupSchedule.clampIntervalHours(autoBackupIntervalHours),
+            autoBackupRetention = BackupSchedule.clampRetention(autoBackupRetention),
+            autoBackupLastRunEpochMs = autoBackupLastRunEpochMs.coerceAtLeast(0L),
+            autoBackupNextRunEpochMs = if (autoBackupEnabled) {
+                autoBackupNextRunEpochMs.coerceAtLeast(0L)
+            } else {
+                0L
+            },
+            autoBackupLastResult = autoBackupLastResult.trim().take(MAX_BACKUP_RESULT_CHARS),
+        )
+    }
+
+    /**
+     * Applies a data-root edit from the UI. The four derived paths update in
+     * the same draft so a save never leaves `storageRoot` and the paths out of
+     * sync. Clearing the root keeps the current paths as separate overrides.
+     */
+    fun withStorageRoot(raw: String): AppConfig {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return copy(storageRoot = "")
+        val layout = DataRootLayout.forRawRoot(trimmed) ?: return copy(storageRoot = raw)
+        return copy(
+            storageRoot = raw,
+            databasePath = layout.database.toString(),
+            tlsDirectory = layout.tlsDirectory.toString(),
+            blobDirectory = layout.blobDirectory.toString(),
+            avatarDirectory = layout.avatarDirectory.toString(),
+        )
+    }
 
     /**
      * Validates only the automatic-backup schedule so the Backup card can
@@ -102,6 +138,16 @@ data class AppConfig(
 
     /** A plain-language validation error, or null when the values look usable. */
     fun validate(): String? {
+        if (storageRoot.isNotBlank()) {
+            val root = runCatching { PlatformPaths.resolveUserPath(storageRoot) }.getOrElse {
+                return "The data root is not valid: ${it.message ?: "invalid path"}"
+            }
+            if (Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            ) {
+                return "The data root is not a directory."
+            }
+        }
         if (databasePath.isBlank()) return "Choose a database file path."
 
         val database = runCatching { PlatformPaths.resolveUserPath(databasePath) }.getOrElse {
@@ -213,6 +259,7 @@ data class AppConfig(
      * scheduler result.
      */
     fun withEditableFrom(draft: AppConfig): AppConfig = copy(
+        storageRoot = draft.storageRoot,
         databasePath = draft.databasePath,
         bindAddress = draft.bindAddress,
         tlsEnabled = draft.tlsEnabled,
@@ -231,7 +278,8 @@ data class AppConfig(
 
     /** True when only runtime status differs; useful for UI dirty checks. */
     fun editableEquals(other: AppConfig): Boolean =
-        databasePath == other.databasePath &&
+        storageRoot == other.storageRoot &&
+            databasePath == other.databasePath &&
             bindAddress == other.bindAddress &&
             tlsEnabled == other.tlsEnabled &&
             tlsDirectory == other.tlsDirectory &&
@@ -247,7 +295,7 @@ data class AppConfig(
             autoBackupRetention == other.autoBackupRetention
 
     companion object {
-        const val SCHEMA_VERSION: Int = 4
+        const val SCHEMA_VERSION: Int = 5
         const val DEFAULT_BIND: String = "127.0.0.1:8443"
         const val MAX_BACKUP_RESULT_CHARS: Int = 512
     }

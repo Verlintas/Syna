@@ -189,6 +189,26 @@ printed:
 Codes are displayed in five-character groups for readability. **Copy** copies the
 exact server value, without the display space, preserving case.
 
+## One data root and migration
+
+The wizard and Settings both offer an optional **Data root**. When set, the GUI
+derives `syna.db`, `tls/`, `blobs/`, and `avatars/` under that folder and passes
+the same paths to the server. Leaving it blank keeps the older per-component
+paths, so existing configs are not rewritten.
+
+Changing the root does not silently start with an empty database. If an existing
+database is present and the new root has no database, **Save** is blocked until
+you either point the paths back or use **Data migration**. Migration:
+
+1. requires the relay to be stopped;
+2. rejects a target inside the live TLS/blob/avatar trees and a non-empty target;
+3. writes a small database + TLS safety copy under the GUI config directory;
+4. copies and verifies every file, then moves the verified copy into place;
+5. updates `server-gui.json`; the old data is left untouched.
+
+The old folder is never deleted automatically. Remove it only after confirming
+the relay starts and serves messages from the new root.
+
 ## Configuration
 
 Non-secret GUI settings are stored as JSON:
@@ -201,11 +221,12 @@ Non-secret GUI settings are stored as JSON:
 
 `SYNA_GUI_CONFIG_DIR` overrides the directory (useful for testing and packaged
 deployments). If `server-gui.json` is missing but an existing Syna database is
-found at the default location, the working directory, `data/syna.db`, or
-`SYNA_DB`, the wizard pre-fills that database and its sibling/`SYNA_*` data
-paths. The file is never auto-written; review the paths before starting.
+found at the default location, the working directory, `data/syna.db`,
+`SYNA_DATA_ROOT/syna.db`, or `SYNA_DB`, the wizard pre-fills that database and
+its sibling/`SYNA_*` data paths. The file is never auto-written; review the paths
+before starting.
 
-The file contains only non-secret preferences: `schemaVersion`,
+The file contains only non-secret preferences: `schemaVersion`, `storageRoot`,
 `databasePath`, `bindAddress`, `tlsEnabled`, `tlsDirectory`, `blobDirectory`,
 `avatarDirectory`, `advertisedUrl`, `serverBinaryPath`, `wizardCompleted`,
 `language`, and the automatic-backup schedule/status fields. Avatar storage is
