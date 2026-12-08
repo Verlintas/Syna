@@ -55,6 +55,7 @@ import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.chat.QrActions
 import com.syna.app.ui.next.state.chat.QrViewerKind
 import com.syna.app.ui.next.state.chat.QrViewerUiState
@@ -79,6 +80,8 @@ fun QrViewerScreen(
     state: QrViewerUiState,
     actions: QrActions = QrActions(),
     modifier: Modifier = Modifier,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -200,12 +203,28 @@ fun QrViewerScreen(
                                 )
                             }
                         }
-                        Text(
-                            text = state.subtitle,
-                            style = type.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 3,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val serverMark = state.kind == QrViewerKind.IDENTITY &&
+                                serverName.isNotBlank()
+                            if (serverMark) {
+                                ServerGlyph(
+                                    name = serverName,
+                                    size = sizes.iconSm,
+                                    avatarPath = serverAvatarPath,
+                                )
+                            }
+                            Text(
+                                text = state.subtitle,
+                                style = type.bodySmall,
+                                color = colors.inkSecondary,
+                                maxLines = 3,
+                                modifier = if (serverMark) {
+                                    Modifier.padding(start = spacing.xs)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(spacing.lg))
@@ -239,13 +258,6 @@ fun QrViewerScreen(
                     style = type.monoStrong,
                     color = colors.ink,
                     textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = state.subtitle,
-                    style = type.bodySmall,
-                    color = colors.inkSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = spacing.xs),
                 )
                 Spacer(Modifier.height(spacing.lg))
                 Text(

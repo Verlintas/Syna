@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,6 +59,7 @@ import com.syna.app.ui.next.state.home.ChatSummary
 import com.syna.app.ui.next.state.home.Presence
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -85,6 +87,7 @@ fun ChatRow(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val haptics = rememberSynaHaptics()
     val interaction = remember(chat.id) { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -119,7 +122,7 @@ fun ChatRow(
     )
     val pressScale by animateFloatAsState(
         targetValue = if (pressed) 0.995f else 1f,
-        animationSpec = tween(SynaMotion.PressMs),
+        animationSpec = if (reduced) snap() else tween(SynaMotion.PressMs),
         label = "chat-row-press-scale",
     )
 
@@ -140,10 +143,13 @@ fun ChatRow(
                     onClickLabel = "Open ${chat.title}",
                     onLongClickLabel = "Conversation actions",
                     onLongClick = {
-                        haptics.tap()
+                        haptics.longPress()
                         onLongClick()
                     },
-                    onClick = onClick,
+                    onClick = {
+                        haptics.tap()
+                        onClick()
+                    },
                 )
                 .semantics { contentDescription = chat.accessibilityLabel }
                 .defaultMinSize(minHeight = sizes.listRowMinHeight)
@@ -305,12 +311,43 @@ fun ArchivedChatRow(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val haptics = rememberSynaHaptics()
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressTint by animateColorAsState(
+        targetValue = if (pressed && count > 0) {
+            colors.ink.copy(alpha = 0.035f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "archived-press-tint",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && count > 0) 0.995f else 1f,
+        animationSpec = if (reduced) snap() else tween(SynaMotion.PressMs),
+        label = "archived-press-scale",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (count > 0) colors.ink else colors.inkTertiary,
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "archived-title-color",
+    )
+    val leadingTint by animateColorAsState(
+        targetValue = if (count > 0) colors.inkSecondary else colors.inkTertiary,
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "archived-leading-color",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(radii.md))
+            .background(pressTint)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -330,14 +367,14 @@ fun ArchivedChatRow(
         Icon(
             imageVector = Icons.Rounded.Archive,
             contentDescription = null,
-            tint = colors.inkSecondary,
+            tint = leadingTint,
             modifier = Modifier.size(sizes.iconSm),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "Archived",
                 style = type.label,
-                color = if (count > 0) colors.ink else colors.inkTertiary,
+                color = titleColor,
             )
             Text(
                 text = if (count == 0) "Nothing archived" else "$count saved conversations",

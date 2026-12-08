@@ -129,6 +129,8 @@ data class SettingsUiState(
     val buildType: String = "debug",
     val lastBackupMs: Long? = null,
     val avatarSeed: Int = 0,
+    /** Active server's cached photo, or blank when none. */
+    val avatarPath: String = "",
 ) {
     val currentDevice: LinkedDeviceUi? get() = devices.firstOrNull { it.current }
 
@@ -176,6 +178,8 @@ data class AboutUiState(
     val links: List<AboutLinkUi> = emptyList(),
     val diagnosticId: String = "",
     val buildTimestamp: String = "",
+    /** Active server's cached photo, or blank when none. */
+    val avatarPath: String = "",
 )
 
 @Immutable

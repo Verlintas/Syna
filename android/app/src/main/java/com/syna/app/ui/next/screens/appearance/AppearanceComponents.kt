@@ -317,7 +317,7 @@ fun ThemeTokenProof(
                     size = sizes.avatarLg,
                 )
                 ServerGlyph(
-                    name = "Quiet House",
+                    name = "Sample server",
                     size = 44.dp,
                     health = com.syna.app.ui.next.state.home.ServerHealth.HEALTHY,
                     selected = true,

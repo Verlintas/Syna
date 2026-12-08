@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +64,10 @@ import com.syna.app.ui.next.controls.GlassSettingsRow
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.chat.SettingsActions
 import com.syna.app.ui.next.state.chat.SettingsSection
 import com.syna.app.ui.next.state.chat.SettingsUiState
@@ -69,9 +75,11 @@ import com.syna.app.ui.next.state.chat.WallpaperStyle
 import com.syna.app.ui.next.state.chat.formatFileSize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * The settings hub.
@@ -319,6 +327,19 @@ private fun SettingsTopBar(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val avatarShape = RoundedCornerShape(sizes.avatarMd)
+    val avatarPress = rememberSynaPressState(enabled = true)
+    val reduced = LocalSynaReducedMotion.current
+    var avatarFocused by remember { mutableStateOf(false) }
+    val avatarTint by animateColorAsState(
+        targetValue = if (avatarPress.pressed) {
+            colors.ink.copy(alpha = 0.06f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "settings-avatar-press",
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -374,8 +395,17 @@ private fun SettingsTopBar(
             Box(
                 modifier = Modifier
                     .defaultMinSize(minWidth = sizes.touchTarget, minHeight = sizes.touchTarget)
-                    .clip(RoundedCornerShape(sizes.avatarMd))
-                    .clickable(role = Role.Button, onClick = onOpenProfile)
+                    .clip(avatarShape)
+                    .background(avatarTint)
+                    .onFocusChanged { avatarFocused = it.isFocused }
+                    .clickable(
+                        interactionSource = avatarPress.interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = "Open profile",
+                        onClick = onOpenProfile,
+                    )
+                    .synaFocusRing(visible = avatarFocused, shape = avatarShape)
                     .padding(start = spacing.xs),
                 contentAlignment = Alignment.Center,
             ) {
@@ -409,6 +439,14 @@ private fun IdentityCard(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val press = rememberSynaPressState(enabled = true)
+    val reduced = LocalSynaReducedMotion.current
+    var focused by remember { mutableStateOf(false) }
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) colors.ink.copy(alpha = 0.035f) else colors.transparent,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "settings-identity-press",
+    )
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
@@ -417,6 +455,7 @@ private fun IdentityCard(
         val compact = maxWidth < 360.dp ||
             androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
         val cardShape = RoundedCornerShape(radii.lg)
+        val identityShape = RoundedCornerShape(radii.md)
         if (compact) {
             // At 320dp/200% the avatar, identity and two action buttons cannot
             // share one row without squeezing the badges into ellipses. Stack
@@ -431,7 +470,17 @@ private fun IdentityCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(role = Role.Button, onClick = onOpenProfile),
+                        .clip(identityShape)
+                        .background(pressTint)
+                        .onFocusChanged { focused = it.isFocused }
+                        .clickable(
+                            interactionSource = press.interactionSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = "Open profile",
+                            onClick = onOpenProfile,
+                        )
+                        .synaFocusRing(visible = focused, shape = identityShape),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassAvatar(
@@ -471,7 +520,13 @@ private fun IdentityCard(
                     GlassBadge(
                         text = state.serverName,
                         tone = GlassBadgeTone.NEUTRAL,
-                        icon = Icons.Rounded.Info,
+                        leading = {
+                            ServerGlyph(
+                                name = state.serverName,
+                                size = 18.dp,
+                                avatarPath = state.avatarPath,
+                            )
+                        },
                     )
                     if (state.privacy.screenshotProtection) {
                         GlassBadge(
@@ -510,7 +565,16 @@ private fun IdentityCard(
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(colors.surface)
-                    .clickable(role = Role.Button, onClick = onOpenProfile)
+                    .background(pressTint)
+                    .onFocusChanged { focused = it.isFocused }
+                    .clickable(
+                        interactionSource = press.interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = "Open profile",
+                        onClick = onOpenProfile,
+                    )
+                    .synaFocusRing(visible = focused, shape = cardShape)
                     .padding(spacing.md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -547,7 +611,13 @@ private fun IdentityCard(
                         GlassBadge(
                             text = state.serverName,
                             tone = GlassBadgeTone.NEUTRAL,
-                            icon = Icons.Rounded.Info,
+                            leading = {
+                                ServerGlyph(
+                                    name = state.serverName,
+                                    size = 18.dp,
+                                    avatarPath = state.avatarPath,
+                                )
+                            },
                         )
                         if (state.privacy.screenshotProtection) {
                             GlassBadge(

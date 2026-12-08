@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.screens.chat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +31,7 @@ import com.syna.app.ui.next.state.chat.ChatTimelineItem
 import com.syna.app.ui.next.state.chat.ChatUiState
 import com.syna.app.ui.next.state.chat.buildChatTimeline
 import com.syna.app.ui.next.state.chat.searchChatMessages
+import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import kotlinx.coroutines.delay
@@ -54,6 +56,7 @@ fun ChatScreen(
 ) {
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val colors = LocalSynaColors.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var searchOpen by remember(state.search.open) { mutableStateOf(state.search.open) }
@@ -179,13 +182,23 @@ fun ChatScreen(
         },
         bottomBar = {
             if (!searchOpen) {
-                ChatComposer(
-                    composer = state.composer,
-                    actions = actions,
-                    canAttach = state.capabilities.canAttach && disabledReason == null,
-                    canRecordVoice = state.capabilities.canRecordVoice && disabledReason == null,
-                    disabledReason = disabledReason,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.sheet),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    ChatComposer(
+                        composer = state.composer,
+                        actions = actions,
+                        modifier = Modifier
+                            .widthIn(max = sizes.contentMaxWidth)
+                            .fillMaxWidth(),
+                        canAttach = state.capabilities.canAttach && disabledReason == null,
+                        canRecordVoice = state.capabilities.canRecordVoice && disabledReason == null,
+                        disabledReason = disabledReason,
+                    )
+                }
             }
         },
     ) { modifierContent ->

@@ -1,8 +1,10 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,8 +17,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -29,7 +39,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.accent.drawAccentFill
+import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
@@ -52,13 +66,20 @@ fun GlassCheckbox(
     enabled: Boolean = true,
     indeterminate: Boolean = false,
     contentDescription: String? = null,
+    interactive: Boolean = true,
+    dimWhenDisabled: Boolean = true,
 ) {
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
     val radii = LocalSynaRadii.current
     val accentFill = LocalSynaAccentFill.current
     val reduced = LocalSynaReducedMotion.current
-    val press = rememberSynaPressState(enabled = enabled, releaseHaptic = false)
+    val haptics = rememberSynaHaptics()
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
     val progress = animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs, easing = SynaMotion.Emphasized),
@@ -69,23 +90,46 @@ fun GlassCheckbox(
         checked -> "Checked"
         else -> "Not checked"
     }
+    val dimAlpha = if (dimWhenDisabled) synaEnabledAlpha(enabled) else 1f
+    val toggleModifier = if (interactive) {
+        Modifier.toggleable(
+            value = checked,
+            onValueChange = { next ->
+                if (enabled) haptics.toggle(next)
+                onCheckedChange(next)
+            },
+            enabled = enabled,
+            role = Role.Checkbox,
+            interactionSource = press.interactionSource,
+        )
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = sizes.touchTarget, minHeight = sizes.touchTarget)
-            .toggleable(
-                value = checked,
-                onValueChange = onCheckedChange,
-                enabled = enabled,
-                role = Role.Checkbox,
-                interactionSource = press.interactionSource,
-            )
+            .alpha(dimAlpha)
+            .then(toggleModifier)
+            .drawBehind {
+                val g = press.glow.value.coerceIn(0f, 1f)
+                if (g > 0.01f) {
+                    drawCircle(
+                        color = colors.accent.copy(alpha = 0.14f * g),
+                        radius = size.minDimension * 0.40f,
+                    )
+                }
+            }
             .semantics {
                 contentDescription?.let { this.contentDescription = it }
                 stateDescription = state
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(sizes.checkbox)) {
+        Canvas(
+            modifier = Modifier
+                .size(sizes.checkbox)
+                .synaPress(press),
+        ) {
             val box = this.size
             val shape = Path().apply {
                 addRoundRect(
@@ -173,9 +217,44 @@ fun GlassCheckboxRow(
     val colors = LocalSynaColors.current
     val spacing = LocalSynaSpacing.current
     val type = LocalSynaTypography.current
+    val radii = LocalSynaRadii.current
+    val haptics = rememberSynaHaptics()
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
+    var focused by remember { mutableStateOf(false) }
+    val dimAlpha = synaEnabledAlpha(enabled)
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed && enabled) {
+            colors.ink.copy(alpha = 0.035f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "syna-checkbox-row-press",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(dimAlpha)
+            .clip(shape)
+            .background(pressTint)
+            .onFocusChanged { focused = it.isFocused }
+            .toggleable(
+                value = checked,
+                onValueChange = { next ->
+                    if (enabled) haptics.toggle(next)
+                    onCheckedChange(next)
+                },
+                enabled = enabled,
+                role = Role.Checkbox,
+                interactionSource = press.interactionSource,
+            )
+            .synaFocusRing(visible = focused && enabled, shape = shape)
+            .semantics { contentDescription = label }
             .defaultMinSize(minHeight = 52.dp)
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
@@ -186,13 +265,14 @@ fun GlassCheckboxRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             indeterminate = indeterminate,
-            contentDescription = label,
+            interactive = false,
+            dimWhenDisabled = false,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
                 style = type.label,
-                color = if (enabled) colors.ink else colors.inkTertiary,
+                color = colors.ink,
             )
             if (supporting != null) {
                 Text(

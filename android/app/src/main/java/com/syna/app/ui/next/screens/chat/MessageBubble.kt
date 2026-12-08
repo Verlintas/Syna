@@ -4,6 +4,7 @@ import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,6 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -89,7 +92,10 @@ import com.syna.app.ui.next.controls.GlassLinearProgress
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.SynaHaptics
+import com.syna.app.ui.next.glass.SynaPressState
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.media.rememberAttachmentFile
 import com.syna.app.ui.next.media.rememberAttachmentImage
@@ -151,7 +157,29 @@ fun ChatMessageItem(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val haptics = rememberSynaHaptics()
+    val bubbleInteraction = remember(message.id) { MutableInteractionSource() }
+    val bubblePressed by bubbleInteraction.collectIsPressedAsState()
+    val bubbleScale by animateFloatAsState(
+        targetValue = if (bubblePressed) 0.992f else 1f,
+        animationSpec = if (reduced) snap() else tween(SynaMotion.PressMs),
+        label = "bubble-press-scale",
+    )
+    val bubblePressTint by animateColorAsState(
+        targetValue = if (bubblePressed) {
+            val pressInk = if (message.outgoing) {
+                colors.bubbleOutgoingInk
+            } else {
+                colors.bubbleIncomingInk
+            }
+            pressInk.copy(alpha = 0.035f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = if (reduced) snap<Color>() else tween(SynaMotion.StateMs),
+        label = "bubble-press-tint",
+    )
     val incoming = !message.outgoing
     val showGroupAvatar = isGroup && incoming
     val bubbleShape = RoundedCornerShape(
@@ -221,6 +249,10 @@ fun ChatMessageItem(
                 ) {
                     Box(
                         modifier = Modifier
+                            .graphicsLayer {
+                                scaleX = bubbleScale
+                                scaleY = bubbleScale
+                            }
                             .clip(bubbleShape)
                             .background(
                                 if (message.outgoing) {
@@ -229,6 +261,7 @@ fun ChatMessageItem(
                                     colors.bubbleIncoming
                                 },
                             )
+                            .background(bubblePressTint)
                             .border(
                                 width = if (highlighted) sizes.strokeFocus else sizes.strokeHairline,
                                 color = when {
@@ -239,7 +272,7 @@ fun ChatMessageItem(
                                 shape = bubbleShape,
                             )
                             .combinedClickable(
-                                interactionSource = null,
+                                interactionSource = bubbleInteraction,
                                 indication = null,
                                 role = Role.Button,
                                 onClick = {
@@ -262,6 +295,7 @@ fun ChatMessageItem(
                                 onOpenMedia = onOpenMedia,
                                 onDownload = onDownload,
                                 onRetry = onRetry,
+                                onLongPress = onLongPress,
                             )
                             MessageMeta(
                                 message = message,
@@ -415,6 +449,20 @@ private fun PendingLine(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val sizes = LocalSynaSizes.current
+    val press = rememberSynaPressState(
+        enabled = message.delivery == DeliveryState.FAILED ||
+            message.delivery == DeliveryState.QUEUED,
+        pressHaptic = true,
+    )
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) {
+            colors.ink.copy(alpha = 0.06f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "pending-action-press",
+    )
     Row(
         modifier = Modifier.padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -440,26 +488,62 @@ private fun PendingLine(
             modifier = Modifier.padding(start = 3.dp),
         )
         if (message.delivery == DeliveryState.FAILED) {
-            Text(
-                text = " · Retry",
-                style = type.micro,
+            PendingAction(
+                label = "Retry",
+                onClickLabel = "Retry sending message",
                 color = colors.danger,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(role = Role.Button, onClick = onRetry)
-                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                pressBackground = pressTint,
+                press = press,
+                onClick = onRetry,
             )
         } else if (message.delivery == DeliveryState.QUEUED) {
-            Text(
-                text = " · Cancel",
-                style = type.micro,
+            PendingAction(
+                label = "Cancel",
+                onClickLabel = "Cancel queued message",
                 color = colors.inkTertiary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(role = Role.Button, onClick = onCancelQueued)
-                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                pressBackground = pressTint,
+                press = press,
+                onClick = onCancelQueued,
             )
         }
+    }
+}
+
+/**
+ * Retry and cancel used to be 1dp-tall text links. They are real 48dp action
+ * targets now, with the shared press haptic and an explicit spoken action.
+ */
+@Composable
+private fun PendingAction(
+    label: String,
+    onClickLabel: String,
+    color: Color,
+    pressBackground: Color,
+    press: SynaPressState,
+    onClick: () -> Unit,
+) {
+    val type = LocalSynaTypography.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = sizes.touchTarget, minHeight = sizes.touchTarget)
+            .clip(RoundedCornerShape(radii.xs))
+            .background(pressBackground)
+            .clickable(
+                interactionSource = press.interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = onClickLabel,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = type.micro,
+            color = color,
+        )
     }
 }
 
@@ -472,12 +556,22 @@ private fun MessageBody(
     onOpenMedia: () -> Unit,
     onDownload: () -> Unit,
     onRetry: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
+    val haptics = rememberSynaHaptics()
+    val mediaInteraction = remember(message.id) { MutableInteractionSource() }
+    val mediaPressed by mediaInteraction.collectIsPressedAsState()
+    val mediaScale by animateFloatAsState(
+        targetValue = if (mediaPressed) 0.992f else 1f,
+        animationSpec = if (reduced) snap() else tween(SynaMotion.PressMs),
+        label = "bubble-media-press-scale",
+    )
     val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
     val burn = message.burn
     Column {
@@ -518,11 +612,17 @@ private fun MessageBody(
                                 .fillMaxWidth()
                                 .heightIn(max = 300.dp)
                                 .aspectRatio(content.aspectRatio.coerceIn(0.72f, 1.9f))
+                                .graphicsLayer {
+                                    scaleX = mediaScale
+                                    scaleY = mediaScale
+                                }
                                 .clip(RoundedCornerShape(radii.sm))
-                                .clickable(
-                                    role = Role.Button,
+                                .synaMediaClickable(
+                                    interaction = mediaInteraction,
+                                    haptics = haptics,
                                     onClickLabel = "Open photo",
                                     onClick = onOpenMedia,
+                                    onLongClick = onLongPress,
                                 ),
                         )
                     } else {
@@ -532,15 +632,22 @@ private fun MessageBody(
                                 .fillMaxWidth()
                                 .heightIn(max = 260.dp)
                                 .aspectRatio(content.aspectRatio.coerceIn(0.72f, 1.9f))
+                                .graphicsLayer {
+                                    scaleX = mediaScale
+                                    scaleY = mediaScale
+                                }
                                 .clip(RoundedCornerShape(radii.sm))
-                                .clickable(
-                                    role = Role.Button,
+                                .synaMediaClickable(
+                                    interaction = mediaInteraction,
+                                    haptics = haptics,
                                     onClickLabel = if (content.blobId != null) {
                                         "Download photo"
                                     } else {
                                         "Open photo"
                                     },
+                                    contentDescription = "Photo",
                                     onClick = onOpenMedia,
+                                    onLongClick = onLongPress,
                                 ),
                             overlay = {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -580,20 +687,30 @@ private fun MessageBody(
                                 .fillMaxWidth()
                                 .heightIn(max = 240.dp)
                                 .aspectRatio(16f / 9f)
+                                .graphicsLayer {
+                                    scaleX = mediaScale
+                                    scaleY = mediaScale
+                                }
                                 .clip(RoundedCornerShape(radii.sm))
-                                .clickable(role = Role.Button, onClickLabel = "Open video", onClick = onOpenMedia),
+                                .synaMediaClickable(
+                                    interaction = mediaInteraction,
+                                    haptics = haptics,
+                                    onClickLabel = "Open video",
+                                    contentDescription = "Video",
+                                    onClick = onOpenMedia,
+                                    onLongClick = onLongPress,
+                                ),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(sizes.fab)
                                     .clip(CircleShape)
-                                    .background(colors.scrim.copy(alpha = 0.46f))
-                                    .clickable(role = Role.Button, onClick = onOpenMedia),
+                                    .background(colors.scrim.copy(alpha = 0.46f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Play video",
+                                    contentDescription = null,
                                     tint = colors.ink,
                                     modifier = Modifier.size(sizes.iconLg),
                                 )
@@ -1089,6 +1206,37 @@ internal fun mimeLabel(mime: String): String {
         subtype.isNotEmpty() -> subtype
         else -> "File"
     }
+}
+
+/**
+ * Media inside a bubble is one action node: tap opens it, long press still
+ * reaches the bubble action menu. The press grows in immediately and settles
+ * over [SynaMotion.PressMs], and only the completed action buzzes.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.synaMediaClickable(
+    interaction: MutableInteractionSource,
+    haptics: SynaHaptics,
+    onClickLabel: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    contentDescription: String? = null,
+): Modifier = combinedClickable(
+    interactionSource = interaction,
+    indication = null,
+    role = Role.Button,
+    onClickLabel = onClickLabel,
+    onLongClickLabel = "Message actions",
+    onClick = {
+        haptics.tap()
+        onClick()
+    },
+    onLongClick = {
+        haptics.longPress()
+        onLongClick()
+    },
+).semantics {
+    if (contentDescription != null) this.contentDescription = contentDescription
 }
 
 /**

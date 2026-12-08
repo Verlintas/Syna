@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,13 +27,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -44,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.data.BannedUser
@@ -72,10 +78,12 @@ import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.layout.SynaScaffold
-import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.home.PairingMode
+import com.syna.app.ui.next.state.home.ServerHealth
+import com.syna.app.ui.next.state.home.initialsFor
 import com.syna.app.ui.next.state.home.validateFingerprint
 import com.syna.app.ui.next.state.home.validateServerUrl
 import com.syna.app.ui.next.theme.LocalSynaColors
@@ -92,6 +100,7 @@ import kotlinx.coroutines.launch
  * removal all call repository operations owned by the host. The screen never
  * fabricates server state.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NextServerScreen(
     servers: List<ServerSummary>,
@@ -184,13 +193,27 @@ fun NextServerScreen(
                     )
                     Column(modifier = Modifier.weight(1f).padding(horizontal = spacing.xs)) {
                         Text("Servers", style = type.screenTitle, color = colors.ink)
-                        Text(
-                            text = activeName.ifBlank { "No active server" },
-                            style = type.caption,
-                            color = colors.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        ) {
+                            if (activeName.isNotBlank()) {
+                                ServerGlyph(
+                                    name = activeName,
+                                    size = 24.dp,
+                                    avatarPath = serverAvatarPath,
+                                )
+                            }
+                            Text(
+                                text = activeName.ifBlank { "No active server" },
+                                style = type.caption,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                     GlassIconButton(
                         icon = Icons.Rounded.Refresh,
@@ -221,6 +244,7 @@ fun NextServerScreen(
             }
             items(servers.size, key = { "server-${servers[it].id}" }) { index ->
                 val server = servers[index]
+                val isActive = server.id.equals(activeServerId, ignoreCase = true)
                 GlassListRow(
                     title = server.name.ifBlank { server.url },
                     modifier = Modifier.synaReveal(
@@ -230,11 +254,19 @@ fun NextServerScreen(
                         append(server.url)
                         if (server.role.isNotBlank()) append(" · ").append(server.role)
                     },
-                    selected = server.id.equals(activeServerId, ignoreCase = true),
-                    leading = { ServerInitial(server.name) },
+                    selected = isActive,
+                    leading = {
+                        ServerGlyph(
+                            name = server.name,
+                            size = 34.dp,
+                            selected = isActive,
+                            health = if (isActive) ServerHealth.HEALTHY else ServerHealth.UNKNOWN,
+                            avatarPath = server.avatarPath,
+                        )
+                    },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (server.id.equals(activeServerId, ignoreCase = true)) {
+                            if (isActive) {
                                 GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT, ambientSheen = true, reveal = true)
                             } else {
                                 // The whole row switches servers. A second
@@ -279,11 +311,11 @@ fun NextServerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            GlassAvatar(
-                                initials = activeName.trim().take(1).uppercase().ifBlank { "S" },
+                            ServerGlyph(
+                                name = activeName,
                                 size = LocalSynaSizes.current.avatarLg,
-                                image = rememberAvatarImage(serverAvatarPath),
-                                contentDescription = "Server photo",
+                                selected = true,
+                                avatarPath = serverAvatarPath,
                             )
                             if (avatarBusy) {
                                 GlassCircularProgress(
@@ -303,6 +335,8 @@ fun NextServerScreen(
                                 text = activeName.ifBlank { activeUrl },
                                 style = type.title,
                                 color = colors.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = activeUrl,
@@ -311,10 +345,10 @@ fun NextServerScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.padding(top = spacing.xs),
                                 horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(spacing.xs),
                             ) {
                                 GlassBadge(
                                     text = activeRole.ifBlank { "Member" },
@@ -332,9 +366,10 @@ fun NextServerScreen(
                         }
                     }
                     if (isOwner) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.padding(top = spacing.sm),
                             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(spacing.xs),
                         ) {
                             GlassButton(
                                 text = if (avatarBusy) "Working…" else "Change photo",
@@ -489,7 +524,14 @@ fun NextServerScreen(
                     GlassListRow(
                         title = member.displayName.ifBlank { member.synaIdHex },
                         subtitle = "${member.role} · ${member.synaIdHex.take(12)}…",
-                        leading = { ServerInitial(member.displayName) },
+                        leading = {
+                            GlassAvatar(
+                                initials = initialsFor(
+                                    member.displayName.ifBlank { member.synaIdHex },
+                                ),
+                                size = LocalSynaSizes.current.listIconDisc,
+                            )
+                        },
                     )
                 }
             }
@@ -500,7 +542,7 @@ fun NextServerScreen(
                 GlassListRow(
                     title = "Change relay address",
                     subtitle = "Move this saved server to a new HTTPS address without losing history.",
-                    leading = { ServerInitial("A") },
+                    leading = { ServerActionIcon(Icons.Rounded.Link) },
                     onClick = { addressOpen = true },
                 )
             }
@@ -509,7 +551,7 @@ fun NextServerScreen(
                     GlassListRow(
                         title = "Banned identities",
                         subtitle = "Review and remove owner-managed admissions.",
-                        leading = { ServerInitial("B") },
+                        leading = { ServerActionIcon(Icons.Rounded.Block) },
                         onClick = { bansOpen = true },
                     )
                 }
@@ -517,7 +559,7 @@ fun NextServerScreen(
                     GlassListRow(
                         title = "Transfer ownership",
                         subtitle = "Make another member the only owner of this relay.",
-                        leading = { ServerInitial("O") },
+                        leading = { ServerActionIcon(Icons.Rounded.Shield) },
                         onClick = { transferOpen = true },
                     )
                 }
@@ -678,6 +720,8 @@ fun NextServerScreen(
         onPreview = onPreviewAddress,
         onApply = onApplyAddress,
         onDismiss = { addressOpen = false },
+        serverName = activeName,
+        serverAvatarPath = serverAvatarPath,
     )
     if (isOwner) {
         ServerBansSheet(
@@ -686,6 +730,8 @@ fun NextServerScreen(
             onCreate = onCreateBan,
             onUnban = onUnban,
             onDismiss = { bansOpen = false },
+            serverName = activeName,
+            serverAvatarPath = serverAvatarPath,
         )
         ServerOwnershipTransferSheet(
             visible = transferOpen,
@@ -693,12 +739,14 @@ fun NextServerScreen(
             selfIdHex = activeIdentityId,
             onTransfer = onTransferOwnership,
             onDismiss = { transferOpen = false },
+            serverName = activeName,
+            serverAvatarPath = serverAvatarPath,
         )
     }
 }
 
 @Composable
-private fun ServerInitial(name: String) {
+private fun ServerActionIcon(icon: ImageVector) {
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
     Box(
@@ -708,10 +756,11 @@ private fun ServerInitial(name: String) {
             .background(colors.accentSoft),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = name.trim().take(1).uppercase().ifBlank { "S" },
-            style = LocalSynaTypography.current.label,
-            color = colors.accent,
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(sizes.iconSm),
         )
     }
 }

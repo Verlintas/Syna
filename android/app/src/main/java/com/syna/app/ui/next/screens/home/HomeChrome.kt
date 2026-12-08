@@ -1,7 +1,10 @@
 package com.syna.app.ui.next.screens.home
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,17 +35,21 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.state.home.ServerHealth
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
@@ -211,7 +219,8 @@ private fun AccentNoticeUnderline(brush: androidx.compose.ui.graphics.Brush) {
 
 /**
  * A server mark for the switcher, profile card and review step. It uses the
- * active accent for the monogram; no screen supplies a literal tint.
+ * active accent for the monogram, or the server's cached photo when one exists;
+ * no screen supplies a literal tint.
  */
 @Composable
 fun ServerGlyph(
@@ -220,10 +229,14 @@ fun ServerGlyph(
     size: Dp = 38.dp,
     health: ServerHealth = ServerHealth.HEALTHY,
     selected: Boolean = false,
+    avatarPath: String? = null,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val sizes = LocalSynaSizes.current
+    val density = LocalDensity.current
+    val reducedMotion = LocalSynaReducedMotion.current
+    val avatar = rememberAvatarImage(avatarPath)
     val status by animateColorAsState(
         targetValue = when (health) {
             ServerHealth.HEALTHY -> colors.onlineStart
@@ -248,13 +261,40 @@ fun ServerGlyph(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = name.trim().take(1).uppercase().ifBlank { "S" },
-                style = type.title,
-                color = if (selected) colors.accent else colors.inkSecondary,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-            )
+            CompositionLocalProvider(
+                LocalDensity provides Density(density.density, fontScale = 1f),
+            ) {
+                Text(
+                    text = name.trim().take(1).uppercase().ifBlank { "S" },
+                    style = type.title,
+                    fontSize = (size.value * 0.4f).sp,
+                    color = if (selected) colors.accent else colors.inkSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Crossfade(
+                targetState = avatar,
+                modifier = Modifier.fillMaxSize(),
+                animationSpec = if (reducedMotion) {
+                    snap<Float>()
+                } else {
+                    tween(SynaMotion.StateMs)
+                },
+                label = "server-avatar",
+            ) { image ->
+                if (image != null) {
+                    Image(
+                        bitmap = image,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier

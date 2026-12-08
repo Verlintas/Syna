@@ -107,7 +107,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.absoluteValue
 
 /* ------------------------------------------------------------------------- */
 /* Theme and appearance                                                       */
@@ -236,6 +235,11 @@ fun UiSnapshot.serverUiList(): List<ServerUi> {
                     saved?.tlsFingerprintHex.orEmpty()
                 }
                 ).take(8).uppercase(Locale.ROOT),
+            avatarPath = if (summary.id.equals(activeId, ignoreCase = true)) {
+                state.serverAvatarPath
+            } else {
+                saved?.serverAvatarPath.orEmpty()
+            },
         )
     }.ifEmpty {
         listOf(
@@ -353,6 +357,7 @@ fun UiSnapshot.contactsScreenState(query: String): ContactsScreenState = Contact
     query = query,
     loading = false,
     error = null,
+    avatarPath = state.serverAvatarPath,
 )
 
 fun Contact.toContactUi(state: PersistedState): ContactUi {
@@ -390,6 +395,7 @@ fun UiSnapshot.profileScreenState(
             health = server.health,
             fingerprintShort = server.fingerprintShort,
             active = server.active,
+            avatarPath = server.avatarPath,
         )
     }
     val identity = ProfileIdentityUi(
@@ -508,6 +514,7 @@ fun UiSnapshot.searchScreenState(
             scope = scope,
             status = SearchStatus.IDLE,
             recentQueries = recentQueries,
+            avatarPath = state.serverAvatarPath,
         )
     }
     val people = state.visibleContacts()
@@ -613,6 +620,7 @@ fun UiSnapshot.searchScreenState(
         messages = messages,
         files = files,
         recentQueries = recentQueries,
+        avatarPath = state.serverAvatarPath,
     )
 }
 
@@ -784,14 +792,19 @@ fun ChatMessage.toChatMessageUi(
     val content: MessageContent = when (kind) {
         "image" -> MessageContent.Image(
             caption = text.takeIf { it.isNotBlank() },
-            aspectRatio = 4f / 3f,
+            // No intrinsic dimensions are stored with the attachment. A square
+            // placeholder is neutral; a fixed 4:3 frame claimed a size we do not
+            // know.
+            aspectRatio = 1f,
             seed = id.hashCode(),
             blobId = attachment?.blobId,
             serverId = state.serverIdHex,
         )
         "voice" -> MessageContent.Voice(
             durationMs = attachment?.durationMs ?: 0L,
-            waveform = waveformFor(id),
+            // Amplitude samples are not part of the attachment metadata. The
+            // renderer draws its neutral placeholder instead of a hash wave.
+            waveform = emptyList(),
             blobId = attachment?.blobId,
             serverId = state.serverIdHex,
         )
@@ -864,14 +877,6 @@ fun ChatMessage.toChatMessageUi(
         transfer = transfer,
         failedReason = if (status == MessageStatus.CANCELLED) "Cancelled" else null,
     )
-}
-
-private fun waveformFor(id: String): List<Float> {
-    val seed = id.hashCode().absoluteValue
-    return List(32) { index ->
-        val value = ((seed / (index + 3) + index * 37) % 100) / 100f
-        0.18f + value * 0.78f
-    }
 }
 
 fun groupEventsUi(
@@ -993,7 +998,9 @@ fun UiSnapshot.groupUiState(
 fun GroupInviteSummary.toGroupInviteUi(groupId: String, groupName: String): GroupInviteUi =
     GroupInviteUi(
         id = inviteId,
-        code = inviteId.take(10),
+        // The summary endpoint returns neither the human code nor the shareable
+        // link. Do not derive a code from the internal invite ID.
+        code = "Code unavailable",
         link = "",
         createdAtMs = createdAt,
         expiresAtMs = expiresAt.takeIf { it > 0L },
@@ -1065,6 +1072,7 @@ fun UiSnapshot.settingsUiState(
         versionCode = BuildConfig.VERSION_CODE.toLong(),
         buildType = BuildConfig.BUILD_TYPE,
         avatarSeed = identityName.hashCode(),
+        avatarPath = state.serverAvatarPath,
     )
 }
 
@@ -1080,23 +1088,38 @@ fun UiSnapshot.aboutUiState(): AboutUiState = AboutUiState(
         serverOperator = state.serverName.ifBlank { "This server" },
         protocolVersion = "Syna MLS · v1",
         safetyNumber = "",
-        verifiedDevices = 1,
-        totalDevices = 1,
+        // No verified-device source is mapped into About yet. Zero means the
+        // screen hides the row instead of claiming "1 of 1".
+        verifiedDevices = 0,
+        totalDevices = 0,
     ),
     libraries = listOf(
-        AboutLibraryUi("Syna core", "Rust protocol, MLS and cryptography", "AGPL-3.0"),
+        AboutLibraryUi("Syna core", "Rust protocol, MLS and cryptography", "Source-available"),
         AboutLibraryUi("Jetpack Compose", "Android user interface", "Apache-2.0"),
         AboutLibraryUi("Backdrop", "Glass material shader", "Apache-2.0"),
         AboutLibraryUi("ZXing", "QR encoding and scanning", "Apache-2.0"),
         AboutLibraryUi("UnifiedPush", "Background push delivery", "Apache-2.0"),
     ),
     links = listOf(
-        AboutLinkUi("Source code", "github.com/syna-messenger", "https://github.com/syna-messenger"),
-        AboutLinkUi("License", "GNU AGPL v3", "https://www.gnu.org/licenses/agpl-3.0.html"),
-        AboutLinkUi("Security", "Threat model and disclosure", "https://github.com/syna-messenger"),
+        AboutLinkUi(
+            "Source code",
+            "github.com/Verlintas/Syna",
+            "https://github.com/Verlintas/Syna",
+        ),
+        AboutLinkUi(
+            "License",
+            "Source-available terms",
+            "https://github.com/Verlintas/Syna/blob/main/LICENSE.md",
+        ),
+        AboutLinkUi(
+            "Security",
+            "Security policy and disclosure",
+            "https://github.com/Verlintas/Syna/blob/main/SECURITY.md",
+        ),
     ),
     diagnosticId = state.serverIdHex.ifBlank { identityHex }.take(16),
     buildTimestamp = "",
+    avatarPath = state.serverAvatarPath,
 )
 
 fun UiSnapshot.identityQrViewer(): QrViewerUiState = QrViewerUiState(

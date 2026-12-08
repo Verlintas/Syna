@@ -72,6 +72,7 @@ fun GlassBadge(
     ambientSheen: Boolean = false,
     reveal: Boolean = false,
     revealDelayMs: Int = 0,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -146,6 +147,11 @@ fun GlassBadge(
             .padding(horizontal = spacing.sm, vertical = sizes.badgeVerticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leading != null) {
+            Box(modifier = Modifier.padding(end = 4.dp)) {
+                leading()
+            }
+        }
         if (icon != null) {
             Icon(
                 imageVector = icon,

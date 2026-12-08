@@ -1,9 +1,10 @@
 package com.syna.app.ui.next.screens.contacts
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -60,7 +62,8 @@ import com.syna.app.ui.next.controls.GlassTextField
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
-import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.screens.home.HomeSectionLabel
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
@@ -75,9 +78,11 @@ import com.syna.app.ui.next.state.home.initialsFor
 import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 @Composable
 fun ContactsHeader(
@@ -117,20 +122,35 @@ fun ContactsHeader(
                         )
                     }
                 }
-                Text(
-                    text = buildString {
-                        append(state.serverName)
-                        if (state.pendingCount > 0) {
-                            append(" · ")
-                            append(pluralize(state.pendingCount, "request"))
-                        }
-                    },
-                    style = type.bodySmall,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = spacing.xs),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    if (state.serverName.isNotBlank()) {
+                        ServerGlyph(
+                            name = state.serverName,
+                            size = 18.dp,
+                            avatarPath = state.avatarPath,
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            append(state.serverName)
+                            if (state.pendingCount > 0) {
+                                append(" · ")
+                                append(pluralize(state.pendingCount, "request"))
+                            }
+                        },
+                        style = type.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
             GlassIconButton(
                 icon = Icons.Rounded.PersonAdd,
@@ -160,22 +180,31 @@ fun ContactRow(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    val interaction = remember(contact.id) { MutableInteractionSource() }
-    val haptics = rememberSynaHaptics()
+    val radii = LocalSynaRadii.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(enabled = true)
+    var focused by remember { mutableStateOf(false) }
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) colors.ink.copy(alpha = 0.035f) else colors.transparent,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "contact-row-press",
+    )
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(shape)
+                .background(pressTint)
+                .onFocusChanged { focused = it.isFocused }
                 .clickable(
-                    interactionSource = interaction,
+                    interactionSource = press.interactionSource,
                     indication = null,
                     role = Role.Button,
                     onClickLabel = "Open ${contact.displayName}",
-                    onClick = {
-                        haptics.tap()
-                        onClick()
-                    },
+                    onClick = onClick,
                 )
+                .synaFocusRing(visible = focused, shape = shape)
                 .semantics { contentDescription = contact.accessibilityLabel }
                 .defaultMinSize(minHeight = sizes.listRowMinHeight)
                 .padding(end = spacing.lg),
@@ -377,6 +406,8 @@ fun ContactsEmptyPanel(
     onClearSearch: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    serverName: String = "",
+    avatarPath: String = "",
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -402,7 +433,16 @@ fun ContactsEmptyPanel(
             .padding(horizontal = spacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        TokenOrnament(modifier = Modifier.size(112.dp), compact = true)
+        if (serverName.isNotBlank()) {
+            ServerGlyph(
+                name = serverName,
+                size = 112.dp,
+                selected = true,
+                avatarPath = avatarPath,
+            )
+        } else {
+            TokenOrnament(modifier = Modifier.size(112.dp), compact = true)
+        }
         Text(
             text = title,
             style = type.heading,

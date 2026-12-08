@@ -13,8 +13,9 @@ import com.syna.app.ui.next.controls.SynaButtonVariant
  * Destructive account actions.
  *
  * Both dialogs explain the exact scope before they call the integration layer:
- * reset removes this device's state, sign out removes the account link. Neither
- * pretends to delete data from other devices or the relay.
+ * reset deletes the identity from the active server and wipes local state, sign
+ * out removes only the account link. Neither pretends to delete data from other
+ * servers, and neither claims success before the repository reports it.
  */
 @Composable
 fun ResetAppDialog(
@@ -25,10 +26,10 @@ fun ResetAppDialog(
     GlassDialog(
         visible = visible,
         onDismissRequest = onDismiss,
-        title = "Reset local data?",
-        body = "This removes messages, drafts, media, session keys and this device's " +
-            "link to the server. Other devices are not affected. You will need the " +
-            "recovery phrase or a new invitation to sign in again.",
+        title = "Reset this device?",
+        body = "This will delete your identity from the active server and erase the local " +
+            "Syna data on this device once the reset completes. It cannot be undone. " +
+            "You will need a new invitation to create an identity again.",
         icon = Icons.Rounded.DeleteForever,
         actions = {
             GlassButton(
@@ -61,8 +62,9 @@ fun SignOutDialog(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Sign out of Syna?",
-        body = "This unlinks the active server from this device and removes its local " +
-            "state. The identity and other servers stay on this device.",
+        body = "This will unlink the active server from this device and remove its local " +
+            "state once the sign-out completes. The identity and other servers stay on " +
+            "this device.",
         icon = Icons.AutoMirrored.Rounded.Logout,
         actions = {
             GlassButton(

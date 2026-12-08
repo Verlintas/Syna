@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -15,15 +16,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -31,6 +35,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
@@ -62,16 +70,33 @@ fun GlassTabs(
     val accentBrush = LocalSynaAccentBrush.current
     val reduced = LocalSynaReducedMotion.current
     val haptics = rememberSynaHaptics()
+    val dimAlpha = synaEnabledAlpha(enabled)
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(dimAlpha)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEachIndexed { index, title ->
             val isSelected = index == selectedIndex
-            val tabInteraction = remember { MutableInteractionSource() }
+            val press = rememberSynaPressState(
+                enabled = enabled,
+                pressHaptic = false,
+                releaseHaptic = false,
+            )
+            var focused by remember { mutableStateOf(false) }
+            val tabShape = RoundedCornerShape(radii.xs)
+            val pressTint by animateColorAsState(
+                targetValue = if (press.pressed && enabled) {
+                    colors.ink.copy(alpha = 0.04f)
+                } else {
+                    colors.transparent
+                },
+                animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+                label = "syna-tab-press-$index",
+            )
             val underlineAlpha by animateFloatAsState(
                 targetValue = if (isSelected) 1f else 0f,
                 animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
@@ -80,20 +105,26 @@ fun GlassTabs(
             Column(
                 modifier = Modifier
                     .width(IntrinsicSize.Max)
-                    .clip(RoundedCornerShape(radii.xs))
+                    .clip(tabShape)
+                    .background(pressTint)
+                    .synaPress(press)
+                    .onFocusChanged { focused = it.isFocused }
                     .clickable(
-                        interactionSource = tabInteraction,
+                        interactionSource = press.interactionSource,
                         enabled = enabled,
                         role = Role.Tab,
                         indication = null,
                         onClickLabel = title,
                         onClick = {
                             if (!isSelected) {
-                                haptics.tap()
+                                haptics.selectionTick()
                                 onSelect(index)
+                            } else {
+                                haptics.tap()
                             }
                         },
                     )
+                    .synaFocusRing(visible = focused && enabled, shape = tabShape)
                     .semantics { this.selected = isSelected }
                     .padding(horizontal = spacing.md),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -135,6 +166,7 @@ fun GlassTabsWithCounts(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     if (tabs.isEmpty()) return
     val colors = LocalSynaColors.current
@@ -145,16 +177,33 @@ fun GlassTabsWithCounts(
     val accentBrush = LocalSynaAccentBrush.current
     val reduced = LocalSynaReducedMotion.current
     val haptics = rememberSynaHaptics()
+    val dimAlpha = synaEnabledAlpha(enabled)
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(dimAlpha)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEachIndexed { index, (title, count) ->
             val isSelected = index == selectedIndex
-            val tabInteraction = remember { MutableInteractionSource() }
+            val press = rememberSynaPressState(
+                enabled = enabled,
+                pressHaptic = false,
+                releaseHaptic = false,
+            )
+            var focused by remember { mutableStateOf(false) }
+            val tabShape = RoundedCornerShape(radii.xs)
+            val pressTint by animateColorAsState(
+                targetValue = if (press.pressed && enabled) {
+                    colors.ink.copy(alpha = 0.04f)
+                } else {
+                    colors.transparent
+                },
+                animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+                label = "syna-tab-count-press-$index",
+            )
             val underlineAlpha by animateFloatAsState(
                 targetValue = if (isSelected) 1f else 0f,
                 animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
@@ -163,18 +212,26 @@ fun GlassTabsWithCounts(
             Column(
                 modifier = Modifier
                     .width(IntrinsicSize.Max)
+                    .clip(tabShape)
+                    .background(pressTint)
+                    .synaPress(press)
+                    .onFocusChanged { focused = it.isFocused }
                     .clickable(
-                        interactionSource = tabInteraction,
+                        interactionSource = press.interactionSource,
+                        enabled = enabled,
                         role = Role.Tab,
                         indication = null,
                         onClickLabel = title,
                         onClick = {
                             if (!isSelected) {
-                                haptics.tap()
+                                haptics.selectionTick()
                                 onSelect(index)
+                            } else {
+                                haptics.tap()
                             }
                         },
                     )
+                    .synaFocusRing(visible = focused && enabled, shape = tabShape)
                     .semantics { this.selected = isSelected }
                     .padding(horizontal = spacing.md),
                 horizontalAlignment = Alignment.CenterHorizontally,

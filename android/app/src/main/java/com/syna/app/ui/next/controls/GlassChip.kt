@@ -15,10 +15,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -26,7 +30,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
@@ -70,15 +77,22 @@ fun GlassChip(
     val elevation = LocalSynaElevation.current
     val accentFill = LocalSynaAccentFill.current
     val accentBrush = LocalSynaAccentBrush.current
+    val haptics = rememberSynaHaptics()
     val shape = RoundedCornerShape(radii.pill)
-    val press = rememberSynaPressState(enabled = enabled, releaseHaptic = false)
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
+    var focused by remember { mutableStateOf(false) }
+    val dimAlpha = synaEnabledAlpha(enabled)
     val selectedFill = variant == GlassChipVariant.FILTER && selected
     val foreground = if (selectedFill) colors.onAccent else colors.ink
     val leadingTint = if (selectedFill) colors.onAccent else colors.accent
 
     Box(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.42f)
+            .alpha(dimAlpha)
             .defaultMinSize(minHeight = sizes.chipMinHeight)
             .synaPress(press)
             .synaGlass(
@@ -90,14 +104,23 @@ fun GlassChip(
                 elevation = if (selectedFill) elevation.medium else elevation.small,
             )
             .synaRim(shape = shape, glow = { press.glow.value })
+            .onFocusChanged { focused = it.isFocused }
             .clickable(
                 interactionSource = press.interactionSource,
                 indication = null,
                 enabled = enabled,
                 role = Role.Checkbox,
                 onClickLabel = label,
-                onClick = onClick,
+                onClick = {
+                    if (variant == GlassChipVariant.FILTER) {
+                        haptics.toggle(!selected)
+                    } else {
+                        haptics.tap()
+                    }
+                    onClick()
+                },
             )
+            .synaFocusRing(visible = focused && enabled, shape = shape)
             .semantics { this.selected = selected }
             .padding(horizontal = spacing.md, vertical = spacing.xs),
         contentAlignment = Alignment.Center,

@@ -29,6 +29,10 @@ import com.syna.app.ui.next.theme.LocalSynaSizes
  * on the top-left of the outline; a short radial glint appears in the same
  * place while the control is pressed and fades after release. Even if the
  * control is held for a minute, the light does not crawl.
+ *
+ * Press light: the rim brightens by up to 20% (`1.0 -> 1.20`) and a still
+ * full-surface sheen fades in over the same press duration. Both are driven by
+ * the caller's [glow] value, which is already reduced-motion aware.
  */
 @Composable
 fun Modifier.synaRim(
@@ -40,6 +44,7 @@ fun Modifier.synaRim(
     val sizes = LocalSynaSizes.current
     return this.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
+        val clip = Path().apply { addOutline(outline) }
         val rim = staticRimBrush(colors, size.width, size.height)
         val hairline = colors.hairlineStrong
         val glowRadius = size.minDimension * sizes.glowRadiusFraction
@@ -52,19 +57,28 @@ fun Modifier.synaRim(
             center = Offset(size.width * 0.16f, size.height * 0.01f),
             radius = glowRadius.coerceAtLeast(1f),
         )
+        val sheenBrush = Brush.linearGradient(
+            colors = listOf(
+                colors.specular.copy(alpha = 0.16f),
+                colors.specularSoft.copy(alpha = 0.05f),
+                colors.transparent,
+            ),
+            start = Offset.Zero,
+            end = Offset(size.width * 0.58f, size.height),
+        )
         onDrawBehind {
             drawOutline(
                 outline = outline,
                 color = hairline,
                 style = Stroke(width = sizes.strokeHairline.toPx()),
             )
+            val g = glow().coerceIn(0f, 1f)
             drawOutline(
                 outline = outline,
                 brush = rim,
-                alpha = intensity.coerceIn(0f, 1.5f),
+                alpha = (intensity * (1f + 0.20f * g)).coerceIn(0f, 1.5f),
                 style = Stroke(width = sizes.strokeRim.toPx()),
             )
-            val g = glow().coerceIn(0f, 1f)
             if (g > 0.01f) {
                 drawCircle(
                     brush = glowBrush,
@@ -72,6 +86,15 @@ fun Modifier.synaRim(
                     center = Offset(size.width * 0.16f, size.height * 0.01f),
                     alpha = g * 0.26f,
                 )
+            }
+        }
+        onDrawWithContent {
+            drawContent()
+            val sheen = glow().coerceIn(0f, 1f)
+            if (sheen > 0.01f) {
+                clipPath(clip) {
+                    drawRect(brush = sheenBrush, alpha = sheen * 0.55f)
+                }
             }
         }
     }

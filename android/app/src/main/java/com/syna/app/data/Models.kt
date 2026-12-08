@@ -944,6 +944,8 @@ data class ServerSummary(
     val active: Boolean,
     val backgroundSync: Boolean,
     val unread: Int,
+    /** Absolute path to the locally cached server photo, or blank when none. */
+    val avatarPath: String = "",
 )
 
 /** Verified public contact facts shown before a contact is added. */
@@ -1606,6 +1608,7 @@ fun PersistedState.serverSummaries(): List<ServerSummary> {
             active = true,
             backgroundSync = backgroundSync,
             unread = totalUnread(),
+            avatarPath = serverAvatarPath,
         )
     }
     for ((id, server) in serverStates) {
@@ -1618,6 +1621,7 @@ fun PersistedState.serverSummaries(): List<ServerSummary> {
             active = false,
             backgroundSync = server.backgroundSync,
             unread = server.messages.count { !it.outgoing && !it.read },
+            avatarPath = server.serverAvatarPath,
         )
     }
     return summaries.sortedWith(compareByDescending<ServerSummary> { it.active }.thenBy { it.name.lowercase() })

@@ -136,6 +136,8 @@ fun ContactsScreen(
                                     onShareInvite = callbacks.onShareInvite,
                                     onClearSearch = { callbacks.onQueryChange("") },
                                     onRetry = callbacks.onRetry,
+                                    serverName = state.serverName,
+                                    avatarPath = state.avatarPath,
                                     modifier = Modifier.padding(top = spacing.xxl),
                                 )
                             }
@@ -148,6 +150,8 @@ fun ContactsScreen(
                                     onShareInvite = callbacks.onShareInvite,
                                     onClearSearch = { callbacks.onQueryChange("") },
                                     onRetry = callbacks.onRetry,
+                                    serverName = state.serverName,
+                                    avatarPath = state.avatarPath,
                                     modifier = Modifier.padding(top = spacing.xxl),
                                 )
                             }
@@ -160,6 +164,8 @@ fun ContactsScreen(
                                     onShareInvite = callbacks.onShareInvite,
                                     onClearSearch = { callbacks.onQueryChange("") },
                                     onRetry = callbacks.onRetry,
+                                    serverName = state.serverName,
+                                    avatarPath = state.avatarPath,
                                     modifier = Modifier.padding(top = spacing.xxl),
                                 )
                             }

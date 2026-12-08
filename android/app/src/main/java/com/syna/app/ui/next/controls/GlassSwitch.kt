@@ -4,7 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,17 +19,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -40,9 +48,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.accent.drawAccentFill
+import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -61,40 +73,64 @@ fun GlassSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    interactive: Boolean = true,
+    dimWhenDisabled: Boolean = true,
 ) {
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
     val accentFill = LocalSynaAccentFill.current
     val reduced = LocalSynaReducedMotion.current
-    val press = rememberSynaPressState(enabled = enabled, releaseHaptic = false)
+    val haptics = rememberSynaHaptics()
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
     val interaction = press.interactionSource
     val progress = animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateSlowMs),
         label = "syna-switch-progress",
     )
-    val pressAmount = press.scale
     val trackWidth = sizes.switchWidth
     val trackHeight = sizes.switchHeight
     val knob = trackHeight - sizes.switchKnobInset * 2f
+    val dimAlpha = if (dimWhenDisabled) synaEnabledAlpha(enabled) else 1f
+    val toggleModifier = if (interactive) {
+        Modifier.toggleable(
+            value = checked,
+            onValueChange = { next ->
+                if (enabled) haptics.toggle(next)
+                onCheckedChange(next)
+            },
+            enabled = enabled,
+            role = Role.Switch,
+            interactionSource = interaction,
+        )
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = sizes.touchTarget, minHeight = sizes.touchTarget)
-            .toggleable(
-                value = checked,
-                onValueChange = onCheckedChange,
-                enabled = enabled,
-                role = Role.Switch,
-                interactionSource = interaction,
-            )
+            .alpha(dimAlpha)
+            .then(toggleModifier)
             .semantics {
                 contentDescription?.let { this.contentDescription = it }
                 stateDescription = if (checked) "On" else "Off"
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(trackWidth, trackHeight)) {
+        Canvas(
+            modifier = Modifier
+                .size(trackWidth, trackHeight)
+                .graphicsLayer {
+                    val s = press.scale.value
+                    scaleX = s
+                    scaleY = s
+                },
+        ) {
             val canvasW = this.size.width
             val canvasH = this.size.height
             val radius = canvasH / 2f
@@ -163,7 +199,36 @@ fun GlassSwitchRow(
     val colors = LocalSynaColors.current
     val spacing = LocalSynaSpacing.current
     val type = LocalSynaTypography.current
+    val radii = LocalSynaRadii.current
+    val haptics = rememberSynaHaptics()
     val fontScale = LocalDensity.current.fontScale
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
+    var focused by remember { mutableStateOf(false) }
+    val dimAlpha = synaEnabledAlpha(enabled)
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed && enabled) {
+            colors.ink.copy(alpha = 0.035f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "syna-switch-row-press",
+    )
+    val toggleModifier = Modifier.toggleable(
+        value = checked,
+        onValueChange = { next ->
+            if (enabled) haptics.toggle(next)
+            onCheckedChange(next)
+        },
+        enabled = enabled,
+        role = Role.Switch,
+        interactionSource = press.interactionSource,
+    )
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val stacked = maxWidth < com.syna.app.ui.next.theme.SynaDimens.sizes.stackBreakpoint && fontScale >= 1.45f
         val labelBlock: @Composable RowScope.() -> Unit = {
@@ -171,7 +236,7 @@ fun GlassSwitchRow(
                 Text(
                     text = label,
                     style = type.label,
-                    color = if (enabled) colors.ink else colors.inkTertiary,
+                    color = colors.ink,
                 )
                 if (supporting != null) {
                     Text(
@@ -187,6 +252,13 @@ fun GlassSwitchRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .alpha(dimAlpha)
+                    .clip(shape)
+                    .background(pressTint)
+                    .onFocusChanged { focused = it.isFocused }
+                    .then(toggleModifier)
+                    .synaFocusRing(visible = focused && enabled, shape = shape)
+                    .semantics { contentDescription = label }
                     .padding(horizontal = spacing.lg, vertical = spacing.md),
             ) {
                 Row(
@@ -215,7 +287,8 @@ fun GlassSwitchRow(
                         checked = checked,
                         onCheckedChange = onCheckedChange,
                         enabled = enabled,
-                        contentDescription = label,
+                        interactive = false,
+                        dimWhenDisabled = false,
                     )
                 }
             }
@@ -223,6 +296,13 @@ fun GlassSwitchRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .alpha(dimAlpha)
+                    .clip(shape)
+                    .background(pressTint)
+                    .onFocusChanged { focused = it.isFocused }
+                    .then(toggleModifier)
+                    .synaFocusRing(visible = focused && enabled, shape = shape)
+                    .semantics { contentDescription = label }
                     .defaultMinSize(minHeight = 56.dp)
                     .padding(horizontal = spacing.lg, vertical = spacing.md),
                 verticalAlignment = Alignment.CenterVertically,
@@ -241,7 +321,8 @@ fun GlassSwitchRow(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
                     enabled = enabled,
-                    contentDescription = label,
+                    interactive = false,
+                    dimWhenDisabled = false,
                 )
             }
         }

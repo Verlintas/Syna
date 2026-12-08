@@ -69,6 +69,7 @@ fun SearchScreen(
             header = {
                 SearchHeader(
                     serverName = state.serverName,
+                    avatarPath = state.avatarPath,
                     onClose = callbacks.onClose,
                 )
             },
@@ -159,6 +160,16 @@ fun SearchScreen(
                                                     message = message,
                                                     query = state.query,
                                                     onClick = { callbacks.onOpenMessage(message.id) },
+                                                    avatarPath = state.people
+                                                        .firstOrNull { person ->
+                                                            if (message.group) {
+                                                                message.senderName != null &&
+                                                                    person.displayName == message.senderName
+                                                            } else {
+                                                                person.id == message.chatId
+                                                            }
+                                                        }
+                                                        ?.avatarPath,
                                                 )
                                             }
                                         }
@@ -187,6 +198,8 @@ fun SearchScreen(
                                             error = false,
                                             onRetry = callbacks.onRetry,
                                             onClearQuery = { callbacks.onQueryChange("") },
+                                            serverName = state.serverName,
+                                            avatarPath = state.avatarPath,
                                             modifier = Modifier.padding(top = spacing.xl),
                                         )
                                     }
@@ -206,6 +219,8 @@ fun SearchScreen(
                                     error = false,
                                     onRetry = callbacks.onRetry,
                                     onClearQuery = { callbacks.onQueryChange("") },
+                                    serverName = state.serverName,
+                                    avatarPath = state.avatarPath,
                                     modifier = Modifier.padding(top = spacing.xl),
                                 )
                             }
@@ -217,6 +232,8 @@ fun SearchScreen(
                                     error = true,
                                     onRetry = callbacks.onRetry,
                                     onClearQuery = { callbacks.onQueryChange("") },
+                                    serverName = state.serverName,
+                                    avatarPath = state.avatarPath,
                                     modifier = Modifier.padding(top = spacing.xl),
                                 )
                             }

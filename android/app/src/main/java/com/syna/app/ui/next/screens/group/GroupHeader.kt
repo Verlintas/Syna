@@ -1,5 +1,10 @@
 package com.syna.app.ui.next.screens.group
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +23,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import com.syna.app.ui.next.controls.GlassAvatar
@@ -27,6 +34,8 @@ import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassMenu
 import com.syna.app.ui.next.controls.GlassMenuItem
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.screens.chat.ChatHeader
 import com.syna.app.ui.next.state.chat.ChatActions
 import com.syna.app.ui.next.state.chat.GroupActions
@@ -36,16 +45,19 @@ import com.syna.app.ui.next.state.chat.GroupRole
 import com.syna.app.ui.next.state.chat.GroupUiState
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * A group header reuses the conversation header. Group membership and invite
  * controls live in the conversation sheet, so the header stays as light as a
- * direct chat; the avatar opens the member list and the menu opens group info.
- * No second membership bar is drawn, since it would repeat the header count and
- * any presence figure would be invented: this protocol has no presence data.
+ * direct chat. The avatar opens the member list; the overflow button only opens
+ * its menu, where search and conversation info stay reachable. No second
+ * membership bar is drawn, since it would repeat the header count and any
+ * presence figure would be invented: this protocol has no presence data.
  */
 @Composable
 fun GroupChatHeader(
@@ -62,7 +74,10 @@ fun GroupChatHeader(
         typing = group.chat.typing,
         onBack = groupActions.onBack,
         onSearch = onSearch,
-        onOpenMenu = onOpenInfo,
+        // ChatHeader invokes this as soon as the overflow button is pressed.
+        // Opening Group Info here would skip the menu, so leave that press to
+        // the menu itself; its "Conversation info" item calls onOpenInfo.
+        onOpenMenu = {},
         onOpenProfile = onOpenMembers,
         onOpenInfo = onOpenInfo,
         onStartCall = { video -> chatActions.onStartCall(video) },
@@ -89,12 +104,43 @@ fun GroupMemberRow(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.sm)
     var menuOpen by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val press = rememberSynaPressState(enabled = true)
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) {
+            colors.ink.copy(alpha = 0.035f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "group-member-press",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (press.pressed) 0.995f else 1f,
+        animationSpec = if (reduced) snap() else tween(SynaMotion.PressMs),
+        label = "group-member-press-scale",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(radii.sm))
-            .clickable(role = Role.Button, onClick = onClick)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(shape)
+            .background(pressTint)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                interactionSource = press.interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = "Open ${member.name}",
+                onClick = onClick,
+            )
+            .synaFocusRing(visible = focused, shape = shape)
             .padding(horizontal = spacing.xs, vertical = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {

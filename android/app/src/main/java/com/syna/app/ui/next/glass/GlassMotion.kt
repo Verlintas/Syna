@@ -56,6 +56,10 @@ fun Modifier.synaReveal(
 /**
  * A static accent halo, used sparingly on primary controls and the QR frame.
  * This is a colored elevation shadow, not a looping pulse or a travelling rim.
+ *
+ * When [progress] is supplied, the shadow breathes with the caller's press
+ * value: at rest it stays at a low 28% elevation and rises to full elevation
+ * over the 260ms press transition. No layer animation runs while idle.
  */
 @Composable
 fun Modifier.synaAccentGlow(
@@ -63,14 +67,25 @@ fun Modifier.synaAccentGlow(
     color: Color = LocalSynaColors.current.accent,
     elevation: Dp = 18.dp,
     alpha: Float = 0.38f,
-): Modifier = if (alpha <= 0f) {
-    this
-} else {
-    this.shadow(
-        elevation = elevation,
-        shape = shape,
-        clip = false,
-        ambientColor = color.copy(alpha = alpha),
-        spotColor = color.copy(alpha = alpha),
-    )
+    progress: (() -> Float)? = null,
+): Modifier {
+    val density = LocalDensity.current
+    if (alpha <= 0f) return this
+    if (progress == null) {
+        return this.shadow(
+            elevation = elevation,
+            shape = shape,
+            clip = false,
+            ambientColor = color.copy(alpha = alpha),
+            spotColor = color.copy(alpha = alpha),
+        )
+    }
+    return this.graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        clip = false
+        this.shape = shape
+        shadowElevation = with(density) { (elevation * (0.28f + 0.72f * p)).toPx() }
+        ambientShadowColor = color.copy(alpha = alpha)
+        spotShadowColor = color.copy(alpha = alpha)
+    }
 }

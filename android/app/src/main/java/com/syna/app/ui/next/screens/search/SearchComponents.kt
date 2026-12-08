@@ -1,8 +1,9 @@
 package com.syna.app.ui.next.screens.search
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,10 +35,14 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,8 +65,10 @@ import com.syna.app.ui.next.controls.GlassDivider
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
-import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.screens.home.HomeSectionLabel
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.screens.home.TokenOrnament
 import com.syna.app.ui.next.state.home.Presence
 import com.syna.app.ui.next.state.home.SearchFileKind
@@ -74,15 +81,18 @@ import com.syna.app.ui.next.state.home.fileKindLabel
 import com.syna.app.ui.next.state.home.splitSearchMatch
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 @Composable
 fun SearchHeader(
     serverName: String,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    avatarPath: String = "",
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -110,13 +120,27 @@ fun SearchHeader(
                 color = colors.ink,
                 maxLines = 1,
             )
-            Text(
-                text = serverName,
-                style = type.bodySmall,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                if (serverName.isNotBlank()) {
+                    ServerGlyph(
+                        name = serverName,
+                        size = 18.dp,
+                        avatarPath = avatarPath,
+                    )
+                }
+                Text(
+                    text = serverName,
+                    style = type.bodySmall,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
         }
     }
 }
@@ -134,21 +158,30 @@ fun PersonResultRow(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    val interaction = remember(person.id) { MutableInteractionSource() }
-    val haptics = rememberSynaHaptics()
+    val radii = LocalSynaRadii.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(enabled = true)
+    var focused by remember { mutableStateOf(false) }
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) colors.ink.copy(alpha = 0.035f) else colors.transparent,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "search-person-press",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(shape)
+            .background(pressTint)
+            .onFocusChanged { focused = it.isFocused }
             .clickable(
-                interactionSource = interaction,
+                interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClickLabel = "Open ${person.displayName}",
-                onClick = {
-                    haptics.tap()
-                    onClick()
-                },
+                onClick = onClick,
             )
+            .synaFocusRing(visible = focused, shape = shape)
             .defaultMinSize(minHeight = sizes.listRowMinHeight)
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
@@ -215,26 +248,36 @@ fun MessageResultRow(
     query: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    avatarPath: String? = null,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    val interaction = remember(message.id) { MutableInteractionSource() }
-    val haptics = rememberSynaHaptics()
+    val radii = LocalSynaRadii.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(enabled = true)
+    var focused by remember { mutableStateOf(false) }
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) colors.ink.copy(alpha = 0.035f) else colors.transparent,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "search-message-press",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(shape)
+            .background(pressTint)
+            .onFocusChanged { focused = it.isFocused }
             .clickable(
-                interactionSource = interaction,
+                interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClickLabel = "Open message in ${message.chatTitle}",
-                onClick = {
-                    haptics.tap()
-                    onClick()
-                },
+                onClick = onClick,
             )
+            .synaFocusRing(visible = focused, shape = shape)
             .defaultMinSize(minHeight = sizes.listRowMinHeight)
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         verticalAlignment = Alignment.Top,
@@ -243,6 +286,7 @@ fun MessageResultRow(
         GlassAvatar(
             initials = message.initials,
             size = sizes.avatarMd,
+            image = rememberAvatarImage(avatarPath),
         )
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -333,21 +377,30 @@ fun FileResultRow(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    val interaction = remember(file.id) { MutableInteractionSource() }
-    val haptics = rememberSynaHaptics()
+    val radii = LocalSynaRadii.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(enabled = true)
+    var focused by remember { mutableStateOf(false) }
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) colors.ink.copy(alpha = 0.035f) else colors.transparent,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "search-file-press",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(shape)
+            .background(pressTint)
+            .onFocusChanged { focused = it.isFocused }
             .clickable(
-                interactionSource = interaction,
+                interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClickLabel = "Open ${file.name}",
-                onClick = {
-                    haptics.tap()
-                    onClick()
-                },
+                onClick = onClick,
             )
+            .synaFocusRing(visible = focused, shape = shape)
             .defaultMinSize(minHeight = sizes.listRowMinHeight)
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
@@ -494,6 +547,8 @@ fun SearchMessagePanel(
     onRetry: () -> Unit,
     onClearQuery: () -> Unit,
     modifier: Modifier = Modifier,
+    serverName: String = "",
+    avatarPath: String = "",
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -504,7 +559,16 @@ fun SearchMessagePanel(
             .padding(horizontal = spacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        TokenOrnament(modifier = Modifier.size(108.dp), compact = true)
+        if (serverName.isNotBlank()) {
+            ServerGlyph(
+                name = serverName,
+                size = 108.dp,
+                selected = true,
+                avatarPath = avatarPath,
+            )
+        } else {
+            TokenOrnament(modifier = Modifier.size(108.dp), compact = true)
+        }
         Text(
             text = title,
             style = type.heading,

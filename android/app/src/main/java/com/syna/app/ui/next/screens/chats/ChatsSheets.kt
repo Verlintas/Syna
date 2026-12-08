@@ -24,8 +24,6 @@ import com.syna.app.ui.next.controls.GlassSettingsRow
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
-import com.syna.app.ui.next.screens.home.InlineNotice
-import com.syna.app.ui.next.screens.home.InlineNoticeTone
 import com.syna.app.ui.next.state.home.ChatRowAction
 import com.syna.app.ui.next.state.home.ChatSummary
 import com.syna.app.ui.next.theme.LocalSynaColors
@@ -35,9 +33,10 @@ import com.syna.app.ui.next.theme.LocalSynaTypography
 /**
  * The new-conversation sheet.
  *
- * Three creation paths are always visible, followed by recent direct
- * conversations. It is the same sheet from the header overflow and the compose
- * control, so there is no second "new chat" surface to drift.
+ * A contact search, a group and a new contact are the three creation paths,
+ * followed by recent conversations. It is the same sheet from the header
+ * overflow and the compose control, so there is no second "new chat" surface to
+ * drift.
  */
 @Composable
 fun NewConversationSheet(
@@ -56,7 +55,7 @@ fun NewConversationSheet(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "New conversation",
-        description = "Start a direct message, gather a group, or add someone new.",
+        description = "Find a contact to message, gather a group, or add someone new.",
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -68,8 +67,8 @@ fun NewConversationSheet(
     ) {
         GlassSettingsRow(
             icon = Icons.Rounded.AddComment,
-            title = "Direct message",
-            subtitle = "Message one person on this server.",
+            title = "Find contacts",
+            subtitle = "Open Contacts and choose someone to message.",
             onClick = {
                 onNewChat()
                 onDismiss()
@@ -97,7 +96,7 @@ fun NewConversationSheet(
         if (recent.isNotEmpty()) {
             GlassDivider(modifier = Modifier.padding(vertical = spacing.sm))
             Text(
-                text = "Recent people",
+                text = "Recent conversations",
                 style = type.caption,
                 color = colors.inkTertiary,
                 modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
@@ -106,9 +105,9 @@ fun NewConversationSheet(
                 GlassListRow(
                     title = chat.title,
                     subtitle = if (chat.kind == com.syna.app.ui.next.state.home.ChatKind.GROUP) {
-                        "${chat.memberCount} members"
+                        if (chat.memberCount == 1) "1 member" else "${chat.memberCount} members"
                     } else {
-                        chat.presence.label.ifBlank { "Available" }
+                        chat.presence.label.takeIf { it.isNotBlank() }
                     },
                     leading = {
                         GlassAvatar(
@@ -124,12 +123,6 @@ fun NewConversationSheet(
                 )
             }
         }
-        InlineNotice(
-            text = "Starting a conversation sends a small key exchange to the server. " +
-                "Your message text is not readable by the relay.",
-            tone = InlineNoticeTone.INFO,
-            modifier = Modifier.padding(top = spacing.sm),
-        )
     }
 }
 
@@ -235,7 +228,7 @@ fun ChatActionSheet(
             modifier = Modifier.padding(start = spacing.lg, end = spacing.lg, top = spacing.xs),
         )
         Text(
-            text = "Actions apply to ${selected.serverId.ifBlank { "this server" }} only.",
+            text = "These actions apply on this server only.",
             style = LocalSynaTypography.current.caption,
             color = colors.inkTertiary,
             modifier = Modifier.padding(start = spacing.lg, top = spacing.xs, end = spacing.lg),

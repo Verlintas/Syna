@@ -69,6 +69,8 @@ data class ServerUi(
     val active: Boolean = false,
     val health: ServerHealth = ServerHealth.HEALTHY,
     val fingerprintShort: String = "",
+    /** Absolute path to the locally cached server photo, or blank when none. */
+    val avatarPath: String = "",
 ) {
     val monogram: String
         get() = name.trim().take(1).uppercase().ifBlank { "S" }
@@ -318,6 +320,8 @@ data class ContactsScreenState(
     val loading: Boolean = false,
     val error: String? = null,
     val selectedContactId: String? = null,
+    /** Active server's cached photo, or blank when none. */
+    val avatarPath: String = "",
 ) {
     val pendingCount: Int get() = requests.size
     val isQueryActive: Boolean get() = query.isNotBlank()
@@ -414,6 +418,8 @@ data class ProfileServerUi(
     val health: ServerHealth = ServerHealth.HEALTHY,
     val fingerprintShort: String = "",
     val active: Boolean = false,
+    /** Absolute path to the locally cached server photo, or blank when none. */
+    val avatarPath: String = "",
 ) {
     val monogram: String
         get() = name.trim().take(1).uppercase().ifBlank { "S" }
@@ -554,6 +560,8 @@ data class SearchScreenState(
     val files: List<SearchFileUi> = emptyList(),
     val recentQueries: List<String> = emptyList(),
     val error: String? = null,
+    /** Active server's cached photo, or blank when none. */
+    val avatarPath: String = "",
 ) {
     val resultCount: Int
         get() = people.size + messages.size + files.size

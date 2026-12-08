@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.screens.group
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,6 +45,7 @@ import com.syna.app.ui.next.state.chat.ChatTimelineItem
 import com.syna.app.ui.next.state.chat.GroupActions
 import com.syna.app.ui.next.state.chat.GroupUiState
 import com.syna.app.ui.next.state.chat.searchChatMessages
+import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import kotlinx.coroutines.delay
@@ -69,6 +71,7 @@ fun GroupChatScreen(
     val chatActions: ChatActions = actions.chat
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val colors = LocalSynaColors.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var searchOpen by remember(chat.search.open) { mutableStateOf(chat.search.open) }
@@ -203,13 +206,23 @@ fun GroupChatScreen(
         },
         bottomBar = {
             if (!searchOpen) {
-                ChatComposer(
-                    composer = chat.composer,
-                    actions = chatActions,
-                    canAttach = chat.capabilities.canAttach && disabledReason == null,
-                    canRecordVoice = chat.capabilities.canRecordVoice && disabledReason == null,
-                    disabledReason = disabledReason,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.sheet),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    ChatComposer(
+                        composer = chat.composer,
+                        actions = chatActions,
+                        modifier = Modifier
+                            .widthIn(max = sizes.contentMaxWidth)
+                            .fillMaxWidth(),
+                        canAttach = chat.capabilities.canAttach && disabledReason == null,
+                        canRecordVoice = chat.capabilities.canRecordVoice && disabledReason == null,
+                        disabledReason = disabledReason,
+                    )
+                }
             }
         },
     ) { contentModifier ->

@@ -37,6 +37,8 @@ data class PairingPreviewUi(
     val setupRequired: Boolean,
     val claimed: Boolean,
     val roleLabel: String,
+    /** Cached server photo if a previous connection already fetched one. */
+    val avatarPath: String = "",
 )
 
 enum class OnboardingFailureKind {

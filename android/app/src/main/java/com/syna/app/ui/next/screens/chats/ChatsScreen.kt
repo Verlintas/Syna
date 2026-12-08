@@ -63,6 +63,7 @@ import com.syna.app.ui.next.layout.SynaWithViewport
 import com.syna.app.ui.next.screens.home.HomeSectionLabel
 import com.syna.app.ui.next.screens.home.PreviewThemeFrame
 import com.syna.app.ui.next.screens.home.ScreenFootnote
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.screens.home.TokenOrnament
 import com.syna.app.ui.next.state.home.ChatFilter
 import com.syna.app.ui.next.state.home.ChatRowAction
@@ -70,6 +71,7 @@ import com.syna.app.ui.next.state.home.ChatsCallbacks
 import com.syna.app.ui.next.state.home.ChatsEmptyReason
 import com.syna.app.ui.next.state.home.ChatsScreenState
 import com.syna.app.ui.next.state.home.HomeFixtures
+import com.syna.app.ui.next.state.home.ServerUi
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -170,6 +172,7 @@ fun ChatsScreen(
                                     ChatsEmptyPanel(
                                         reason = ChatsEmptyReason.ERROR,
                                         query = state.query,
+                                        server = state.server,
                                         onNewConversation = {
                                             callbacks.onCompose()
                                             newConversationOpen = true
@@ -187,6 +190,7 @@ fun ChatsScreen(
                                     ChatsEmptyPanel(
                                         reason = ChatsEmptyReason.NO_CONVERSATIONS,
                                         query = state.query,
+                                        server = state.server,
                                         onNewConversation = {
                                             callbacks.onCompose()
                                             newConversationOpen = true
@@ -205,6 +209,7 @@ fun ChatsScreen(
                                         ChatsEmptyPanel(
                                             reason = state.emptyReason,
                                             query = state.query,
+                                            server = state.server,
                                             onNewConversation = {
                                                 callbacks.onCompose()
                                                 newConversationOpen = true
@@ -378,6 +383,7 @@ private fun ChatsLoadingRow() {
 private fun ChatsEmptyPanel(
     reason: ChatsEmptyReason,
     query: String,
+    server: ServerUi,
     onNewConversation: () -> Unit,
     onNewGroup: () -> Unit,
     onFindContacts: () -> Unit,
@@ -422,7 +428,17 @@ private fun ChatsEmptyPanel(
         // fold at 320dp/200%. At that scale the words carry the state and the
         // ornament is dropped entirely.
         if (!largeText) {
-            TokenOrnament(modifier = Modifier.size(118.dp))
+            if (server.id.isNotBlank()) {
+                ServerGlyph(
+                    name = server.name,
+                    size = 118.dp,
+                    health = server.health,
+                    selected = true,
+                    avatarPath = server.avatarPath,
+                )
+            } else {
+                TokenOrnament(modifier = Modifier.size(118.dp))
+            }
         }
         Text(
             text = title,

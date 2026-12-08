@@ -526,6 +526,23 @@ class ModelsTest {
     }
 
     @Test
+    fun serverSummariesCarryCachedAvatarPaths() {
+        val state = PersistedState(
+            serverIdHex = alice,
+            serverAvatarPath = "/avatars/home.png",
+            serverStates = mapOf(
+                bob to PersistedServerState(
+                    serverIdHex = bob,
+                    serverAvatarPath = "/avatars/work.png",
+                ),
+            ),
+        )
+        val summaries = state.serverSummaries()
+        assertEquals("/avatars/home.png", summaries.first { it.id == alice }.avatarPath)
+        assertEquals("/avatars/work.png", summaries.first { it.id == bob }.avatarPath)
+    }
+
+    @Test
     fun activeServerIsNotDuplicatedByItsSnapshot() {
         val state = PersistedState(
             serverIdHex = alice,

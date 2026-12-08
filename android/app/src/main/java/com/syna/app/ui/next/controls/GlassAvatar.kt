@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.controls
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,7 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,7 +64,13 @@ fun GlassAvatar(
     val accentBrush = LocalSynaAccentBrush.current
     val density = LocalDensity.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val ringSize = size + sizes.avatarRingGap * 2f
+    val ringPresence by animateFloatAsState(
+        targetValue = if (online || selected) 1f else 0f,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-avatar-ring",
+    )
 
     Box(
         modifier = modifier
@@ -73,8 +80,9 @@ fun GlassAvatar(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (online || selected) {
+        if (ringPresence > 0.01f) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val alpha = ringPresence.coerceIn(0f, 1f)
                 val radius = size.toPx() / 2f + sizes.avatarRingStroke.toPx() * 0.66f
                 val brush = if (selected) {
                     accentBrush
@@ -86,7 +94,10 @@ fun GlassAvatar(
                 drawCircle(
                     brush = brush,
                     radius = radius,
-                    style = Stroke(width = sizes.avatarRingStroke.toPx()),
+                    alpha = alpha,
+                    style = Stroke(
+                        width = (sizes.avatarRingStroke.toPx() * alpha).coerceAtLeast(0.5f),
+                    ),
                 )
             }
         }
@@ -112,7 +123,6 @@ fun GlassAvatar(
                     maxLines = 1,
                 )
             }
-            val reduced = LocalSynaReducedMotion.current
             AnimatedContent(
                 targetState = image,
                 modifier = Modifier.fillMaxSize(),

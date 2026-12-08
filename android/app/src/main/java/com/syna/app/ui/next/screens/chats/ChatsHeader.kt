@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +47,7 @@ import com.syna.app.ui.next.controls.GlassMenuItem
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
@@ -147,7 +149,8 @@ private fun ServerSwitcherDropdown(
     val elevation = LocalSynaElevation.current
     val press = rememberSynaPressState(enabled = true, releaseHaptic = false)
     val shape = RoundedCornerShape(radii.pill)
-    var expanded by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
 
     GlassMenu(
         expanded = expanded,
@@ -161,14 +164,16 @@ private fun ServerSwitcherDropdown(
                     append(" · ")
                     append(serverRoleDescription(server.roleLabel))
                 },
-                trailing = if (server.id == state.server.id) {
-                    "Active"
-                } else if (server.unread > 0) {
-                    server.unread.toString()
-                } else {
-                    null
+                trailing = if (server.unread > 0) server.unread.toString() else null,
+                selected = server.id == state.server.id,
+                leading = {
+                    ServerGlyph(
+                        name = server.name,
+                        size = 24.dp,
+                        health = server.health,
+                        avatarPath = server.avatarPath,
+                    )
                 },
-                icon = null,
                 onClick = {
                     expanded = false
                     callbacks.onServerSelect(server.id)
@@ -195,6 +200,7 @@ private fun ServerSwitcherDropdown(
                     )
                     .synaRim(shape = shape)
                     .clip(shape)
+                    .onFocusChanged { focused = it.isFocused }
                     .clickable(
                         interactionSource = press.interactionSource,
                         indication = null,
@@ -202,6 +208,7 @@ private fun ServerSwitcherDropdown(
                         onClickLabel = "Switch server, currently ${state.server.name}",
                         onClick = { expanded = !expanded },
                     )
+                    .synaFocusRing(visible = focused, shape = shape)
                     .padding(horizontal = spacing.sm, vertical = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
@@ -220,6 +227,7 @@ private fun ServerSwitcherDropdown(
                             name = server.name,
                             size = 28.dp,
                             health = server.health,
+                            avatarPath = server.avatarPath,
                         )
                         Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(

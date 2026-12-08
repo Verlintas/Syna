@@ -57,6 +57,8 @@ fun ServerAddressChangeSheet(
     onPreview: suspend (String) -> ServerAddressPreview,
     onApply: suspend (ServerAddressPreview, Boolean) -> Unit,
     onDismiss: () -> Unit,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     if (!visible) return
     val colors = LocalSynaColors.current
@@ -123,6 +125,10 @@ fun ServerAddressChangeSheet(
         title = "Change server address",
         description = currentUrl,
     ) {
+        ServerIdentityHeader(
+            serverName = serverName,
+            serverAvatarPath = serverAvatarPath,
+        )
         Text(
             text = "Use this when the same relay moved to a new HTTPS address. Identity, " +
                 "contacts, groups and local history stay on this device.",
@@ -225,6 +231,8 @@ fun ServerBansSheet(
     onCreate: suspend (String, String?) -> Unit,
     onUnban: suspend (String) -> Unit,
     onDismiss: () -> Unit,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     if (!visible) return
     val colors = LocalSynaColors.current
@@ -276,6 +284,10 @@ fun ServerBansSheet(
         title = "Banned identities",
         description = "Owner-only admission control for this relay.",
     ) {
+        ServerIdentityHeader(
+            serverName = serverName,
+            serverAvatarPath = serverAvatarPath,
+        )
         Column(modifier = Modifier.fillMaxWidth()) {
             bans.forEach { ban ->
                 Row(
@@ -372,6 +384,8 @@ fun ServerOwnershipTransferSheet(
     selfIdHex: String,
     onTransfer: suspend (String) -> Unit,
     onDismiss: () -> Unit,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     if (!visible) return
     val colors = LocalSynaColors.current
@@ -389,6 +403,10 @@ fun ServerOwnershipTransferSheet(
         title = "Transfer ownership",
         description = "The selected member becomes the only relay owner.",
     ) {
+        ServerIdentityHeader(
+            serverName = serverName,
+            serverAvatarPath = serverAvatarPath,
+        )
         Text(
             text = "Ownership transfer is immediate. You become a member and cannot transfer " +
                 "the relay back unless the new owner does it.",

@@ -1533,6 +1533,8 @@ fun SynaNextApp(repository: SynaRepository) {
                                 contacts = snapshot.state.visibleContacts().map {
                                     it.toContactUi(snapshot.state)
                                 },
+                                serverName = snapshot.state.serverName,
+                                serverAvatarPath = snapshot.state.serverAvatarPath,
                                 busy = createGroupBusy,
                                 error = createGroupError,
                                 onDismiss = { createGroupOpen = false },
@@ -1558,6 +1560,8 @@ fun SynaNextApp(repository: SynaRepository) {
                         if (joinGroupOpen) {
                             NextJoinGroupSheet(
                                 visible = true,
+                                serverName = snapshot.state.serverName,
+                                serverAvatarPath = snapshot.state.serverAvatarPath,
                                 busy = joinGroupBusy,
                                 error = joinGroupError,
                                 result = joinGroupResult,
@@ -1682,6 +1686,8 @@ fun SynaNextApp(repository: SynaRepository) {
                         qrViewer?.let { viewer ->
                             QrViewerScreen(
                                 state = viewer,
+                                serverName = snapshot.state.serverName,
+                                serverAvatarPath = snapshot.state.serverAvatarPath,
                                 actions = QrActions(
                                     onBack = { qrViewer = null },
                                     onCopy = {
@@ -1801,6 +1807,8 @@ fun SynaNextApp(repository: SynaRepository) {
                         NextShareTargetSheet(
                             shared = shared,
                             targets = snapshot.shareTargets(),
+                            serverName = snapshot.state.serverName,
+                            serverAvatarPath = snapshot.state.serverAvatarPath,
                             busy = shareSending,
                             status = shareStatus,
                             error = shareError,

@@ -36,6 +36,7 @@ import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassToastHost
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.rememberGlassToastState
+import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.layout.SynaWithViewport
 import com.syna.app.ui.next.screens.home.PreviewThemeFrame
@@ -75,6 +76,28 @@ fun AppLockScreen(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val layoutDirection = LocalLayoutDirection.current
+    val haptics = rememberSynaHaptics()
+    var previousError by remember { mutableStateOf(state.error) }
+    var previousLockedOut by remember { mutableStateOf(state.isLockedOut) }
+    var previousUnlocked by remember { mutableStateOf(state.unlocked) }
+    var previousUnlocking by remember { mutableStateOf(state.unlocking) }
+
+    LaunchedEffect(state.error, state.isLockedOut, state.unlocked, state.unlocking) {
+        val lockedOut = state.isLockedOut
+        val unlocked = state.unlocked
+        val unlocking = state.unlocking
+        val failedAttempt = !unlocking && previousUnlocking && state.error != null
+        when {
+            unlocked && !previousUnlocked -> haptics.confirm()
+            lockedOut && !previousLockedOut -> haptics.warn()
+            failedAttempt || (state.error != null && state.error != previousError) ->
+                haptics.reject()
+        }
+        previousError = state.error
+        previousLockedOut = lockedOut
+        previousUnlocked = unlocked
+        previousUnlocking = unlocking
+    }
 
     LaunchedEffect(
         state.mode,

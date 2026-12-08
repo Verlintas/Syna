@@ -1,9 +1,10 @@
 package com.syna.app.ui.next.screens.composer
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -16,6 +17,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -26,14 +28,18 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -64,8 +70,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassButton
@@ -138,7 +151,8 @@ fun ComposerTray(
 /**
  * The chat text field. It is a hand-decorated BasicTextField: no Material
  * TextField participates, the placeholder is ours, and focus is surfaced so the
- * caller can expand the field and hide the attach action.
+ * caller can close transient trays. Focus also animates the border, glass tint
+ * and stroke width over the shared state duration.
  */
 @Composable
 fun ComposerField(
@@ -158,9 +172,30 @@ fun ComposerField(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(radii.lg)
+    val motionMs = if (reduced) 0 else SynaMotion.StateMs
+    val borderWidth by animateDpAsState(
+        targetValue = if (focused) sizes.strokeFocus else sizes.strokeHairline,
+        animationSpec = tween(motionMs),
+        label = "composer-field-border-width",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) colors.accent else colors.hairline,
+        animationSpec = tween(motionMs),
+        label = "composer-field-border-color",
+    )
+    val glassTint by animateColorAsState(
+        targetValue = if (focused) {
+            lerp(colors.fieldFill, colors.accent, 0.08f)
+        } else {
+            colors.fieldFill
+        },
+        animationSpec = tween(motionMs),
+        label = "composer-field-glass-tint",
+    )
     LaunchedEffect(focused) { onFocusChange(focused) }
 
     Box(
@@ -169,14 +204,14 @@ fun ComposerField(
             .defaultMinSize(minHeight = sizes.touchTarget)
             .synaGlass(
                 shape = shape,
-                tint = colors.fieldFill,
+                tint = glassTint,
                 emphasized = focused,
                 elevation = 3.dp,
             )
             .clip(shape)
             .border(
-                width = if (focused) sizes.strokeFocus else sizes.strokeHairline,
-                color = if (focused) colors.accent else colors.hairline,
+                width = borderWidth,
+                color = borderColor,
                 shape = shape,
             )
             .padding(horizontal = spacing.md, vertical = spacing.sm),
@@ -187,6 +222,9 @@ fun ComposerField(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.CenterStart)
+                .semantics {
+                    if (placeholder.isNotBlank()) contentDescription = placeholder
+                }
                 .then(
                     if (focusRequester != null) {
                         Modifier.focusRequester(focusRequester)
@@ -213,6 +251,8 @@ fun ComposerField(
                             style = type.body,
                             color = colors.inkTertiary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clearAndSetSemantics { },
                         )
                     }
                     inner()
@@ -233,6 +273,7 @@ fun ComposerActions(
     attachEnabled: Boolean = true,
     voiceEnabled: Boolean = true,
     showAttach: Boolean = true,
+    attachExpanded: Boolean = false,
 ) {
     val sizes = LocalSynaSizes.current
     val reduced = LocalSynaReducedMotion.current
@@ -259,55 +300,63 @@ fun ComposerActions(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
-        if (showAttach) {
-            GlassIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = "Add attachment",
-                onClick = onAttach,
-                enabled = attachEnabled,
-                size = sizes.touchTarget,
-                iconSize = sizes.iconLg,
-                tone = SynaIconTone.GLASS,
-            )
-        }
-        Crossfade(
-            targetState = canSend,
-            animationSpec = tween(if (reduced) 1 else SynaMotion.StateMs),
-            label = "syna-composer-action",
-        ) { sending ->
-            if (sending) {
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = sendScale.value
-                        scaleY = sendScale.value
-                        rotationZ = sendRotation.value
-                    },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    GlassIconButton(
-                        icon = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send message",
-                        onClick = {
-                            sendPulse += 1
-                            onSend()
-                        },
-                        size = sizes.touchTarget,
-                        iconSize = sizes.iconLg,
-                        tone = SynaIconTone.ACCENT,
-                    )
+        // The attach slot never changes width, so the field no longer jumps when
+        // focus (or the tray) changes. `showAttach` is kept for API compatibility;
+        // the action is always present and simply disabled when attaching is off.
+        GlassIconButton(
+            icon = Icons.Rounded.Add,
+            contentDescription = if (attachExpanded) {
+                "Close attachment options"
+            } else {
+                "Add attachment"
+            },
+            onClick = onAttach,
+            enabled = attachEnabled,
+            size = sizes.touchTarget,
+            iconSize = sizes.iconLg,
+            tone = SynaIconTone.GLASS,
+            selected = attachExpanded,
+            onClickLabel = if (attachExpanded) "Collapse" else "Expand",
+            modifier = Modifier.semantics {
+                stateDescription = if (attachExpanded) "Expanded" else "Collapsed"
+            },
+        )
+        // One stable action slot: the send and mic actions never coexist, so an
+        // outgoing node cannot stay clickable under the incoming one.
+        val sending = canSend
+        GlassIconButton(
+            icon = if (sending) {
+                Icons.AutoMirrored.Rounded.Send
+            } else {
+                Icons.Rounded.Mic
+            },
+            contentDescription = if (sending) {
+                "Send message"
+            } else {
+                "Record a voice message"
+            },
+            onClick = {
+                if (sending) {
+                    sendPulse += 1
+                    onSend()
+                } else {
+                    onVoiceMode()
+                }
+            },
+            enabled = if (sending) true else voiceEnabled,
+            size = sizes.touchTarget,
+            iconSize = sizes.iconLg,
+            tone = if (sending) SynaIconTone.ACCENT else SynaIconTone.GLASS,
+            modifier = if (sending) {
+                Modifier.graphicsLayer {
+                    scaleX = sendScale.value
+                    scaleY = sendScale.value
+                    rotationZ = sendRotation.value
                 }
             } else {
-                GlassIconButton(
-                    icon = Icons.Rounded.Mic,
-                    contentDescription = "Record a voice message",
-                    onClick = onVoiceMode,
-                    enabled = voiceEnabled,
-                    size = sizes.touchTarget,
-                    iconSize = sizes.iconLg,
-                    tone = SynaIconTone.GLASS,
-                )
-            }
-        }
+                Modifier
+            },
+        )
     }
 }
 
@@ -323,26 +372,32 @@ fun ComposerAttachTray(
     onDismiss: () -> Unit,
 ) {
     val spacing = LocalSynaSpacing.current
-    val colors = LocalSynaColors.current
-    FlowRow(
+    val sizes = LocalSynaSizes.current
+    val scrollState = rememberScrollState()
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = spacing.sm),
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            .padding(top = spacing.sm)
+            .heightIn(max = sizes.touchTarget * 4)
+            .verticalScroll(scrollState),
     ) {
-        AttachChoice("Photos", Icons.Rounded.InsertPhoto, onPick, AttachmentOption.PHOTO)
-        AttachChoice("Camera", Icons.Rounded.PhotoCamera, onPick, AttachmentOption.CAMERA)
-        AttachChoice("File", Icons.Rounded.Folder, onPick, AttachmentOption.FILE)
-        AttachChoice("Audio", Icons.Rounded.VoiceChat, onPick, AttachmentOption.AUDIO)
-        AttachChoice("Contact", Icons.Rounded.Person, onPick, AttachmentOption.CONTACT)
-        GlassButton(
-            text = "Close",
-            onClick = onDismiss,
-            variant = SynaButtonVariant.GHOST,
-            size = SynaButtonSize.SMALL,
-            leadingIcon = Icons.Rounded.Close,
-        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            AttachChoice("Photos", Icons.Rounded.InsertPhoto, onPick, AttachmentOption.PHOTO)
+            AttachChoice("Camera", Icons.Rounded.PhotoCamera, onPick, AttachmentOption.CAMERA)
+            AttachChoice("File", Icons.Rounded.Folder, onPick, AttachmentOption.FILE)
+            AttachChoice("Audio", Icons.Rounded.VoiceChat, onPick, AttachmentOption.AUDIO)
+            GlassButton(
+                text = "Close",
+                onClick = onDismiss,
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.Close,
+            )
+        }
     }
 }
 
@@ -407,12 +462,14 @@ fun ReplyEditBar(
                 style = type.caption,
                 color = if (accent) colors.accent else colors.inkSecondary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = edit?.originalText ?: reply?.preview.orEmpty(),
                 style = type.bodySmall,
                 color = colors.ink,
                 maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         GlassIconButton(
@@ -450,7 +507,8 @@ fun PendingAttachments(
         pending.forEach { item ->
             Row(
                 modifier = Modifier
-                    .width(212.dp)
+                    .widthIn(max = sizes.menuMaxWidth)
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(radii.sm))
                     .background(colors.surfaceRaised)
                     .padding(start = spacing.sm, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
@@ -478,16 +536,18 @@ fun PendingAttachments(
                         style = type.caption,
                         color = colors.ink,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = when {
-                            item.failed -> "Upload failed · tap send to retry"
+                            item.failed -> "Upload failed"
                             item.isUploading -> formatFileSize(item.bytes)
                             else -> formatFileSize(item.bytes)
                         },
                         style = type.micro,
                         color = if (item.failed) colors.danger else colors.inkSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (item.isUploading) {
                         GlassLinearProgress(
@@ -545,6 +605,7 @@ fun BurnPolicyChip(
             style = type.caption,
             color = colors.warning,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f, fill = false)
                 .padding(end = spacing.xs),
@@ -587,90 +648,103 @@ fun VoiceRecorderBar(
     val sizes = LocalSynaSizes.current
     val reduced = LocalSynaReducedMotion.current
     val cancel = recording.cancelArmed
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(radii.lg))
             .background(if (cancel) colors.danger.copy(alpha = 0.12f) else colors.surfaceRaised)
             .padding(start = spacing.md, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
-        val dotColor = if (cancel) colors.danger else colors.accent
-        val pulse = if (reduced) {
-            0.5f
-        } else {
-            val transition = rememberInfiniteTransition(label = "syna-recording-pulse")
-            val value by transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1_000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "syna-recording-pulse-phase",
-            )
-            value
-        }
-        Box(
-            modifier = Modifier.size(22.dp),
-            contentAlignment = Alignment.Center,
+        val compact = maxWidth < 320.dp || LocalDensity.current.fontScale >= 1.45f
+        val gap = if (compact) spacing.xs else spacing.sm
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                if (!reduced) {
-                    val radius = size.minDimension / 2f
-                    drawCircle(
-                        color = dotColor.copy(alpha = 0.22f * (1f - pulse)),
-                        radius = radius * (0.52f + 0.48f * pulse),
+            if (!compact) {
+                val dotColor = if (cancel) colors.danger else colors.accent
+                val pulse = if (reduced) {
+                    0.5f
+                } else {
+                    val transition = rememberInfiniteTransition(label = "syna-recording-pulse")
+                    val value by transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1_000, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "syna-recording-pulse-phase",
+                    )
+                    value
+                }
+                Box(
+                    modifier = Modifier.size(22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        if (!reduced) {
+                            val radius = size.minDimension / 2f
+                            drawCircle(
+                                color = dotColor.copy(alpha = 0.22f * (1f - pulse)),
+                                radius = radius * (0.52f + 0.48f * pulse),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
                     )
                 }
             }
-            Box(
+            Text(
+                text = formatElapsed(recording.elapsedMs),
+                style = type.monoStrong,
+                color = if (cancel) colors.danger else colors.ink,
+                maxLines = 1,
+            )
+            VoiceWaveformBars(
+                amplitudes = recording.amplitudes,
+                progress = 1f,
+                animate = true,
                 modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
+                    .weight(1f)
+                    .height(if (compact) sizes.iconLg else 30.dp),
+                activeColor = if (cancel) colors.danger else colors.accent,
+            )
+            if (!compact) {
+                if (recording.locked) {
+                    // Locked recording: stopping must not delete audio. This is
+                    // stop-and-send; discard stays available through the label.
+                    GlassIconButton(
+                        icon = Icons.Rounded.Stop,
+                        contentDescription = "Stop and send recording",
+                        onClick = onSend,
+                        size = sizes.touchTarget,
+                        iconSize = sizes.iconSm,
+                        tone = SynaIconTone.ACCENT,
+                    )
+                } else if (onLock != null) {
+                    GlassIconButton(
+                        icon = Icons.Rounded.Lock,
+                        contentDescription = "Lock recording",
+                        onClick = onLock,
+                        size = sizes.touchTarget,
+                        iconSize = sizes.iconSm,
+                        tone = SynaIconTone.GLASS,
+                    )
+                }
+            }
+            GlassButton(
+                text = if (cancel) "Discard" else "Send",
+                onClick = if (cancel) onCancel else onSend,
+                variant = if (cancel) SynaButtonVariant.DANGER else SynaButtonVariant.PRIMARY,
+                size = SynaButtonSize.SMALL,
             )
         }
-        Text(
-            text = formatElapsed(recording.elapsedMs),
-            style = type.monoStrong,
-            color = if (cancel) colors.danger else colors.ink,
-        )
-        VoiceWaveformBars(
-            amplitudes = recording.amplitudes,
-            progress = 1f,
-            animate = true,
-            modifier = Modifier
-                .weight(1f)
-                .height(30.dp),
-            activeColor = if (cancel) colors.danger else colors.accent,
-        )
-        if (recording.locked) {
-            GlassIconButton(
-                icon = Icons.Rounded.Stop,
-                contentDescription = "Stop recording",
-                onClick = onCancel,
-                size = sizes.touchTarget,
-                iconSize = sizes.iconSm,
-                tone = SynaIconTone.GLASS,
-            )
-        } else if (onLock != null) {
-            GlassIconButton(
-                icon = Icons.Rounded.Lock,
-                contentDescription = "Lock recording",
-                onClick = onLock,
-                size = sizes.touchTarget,
-                iconSize = sizes.iconSm,
-                tone = SynaIconTone.GLASS,
-            )
-        }
-        GlassButton(
-            text = if (cancel) "Discard" else "Send",
-            onClick = if (cancel) onCancel else onSend,
-            variant = if (cancel) SynaButtonVariant.DANGER else SynaButtonVariant.PRIMARY,
-            size = SynaButtonSize.SMALL,
-        )
     }
 }
 

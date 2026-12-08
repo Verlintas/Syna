@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -16,11 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -37,10 +39,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
+import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -66,8 +69,13 @@ fun GlassSlider(
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
     val accentBrush = LocalSynaAccentBrush.current
-    val reduced = LocalSynaReducedMotion.current
-    val press = rememberSynaPressState(enabled = enabled, releaseHaptic = false)
+    val haptics = rememberSynaHaptics()
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
+    val dimAlpha = synaEnabledAlpha(enabled)
     var widthPx by remember { mutableFloatStateOf(1f) }
     val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
     val normalized = ((value - valueRange.start) / span).coerceIn(0f, 1f)
@@ -83,9 +91,16 @@ fun GlassSlider(
         return raw.coerceIn(valueRange.start, valueRange.endInclusive)
     }
 
+    fun stepIndexOf(candidate: Float): Int = if (steps <= 0) {
+        0
+    } else {
+        (((candidate - valueRange.start) / span) * (steps + 1)).roundToInt()
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(dimAlpha)
             .defaultMinSize(minHeight = sizes.touchTarget)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(enabled, valueRange, steps, widthPx) {
@@ -94,19 +109,41 @@ fun GlassSlider(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pressInteraction = PressInteraction.Press(down.position)
                     press.interactionSource.tryEmit(pressInteraction)
-                    onValueChange(valueForX(down.position.x))
-                    down.consume()
-                    var event = awaitPointerEvent()
-                    while (event.changes.any { it.pressed }) {
-                        val change = event.changes.firstOrNull { it.pressed }
-                        if (change != null) {
-                            onValueChange(valueForX(change.position.x))
-                            change.consume()
+                    var completed = false
+                    try {
+                        val downValue = valueForX(down.position.x)
+                        var lastTickValue = downValue
+                        haptics.selectionTick()
+                        onValueChange(downValue)
+                        down.consume()
+                        var event = awaitPointerEvent()
+                        while (event.changes.any { it.pressed }) {
+                            val change = event.changes.firstOrNull { it.pressed }
+                            if (change != null) {
+                                val next = valueForX(change.position.x)
+                                if (steps > 0 && stepIndexOf(next) != stepIndexOf(lastTickValue)) {
+                                    haptics.selectionTick()
+                                    lastTickValue = next
+                                }
+                                onValueChange(next)
+                                change.consume()
+                            }
+                            event = awaitPointerEvent()
                         }
-                        event = awaitPointerEvent()
+                        completed = true
+                    } finally {
+                        if (completed) {
+                            press.interactionSource.tryEmit(
+                                PressInteraction.Release(pressInteraction),
+                            )
+                            haptics.confirm()
+                            onValueChangeFinished?.invoke()
+                        } else {
+                            press.interactionSource.tryEmit(
+                                PressInteraction.Cancel(pressInteraction),
+                            )
+                        }
                     }
-                    press.interactionSource.tryEmit(PressInteraction.Release(pressInteraction))
-                    onValueChangeFinished?.invoke()
                 }
             }
             .semantics {
@@ -180,7 +217,10 @@ fun GlassSlider(
                     )
                 }
             }
-            val swell = if (press.glow.value > 0.01f) 1.14f else 1f
+            // The swell is driven by the press glow, which itself settles over
+            // SynaMotion.PressMs (release fades over GlintMs) and snaps under
+            // reduced motion. No separate snap threshold.
+            val swell = 1f + press.glow.value.coerceIn(0f, 1f) * 0.16f
             drawCircle(
                 color = colors.glassShadow.copy(alpha = 0.20f),
                 radius = thumbRadius * swell + 1.5.dp.toPx(),
@@ -222,6 +262,16 @@ fun GlassSliderRow(
     val colors = LocalSynaColors.current
     val spacing = LocalSynaSpacing.current
     val type = LocalSynaTypography.current
+    val labelColor by animateColorAsState(
+        targetValue = if (enabled) colors.ink else colors.inkTertiary,
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "syna-slider-label-color",
+    )
+    val valueColor by animateColorAsState(
+        targetValue = if (enabled) colors.inkSecondary else colors.inkTertiary.copy(alpha = 0.7f),
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "syna-slider-value-color",
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -235,14 +285,14 @@ fun GlassSliderRow(
             Text(
                 text = label,
                 style = type.label,
-                color = if (enabled) colors.ink else colors.inkTertiary,
+                color = labelColor,
                 modifier = Modifier.weight(1f),
             )
             if (valueText != null) {
                 Text(
                     text = valueText,
                     style = type.mono,
-                    color = colors.inkSecondary,
+                    color = valueColor,
                     modifier = Modifier.padding(start = spacing.sm),
                 )
             }

@@ -33,6 +33,9 @@ fun rememberAvatarImage(path: String?, maxPx: Int = 384): ImageBitmap? {
         key1 = path,
         key2 = maxPx,
     ) {
+        // A changed path must never keep showing the previous avatar while the
+        // new file decodes, so clear synchronously when the producer restarts.
+        value = null
         value = withContext(Dispatchers.IO) {
             val file = path?.takeIf { it.isNotBlank() }?.let(::File)
             if (file == null || !file.isFile) {

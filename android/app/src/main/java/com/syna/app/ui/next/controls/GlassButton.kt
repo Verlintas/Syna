@@ -1,5 +1,11 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,7 +14,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +44,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -48,6 +54,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaAccentGlow
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
@@ -108,7 +116,7 @@ fun GlassButton(
     onClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = null,
-    releaseHaptic: Boolean = true,
+    releaseHaptic: Boolean = false,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -118,6 +126,7 @@ fun GlassButton(
     val elevationTokens = LocalSynaElevation.current
     val accentBrush = LocalSynaAccentBrush.current
     val accentFill = LocalSynaAccentFill.current
+    val reduced = LocalSynaReducedMotion.current
     val shape = RoundedCornerShape(radii.pill)
     val interactive = enabled && !loading
     val press = rememberSynaPressState(
@@ -126,6 +135,7 @@ fun GlassButton(
         releaseHaptic = releaseHaptic,
     )
     var focused by remember { mutableStateOf(false) }
+    val enabledAlpha = synaEnabledAlpha(enabled)
     val textStyle = if (size == SynaButtonSize.LARGE) type.buttonLarge else type.button
     val accentTextStyle = remember(textStyle, accentBrush) {
         textStyle.copy(brush = accentBrush)
@@ -159,7 +169,7 @@ fun GlassButton(
         modifier = modifier
             .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
             .defaultMinSize(minWidth = sizes.touchTarget, minHeight = size.minHeight)
-            .alpha(if (enabled) 1f else 0.42f)
+            .alpha(enabledAlpha)
             .synaPress(press)
             .then(
                 if (variant == SynaButtonVariant.PRIMARY && enabled) {
@@ -167,6 +177,7 @@ fun GlassButton(
                         shape = shape,
                         elevation = 14.dp,
                         alpha = 0.24f,
+                        progress = { press.glow.value },
                     )
                 } else {
                     Modifier
@@ -185,6 +196,7 @@ fun GlassButton(
                 elevation = elevationTokens.medium,
             )
             .clip(shape)
+            .onFocusChanged { focused = it.isFocused }
             .combinedClickable(
                 interactionSource = press.interactionSource,
                 indication = null,
@@ -195,10 +207,11 @@ fun GlassButton(
                 onLongClick = onLongClick,
                 onClick = onClick,
             )
-            .onFocusChanged { focused = it.isFocused }
+            .synaFocusRing(visible = focused, shape = shape)
             .semantics {
                 if (loading) stateDescription = "Loading"
                 if (selected) this.selected = true
+                if (!enabled || loading) disabled()
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -209,23 +222,53 @@ fun GlassButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            if (loading) {
-                ButtonSpinner(
-                    color = if (variant == SynaButtonVariant.PRIMARY) {
-                        colors.onAccent
-                    } else {
-                        colors.accent
-                    },
-                    size = size.iconSize,
-                )
-                Spacer(Modifier.width(size.iconGap))
-            } else if (leadingIcon != null) {
-                Icon(
-                    imageVector = leadingIcon,
-                    contentDescription = null,
-                    tint = iconTint,
+            if (loading || leadingIcon != null) {
+                Box(
                     modifier = Modifier.size(size.iconSize),
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = loading,
+                        transitionSpec = {
+                            if (reduced) {
+                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                            } else {
+                                (
+                                    fadeIn(tween(SynaMotion.StateMs)) +
+                                        scaleIn(
+                                            initialScale = 0.86f,
+                                            animationSpec = tween(SynaMotion.StateMs),
+                                        )
+                                    ) togetherWith (
+                                    fadeOut(tween(SynaMotion.StateMs)) +
+                                        scaleOut(
+                                            targetScale = 0.86f,
+                                            animationSpec = tween(SynaMotion.StateMs),
+                                        )
+                                    )
+                            }
+                        },
+                        label = "syna-button-leading",
+                    ) { isLoading ->
+                        if (isLoading) {
+                            ButtonSpinner(
+                                color = if (variant == SynaButtonVariant.PRIMARY) {
+                                    colors.onAccent
+                                } else {
+                                    colors.accent
+                                },
+                                size = size.iconSize,
+                            )
+                        } else if (leadingIcon != null) {
+                            Icon(
+                                imageVector = leadingIcon,
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(size.iconSize),
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.width(size.iconGap))
             }
             Text(
@@ -256,14 +299,6 @@ fun GlassButton(
                     intensity = if (selected) 1.25f else 1f,
                 ),
         )
-
-        if (focused) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(sizes.strokeFocus, colors.accent, shape),
-            )
-        }
     }
 }
 

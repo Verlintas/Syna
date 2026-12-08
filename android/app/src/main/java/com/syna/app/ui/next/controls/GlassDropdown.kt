@@ -1,5 +1,8 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -9,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
@@ -21,18 +23,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * A select field with a custom popup. The trigger uses the same glass material
@@ -56,17 +67,34 @@ fun <T> GlassDropdown(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     var expanded by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(radii.md)
-    val press = rememberSynaPressState(enabled = enabled, releaseHaptic = false)
+    val press = rememberSynaPressState(
+        enabled = enabled,
+        pressHaptic = true,
+        releaseHaptic = false,
+    )
     val hasSelection = options.contains(selected)
+    val dimAlpha = synaEnabledAlpha(enabled)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs, easing = SynaMotion.Standard),
+        label = "syna-dropdown-chevron",
+    )
+    val leadingTint by animateColorAsState(
+        targetValue = if (expanded || focused) colors.accent else colors.inkTertiary,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-dropdown-leading",
+    )
 
     androidx.compose.foundation.layout.Column(modifier = modifier.fillMaxWidth()) {
         if (fieldLabel != null) {
             Text(
                 text = fieldLabel,
                 style = type.caption,
-                color = colors.inkSecondary,
+                color = if (enabled) colors.inkSecondary else colors.inkTertiary,
                 modifier = Modifier.padding(start = spacing.xs, bottom = spacing.xs),
             )
         }
@@ -78,6 +106,7 @@ fun <T> GlassDropdown(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = sizes.fieldMinHeight)
+                        .alpha(dimAlpha)
                         .synaPress(press)
                         .synaGlass(
                             shape = shape,
@@ -85,7 +114,12 @@ fun <T> GlassDropdown(
                             emphasized = expanded,
                             elevation = 4.dp,
                         )
-                        .synaRim(shape = shape)
+                        .synaRim(
+                            shape = shape,
+                            glow = { press.glow.value },
+                            intensity = if (expanded) 1.15f else 1f,
+                        )
+                        .onFocusChanged { focused = it.isFocused }
                         .clickable(
                             interactionSource = press.interactionSource,
                             indication = null,
@@ -94,6 +128,14 @@ fun <T> GlassDropdown(
                             onClickLabel = fieldLabel ?: placeholder,
                             onClick = { expanded = !expanded },
                         )
+                        .synaFocusRing(visible = focused && enabled, shape = shape)
+                        .semantics {
+                            stateDescription = when {
+                                !enabled -> "Disabled"
+                                expanded -> "Expanded"
+                                else -> "Collapsed"
+                            }
+                        }
                         .padding(horizontal = spacing.md, vertical = spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -101,7 +143,7 @@ fun <T> GlassDropdown(
                         Icon(
                             imageVector = leadingIcon,
                             contentDescription = null,
-                            tint = colors.inkTertiary,
+                            tint = leadingTint,
                             modifier = Modifier
                                 .padding(end = spacing.sm)
                                 .size(sizes.iconSm),
@@ -110,17 +152,18 @@ fun <T> GlassDropdown(
                     Text(
                         text = if (hasSelection) label(selected) else placeholder,
                         style = type.body,
-                        color = if (hasSelection) colors.ink else colors.inkTertiary,
+                        color = if (enabled && hasSelection) colors.ink else colors.inkTertiary,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
                     )
                     Icon(
                         imageVector = Icons.Rounded.ExpandMore,
                         contentDescription = null,
-                        tint = colors.accent,
+                        tint = if (enabled) colors.accent else colors.inkTertiary,
                         modifier = Modifier
                             .padding(start = spacing.sm)
-                            .size(sizes.iconMd),
+                            .size(sizes.iconMd)
+                            .graphicsLayer { rotationZ = chevronRotation },
                     )
                 }
             },
@@ -133,7 +176,7 @@ fun <T> GlassDropdown(
                             onSelect(option)
                             expanded = false
                         },
-                        trailing = if (option == selected) "Selected" else null,
+                        selected = option == selected,
                     )
                 },
                 onDismissRequest = { expanded = false },

@@ -1,7 +1,13 @@
 package com.syna.app.ui.next.screens.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,31 +35,41 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassSheet
-import com.syna.app.ui.next.controls.GlassSliderRow
 import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
+import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.state.chat.SettingsActions
 import com.syna.app.ui.next.state.chat.SettingsUiState
 import com.syna.app.ui.next.state.chat.WallpaperStyle
 import com.syna.app.ui.next.state.chat.WallpaperUi
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * Chat wallpaper. The swatches are drawn from theme tokens, never from a
@@ -146,37 +162,22 @@ fun WallpaperSettingsSheet(
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
             verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            WallpaperStyle.entries.forEach { style ->
-                WallpaperChoice(
-                    style = style,
-                    selected = wallpaper.style == style,
-                    intensity = wallpaper.intensity,
-                    onClick = {
-                        actions.onWallpaperChange(
-                            wallpaper.copy(
-                                style = style,
-                                customName = if (style == WallpaperStyle.CUSTOM) {
-                                    "Syna accent"
-                                } else {
-                                    null
-                                },
-                            ),
-                        )
-                    },
-                )
-            }
+            // CUSTOM has no picker or persistence path yet, so it is not offered.
+            // Legacy custom paths still render in WallpaperBackground above.
+            WallpaperStyle.entries
+                .filterNot { it == WallpaperStyle.CUSTOM }
+                .forEach { style ->
+                    WallpaperChoice(
+                        style = style,
+                        selected = wallpaper.style == style,
+                        intensity = wallpaper.intensity,
+                        onClick = {
+                            actions.onWallpaperChange(wallpaper.copy(style = style))
+                        },
+                    )
+                }
         }
         Spacer(Modifier.height(spacing.md))
-        GlassSliderRow(
-            label = "Pattern intensity",
-            value = wallpaper.intensity,
-            onValueChange = { value ->
-                actions.onWallpaperChange(wallpaper.copy(intensity = value))
-            },
-            valueText = "${(wallpaper.intensity * 100).toInt()}%",
-            enabled = !wallpaper.isNone,
-            valueRange = 0.1f..1f,
-        )
         if (!wallpaper.isNone) {
             GlassButton(
                 text = "Remove background",
@@ -218,11 +219,43 @@ private fun WallpaperChoice(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.sm)
+    val haptics = rememberSynaHaptics()
+    val press = rememberSynaPressState(
+        enabled = true,
+        pressHaptic = false,
+        releaseHaptic = false,
+    )
+    var focused by remember { mutableStateOf(false) }
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 2.dp else 0.8.dp,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "wallpaper-choice-border-width",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colors.accent else colors.hairline,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "wallpaper-choice-border-color",
+    )
     Column(
         modifier = Modifier
             .width(96.dp)
-            .clip(RoundedCornerShape(radii.sm))
-            .clickable(role = Role.RadioButton, onClick = onClick)
+            .clip(shape)
+            .synaPress(press)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                interactionSource = press.interactionSource,
+                indication = null,
+                role = Role.RadioButton,
+                onClickLabel = "Use ${style.label} background",
+                onClick = {
+                    if (!selected) haptics.toggle(true)
+                    onClick()
+                },
+            )
+            .synaFocusRing(visible = focused, shape = shape)
+            .semantics { this.selected = selected }
             .padding(spacing.xxs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -232,8 +265,8 @@ private fun WallpaperChoice(
                 .height(58.dp)
                 .clip(RoundedCornerShape(radii.xs))
                 .border(
-                    width = if (selected) 2.dp else 0.8.dp,
-                    color = if (selected) colors.accent else colors.hairline,
+                    width = borderWidth,
+                    color = borderColor,
                     shape = RoundedCornerShape(radii.xs),
                 ),
         ) {
@@ -241,11 +274,24 @@ private fun WallpaperChoice(
                 wallpaper = WallpaperUi(style, intensity, seed = style.ordinal),
                 modifier = Modifier.fillMaxSize(),
             )
-            if (selected) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(tween(if (reduced) 1 else SynaMotion.StateMs)) +
+                    scaleIn(
+                        initialScale = 0.8f,
+                        animationSpec = tween(if (reduced) 1 else SynaMotion.StateMs),
+                    ),
+                exit = fadeOut(tween(if (reduced) 1 else SynaMotion.StateMs)) +
+                    scaleOut(
+                        targetScale = 0.8f,
+                        animationSpec = tween(if (reduced) 1 else SynaMotion.StateMs),
+                    ),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp),
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(3.dp)
                         .size(20.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.accent),

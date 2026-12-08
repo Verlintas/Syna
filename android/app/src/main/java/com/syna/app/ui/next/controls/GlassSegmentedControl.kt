@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -23,11 +24,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -37,8 +41,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaAccentLens
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
@@ -75,6 +83,7 @@ fun <T> GlassSegmentedControl(
     val accentFill = LocalSynaAccentFill.current
     val reduced = LocalSynaReducedMotion.current
     val haptics = rememberSynaHaptics()
+    val dimAlpha = synaEnabledAlpha(enabled)
     val shape = RoundedCornerShape(radii.pill)
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
     var rowHeightPx by remember { mutableIntStateOf(0) }
@@ -93,12 +102,9 @@ fun <T> GlassSegmentedControl(
                     val isSelected = option == selected
                     GlassChip(
                         label = label(option),
-                        onClick = {
-                            if (!isSelected) {
-                                haptics.tap()
-                                onSelect(option)
-                            }
-                        },
+                        // The chip owns its single toggle haptic; do not add a
+                        // second tap here (INT-04 duplicate tick).
+                        onClick = { onSelect(option) },
                         selected = isSelected,
                         enabled = enabled,
                         variant = GlassChipVariant.FILTER,
@@ -110,6 +116,7 @@ fun <T> GlassSegmentedControl(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .alpha(dimAlpha)
                     .defaultMinSize(minHeight = sizes.fieldMinHeight)
                     .synaGlass(
                         shape = shape,
@@ -159,23 +166,45 @@ fun <T> GlassSegmentedControl(
                 ) {
                     options.forEachIndexed { index, option ->
                         val isSelected = option == selected
+                        val press = rememberSynaPressState(
+                            enabled = enabled,
+                            pressHaptic = false,
+                            releaseHaptic = false,
+                        )
+                        var focused by remember { mutableStateOf(false) }
+                        val pressTint by animateColorAsState(
+                            targetValue = if (press.pressed && enabled) {
+                                colors.ink.copy(alpha = 0.05f)
+                            } else {
+                                colors.transparent
+                            },
+                            animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+                            label = "syna-segment-press-$index",
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = sizes.touchTarget)
+                                .clip(shape)
+                                .background(pressTint)
+                                .synaPress(press)
+                                .onFocusChanged { focused = it.isFocused }
                                 .clickable(
                                     enabled = enabled,
                                     role = Role.Tab,
                                     indication = null,
-                                    interactionSource = null,
+                                    interactionSource = press.interactionSource,
                                     onClickLabel = label(option),
                                     onClick = {
                                         if (!isSelected) {
-                                            haptics.tap()
+                                            haptics.selectionTick()
                                             onSelect(option)
+                                        } else {
+                                            haptics.tap()
                                         }
                                     },
                                 )
+                                .synaFocusRing(visible = focused && enabled, shape = shape)
                                 .semantics { this.selected = isSelected }
                                 .padding(horizontal = spacing.xxs, vertical = spacing.xs),
                             contentAlignment = Alignment.Center,

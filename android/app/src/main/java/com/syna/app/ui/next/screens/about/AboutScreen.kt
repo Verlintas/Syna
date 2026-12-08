@@ -47,6 +47,7 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.chat.AboutActions
 import com.syna.app.ui.next.state.chat.AboutLibraryUi
 import com.syna.app.ui.next.state.chat.AboutLinkUi
@@ -145,20 +146,19 @@ fun AboutScreen(
                 item(key = "build") {
                     BuildCard(state = state, onCopy = actions.onCopyDiagnostics)
                 }
-                item(key = "links-header") {
-                    GlassListHeader(label = "Privacy and source")
-                }
-                item(key = "links") {
-                    AboutLinks(links = state.links, onOpen = actions.onOpenLink)
+                if (state.links.isNotEmpty()) {
+                    item(key = "links-header") {
+                        GlassListHeader(label = "Privacy and source")
+                    }
+                    item(key = "links") {
+                        AboutLinks(links = state.links, onOpen = actions.onOpenLink)
+                    }
                 }
                 item(key = "libraries-header") {
-                    GlassListHeader(label = "Open-source libraries")
+                    GlassListHeader(label = "Software and licenses")
                 }
                 item(key = "libraries") {
-                    LibrariesCard(
-                        libraries = state.libraries,
-                        onOpenLicenses = actions.onOpenLicenses,
-                    )
+                    LibrariesCard(libraries = state.libraries)
                 }
                 item(key = "footer") {
                     Text(
@@ -238,11 +238,25 @@ private fun AboutHero(state: AboutUiState) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = spacing.xs),
         )
-        Text(
-            text = state.serverName,
-            style = type.caption,
-            color = colors.inkTertiary,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            if (state.serverName.isNotBlank()) {
+                ServerGlyph(
+                    name = state.serverName,
+                    size = 20.dp,
+                    avatarPath = state.avatarPath,
+                )
+            }
+            Text(
+                text = state.serverName,
+                style = type.caption,
+                color = colors.inkTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Row(
             modifier = Modifier.padding(top = spacing.md),
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
@@ -294,12 +308,14 @@ private fun SecurityCard(state: AboutUiState) {
             body = "No phone number, contact upload or address book sync is required.",
             active = security.metadataMinimised,
         )
-        SecurityRow(
-            icon = Icons.Rounded.Shield,
-            title = "Verified devices",
-            body = "${security.verifiedDevices} of ${security.totalDevices} linked devices verified.",
-            active = security.verifiedDevices >= security.totalDevices,
-        )
+        if (security.totalDevices > 0) {
+            SecurityRow(
+                icon = Icons.Rounded.Shield,
+                title = "Verified devices",
+                body = "${security.verifiedDevices} of ${security.totalDevices} linked devices verified.",
+                active = security.verifiedDevices >= security.totalDevices,
+            )
+        }
         Spacer(Modifier.height(spacing.xs))
         Column(
             modifier = Modifier
@@ -313,13 +329,19 @@ private fun SecurityCard(state: AboutUiState) {
                 style = type.caption,
                 color = colors.inkSecondary,
             )
-            Text(
-                text = security.safetyNumber.ifBlank {
-                    "Per-contact; open a contact profile to compare"
-                },
-                style = type.mono,
-                color = colors.ink,
-            )
+            if (security.safetyNumber.isNotBlank()) {
+                Text(
+                    text = security.safetyNumber,
+                    style = type.mono,
+                    color = colors.ink,
+                )
+            } else {
+                Text(
+                    text = "Compared per contact in a contact profile.",
+                    style = type.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            }
             GlassBadge(
                 text = security.protocolVersion,
                 tone = GlassBadgeTone.NEUTRAL,
@@ -398,9 +420,19 @@ private fun BuildCard(
     ) {
         BuildRow("Version", "${state.versionName} (${state.versionCode})")
         BuildRow("Build type", state.buildType)
-        BuildRow("Build time", state.buildTimestamp.ifBlank { "Unknown" })
+        if (state.buildTimestamp.isNotBlank()) {
+            BuildRow("Build time", state.buildTimestamp)
+        }
         BuildRow("Channel", state.channel)
-        BuildRow("Server", state.serverName)
+        BuildRow("Server", state.serverName) {
+            if (state.serverName.isNotBlank()) {
+                ServerGlyph(
+                    name = state.serverName,
+                    size = 18.dp,
+                    avatarPath = state.avatarPath,
+                )
+            }
+        }
         BuildRow("Diagnostic ID", state.diagnosticId.ifBlank { "Not available" }, mono = true)
         GlassButton(
             text = "Copy diagnostic info",
@@ -414,7 +446,12 @@ private fun BuildCard(
 }
 
 @Composable
-private fun BuildRow(label: String, value: String, mono: Boolean = false) {
+private fun BuildRow(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -423,7 +460,13 @@ private fun BuildRow(label: String, value: String, mono: Boolean = false) {
             .fillMaxWidth()
             .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leading != null) {
+            Box(modifier = Modifier.padding(end = spacing.xs)) {
+                leading()
+            }
+        }
         Text(
             text = label,
             style = type.bodySmall,
@@ -478,7 +521,6 @@ private fun AboutLinks(
 @Composable
 private fun LibrariesCard(
     libraries: List<AboutLibraryUi>,
-    onOpenLicenses: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -517,12 +559,5 @@ private fun LibrariesCard(
                 )
             }
         }
-        GlassButton(
-            text = "Open-source licenses",
-            onClick = onOpenLicenses,
-            variant = SynaButtonVariant.GHOST,
-            size = SynaButtonSize.SMALL,
-            modifier = Modifier.padding(top = spacing.xs),
-        )
     }
 }

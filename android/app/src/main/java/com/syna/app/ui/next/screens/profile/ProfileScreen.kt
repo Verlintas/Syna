@@ -302,6 +302,7 @@ private fun OtherServerRow(
                 name = server.name,
                 size = 38.dp,
                 health = server.health,
+                avatarPath = server.avatarPath,
             )
         },
         onClick = onClick,

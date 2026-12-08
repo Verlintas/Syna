@@ -1,10 +1,17 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -22,10 +29,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaAccentGlow
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
@@ -33,7 +45,9 @@ import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaElevation
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.SynaMotion
 
 enum class SynaIconTone {
     GLASS,
@@ -59,13 +73,14 @@ fun GlassIconButton(
     loading: Boolean = false,
     showDot: Boolean = false,
     onClickLabel: String? = null,
-    releaseHaptic: Boolean = true,
+    releaseHaptic: Boolean = false,
 ) {
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
     val elevation = LocalSynaElevation.current
     val accentFill = LocalSynaAccentFill.current
     val accentBrush = LocalSynaAccentBrush.current
+    val reduced = LocalSynaReducedMotion.current
     val target = maxOf(size, sizes.touchTarget)
     val shape = CircleShape
     val interactive = enabled && !loading
@@ -74,6 +89,7 @@ fun GlassIconButton(
         releaseHaptic = releaseHaptic,
     )
     var focused by remember { mutableStateOf(false) }
+    val enabledAlpha = synaEnabledAlpha(enabled)
     val accentTone = tone == SynaIconTone.ACCENT
     val dangerTone = tone == SynaIconTone.DANGER
     val foreground = when {
@@ -92,59 +108,100 @@ fun GlassIconButton(
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = target, minHeight = target)
-            .alpha(if (enabled) 1f else 0.42f)
-            .synaPress(press)
-            .synaGlass(
-                shape = shape,
-                tint = tint,
-                accentFill = if (accentTone) accentFill else null,
-                fillBrush = if (accentTone && accentFill == null) accentBrush else null,
-                emphasized = accentTone || selected,
-                elevation = elevation.small,
-            )
-            .clip(shape)
-            .clickable(
-                interactionSource = press.interactionSource,
-                indication = null,
-                enabled = interactive,
-                role = Role.Button,
-                onClickLabel = onClickLabel,
-                onClick = onClick,
-            )
-            .onFocusChanged { focused = it.isFocused }
-            .semantics { this.contentDescription = contentDescription },
+            .alpha(enabledAlpha),
         contentAlignment = Alignment.Center,
     ) {
-        if (loading) {
-            ButtonSpinner(
-                color = if (accentTone) colors.onAccent else colors.accent,
-                size = iconSize,
-                strokeWidth = 1.6.dp,
-            )
-        } else {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = foreground,
-                modifier = Modifier.size(iconSize),
-            )
-        }
-
+        // The visual button is an inner layer so the status dot can be drawn
+        // as a sibling: inside the old clip(CircleShape) chain the dot was cut.
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .synaRim(
+                .synaPress(press)
+                .then(
+                    if (accentTone) {
+                        Modifier.synaAccentGlow(
+                            shape = shape,
+                            elevation = 12.dp,
+                            alpha = 0.30f,
+                            progress = { press.glow.value },
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .synaGlass(
                     shape = shape,
-                    glow = { press.glow.value },
-                    intensity = if (selected || accentTone) 1.2f else 1f,
-                ),
-        )
+                    tint = tint,
+                    accentFill = if (accentTone) accentFill else null,
+                    fillBrush = if (accentTone && accentFill == null) accentBrush else null,
+                    emphasized = accentTone || selected,
+                    elevation = elevation.small,
+                )
+                .clip(shape)
+                .onFocusChanged { focused = it.isFocused }
+                .clickable(
+                    interactionSource = press.interactionSource,
+                    indication = null,
+                    enabled = interactive,
+                    role = Role.Button,
+                    onClickLabel = onClickLabel,
+                    onClick = onClick,
+                )
+                .synaFocusRing(visible = focused, shape = shape)
+                .semantics {
+                    this.contentDescription = contentDescription
+                    if (loading) stateDescription = "Loading"
+                    if (!enabled || loading) disabled()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = loading,
+                transitionSpec = {
+                    if (reduced) {
+                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                    } else {
+                        (
+                            fadeIn(tween(SynaMotion.StateMs)) +
+                                scaleIn(
+                                    initialScale = 0.84f,
+                                    animationSpec = tween(SynaMotion.StateMs),
+                                )
+                            ) togetherWith (
+                            fadeOut(tween(SynaMotion.StateMs)) +
+                                scaleOut(
+                                    targetScale = 0.84f,
+                                    animationSpec = tween(SynaMotion.StateMs),
+                                )
+                            )
+                    }
+                },
+                label = "syna-icon-content",
+            ) { isLoading ->
+                if (isLoading) {
+                    ButtonSpinner(
+                        color = if (accentTone) colors.onAccent else colors.accent,
+                        size = iconSize,
+                        strokeWidth = 1.6.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = foreground,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
 
-        if (focused) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .border(sizes.strokeFocus, colors.accent, shape),
+                    .synaRim(
+                        shape = shape,
+                        glow = { press.glow.value },
+                        intensity = if (selected || accentTone) 1.2f else 1f,
+                    ),
             )
         }
 
@@ -152,6 +209,7 @@ fun GlassIconButton(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .offset(x = (-2).dp, y = 2.dp)
                     .size(sizes.badgeDot)
                     .clip(CircleShape)
                     .background(colors.accent),

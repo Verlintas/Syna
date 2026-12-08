@@ -36,8 +36,14 @@ object SynaMotion {
      */
     const val InteractiveMinMs = 260
 
-    /** Press-in feedback: immediate, not a transition the user waits for. */
-    const val PressMs = 90
+    /**
+     * Press-in feedback: the pressed state and haptic start on the first frame,
+     * but the visible scale/tint/light settles over this duration. A 90ms
+     * visible press animation is below the perception floor and reads as a
+     * dropped frame, so press is held to the same minimum as any other visible
+     * state change.
+     */
+    const val PressMs = 260
     /** Release, selection and entry transitions never go below the floor. */
     const val ReleaseMs = 260
     const val GlintMs = 320
@@ -47,7 +53,7 @@ object SynaMotion {
     const val ScreenMs = 320
     const val SheetMs = 320
     const val ToastMs = 280
-    const val TooltipMs = 220
+    const val TooltipMs = 260
     const val RevealMs = 280
     const val StaggerMs = 60
     const val LoadingMs = 900

@@ -1,5 +1,9 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -29,17 +33,22 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * The text input of the new kit.
@@ -80,12 +89,45 @@ fun GlassTextField(
     val sizes = LocalSynaSizes.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val reduced = LocalSynaReducedMotion.current
     val shape = RoundedCornerShape(radii.md)
-    val borderColor = when {
-        error -> colors.danger
-        focused -> colors.accent
-        else -> colors.hairline
-    }
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            error -> colors.danger
+            focused -> colors.accent
+            else -> colors.hairline
+        },
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-field-border-color",
+    )
+    // Focus is carried by the shared 2dp ring; the border only thickens for
+    // errors so the two accent strokes cannot stack into a heavy frame.
+    val borderWidth by animateDpAsState(
+        targetValue = if (error) sizes.strokeFocus else sizes.strokeHairline,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-field-border-width",
+    )
+    val dimAlpha = synaEnabledAlpha(enabled, disabledAlpha = 0.58f)
+    val labelColor by animateColorAsState(
+        targetValue = if (enabled) colors.inkSecondary else colors.inkTertiary,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-field-label-color",
+    )
+    val leadingTint by animateColorAsState(
+        targetValue = if (focused && enabled) colors.accent else colors.inkTertiary,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-field-leading-tint",
+    )
+    val trailingTint by animateColorAsState(
+        targetValue = if (focused && enabled) colors.accent else colors.inkTertiary,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-field-trailing-tint",
+    )
+    val trailingScale by animateFloatAsState(
+        targetValue = if (focused && enabled) 1.06f else 1f,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "syna-field-trailing-scale",
+    )
     val helper = supporting ?: if (error) "Check this value" else null
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -93,7 +135,7 @@ fun GlassTextField(
             Text(
                 text = label,
                 style = type.caption,
-                color = if (enabled) colors.inkSecondary else colors.inkTertiary,
+                color = labelColor,
                 modifier = Modifier.padding(start = spacing.xs, bottom = spacing.xs),
             )
         }
@@ -101,7 +143,7 @@ fun GlassTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = sizes.fieldMinHeight)
-                .alpha(if (enabled) 1f else 0.58f)
+                .alpha(dimAlpha)
                 .synaGlass(
                     shape = shape,
                     tint = if (error) colors.danger.copy(alpha = 0.06f) else colors.fieldFill,
@@ -110,8 +152,12 @@ fun GlassTextField(
                 )
                 .clip(shape)
                 .border(
-                    width = if (focused || error) sizes.strokeFocus else sizes.strokeHairline,
+                    width = borderWidth,
                     color = borderColor,
+                    shape = shape,
+                )
+                .synaFocusRing(
+                    visible = focused && enabled && !error,
                     shape = shape,
                 )
                 .padding(horizontal = spacing.md, vertical = spacing.xs),
@@ -150,7 +196,7 @@ fun GlassTextField(
                             Icon(
                                 imageVector = leadingIcon,
                                 contentDescription = null,
-                                tint = if (focused) colors.accent else colors.inkTertiary,
+                                tint = leadingTint,
                                 modifier = Modifier.size(sizes.iconSm),
                             )
                         }
@@ -186,8 +232,13 @@ fun GlassTextField(
                                 Icon(
                                     imageVector = trailingIcon,
                                     contentDescription = null,
-                                    tint = colors.inkTertiary,
-                                    modifier = Modifier.size(sizes.iconSm),
+                                    tint = trailingTint,
+                                    modifier = Modifier
+                                        .size(sizes.iconSm)
+                                        .graphicsLayer {
+                                            scaleX = trailingScale
+                                            scaleY = trailingScale
+                                        },
                                 )
                             }
                         }

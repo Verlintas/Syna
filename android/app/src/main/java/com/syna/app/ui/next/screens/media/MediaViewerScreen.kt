@@ -1,12 +1,16 @@
 package com.syna.app.ui.next.screens.media
 
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,8 +37,6 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
@@ -48,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +72,8 @@ import com.syna.app.ui.next.controls.GlassMenuItem
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.chat.PhotoArtwork
@@ -77,6 +82,7 @@ import com.syna.app.ui.next.state.chat.MediaItemKind
 import com.syna.app.ui.next.state.chat.MediaItemUi
 import com.syna.app.ui.next.state.chat.MediaTransferState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import com.syna.app.ui.next.state.chat.MediaTransferUi
 import com.syna.app.ui.next.state.chat.MediaViewerActions
@@ -86,9 +92,11 @@ import com.syna.app.ui.next.state.chat.formatDuration
 import com.syna.app.ui.next.state.chat.formatFileSize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * The media viewer.
@@ -110,12 +118,22 @@ fun MediaViewerScreen(
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
     var menuOpen by remember { mutableStateOf(false) }
+    val haptics = rememberSynaHaptics()
     val pagerState = rememberPagerState(
         initialPage = state.initialPage,
         pageCount = { state.items.size.coerceAtLeast(1) },
     )
     LaunchedEffect(pagerState.currentPage) {
         if (state.items.isNotEmpty()) actions.onPageChange(pagerState.currentPage)
+    }
+    LaunchedEffect(pagerState) {
+        var previous = pagerState.settledPage
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+            if (settled != previous) {
+                previous = settled
+                haptics.selectionTick()
+            }
+        }
     }
     val current = state.items.getOrNull(pagerState.currentPage)
     val transfer = current?.let(state::transferFor)
@@ -304,6 +322,14 @@ private fun ZoomablePhoto(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSynaColors.current
+    val reduced = LocalSynaReducedMotion.current
+    val haptics = rememberSynaHaptics()
+    val press = rememberSynaPressState(enabled = true, pressHaptic = false)
+    val pressScale by animateFloatAsState(
+        targetValue = if (press.pressed) 0.992f else 1f,
+        animationSpec = if (reduced) snap() else tween(SynaMotion.PressMs),
+        label = "media-photo-press",
+    )
     val scope = rememberCoroutineScope()
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
@@ -320,25 +346,47 @@ private fun ZoomablePhoto(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clipToBounds()
             .transformable(transformState)
             .pointerInput(item.id) {
                 detectTapGestures(
+                    onPress = { pressPosition ->
+                        val interaction = PressInteraction.Press(pressPosition)
+                        press.interactionSource.emit(interaction)
+                        val released = tryAwaitRelease()
+                        press.interactionSource.emit(
+                            if (released) {
+                                PressInteraction.Release(interaction)
+                            } else {
+                                PressInteraction.Cancel(interaction)
+                            },
+                        )
+                    },
                     onDoubleTap = {
+                        haptics.tap()
                         zoomJob?.cancel()
                         val target = if (scale > 1.01f) 1f else 2.4f
-                        zoomJob = scope.launch {
-                            animate(
-                                initialValue = scale,
-                                targetValue = target,
-                                animationSpec = spring(
-                                    dampingRatio = 0.86f,
-                                    stiffness = 360f,
-                                ),
-                            ) { value, _ ->
-                                scale = value
-                            }
+                        if (reduced) {
+                            scale = target
                             if (target <= 1.01f) offset = Offset.Zero
+                        } else {
+                            zoomJob = scope.launch {
+                                animate(
+                                    initialValue = scale,
+                                    targetValue = target,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.86f,
+                                        stiffness = 360f,
+                                    ),
+                                ) { value, _ ->
+                                    scale = value
+                                }
+                                if (target <= 1.01f) offset = Offset.Zero
+                            }
                         }
                     },
                 )
@@ -390,9 +438,8 @@ private fun VideoPage(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSynaColors.current
-    val sizes = LocalSynaSizes.current
+    val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    var playing by remember(item.id) { mutableStateOf(false) }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -407,19 +454,32 @@ private fun VideoPage(
             contentAlignment = Alignment.Center,
         ) {
             PhotoArtwork(seed = item.seed, modifier = Modifier.fillMaxSize())
-            Box(
+            // No video player is wired here. The artwork is a static placeholder,
+            // so there is no play control that could only toggle a local boolean.
+            Column(
                 modifier = Modifier
-                    .size(sizes.fab)
-                    .clip(CircleShape)
-                    .background(colors.scrim.copy(alpha = 0.46f))
-                    .pointerInput(item.id) { detectTapGestures { playing = !playing } },
-                contentAlignment = Alignment.Center,
+                    .padding(spacing.md)
+                    .clip(RoundedCornerShape(LocalSynaRadii.current.md))
+                    .background(colors.surface.copy(alpha = 0.94f))
+                    .padding(horizontal = spacing.md, vertical = spacing.sm),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(
-                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (playing) "Pause video" else "Play video",
-                    tint = colors.ink,
-                    modifier = Modifier.size(sizes.iconLg),
+                Text(
+                    text = "Video preview unavailable",
+                    style = type.label,
+                    color = colors.ink,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = if (item.availableLocally) {
+                        "Open it from the footer to play it in your system viewer."
+                    } else {
+                        "Download it from the footer to play it in your system viewer."
+                    },
+                    style = type.caption,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
             GlassBadge(

@@ -34,16 +34,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.data.ForwardTarget
 import com.syna.app.data.PinRotationRequest
+import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassButton
-import com.syna.app.ui.next.controls.GlassCheckbox
+import com.syna.app.ui.next.controls.GlassCheckboxRow
 import com.syna.app.ui.next.controls.GlassDialog
 import com.syna.app.ui.next.controls.GlassTextField
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
+import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.home.ContactUi
+import com.syna.app.ui.next.state.home.initialsFor
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -59,6 +63,8 @@ fun NextCreateGroupSheet(
     error: String?,
     onDismiss: () -> Unit,
     onCreate: (String, List<String>) -> Unit,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     if (!visible) return
     val colors = LocalSynaColors.current
@@ -89,6 +95,10 @@ fun NextCreateGroupSheet(
             )
         },
     ) {
+        ServerIdentityHeader(
+            serverName = serverName,
+            serverAvatarPath = serverAvatarPath,
+        )
         GlassTextField(
             value = name,
             onValueChange = { name = it.take(64) },
@@ -111,28 +121,14 @@ fun NextCreateGroupSheet(
         )
         Column {
             contacts.forEach { contact ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassCheckbox(
-                        checked = contact.id in selected,
-                        onCheckedChange = { checked ->
-                            selected = if (checked) selected + contact.id else selected - contact.id
-                        },
-                    )
-                    Column(modifier = Modifier.weight(1f).padding(start = spacing.xs)) {
-                        Text(contact.displayName, style = type.label, color = colors.ink)
-                        Text(
-                            text = contact.handle,
-                            style = type.caption,
-                            color = colors.inkTertiary,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                GlassCheckboxRow(
+                    label = contact.displayName,
+                    supporting = contact.handle,
+                    checked = contact.id in selected,
+                    onCheckedChange = { checked ->
+                        selected = if (checked) selected + contact.id else selected - contact.id
+                    },
+                )
             }
             if (contacts.isEmpty()) {
                 Text(
@@ -155,6 +151,8 @@ fun NextJoinGroupSheet(
     onDismiss: () -> Unit,
     onJoin: (String) -> Unit,
     onScan: () -> Unit,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     if (!visible) return
     val colors = LocalSynaColors.current
@@ -176,6 +174,10 @@ fun NextJoinGroupSheet(
             )
         },
     ) {
+        ServerIdentityHeader(
+            serverName = serverName,
+            serverAvatarPath = serverAvatarPath,
+        )
         GlassTextField(
             value = input,
             onValueChange = { input = it.take(2048) },
@@ -272,7 +274,7 @@ fun NextForwardSheet(
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BoxInitial(target.name)
+                    TargetAvatar(target)
                     Column(modifier = Modifier.weight(1f).padding(start = spacing.sm)) {
                         Text(target.name, style = type.label, color = colors.ink)
                         Text(
@@ -584,6 +586,8 @@ fun NextShareTargetSheet(
     error: String?,
     onDismiss: () -> Unit,
     onSelect: (ForwardTarget) -> Unit,
+    serverName: String = "",
+    serverAvatarPath: String = "",
 ) {
     if (shared == null) return
     val colors = LocalSynaColors.current
@@ -593,7 +597,11 @@ fun NextShareTargetSheet(
         visible = true,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Share to Syna",
-        description = if (busy) "Sending…" else "Choose one conversation.",
+        description = when {
+            busy -> "Sending…"
+            serverName.isNotBlank() -> "Choose one conversation on this server."
+            else -> "Choose one conversation."
+        },
         actions = {
             GlassButton(
                 text = if (busy) "Sending…" else "Discard",
@@ -604,6 +612,10 @@ fun NextShareTargetSheet(
             )
         },
     ) {
+        ServerIdentityHeader(
+            serverName = serverName,
+            serverAvatarPath = serverAvatarPath,
+        )
         when (shared) {
             is SharedPayload.Text -> Text(
                 text = shared.text.text,
@@ -659,7 +671,7 @@ fun NextShareTargetSheet(
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BoxInitial(target.name)
+                    TargetAvatar(target)
                     Column(modifier = Modifier.weight(1f).padding(start = spacing.sm)) {
                         Text(target.name, style = type.label, color = colors.ink)
                         Text(
@@ -804,6 +816,64 @@ private fun PinLine(label: String, fingerprint: String) {
         text = fingerprint.chunked(16).joinToString("\n"),
         style = type.mono,
         color = colors.inkSecondary,
+    )
+}
+
+/**
+ * A compact "which server am I acting on" row shared by the sheet headers.
+ * The glyph carries the real server photo when one exists; the name is never
+ * fabricated when the active server has no identity yet.
+ */
+@Composable
+internal fun ServerIdentityHeader(
+    serverName: String,
+    serverAvatarPath: String,
+    modifier: Modifier = Modifier,
+) {
+    if (serverName.isBlank() && serverAvatarPath.isBlank()) return
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val sizes = LocalSynaSizes.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ServerGlyph(
+            name = serverName,
+            size = sizes.iconLg,
+            avatarPath = serverAvatarPath,
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = spacing.sm),
+        ) {
+            Text(
+                text = serverName.ifBlank { "This server" },
+                style = type.label,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Active server",
+                style = type.caption,
+                color = colors.inkTertiary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TargetAvatar(target: ForwardTarget) {
+    GlassAvatar(
+        initials = initialsFor(target.name),
+        size = LocalSynaSizes.current.avatarMd,
+        image = rememberAvatarImage(target.avatarPath),
     )
 }
 

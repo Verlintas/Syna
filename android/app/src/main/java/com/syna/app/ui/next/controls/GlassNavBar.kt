@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -27,10 +27,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
@@ -42,8 +46,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaAccentLens
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
@@ -90,11 +98,13 @@ fun GlassNavBar(
     val effectiveSelectedId = items.getOrNull(selectedIndex)?.id ?: selectedId
     var railHeightPx by remember { mutableIntStateOf(0) }
     val pad = 5.dp
+    val dimAlpha = synaEnabledAlpha(enabled)
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(dimAlpha)
             .defaultMinSize(minHeight = sizes.navHeight)
             .synaGlass(
                 shape = shape,
@@ -154,23 +164,47 @@ fun GlassNavBar(
         ) {
             items.forEach { item ->
                 val isSelected = item.id == effectiveSelectedId
-                val itemInteraction = remember(item.id) { MutableInteractionSource() }
+                val press = rememberSynaPressState(
+                    enabled = enabled,
+                    pressHaptic = false,
+                    releaseHaptic = false,
+                )
+                var focused by remember(item.id) { mutableStateOf(false) }
+                val pressTint by animateColorAsState(
+                    targetValue = if (press.pressed && enabled) {
+                        colors.ink.copy(alpha = 0.045f)
+                    } else {
+                        colors.transparent
+                    },
+                    animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+                    label = "syna-nav-press-${item.id}",
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = sizes.navItemMinHeight)
+                        .clip(RoundedCornerShape(radii.pill))
+                        .background(pressTint)
+                        .synaPress(press)
+                        .onFocusChanged { focused = it.isFocused }
                         .clickable(
-                            interactionSource = itemInteraction,
+                            interactionSource = press.interactionSource,
                             enabled = enabled,
                             role = Role.Tab,
                             indication = null,
                             onClickLabel = item.label,
                             onClick = {
                                 if (!isSelected) {
-                                    haptics.tap()
+                                    haptics.selectionTick()
                                     onSelect(item)
+                                } else {
+                                    haptics.tap()
                                 }
                             },
+                        )
+                        .synaFocusRing(
+                            visible = focused && enabled,
+                            shape = RoundedCornerShape(radii.pill),
                         )
                         .semantics {
                             if (iconOnly) contentDescription = item.label

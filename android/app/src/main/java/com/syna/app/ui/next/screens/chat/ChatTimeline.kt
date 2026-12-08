@@ -1,5 +1,6 @@
 package com.syna.app.ui.next.screens.chat
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.state.chat.ChatMessageUi
@@ -302,15 +304,32 @@ fun PinnedBanner(
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(enabled = true)
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) {
+            colors.ink.copy(alpha = 0.035f)
+        } else {
+            colors.transparent
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "pinned-press-tint",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = spacing.md, vertical = spacing.xs)
             .defaultMinSize(minHeight = sizes.touchTarget)
             .synaGlass(shape = shape, tint = colors.glassFill, elevation = 4.dp)
-            .synaRim(shape = shape)
+            .synaRim(shape = shape, glow = { press.glow.value })
             .clip(shape)
-            .clickable(role = Role.Button, onClick = onOpen)
+            .background(pressTint)
+            .clickable(
+                interactionSource = press.interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = "Open pinned message",
+                onClick = onOpen,
+            )
             .padding(horizontal = spacing.md, vertical = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {

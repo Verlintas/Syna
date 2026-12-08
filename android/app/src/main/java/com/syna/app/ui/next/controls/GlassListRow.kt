@@ -4,8 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,17 +19,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaEnabledAlpha
+import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
@@ -61,13 +65,19 @@ fun GlassListRow(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
-    val haptics = rememberSynaHaptics()
     val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(radii.md)
+    val interactive = enabled && onClick != null
+    val press = rememberSynaPressState(
+        enabled = interactive,
+        pressHaptic = true,
+        releaseHaptic = false,
+    )
+    var focused by remember { mutableStateOf(false) }
+    val dimAlpha = synaEnabledAlpha(enabled)
     val pressTint by animateColorAsState(
         targetValue = when {
-            pressed && enabled -> colors.ink.copy(alpha = 0.035f)
+            press.pressed && enabled -> colors.ink.copy(alpha = 0.035f)
             selected -> colors.accentSoft
             else -> colors.transparent
         },
@@ -78,23 +88,26 @@ fun GlassListRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(radii.md))
+                .alpha(dimAlpha)
+                .clip(shape)
                 .background(pressTint)
+                .onFocusChanged { focused = it.isFocused }
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
-                            interactionSource = interaction,
+                            interactionSource = press.interactionSource,
                             indication = null,
                             enabled = enabled,
                             role = Role.Button,
-                            onClick = {
-                                haptics.tap()
-                                onClick()
-                            },
+                            onClick = onClick,
                         )
                     } else {
                         Modifier
                     },
+                )
+                .synaFocusRing(
+                    visible = focused && interactive,
+                    shape = shape,
                 )
                 .semantics { this.selected = selected }
                 .defaultMinSize(minHeight = sizes.listRowMinHeight)
@@ -109,7 +122,7 @@ fun GlassListRow(
                 Text(
                     text = title,
                     style = type.label,
-                    color = if (enabled) colors.ink else colors.inkTertiary,
+                    color = colors.ink,
                     // Rows grow with the font instead of clipping words. At
                     // 320dp/200% a short subtitle needs four to six lines.
                     maxLines = if (largeText) 3 else 2,

@@ -324,6 +324,7 @@ fun ProfileServerCard(
                 size = 46.dp,
                 health = server.health,
                 selected = server.active,
+                avatarPath = server.avatarPath,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Row(

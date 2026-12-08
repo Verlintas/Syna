@@ -161,8 +161,8 @@ fun OnboardingScreen(
                             }
                             item(key = "footnote") {
                                 Text(
-                                    text = "Syna is open source. The server address, fingerprint and " +
-                                        "identity binding are visible in Diagnostics after pairing.",
+                                    text = "Syna is source-available. Version, build and " +
+                                        "server details are shown in About.",
                                     style = LocalSynaTypography.current.caption,
                                     color = colors.inkTertiary,
                                     modifier = Modifier.padding(top = spacing.xl),

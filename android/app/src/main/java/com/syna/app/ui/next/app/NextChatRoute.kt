@@ -64,7 +64,6 @@ import com.syna.app.ui.next.state.chat.MediaTransferUi
 import com.syna.app.ui.next.state.chat.MediaViewerActions
 import com.syna.app.ui.next.state.chat.MediaViewerUiState
 import com.syna.app.ui.next.state.chat.MessageContent
-import com.syna.app.ui.next.state.chat.PendingAttachmentUi
 import com.syna.app.ui.next.state.chat.ReplyTargetUi
 import com.syna.app.ui.next.state.chat.VoiceRecordingUi
 import com.syna.app.ui.next.state.chat.WallpaperUi
@@ -80,13 +79,13 @@ import kotlinx.coroutines.withContext
 
 private class NextChatSession(initialDraft: String) {
     var draft by mutableStateOf(initialDraft)
+    var draftBeforeEdit by mutableStateOf<String?>(null)
     var lastSendText by mutableStateOf("")
     var lastSendAt by mutableStateOf(0L)
     var reply by mutableStateOf<ReplySnippetTarget?>(null)
     var edit by mutableStateOf<EditTarget?>(null)
     var searchOpen by mutableStateOf(false)
     var searchQuery by mutableStateOf("")
-    var pending by mutableStateOf<List<PendingAttachmentUi>>(emptyList())
     var mediaViewer by mutableStateOf<MediaViewerUiState?>(null)
     var forwardSource by mutableStateOf<ChatMessageUi?>(null)
     var forwardBusy by mutableStateOf(false)
@@ -153,7 +152,10 @@ fun NextChatRoute(
     LaunchedEffect(peerIdHex, state.messages.size, snapshot.connected) {
         repository.markRead(peerIdHex, expectedServerId = expectedServerId)
     }
-    LaunchedEffect(session.draft, peerIdHex) {
+    LaunchedEffect(session.draft, peerIdHex, session.edit?.messageId) {
+        // While editing, the field holds the message text, not a draft. Persisting
+        // it would overwrite the draft the user had before starting the edit.
+        if (session.edit != null) return@LaunchedEffect
         if (session.draft == state.draftsByPeer[peerIdHex].orEmpty()) return@LaunchedEffect
         delay(300)
         runCatching {
@@ -173,7 +175,13 @@ fun NextChatRoute(
     DisposableEffect(peerIdHex) {
         onDispose {
             recorder.cancel()
-            val draft = session.draft
+            // Leaving mid-edit must keep the pre-edit draft, never the message
+            // text that happened to be in the field.
+            val draft = if (session.edit != null) {
+                session.draftBeforeEdit.orEmpty()
+            } else {
+                session.draft
+            }
             if (draft.isNotBlank()) {
                 scope.launch {
                     runCatching {
@@ -190,21 +198,13 @@ fun NextChatRoute(
     fun sendAttachment(uri: Uri, option: AttachmentOption) {
         val reply = session.reply?.toReplyTo()
         session.reply = null
-        val pending = PendingAttachmentUi(
-            id = UUID.randomUUID().toString(),
-            name = when (option) {
-                AttachmentOption.PHOTO, AttachmentOption.CAMERA -> "Photo"
-                AttachmentOption.AUDIO -> "Audio"
-                AttachmentOption.CONTACT -> "Contact"
-                AttachmentOption.FILE -> "File"
-            },
-            mime = context.contentResolver.getType(uri).orEmpty(),
-            bytes = 0L,
-            option = option,
-            progress = 0.5f,
-        )
-        session.pending = listOf(pending)
         session.draft = ""
+        val label = when (option) {
+            AttachmentOption.PHOTO, AttachmentOption.CAMERA -> "photo"
+            AttachmentOption.AUDIO -> "audio file"
+            AttachmentOption.FILE -> "file"
+            AttachmentOption.CONTACT -> "contact card"
+        }
         scope.launch {
             val failure = runCatching {
                 if (isGroup) {
@@ -223,10 +223,9 @@ fun NextChatRoute(
                     )
                 }
             }.exceptionOrNull()
-            session.pending = emptyList()
             if (failure != null) {
                 onShowToast(
-                    failure.message?.takeIf { it.isNotBlank() } ?: "Could not send the attachment",
+                    failure.message?.takeIf { it.isNotBlank() } ?: "Could not send the $label",
                     null,
                 )
             }
@@ -558,6 +557,7 @@ fun NextChatRoute(
                     }.exceptionOrNull()
                     if (failure == null) {
                         session.edit = null
+                        session.draftBeforeEdit = null
                         session.draft = ""
                     } else {
                         onShowToast(failure.message ?: "Could not edit the message", null)
@@ -617,11 +617,20 @@ fun NextChatRoute(
         onReplyDismiss = { session.reply = null },
         onEdit = { message ->
             val text = (message.content as? MessageContent.Text)?.text ?: ""
+            // Keep the draft that existed before editing. Starting a second edit
+            // must not replace it with the first message's text.
+            if (session.edit == null) {
+                session.draftBeforeEdit = session.draft
+            }
             session.edit = EditTarget(message.id, text)
             session.draft = text
             session.reply = null
         },
-        onCancelEdit = { session.edit = null },
+        onCancelEdit = {
+            session.draft = session.draftBeforeEdit.orEmpty()
+            session.draftBeforeEdit = null
+            session.edit = null
+        },
         onDelete = { message ->
             scope.launch {
                 runCatching { repository.deleteMessageForMe(message.id) }
@@ -687,18 +696,15 @@ fun NextChatRoute(
                 AttachmentOption.CAMERA -> launchCamera()
                 AttachmentOption.FILE -> filePicker.launch(arrayOf("*/*"))
                 AttachmentOption.AUDIO -> audioPicker.launch("audio/*")
-                AttachmentOption.CONTACT -> {
-                    val contact = state.contactFor(peerIdHex)
-                    if (contact != null) {
-                        session.draft = (session.draft + " " + contact.synaIdHuman).trim()
-                    } else {
-                        onShowToast("Open a contact profile to share their ID", null)
-                    }
-                }
+                AttachmentOption.CONTACT -> onShowToast(
+                    "Contact cards are not available in this build",
+                    null,
+                )
             }
         },
-        onRemovePending = { id ->
-            session.pending = session.pending.filterNot { it.id == id }
+        onRemovePending = { _ ->
+            // No pending row is rendered: the repository upload has no safe
+            // cancellation path yet, so a visible remove control would lie.
         },
         onVoiceStart = ::beginVoice,
         onVoiceLock = { recorder.setLocked(true) },
@@ -741,14 +747,20 @@ fun NextChatRoute(
             session.groupBusy = true
             session.groupError = null
             scope.launch {
-                val created = runCatching {
+                val result = runCatching {
                     repository.createGroupInvite(peerIdHex)
-                }.getOrNull()
+                }
+                val created = result.getOrNull()
                 if (created != null) {
                     groupInvites = (listOf(created.toInviteUi()) + groupInvites).distinctBy { it.id }
                     onShowToast("Invite created", null)
                 } else {
-                    session.groupError = "Only owners and admins can create invites."
+                    onShowToast(
+                        result.exceptionOrNull()?.message
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "Could not create the invite",
+                        null,
+                    )
                 }
                 session.groupBusy = false
             }

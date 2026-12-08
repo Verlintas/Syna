@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.applock
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +31,11 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +43,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -58,6 +67,7 @@ import com.syna.app.ui.next.state.home.AppLockUiState
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -143,9 +153,45 @@ fun PinDots(
     val colors = LocalSynaColors.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
+    val density = LocalDensity.current
+    val shake = remember { Animatable(0f) }
+    var previousError by remember { mutableStateOf(state.error) }
+    var previousAttempts by remember { mutableStateOf(state.attemptsLeft) }
+    var previousLockedOut by remember { mutableStateOf(state.isLockedOut) }
+    LaunchedEffect(state.error, state.isLockedOut, state.attemptsLeft, reduced) {
+        val lockedOut = state.isLockedOut
+        val newFailure = (lockedOut && !previousLockedOut) ||
+            (!lockedOut && state.error != null &&
+                (state.error != previousError || state.attemptsLeft < previousAttempts))
+        previousError = state.error
+        previousAttempts = state.attemptsLeft
+        previousLockedOut = lockedOut
+        if (newFailure && !reduced) {
+            shake.snapTo(0f)
+            shake.animateTo(
+                targetValue = 0f,
+                animationSpec = keyframes {
+                    durationMillis = 240
+                    0f at 0
+                    6f at 40
+                    -6f at 80
+                    6f at 120
+                    -6f at 160
+                    6f at 200
+                    0f at 240
+                },
+            )
+        } else {
+            shake.snapTo(0f)
+        }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                translationX = with(density) { shake.value.dp.toPx() }
+            }
             .semantics {
                 contentDescription = state.pinSemantics
             },
@@ -341,6 +387,9 @@ fun PinKeypad(
                                     size = SynaButtonSize.LARGE,
                                     enabled = state.canEnterDigits,
                                     onClickLabel = "Digit $key",
+                                    // Press haptic only: release stays silent so a
+                                    // digit produces exactly one tick.
+                                    releaseHaptic = false,
                                 )
                             }
                         }
