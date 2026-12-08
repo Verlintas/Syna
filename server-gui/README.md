@@ -200,7 +200,10 @@ Non-secret GUI settings are stored as JSON:
 | Windows | `%APPDATA%\Syna\server-gui\server-gui.json` |
 
 `SYNA_GUI_CONFIG_DIR` overrides the directory (useful for testing and packaged
-deployments).
+deployments). If `server-gui.json` is missing but an existing Syna database is
+found at the default location, the working directory, `data/syna.db`, or
+`SYNA_DB`, the wizard pre-fills that database and its sibling/`SYNA_*` data
+paths. The file is never auto-written; review the paths before starting.
 
 The file contains only non-secret preferences: `schemaVersion`,
 `databasePath`, `bindAddress`, `tlsEnabled`, `tlsDirectory`, `blobDirectory`,

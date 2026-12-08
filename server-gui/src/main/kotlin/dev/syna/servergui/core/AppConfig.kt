@@ -329,6 +329,13 @@ class AppConfigStore(
     @Synchronized
     fun load(): ConfigLoad {
         if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            ExistingDataDiscovery.discover()?.let { found ->
+                return ConfigLoad(
+                    found.config,
+                    "Detected an existing Syna database at ${found.database.toDisplayString()}. " +
+                        "The wizard has pre-filled the data paths; review them before starting.",
+                )
+            }
             return ConfigLoad(AppConfig())
         }
 

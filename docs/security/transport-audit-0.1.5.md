@@ -11,6 +11,10 @@ and relevant server tests were also reviewed.
   (`server/src/tls.rs`). The Android client now restricts HTTPS calls to
   OkHttp `ConnectionSpec.MODERN_TLS` (TLS 1.2/1.3) instead of inheriting
   platform-dependent legacy protocols.
+- **Hostname verification for CA-issued certificates.** Exact certificate pins
+  remain the identity for Syna's self-signed relay certificates. If an operator
+  installs a CA-issued certificate, the platform hostname verifier is also
+  enforced; a pin alone cannot excuse a mismatched public certificate.
 - **Certificate pinning.** HTTPS uses a `PinnedTrustManager` that checks
   certificate validity and an exact SHA-256 leaf-certificate fingerprint. A
   mismatch throws `TlsPinMismatchException` before any request or bearer token
@@ -38,6 +42,9 @@ and relevant server tests were also reviewed.
   `remoteMessaging`, avoiding the Android 15 dataSync six-hour budget; lower
   releases use `dataSync`. A foreground-service start failure stops the service
   instead of crashing the app.
+- **Bounded non-streaming responses.** JSON/status/avatar bodies are read through
+  a 16 MiB hard cap (64 KiB for error bodies); attachment transfers continue to
+  stream directly to disk.
 
 ## Residual risks / follow-ups
 
@@ -46,20 +53,20 @@ and relevant server tests were also reviewed.
    fingerprint. This binds authentication to the pinned server identity, but it
    is not a cryptographic binding to the live TLS channel. The comment in
    `exporterFor` correctly calls this out for the native-networking milestone.
-2. **Hostname verification is intentionally disabled.** The relay uses a
-   self-signed certificate and can be reached through FRP/alternate hostnames,
-   so exact certificate pinning is the identity check. For a first-use
+2. **Self-signed certificates skip hostname verification.** Syna's generated
+   relay certificate is self-signed and can be reached through FRP/alternate
+   hostnames, so exact certificate pinning is the identity check. For a first-use
    (unknown-certificate) connection there is no hostname binding; security
    depends on the user comparing the displayed fingerprint out of band. Keep the
-   fingerprint prominent in first-use and rotation UI.
+   fingerprint prominent in first-use and rotation UI. CA-issued certificates do
+   receive the platform hostname check as well.
 3. **Android 9 / API 28 compatibility needs hardware verification.** The relay
    is TLS 1.3-only; API 28 devices may not negotiate TLS 1.3 depending on their
    Conscrypt version. API 30 and API 35 were tested. Either verify API 28 or
    raise the minimum SDK, or let the relay offer TLS 1.2 with modern AEAD suites.
-4. **Unbounded response reads.** JSON and avatar responses are currently read
-   with `ResponseBody.bytes()`. A malicious or broken relay could return a very
-   large body and cause memory pressure. Attachment transfer already streams to
-   disk. Add a bounded response reader for non-blob endpoints in a follow-up.
+4. **Bounded response reads are now in place.** JSON/status/avatar responses are
+   capped at 16 MiB; error bodies at 64 KiB. Attachment transfer already streams
+   to disk.
 5. **Self-signed certificate rotation is user-driven.** The signed hello and
    Ed25519 identity protect the decision, but the operator must verify the new
    fingerprint through another channel. Do not add automatic re-pinning.

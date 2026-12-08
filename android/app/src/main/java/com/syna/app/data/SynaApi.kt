@@ -23,11 +23,13 @@ import okio.BufferedSink
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import java.util.concurrent.TimeUnit
@@ -349,7 +351,18 @@ class SynaApi(
             val context = SSLContext.getInstance("TLS")
             context.init(null, arrayOf(trust), SecureRandom())
             sslSocketFactory(context.socketFactory, trust)
-            hostnameVerifier { _, _ -> true }
+            hostnameVerifier { hostname, session ->
+                val certificate = session.peerCertificates.firstOrNull() as? X509Certificate
+                    ?: return@hostnameVerifier false
+                // Syna relays use a self-signed certificate and may be reached
+                // through an FRP hostname. The exact certificate pin is the
+                // identity in that case. If an operator installs a CA-issued
+                // certificate, retain the platform hostname check as well.
+                val selfSigned = certificate.subjectX500Principal ==
+                    certificate.issuerX500Principal
+                selfSigned || HttpsURLConnection.getDefaultHostnameVerifier()
+                    .verify(hostname, session)
+            }
         }
         .build()
 
@@ -1320,7 +1333,6 @@ class SynaApi(
     private fun executeBytes(request: Request): ByteArray {
         try {
             client.newCall(request).execute().use { response ->
-                val body = response.body?.bytes() ?: ByteArray(0)
                 if (response.code in 300..399) {
                     throw ApiException(
                         status = response.code,
@@ -1329,14 +1341,19 @@ class SynaApi(
                             "follow server redirects.",
                     )
                 }
+                val body = response.body
                 if (!response.isSuccessful) {
+                    val errorBytes = body?.let {
+                        readBounded(it, MAX_ERROR_BODY_BYTES)
+                    } ?: ByteArray(0)
                     throw apiError(
                         response.code,
-                        body,
+                        errorBytes,
                         response.header("Retry-After"),
                     )
                 }
-                return body
+                if (body == null) return ByteArray(0)
+                return readBounded(body, MAX_RESPONSE_BODY_BYTES)
             }
         } catch (failure: Exception) {
             // JSSE and OkHttp wrap trust-manager failures in SSL handshake
@@ -1344,6 +1361,33 @@ class SynaApi(
             // offer an explicit, verified rotation instead of a generic TLS error.
             throw findTlsPinMismatchCause(failure) ?: failure
         }
+    }
+
+    /**
+     * Reads a non-streaming response with a hard bound. Attachments use
+     * [downloadBlobToFile]; only JSON, status and avatar responses use this path.
+     */
+    private fun readBounded(body: okhttp3.ResponseBody, maxBytes: Long): ByteArray {
+        val declared = body.contentLength()
+        if (declared > maxBytes) {
+            throw IOException("The server response is too large.")
+        }
+        val initial = if (declared in 0..maxBytes) declared.toInt() else 8 * 1024
+        val output = ByteArrayOutputStream(initial.coerceAtLeast(64))
+        var total = 0L
+        body.byteStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("The server response is too large.")
+                }
+                output.write(buffer, 0, read)
+            }
+        }
+        return output.toByteArray()
     }
 
     private fun apiError(status: Int, body: ByteArray, retryAfter: String? = null): ApiException {
@@ -1367,6 +1411,8 @@ class SynaApi(
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         val OCTET_STREAM = "application/octet-stream".toMediaType()
         const val REDIRECT_REFUSED = "redirect_refused"
+        const val MAX_ERROR_BODY_BYTES = 64L * 1024
+        const val MAX_RESPONSE_BODY_BYTES = 16L * 1024 * 1024
     }
 }
 
