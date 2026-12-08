@@ -769,7 +769,8 @@ zero, so the macOS short version is mapped monotonically:
 
 | Project version | macOS package version | DMG build version |
 | --- | --- | --- |
-| `0.1.5` | `1.1.5` | `7` (`syna.versionCode`) |
+| `0.1.6` | `1.1.6` | `8` (`syna.versionCode`) |
+| `0.1.5` | `1.1.5` | `7` |
 | `0.1.4` | `1.1.4` | `6` |
 | `0.1.3` | `1.1.3` | `5` |
 | `0.1.2` | `1.1.2` | `4` |
