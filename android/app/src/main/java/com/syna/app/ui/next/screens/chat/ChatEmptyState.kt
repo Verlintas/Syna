@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,10 +12,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,45 +73,49 @@ fun ChatEmptyState(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(spacing.xxl),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        EmptyConversationArtwork(kind = empty.kind)
-        Spacer(Modifier.height(spacing.xl))
-        Text(
-            text = empty.title,
-            style = type.heading,
-            color = colors.ink,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = empty.body,
-            style = type.body,
-            color = colors.inkSecondary,
-            textAlign = TextAlign.Center,
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
-                .widthIn(max = 340.dp)
-                .padding(top = spacing.sm),
-        )
-        if (empty.actionLabel != null) {
-            GlassButton(
-                text = empty.actionLabel,
-                onClick = onAction,
-                variant = SynaButtonVariant.SECONDARY,
-                size = SynaButtonSize.MEDIUM,
-                leadingIcon = Icons.AutoMirrored.Rounded.Chat,
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+                .padding(spacing.xxl),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            EmptyConversationArtwork(kind = empty.kind)
+            Spacer(Modifier.height(spacing.xl))
+            Text(
+                text = empty.title,
+                style = type.heading,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = empty.body,
+                style = type.body,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .padding(top = spacing.xl)
-                    .widthIn(min = 160.dp),
+                    .widthIn(max = 340.dp)
+                    .padding(top = spacing.sm),
+            )
+            if (empty.actionLabel != null) {
+                GlassButton(
+                    text = empty.actionLabel,
+                    onClick = onAction,
+                    variant = SynaButtonVariant.SECONDARY,
+                    size = SynaButtonSize.MEDIUM,
+                    leadingIcon = Icons.AutoMirrored.Rounded.Chat,
+                    modifier = Modifier
+                        .padding(top = spacing.xl)
+                        .widthIn(min = 160.dp),
+                )
+            }
+            RowOfPrivacyNotes(
+                modifier = Modifier.padding(top = spacing.xxl),
             )
         }
-        RowOfPrivacyNotes(
-            modifier = Modifier.padding(top = spacing.xxl),
-        )
     }
 }
 

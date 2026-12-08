@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.SynaMotion
+import kotlinx.coroutines.delay
 
 /**
  * A one-shot reveal for content that appears as a result of navigation or a
@@ -29,14 +30,16 @@ fun Modifier.synaReveal(
     fromScale: Float = 0.98f,
     fromAlpha: Float = 0f,
     rise: Dp = 8.dp,
+    delayMs: Int = 0,
 ): Modifier {
     val reduced = LocalSynaReducedMotion.current
     val progress = remember { Animatable(if (reduced || !enabled) 1f else 0f) }
-    LaunchedEffect(enabled, reduced) {
+    LaunchedEffect(enabled, reduced, delayMs) {
         if (!enabled || reduced) {
             progress.snapTo(1f)
         } else {
             progress.snapTo(0f)
+            if (delayMs > 0) delay(delayMs.toLong())
             progress.animateTo(1f, SynaMotion.Reveal)
         }
     }

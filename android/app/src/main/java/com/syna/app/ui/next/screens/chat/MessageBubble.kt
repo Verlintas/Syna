@@ -3,6 +3,7 @@ package com.syna.app.ui.next.screens.chat
 import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -69,7 +70,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -734,19 +738,66 @@ private fun BurnBadge(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
+    val expiresAt = burn.expiresAtMs
+    var nowMs by remember(expiresAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(expiresAt) {
+        if (expiresAt == null) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            if (nowMs >= expiresAt) break
+            delay(1_000)
+        }
+    }
+    val remaining = when {
+        burn.remainingMs != null -> burn.remainingMs
+        expiresAt != null -> (expiresAt - nowMs).coerceAtLeast(0L)
+        else -> burn.afterReadMs
+    }
+    val fraction = if (burn.afterReadMs > 0L) {
+        (remaining.toFloat() / burn.afterReadMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val urgent = remaining in 1L..3_000L
+    val pulse by animateFloatAsState(
+        targetValue = if (urgent) 1.04f else 1f,
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "burn-ring-pulse",
+    )
+    val ringColor = if (urgent) colors.warning else colors.accent
     Row(
         modifier = Modifier.padding(top = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.LocalFireDepartment,
-            contentDescription = null,
-            tint = colors.warning,
-            modifier = Modifier.size(LocalSynaSizes.current.badgeIcon),
-        )
+        Canvas(
+            modifier = Modifier
+                .size(LocalSynaSizes.current.badgeIcon)
+                .graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                },
+        ) {
+            val stroke = 1.4.dp.toPx()
+            drawCircle(
+                color = ringColor.copy(alpha = 0.22f),
+                radius = size.minDimension / 2f - stroke / 2f,
+                style = Stroke(width = stroke),
+            )
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = 360f * fraction,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
         Text(
-            text = burn.remainingMs?.let { "Hides in ${formatShortCountdown(it)}" }
-                ?: "Burn after read",
+            text = when {
+                remaining <= 0L -> "Hiding…"
+                burn.remainingMs != null || expiresAt != null ->
+                    "Hides in ${formatShortCountdown(remaining)}"
+                else -> "Burn after read"
+            },
             style = type.micro,
             color = if (colors.isDark) colors.warning else ink.copy(alpha = 0.72f),
             modifier = Modifier.padding(start = 3.dp),

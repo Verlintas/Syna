@@ -165,6 +165,8 @@ data class BurnUi(
     val afterReadMs: Long,
     val remainingMs: Long? = null,
     val revealed: Boolean = true,
+    /** Wall-clock expiry for the local copy, when the relay has started it. */
+    val expiresAtMs: Long? = null,
 )
 
 @Immutable

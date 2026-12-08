@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.media
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +76,8 @@ import com.syna.app.ui.next.screens.chat.mimeLabel
 import com.syna.app.ui.next.state.chat.MediaItemKind
 import com.syna.app.ui.next.state.chat.MediaItemUi
 import com.syna.app.ui.next.state.chat.MediaTransferState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.syna.app.ui.next.state.chat.MediaTransferUi
 import com.syna.app.ui.next.state.chat.MediaViewerActions
 import com.syna.app.ui.next.state.chat.MediaViewerUiState
@@ -299,9 +304,12 @@ private fun ZoomablePhoto(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSynaColors.current
+    val scope = rememberCoroutineScope()
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    var zoomJob by remember(item.id) { mutableStateOf<Job?>(null) }
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        zoomJob?.cancel()
         scale = (scale * zoomChange).coerceIn(1f, 4f)
         offset = if (scale <= 1f) {
             Offset.Zero
@@ -317,11 +325,20 @@ private fun ZoomablePhoto(
             .pointerInput(item.id) {
                 detectTapGestures(
                     onDoubleTap = {
-                        if (scale > 1.01f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.4f
+                        zoomJob?.cancel()
+                        val target = if (scale > 1.01f) 1f else 2.4f
+                        zoomJob = scope.launch {
+                            animate(
+                                initialValue = scale,
+                                targetValue = target,
+                                animationSpec = spring(
+                                    dampingRatio = 0.86f,
+                                    stiffness = 360f,
+                                ),
+                            ) { value, _ ->
+                                scale = value
+                            }
+                            if (target <= 1.01f) offset = Offset.Zero
                         }
                     },
                 )

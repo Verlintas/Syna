@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
+import com.syna.app.ui.next.controls.GlassCircularProgress
 import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.screens.qr.QrCodeImage
 import com.syna.app.ui.next.controls.GlassBadge
@@ -106,6 +107,7 @@ import kotlin.math.abs
 @Composable
 fun IdentityHero(
     identity: ProfileIdentityUi,
+    avatarBusy: Boolean = false,
     onCopyId: () -> Unit,
     onEditName: () -> Unit,
     onEditPhoto: () -> Unit,
@@ -127,6 +129,7 @@ fun IdentityHero(
                     IdentityAvatar(
                         identity = identity,
                         avatarSize = sizes.avatarLg,
+                        busy = avatarBusy,
                     )
                     IdentityDetails(
                         identity = identity,
@@ -142,6 +145,7 @@ fun IdentityHero(
                     IdentityAvatar(
                         identity = identity,
                         avatarSize = sizes.avatarXl,
+                        busy = avatarBusy,
                     )
                     IdentityDetails(
                         identity = identity,
@@ -221,14 +225,25 @@ fun IdentityHero(
 private fun IdentityAvatar(
     identity: ProfileIdentityUi,
     avatarSize: androidx.compose.ui.unit.Dp,
+    busy: Boolean = false,
 ) {
-    GlassAvatar(
-        initials = identity.initials,
-        size = avatarSize,
-        selected = true,
-        image = rememberAvatarImage(identity.avatarPath, maxPx = 640),
-        contentDescription = "Profile photo for ${identity.displayName}",
-    )
+    Box(contentAlignment = Alignment.Center) {
+        GlassAvatar(
+            initials = identity.initials,
+            size = avatarSize,
+            selected = true,
+            image = rememberAvatarImage(identity.avatarPath, maxPx = 640),
+            contentDescription = "Profile photo for ${identity.displayName}",
+        )
+        if (busy) {
+            GlassCircularProgress(
+                progress = null,
+                size = avatarSize + 12.dp,
+                strokeWidth = 2.dp,
+                contentDescription = "Updating profile photo",
+            )
+        }
+    }
 }
 
 @Composable

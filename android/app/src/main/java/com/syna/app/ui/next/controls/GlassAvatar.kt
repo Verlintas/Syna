@@ -1,5 +1,12 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,7 +39,9 @@ import androidx.compose.ui.unit.sp
 import com.syna.app.ui.next.theme.GeistFamily
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * A neutral avatar with a static presence ring. The ring is painted from the
@@ -89,28 +98,54 @@ fun GlassAvatar(
                 .border(0.6.dp, colors.avatarEdge, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (image != null) {
-                Image(
-                    bitmap = image,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape),
+            CompositionLocalProvider(
+                LocalDensity provides Density(density.density, fontScale = 1f),
+            ) {
+                Text(
+                    text = initials.take(2).uppercase(),
+                    color = colors.ink,
+                    fontFamily = GeistFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = (size.value * 0.31f).sp,
+                    letterSpacing = 0.2.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
                 )
-            } else {
-                CompositionLocalProvider(
-                    LocalDensity provides Density(density.density, fontScale = 1f),
-                ) {
-                    Text(
-                        text = initials.take(2).uppercase(),
-                        color = colors.ink,
-                        fontFamily = GeistFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = (size.value * 0.31f).sp,
-                        letterSpacing = 0.2.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
+            }
+            val reduced = LocalSynaReducedMotion.current
+            AnimatedContent(
+                targetState = image,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    if (reduced) {
+                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                    } else {
+                        (
+                            fadeIn(tween(SynaMotion.StateMs)) +
+                                scaleIn(
+                                    initialScale = 0.98f,
+                                    animationSpec = tween(SynaMotion.StateMs),
+                                )
+                            ) togetherWith (
+                            fadeOut(tween(SynaMotion.StateMs)) +
+                                scaleOut(
+                                    targetScale = 0.98f,
+                                    animationSpec = tween(SynaMotion.StateMs),
+                                )
+                            )
+                    }
+                },
+                contentAlignment = Alignment.Center,
+                label = "avatar-image",
+            ) { current ->
+                if (current != null) {
+                    Image(
+                        bitmap = current,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
                     )
                 }
             }

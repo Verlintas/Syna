@@ -89,6 +89,7 @@ fun NextHomeScreen(
     callbacks: HomeShellCallbacks,
     modifier: Modifier = Modifier,
     contactsAddContactOpen: Boolean = false,
+    profileAvatarBusy: Boolean = false,
 ) {
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
@@ -185,6 +186,7 @@ fun NextHomeScreen(
                             state = profile,
                             callbacks = profileWithShell,
                             contentPadding = contentPadding,
+                            avatarBusy = profileAvatarBusy,
                         )
                     }
                 }

@@ -1,5 +1,10 @@
 package com.syna.app.ui.next.screens.chats
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +74,7 @@ import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.SynaAccent
 import com.syna.app.ui.next.theme.SynaAppearance
 
@@ -109,82 +116,59 @@ fun ChatsScreen(
                     modifier = scaffoldModifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    LazyColumn(
+                    AnimatedContent(
+                        targetState = state.server.id,
                         modifier = Modifier
                             .widthIn(max = viewport.contentMaxWidth)
-                            .fillMaxSize()
-                            .imePadding(),
-                        contentPadding = PaddingValues(
-                            start = viewport.gutter + contentPadding.calculateStartPadding(layoutDirection),
-                            end = viewport.gutter + contentPadding.calculateEndPadding(layoutDirection),
-                            top = contentPadding.calculateTopPadding(),
-                            bottom = contentPadding.calculateBottomPadding() + spacing.giant + spacing.xxl,
-                        ),
-                    ) {
-                        item(key = "search") {
-                            ChatsSearchRow(
-                                query = state.query,
-                                onQueryChange = callbacks.onQueryChange,
-                                onSearch = callbacks.onOpenSearch,
-                                onNewConversation = {
-                                    callbacks.onCompose()
-                                    newConversationOpen = true
-                                },
-                            )
-                        }
-                        item(key = "filters") {
-                            GlassSegmentedControl(
-                                options = ChatFilter.entries,
-                                selected = state.filter,
-                                onSelect = callbacks.onFilterChange,
-                                label = { it.label },
-                                modifier = Modifier.padding(top = LocalSynaSpacing.current.sm),
-                            )
-                        }
-
-                        when {
-                            state.loading -> item(key = "loading") {
-                                ChatsLoadingRow()
-                            }
-
-                            state.error != null -> item(key = "error") {
-                                ChatsEmptyPanel(
-                                    reason = ChatsEmptyReason.ERROR,
+                            .fillMaxSize(),
+                        transitionSpec = {
+                            fadeIn(tween(SynaMotion.StateMs)) togetherWith
+                                fadeOut(tween(SynaMotion.StateMs))
+                        },
+                        label = "syna-server-list",
+                    ) { serverId ->
+                        key(serverId) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .widthIn(max = viewport.contentMaxWidth)
+                                .fillMaxSize()
+                                .imePadding(),
+                            contentPadding = PaddingValues(
+                                start = viewport.gutter + contentPadding.calculateStartPadding(layoutDirection),
+                                end = viewport.gutter + contentPadding.calculateEndPadding(layoutDirection),
+                                top = contentPadding.calculateTopPadding(),
+                                bottom = contentPadding.calculateBottomPadding() + spacing.giant + spacing.xxl,
+                            ),
+                        ) {
+                            item(key = "search") {
+                                ChatsSearchRow(
                                     query = state.query,
+                                    onQueryChange = callbacks.onQueryChange,
+                                    onSearch = callbacks.onOpenSearch,
                                     onNewConversation = {
                                         callbacks.onCompose()
                                         newConversationOpen = true
                                     },
-                                    onNewGroup = callbacks.onNewGroup,
-                                    onFindContacts = callbacks.onAddContact,
-                                    onClearSearch = { callbacks.onQueryChange("") },
-                                    onRetry = callbacks.onRetry,
-                                    onShowAll = { callbacks.onFilterChange(ChatFilter.ALL) },
-                                    modifier = Modifier.padding(top = LocalSynaSpacing.current.xxl),
+                                )
+                            }
+                            item(key = "filters") {
+                                GlassSegmentedControl(
+                                    options = ChatFilter.entries,
+                                    selected = state.filter,
+                                    onSelect = callbacks.onFilterChange,
+                                    label = { it.label },
+                                    modifier = Modifier.padding(top = LocalSynaSpacing.current.sm),
                                 )
                             }
 
-                            state.chats.isEmpty() -> item(key = "empty") {
-                                ChatsEmptyPanel(
-                                    reason = ChatsEmptyReason.NO_CONVERSATIONS,
-                                    query = state.query,
-                                    onNewConversation = {
-                                        callbacks.onCompose()
-                                        newConversationOpen = true
-                                    },
-                                    onNewGroup = callbacks.onNewGroup,
-                                    onFindContacts = callbacks.onAddContact,
-                                    onClearSearch = { callbacks.onQueryChange("") },
-                                    onRetry = callbacks.onRetry,
-                                    onShowAll = { callbacks.onFilterChange(ChatFilter.ALL) },
-                                    modifier = Modifier.padding(top = LocalSynaSpacing.current.xxl),
-                                )
-                            }
+                            when {
+                                state.loading -> item(key = "loading") {
+                                    ChatsLoadingRow()
+                                }
 
-                            state.visibleChats().isEmpty() -> {
-                                item(key = "filtered-empty") {
+                                state.error != null -> item(key = "error") {
                                     ChatsEmptyPanel(
-                                        reason = state.emptyReason,
+                                        reason = ChatsEmptyReason.ERROR,
                                         query = state.query,
                                         onNewConversation = {
                                             callbacks.onCompose()
@@ -198,62 +182,99 @@ fun ChatsScreen(
                                         modifier = Modifier.padding(top = LocalSynaSpacing.current.xxl),
                                     )
                                 }
-                            }
 
-                            else -> {
-                                val pinned = state.pinnedChats
-                                val unpinned = state.unpinnedChats
-                                if (pinned.isNotEmpty()) {
-                                    items(pinned, key = { "pinned-${it.id}" }) { chat ->
-                                        ChatRow(
-                                            chat = chat,
-                                            onClick = { callbacks.onOpenChat(chat.id) },
-                                            onLongClick = { actionChatId = chat.id },
-                                            modifier = Modifier
-                                                .animateItem()
-                                                .padding(horizontal = LocalSynaSpacing.current.xs),
-                                        )
-                                    }
-                                }
-                                if (unpinned.isNotEmpty()) {
-                                    items(unpinned, key = { "chat-${it.id}" }) { chat ->
-                                        ChatRow(
-                                            chat = chat,
-                                            onClick = { callbacks.onOpenChat(chat.id) },
-                                            onLongClick = { actionChatId = chat.id },
-                                            modifier = Modifier
-                                                .animateItem()
-                                                .padding(horizontal = LocalSynaSpacing.current.xs),
-                                        )
-                                    }
-                                }
-                                item(key = "archived-row") {
-                                    ArchivedChatRow(
-                                        count = state.archivedChats.size,
-                                        expanded = state.showArchived,
-                                        onClick = callbacks.onToggleArchived,
-                                        modifier = Modifier.padding(
-                                            top = LocalSynaSpacing.current.sm,
-                                            start = LocalSynaSpacing.current.xs,
-                                            end = LocalSynaSpacing.current.xs,
-                                        ),
+                                state.chats.isEmpty() -> item(key = "empty") {
+                                    ChatsEmptyPanel(
+                                        reason = ChatsEmptyReason.NO_CONVERSATIONS,
+                                        query = state.query,
+                                        onNewConversation = {
+                                            callbacks.onCompose()
+                                            newConversationOpen = true
+                                        },
+                                        onNewGroup = callbacks.onNewGroup,
+                                        onFindContacts = callbacks.onAddContact,
+                                        onClearSearch = { callbacks.onQueryChange("") },
+                                        onRetry = callbacks.onRetry,
+                                        onShowAll = { callbacks.onFilterChange(ChatFilter.ALL) },
+                                        modifier = Modifier.padding(top = LocalSynaSpacing.current.xxl),
                                     )
                                 }
-                                if (state.showArchived && state.archivedChats.isNotEmpty()) {
-                                    val archived = state.visibleArchived()
-                                    items(archived, key = { "archived-${it.id}" }) { chat ->
-                                        ChatRow(
-                                            chat = chat,
-                                            onClick = { callbacks.onOpenArchived(chat.id) },
-                                            onLongClick = { actionChatId = chat.id },
-                                            showDivider = false,
-                                            modifier = Modifier
-                                                .animateItem()
-                                                .padding(horizontal = LocalSynaSpacing.current.xs),
+
+                                state.visibleChats().isEmpty() -> {
+                                    item(key = "filtered-empty") {
+                                        ChatsEmptyPanel(
+                                            reason = state.emptyReason,
+                                            query = state.query,
+                                            onNewConversation = {
+                                                callbacks.onCompose()
+                                                newConversationOpen = true
+                                            },
+                                            onNewGroup = callbacks.onNewGroup,
+                                            onFindContacts = callbacks.onAddContact,
+                                            onClearSearch = { callbacks.onQueryChange("") },
+                                            onRetry = callbacks.onRetry,
+                                            onShowAll = { callbacks.onFilterChange(ChatFilter.ALL) },
+                                            modifier = Modifier.padding(top = LocalSynaSpacing.current.xxl),
                                         )
                                     }
                                 }
+
+                                else -> {
+                                    val pinned = state.pinnedChats
+                                    val unpinned = state.unpinnedChats
+                                    if (pinned.isNotEmpty()) {
+                                        items(pinned, key = { "pinned-${it.id}" }) { chat ->
+                                            ChatRow(
+                                                chat = chat,
+                                                onClick = { callbacks.onOpenChat(chat.id) },
+                                                onLongClick = { actionChatId = chat.id },
+                                                modifier = Modifier
+                                                    .animateItem()
+                                                    .padding(horizontal = LocalSynaSpacing.current.xs),
+                                            )
+                                        }
+                                    }
+                                    if (unpinned.isNotEmpty()) {
+                                        items(unpinned, key = { "chat-${it.id}" }) { chat ->
+                                            ChatRow(
+                                                chat = chat,
+                                                onClick = { callbacks.onOpenChat(chat.id) },
+                                                onLongClick = { actionChatId = chat.id },
+                                                modifier = Modifier
+                                                    .animateItem()
+                                                    .padding(horizontal = LocalSynaSpacing.current.xs),
+                                            )
+                                        }
+                                    }
+                                    item(key = "archived-row") {
+                                        ArchivedChatRow(
+                                            count = state.archivedChats.size,
+                                            expanded = state.showArchived,
+                                            onClick = callbacks.onToggleArchived,
+                                            modifier = Modifier.padding(
+                                                top = LocalSynaSpacing.current.sm,
+                                                start = LocalSynaSpacing.current.xs,
+                                                end = LocalSynaSpacing.current.xs,
+                                            ),
+                                        )
+                                    }
+                                    if (state.showArchived && state.archivedChats.isNotEmpty()) {
+                                        val archived = state.visibleArchived()
+                                        items(archived, key = { "archived-${it.id}" }) { chat ->
+                                            ChatRow(
+                                                chat = chat,
+                                                onClick = { callbacks.onOpenArchived(chat.id) },
+                                                onLongClick = { actionChatId = chat.id },
+                                                showDivider = false,
+                                                modifier = Modifier
+                                                    .animateItem()
+                                                    .padding(horizontal = LocalSynaSpacing.current.xs),
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                        }
                         }
                     }
                 }

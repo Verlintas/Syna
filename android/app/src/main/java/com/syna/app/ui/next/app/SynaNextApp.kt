@@ -410,13 +410,19 @@ fun SynaNextApp(repository: SynaRepository) {
     }
 
     var avatarCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var avatarBusy by remember { mutableStateOf(false) }
     val avatarPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                runCatching { repository.updateAvatar(uri) }
-                    .onFailure { showToast(it.message ?: "Could not update the photo") }
+                avatarBusy = true
+                try {
+                    runCatching { repository.updateAvatar(uri) }
+                        .onFailure { showToast(it.message ?: "Could not update the photo") }
+                } finally {
+                    avatarBusy = false
+                }
             }
         }
     }
@@ -427,8 +433,13 @@ fun SynaNextApp(repository: SynaRepository) {
         avatarCameraUri = null
         if (ok && target != null) {
             scope.launch {
-                runCatching { repository.updateAvatar(target) }
-                    .onFailure { showToast(it.message ?: "Could not update the photo") }
+                avatarBusy = true
+                try {
+                    runCatching { repository.updateAvatar(target) }
+                        .onFailure { showToast(it.message ?: "Could not update the photo") }
+                } finally {
+                    avatarBusy = false
+                }
             }
         }
     }
@@ -897,7 +908,12 @@ fun SynaNextApp(repository: SynaRepository) {
                                         )
                                         ProfilePhotoAction.TAKE_PHOTO -> launchAvatarCamera()
                                         ProfilePhotoAction.REMOVE_PHOTO -> scope.launch {
-                                            runCatching { repository.clearAvatar() }
+                                            avatarBusy = true
+                                            try {
+                                                runCatching { repository.clearAvatar() }
+                                            } finally {
+                                                avatarBusy = false
+                                            }
                                         }
                                     }
                                 },
@@ -1425,6 +1441,7 @@ fun SynaNextApp(repository: SynaRepository) {
                                 ),
                                 callbacks = homeCallbacks,
                                 contactsAddContactOpen = contactsAddOpen,
+                                profileAvatarBusy = avatarBusy,
                             )
 
                             appearanceOpen -> AppearanceScreen(
@@ -1453,6 +1470,7 @@ fun SynaNextApp(repository: SynaRepository) {
                                         ),
                                         callbacks = homeCallbacks,
                                         contactsAddContactOpen = contactsAddOpen,
+                                        profileAvatarBusy = avatarBusy,
                                     )
                                     AnimatedVisibility(
                                         visible = chatPeerNow != null,

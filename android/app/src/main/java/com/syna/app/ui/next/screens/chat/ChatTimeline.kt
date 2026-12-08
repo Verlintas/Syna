@@ -64,6 +64,7 @@ import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * The conversation timeline.
@@ -125,6 +126,11 @@ fun ChatTimeline(
                 is ChatTimelineItem.System -> SystemEventRow(event = item.event)
                 is ChatTimelineItem.Message -> ChatMessageItem(
                     message = item.message,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = null,
+                        fadeOutSpec = tween(SynaMotion.StateMs),
+                    ),
                     isGroup = isGroup,
                     animateIn = item.key == lastMessageKey,
                     showSenderHeader = senderHeaders[item.message.id] == true,

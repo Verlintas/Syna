@@ -57,6 +57,7 @@ import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
+import com.syna.app.ui.next.controls.GlassCircularProgress
 import com.syna.app.ui.next.controls.GlassCheckboxRow
 import com.syna.app.ui.next.controls.GlassDialog
 import com.syna.app.ui.next.controls.GlassIconButton
@@ -69,6 +70,7 @@ import com.syna.app.ui.next.controls.GlassTextField
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.screens.home.InlineNotice
@@ -221,6 +223,9 @@ fun NextServerScreen(
                 val server = servers[index]
                 GlassListRow(
                     title = server.name.ifBlank { server.url },
+                    modifier = Modifier.synaReveal(
+                        delayMs = index * com.syna.app.ui.next.theme.SynaMotion.StaggerMs,
+                    ),
                     subtitle = buildString {
                         append(server.url)
                         if (server.role.isNotBlank()) append(" · ").append(server.role)
@@ -273,12 +278,22 @@ fun NextServerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassAvatar(
-                            initials = activeName.trim().take(1).uppercase().ifBlank { "S" },
-                            size = LocalSynaSizes.current.avatarLg,
-                            image = rememberAvatarImage(serverAvatarPath),
-                            contentDescription = "Server photo",
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            GlassAvatar(
+                                initials = activeName.trim().take(1).uppercase().ifBlank { "S" },
+                                size = LocalSynaSizes.current.avatarLg,
+                                image = rememberAvatarImage(serverAvatarPath),
+                                contentDescription = "Server photo",
+                            )
+                            if (avatarBusy) {
+                                GlassCircularProgress(
+                                    progress = null,
+                                    size = LocalSynaSizes.current.avatarLg + 12.dp,
+                                    strokeWidth = 2.dp,
+                                    contentDescription = "Updating server photo",
+                                )
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .weight(1f)

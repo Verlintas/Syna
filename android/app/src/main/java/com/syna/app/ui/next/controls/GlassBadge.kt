@@ -71,6 +71,7 @@ fun GlassBadge(
     icon: ImageVector? = null,
     ambientSheen: Boolean = false,
     reveal: Boolean = false,
+    revealDelayMs: Int = 0,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -112,7 +113,7 @@ fun GlassBadge(
     }
     Row(
         modifier = modifier
-            .synaReveal(enabled = reveal)
+            .synaReveal(enabled = reveal, delayMs = revealDelayMs)
             .then(
                 if (background != null) {
                     Modifier.background(brush = background, shape = shape)

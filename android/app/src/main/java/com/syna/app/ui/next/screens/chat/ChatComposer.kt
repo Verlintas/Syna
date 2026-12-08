@@ -1,5 +1,12 @@
 package com.syna.app.ui.next.screens.chat
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,12 +44,20 @@ import com.syna.app.ui.next.state.chat.ComposerUiState
 import com.syna.app.ui.next.state.chat.ReplyTargetUi
 import com.syna.app.ui.next.state.chat.VoiceRecordingUi
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.sin
+
+private enum class ComposerContentMode {
+    RECORDING,
+    DISABLED,
+    NORMAL,
+}
 
 /**
  * The conversation composer.
@@ -66,6 +81,7 @@ fun ChatComposer(
     val type = LocalSynaTypography.current
     val sizes = LocalSynaSizes.current
     val spacing = LocalSynaSpacing.current
+    val reduced = LocalSynaReducedMotion.current
     val focusRequester = remember { FocusRequester() }
     var attachOpen by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -105,18 +121,52 @@ fun ChatComposer(
             policyMs = composer.burnAfterReadMs,
             onClear = { actions.onSetBurnAfterRead(0L) },
         )
-        if (recorder != null) {
-            VoiceRecorderBar(
-                recording = recorder ?: VoiceRecordingUi(0L),
-                onCancel = actions.onVoiceCancel,
-                onSend = { actions.onVoiceSend(recorder?.elapsedMs ?: 0L) },
-                onLock = actions.onVoiceLock,
-            )
-        } else if (disabledReason != null || composer.disabledReason != null) {
-            ComposerDisabled(
-                reason = disabledReason ?: composer.disabledReason.orEmpty(),
-            )
-        } else {
+        val mode = when {
+            recorder != null -> ComposerContentMode.RECORDING
+            disabledReason != null || composer.disabledReason != null -> ComposerContentMode.DISABLED
+            else -> ComposerContentMode.NORMAL
+        }
+        var lastRecording by remember { mutableStateOf<VoiceRecordingUi?>(null) }
+        LaunchedEffect(recorder) {
+            if (recorder != null) lastRecording = recorder
+        }
+        AnimatedContent(
+            targetState = mode,
+            modifier = Modifier.fillMaxWidth(),
+            transitionSpec = {
+                if (reduced) {
+                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                } else {
+                    (
+                        fadeIn(tween(SynaMotion.StateMs)) +
+                            expandVertically(tween(SynaMotion.StateMs))
+                        ) togetherWith (
+                        fadeOut(tween(SynaMotion.StateMs)) +
+                            shrinkVertically(tween(SynaMotion.StateMs))
+                        )
+                }
+            },
+            contentAlignment = Alignment.TopStart,
+            label = "composer-mode",
+        ) { currentMode ->
+            when (currentMode) {
+                ComposerContentMode.RECORDING -> {
+                    val active = recorder ?: lastRecording ?: VoiceRecordingUi(0L)
+                    VoiceRecorderBar(
+                        recording = active,
+                        onCancel = actions.onVoiceCancel,
+                        onSend = { actions.onVoiceSend(active.elapsedMs) },
+                        onLock = actions.onVoiceLock,
+                    )
+                }
+
+                ComposerContentMode.DISABLED -> {
+                    ComposerDisabled(
+                        reason = disabledReason ?: composer.disabledReason.orEmpty(),
+                    )
+                }
+
+                ComposerContentMode.NORMAL -> {
             if (attachOpen) {
                 ComposerAttachTray(
                     onPick = { option ->
@@ -176,6 +226,8 @@ fun ChatComposer(
                             colors.inkTertiary
                         },
                     )
+                }
+            }
                 }
             }
         }

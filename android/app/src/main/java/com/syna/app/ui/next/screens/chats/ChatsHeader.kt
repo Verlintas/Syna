@@ -1,6 +1,8 @@
 package com.syna.app.ui.next.screens.chats
 
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -59,6 +61,7 @@ import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * Chats header.
@@ -203,25 +206,37 @@ private fun ServerSwitcherDropdown(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
-                ServerGlyph(
-                    name = state.server.name,
-                    size = 28.dp,
-                    health = state.server.health,
-                )
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = state.server.name,
-                        style = type.label,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = state.server.roleLabel.ifBlank { "Member" },
-                        style = type.micro,
-                        color = colors.inkTertiary,
-                        maxLines = 1,
-                    )
+                Crossfade(
+                    targetState = state.server.copy(unread = 0),
+                    modifier = Modifier.weight(1f, fill = false),
+                    animationSpec = tween(SynaMotion.StateSlowMs),
+                    label = "syna-server-chip",
+                ) { server ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    ) {
+                        ServerGlyph(
+                            name = server.name,
+                            size = 28.dp,
+                            health = server.health,
+                        )
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = server.name,
+                                style = type.label,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = server.roleLabel.ifBlank { "Member" },
+                                style = type.micro,
+                                color = colors.inkTertiary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
                 if (state.allServers.size > 1) {
                     Icon(

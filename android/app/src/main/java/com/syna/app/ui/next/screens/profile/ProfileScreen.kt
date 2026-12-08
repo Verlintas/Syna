@@ -76,6 +76,7 @@ fun ProfileScreen(
     callbacks: ProfileCallbacks,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
+    avatarBusy: Boolean = false,
 ) {
     var editNameOpen by rememberSaveable { mutableStateOf(false) }
     var photoOpen by rememberSaveable { mutableStateOf(false) }
@@ -130,6 +131,7 @@ fun ProfileScreen(
                         item(key = "identity") {
                             IdentityHero(
                                 identity = state.identity,
+                                avatarBusy = avatarBusy,
                                 onCopyId = callbacks.onCopyId,
                                 onEditName = { editNameOpen = true },
                                 onEditPhoto = { photoOpen = true },

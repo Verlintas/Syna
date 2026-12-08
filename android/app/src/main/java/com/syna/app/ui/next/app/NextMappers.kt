@@ -853,7 +853,11 @@ fun ChatMessage.toChatMessageUi(
             ReactionUi(it.emoji, it.count, it.selfReacted)
         },
         burn = burnAfterReadMs.takeIf { it > 0L }?.let {
-            BurnUi(afterReadMs = it, revealed = burnRevealed)
+            BurnUi(
+                afterReadMs = it,
+                revealed = burnRevealed,
+                expiresAtMs = expiresAt.takeIf { value -> value > 0L },
+            )
         },
         pinned = id in state.pinnedMessageIdsFor(conversationId),
         transfer = transfer,
