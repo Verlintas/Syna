@@ -165,12 +165,12 @@ cd ../server-gui
 
 ## Status
 
-Syna **v1 Community 0.1.4** is the current release on
-[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.4):
+Syna **v1 Community 0.1.5** is the current release on
+[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.5):
 self-hosted, single-device, end-to-end encrypted, and distributed outside the
-app stores. v0.1.4 replaces the Android UI with Syna Next and supersedes v0.1.3
-for UI use; it also includes the QR generation and relay-latency fixes. The
-source is semi-open:
+app stores. v0.1.5 is the correctness, security and feature-completion follow-up
+to the Syna Next UI release, including pinned chats, launcher icons, server
+avatars, QR add-contact and transport hardening. The source is semi-open:
 the server/protocol/documentation are open,
 while the Android client and Rust core are source-available under their
 respective licenses. The Android APK is self-signed; the desktop packages are

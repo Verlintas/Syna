@@ -15,9 +15,9 @@ repository.
 > cryptography/protocol implementation. Do not describe a release as
 > production-ready or audited. See [`../SECURITY.md`](../SECURITY.md).
 >
-> **v0.1.4 is the current Community build.** It is the Syna Next Android UI
-> release and supersedes v0.1.3 for UI use. The v0.1.3 provenance record remains
-> valid for that release.
+> **v0.1.5 is the current Community build.** It is the correctness, security and
+> feature-completion follow-up to the Syna Next UI release. The v0.1.4 and
+> v0.1.3 provenance records remain valid for those releases.
 >
 > **v0.1.2 is superseded for UI use.** It has bottom-navigation and Archived
 > chats layout regressions; v0.1.3 fixes them. The v0.1.2 provenance record
@@ -769,7 +769,8 @@ zero, so the macOS short version is mapped monotonically:
 
 | Project version | macOS package version | DMG build version |
 | --- | --- | --- |
-| `0.1.4` | `1.1.4` | `6` (`syna.versionCode`) |
+| `0.1.5` | `1.1.5` | `7` (`syna.versionCode`) |
+| `0.1.4` | `1.1.4` | `6` |
 | `0.1.3` | `1.1.3` | `5` |
 | `0.1.2` | `1.1.2` | `4` |
 | `1.0.0` | `2.0.0` | versionCode |
