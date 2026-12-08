@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +49,7 @@ import com.syna.app.ui.next.state.chat.SettingsUiState
 import com.syna.app.ui.next.state.chat.WallpaperStyle
 import com.syna.app.ui.next.state.chat.WallpaperUi
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -296,8 +300,13 @@ fun WallpaperBackground(
         return
     }
     val stops = colors.accentStops.ifEmpty { listOf(colors.accent) }
+    val canvas by animateColorAsState(
+        targetValue = colors.canvas,
+        animationSpec = tween(SynaMotion.ScreenMs),
+        label = "syna-wallpaper-canvas",
+    )
     Canvas(modifier = modifier) {
-        drawRect(color = colors.canvas)
+        drawRect(color = canvas)
         val intensity = wallpaper.intensity.coerceIn(0.1f, 1f)
         val warm = colors.warning
         val cool = colors.onlineEnd
