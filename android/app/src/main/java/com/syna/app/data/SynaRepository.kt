@@ -141,6 +141,7 @@ class SynaRepository(context: Context) {
     private val groupEventFailures = mutableMapOf<String, Int>()
     private val typingPeers = mutableMapOf<String, Long>()
     private val lastTypingSent = mutableMapOf<String, Long>()
+    private val inFlightEnvelopeIds = mutableSetOf<String>()
     private var lastGroupSync = 0L
     private var lastAvatarRepair = 0L
     private var identityVerifiedThisProcess = false
@@ -4712,7 +4713,8 @@ class SynaRepository(context: Context) {
         onlyMessageId: String? = null,
     ) {
         val pending = current.pendingSends.filter {
-            onlyMessageId == null || it.messageId == onlyMessageId
+            (onlyMessageId == null || it.messageId == onlyMessageId) &&
+                it.envelopeId !in inFlightEnvelopeIds
         }
         if (pending.isEmpty()) return
         // Never send an outbox entry that may not have reached disk. If the
@@ -5304,15 +5306,22 @@ class SynaRepository(context: Context) {
                 // message and receipt envelopes.
                 current = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
                 persistLocked()
+                val sendToken = current.token
+                // A typing ping is best-effort and short-lived. Do not hold the
+                // state mutex while the relay responds; the next keystroke or
+                // send must never queue behind it.
+                mutex.unlock()
                 try {
                     client.sendEnvelope(
                         secureRandomBytes(16).toHex(),
                         peerIdHex,
                         envelope,
-                        current.token,
+                        sendToken,
                     )
                 } catch (_: Exception) {
                     // Typing indicators are best-effort and must not surface errors.
+                } finally {
+                    withContext(NonCancellable) { mutex.lock() }
                 }
             }
         }
@@ -6513,6 +6522,7 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
     ) {
         val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
+        val sendServerId = current.serverIdHex
         var pendingMessageId: String? = null
         withBusyLocked {
             try {
@@ -6567,34 +6577,48 @@ class SynaRepository(context: Context) {
                 )
                 persistLocked()
                 publishLocked()
-                val result = client.sendGroupMlsMessage(
-                    groupIdHex = group.groupIdHex,
-                    ciphertext = ciphertext,
-                    epoch = epoch,
-                    kind = "application",
-                    messageId = protocolId,
-                    token = current.token,
-                )
-                current = current.copy(
-                    messages = current.messages.map {
-                        if (it.id == pending.id) {
-                            it.copy(status = MessageStatus.SENT, serverSeq = result.seq)
-                        } else {
-                            it
-                        }
-                    },
-                    groups = current.groups.map {
-                        if (it.groupIdHex == group.groupIdHex) {
-                            it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
-                        } else {
-                            it
-                        }
-                    },
-                )
-                error = null
-                persistLocked()
-                publishLocked()
+                val sendToken = current.token
+                // The signed local bubble and MLS state are durable. Release the
+                // mutex across the relay round-trip so one slow group send does
+                // not freeze typing, drafts or other conversations.
+                mutex.unlock()
+                val result = try {
+                    client.sendGroupMlsMessage(
+                        groupIdHex = group.groupIdHex,
+                        ciphertext = ciphertext,
+                        epoch = epoch,
+                        kind = "application",
+                        messageId = protocolId,
+                        token = sendToken,
+                    )
+                } finally {
+                    withContext(NonCancellable) { mutex.lock() }
+                }
+                if (current.serverIdHex.equals(sendServerId, ignoreCase = true)) {
+                    current = current.copy(
+                        messages = current.messages.map {
+                            if (it.id == pending.id) {
+                                it.copy(status = MessageStatus.SENT, serverSeq = result.seq)
+                            } else {
+                                it
+                            }
+                        },
+                        groups = current.groups.map {
+                            if (it.groupIdHex == group.groupIdHex) {
+                                it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                    error = null
+                    persistLocked()
+                    publishLocked()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
+                if (!current.serverIdHex.equals(sendServerId, ignoreCase = true)) throw failure
                 val failedId = pendingMessageId
                 current = current.copy(
                     messages = current.messages.map {
@@ -6630,6 +6654,8 @@ class SynaRepository(context: Context) {
             ?: throw IllegalStateException("Add this contact before sending a message.")
         ensureNotBlocked(peerIdHex)
         ensureAuthLocked(client, id)
+        val sendServerId = current.serverIdHex
+        var inFlightEnvelopeId: String? = null
         val messageId = UUID.randomUUID().toString()
         val sentAt = nowMs()
         val pending = ChatMessage(
@@ -6661,6 +6687,7 @@ class SynaRepository(context: Context) {
             val envelope = prepared.envelope
             val advancedState = prepared.nextState
             val envelopeId = secureRandomBytes(16).toHex()
+            inFlightEnvelopeId = envelopeId
             val protocolId = inspectEnvelope(envelope).messageIdHex
             val pendingSend = PendingSend(
                 messageId = messageId,
@@ -6677,13 +6704,26 @@ class SynaRepository(context: Context) {
                 sessions = upsertSessionStateLocked(peerIdHex, session, advancedState),
                 pendingSends = current.pendingSends + pendingSend,
             )
+            inFlightEnvelopeIds += envelopeId
             // Persist the advanced ratchet state and ciphertext before the
             // network call. A retry after a crash must resend this envelope,
             // never encrypt the body again with the same chain step.
             persistLocked()
             advancedState.wipe()
             publishLocked()
-            client.sendEnvelope(envelopeId, peerIdHex, envelope, current.token)
+            val sendToken = current.token
+            // The pending bubble and its exact ciphertext are already durable.
+            // Do not hold the repository mutex across a slow relay response:
+            // typing, draft saves, read receipts and other local actions must
+            // keep working while this envelope is in flight.
+            mutex.unlock()
+            try {
+                client.sendEnvelope(envelopeId, peerIdHex, envelope, sendToken)
+            } finally {
+                withContext(NonCancellable) { mutex.lock() }
+            }
+            inFlightEnvelopeIds -= envelopeId
+            if (!current.serverIdHex.equals(sendServerId, ignoreCase = true)) return
             current = current.copy(
                 messages = current.messages.map {
                     if (it.id == messageId) it.copy(status = MessageStatus.SENT) else it
@@ -6695,7 +6735,12 @@ class SynaRepository(context: Context) {
             error = null
             persistLocked()
             publishLocked()
+        } catch (cancelled: CancellationException) {
+            inFlightEnvelopeId?.let { inFlightEnvelopeIds -= it }
+            throw cancelled
         } catch (failure: Exception) {
+            inFlightEnvelopeId?.let { inFlightEnvelopeIds -= it }
+            if (!current.serverIdHex.equals(sendServerId, ignoreCase = true)) throw failure
             val queued = current.pendingSends.any { it.messageId == messageId } &&
                 isQueueableSendFailure(failure)
             current = current.copy(
