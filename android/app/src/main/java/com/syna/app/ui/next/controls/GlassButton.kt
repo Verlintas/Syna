@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
@@ -160,6 +161,17 @@ fun GlassButton(
             .defaultMinSize(minWidth = sizes.touchTarget, minHeight = size.minHeight)
             .alpha(if (enabled) 1f else 0.42f)
             .synaPress(press)
+            .then(
+                if (variant == SynaButtonVariant.PRIMARY && enabled) {
+                    Modifier.synaAccentGlow(
+                        shape = shape,
+                        elevation = 14.dp,
+                        alpha = 0.24f,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .synaGlass(
                 shape = shape,
                 tint = tint,

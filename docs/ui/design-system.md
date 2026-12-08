@@ -309,33 +309,35 @@ borders, not shadows. Light mode uses soft shadows.
 
 **Motion**
 
-Motion is feedback, not decoration. Most transitions stay between 120 and 240ms; the only
-intentional loops are indeterminate progress, typing/recording/playback waveforms, and the
-6–8s badge shimmer. One change happens at a time: no staggered list entrances on primary
-lists, parallax, confetti, or animated background. Scrolling never animates the wallpaper or
-pattern.
+Motion is feedback, not decoration. Interactive state changes take at least 260ms so they
+are perceptible against human reaction time; press-down acknowledgement is the one immediate
+exception (90ms). The only intentional loops are indeterminate progress,
+typing/recording/playback waveforms, and the 6–8s badge shimmer. One change happens at a
+time: no staggered list entrances on primary lists, parallax, confetti, or animated
+background. Scrolling never animates the wallpaper or pattern.
 
 | Token | Duration | Use |
 |---|---|---|
-| `micro` | 120ms | Press, toggle, color |
-| `fast` | 120ms | Send rise, selection, badge fade-in |
-| `standard` | 180ms | Avatar crossfade/scale, fade/slide small elements |
-| `switcher` | 160ms | Anchored server switcher dropdown fade/translate |
-| `server-switch` | 200ms | Server chip/name crossfade, active-profile change |
-| `sheet` | 240ms | Bottom sheet, dialog, badge sheet |
-| `screen` | 240ms | Full-screen task |
-| `appearance` | 240ms | Theme/accent/wallpaper crossfade; pattern 180ms |
-| `onboarding` | 240ms | Step transitions, one per screen |
+| `press` | 90ms | Press-down acknowledgement only |
+| `micro` | 260ms | Toggle, selection, color |
+| `fast` | 260ms | Send rise, selection, badge fade-in |
+| `standard` | 280ms | Avatar crossfade/scale, fade/slide small elements |
+| `switcher` | 280ms | Anchored server switcher dropdown fade/translate |
+| `server-switch` | 300ms | Server chip/name crossfade, active-profile change |
+| `sheet` | 320ms | Bottom sheet, dialog, badge sheet |
+| `screen` | 320ms | Full-screen task |
+| `appearance` | 320ms | Theme/accent/wallpaper crossfade; pattern 280ms |
+| `onboarding` | 280ms | Step transitions, one per screen |
 
 Easing: standard `cubic-bezier(0.2, 0, 0, 1)`; enter decelerate; exit accelerate. Sheets
 use a critically damped spring; no bounce. The server switcher dropdown fades/translates over
-160ms with no scrim. Message send is 8dp rise + fade, 120ms. Avatar
-image changes use a 180ms crossfade with a 0.98→1.0 scale. Chat-list badges, the Server
+280ms with no scrim. Message send is 8dp rise + fade, 280ms. Avatar
+image changes use a 280ms crossfade with a 0.98→1.0 scale. Chat-list badges, the Server
 Profile badge, and the badge sheet carry a constant 6–8s low-contrast surface shimmer; the
 server chip badge uses the same slow sheen. The shimmer is a sheen, not a pulse, and is never the only
-trust signal. A server switch crossfades the chip, title, and list header over 200ms; it
+trust signal. A server switch crossfades the chip, title, and list header over 300ms; it
 never slides sideways, which would imply a fourth tab. Theme, accent, and wallpaper changes
-crossfade over 240ms after the image decodes; pattern changes crossfade over 180ms. The
+crossfade over 320ms after the image decodes; pattern changes crossfade over 280ms. The
 wallpaper never scrolls or parallaxes. Server security states (pin change, new identity, key
 error, invalid or removed badge) do not animate in; they appear immediately. Burn countdowns
 tick without pulsing or flashing. Honor reduced motion: crossfade at 120ms or change

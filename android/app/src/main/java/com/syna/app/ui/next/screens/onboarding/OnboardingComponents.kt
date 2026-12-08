@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.onboarding
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,8 +27,10 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
@@ -53,6 +57,8 @@ import com.syna.app.ui.next.state.home.formatFingerprint
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaAccentFill
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -135,6 +141,7 @@ fun OnboardingProgressBars(
     val radii = LocalSynaRadii.current
     val accentBrush = LocalSynaAccentBrush.current
     val accentFill = LocalSynaAccentFill.current
+    val reduced = LocalSynaReducedMotion.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -144,25 +151,33 @@ fun OnboardingProgressBars(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         repeat(4) { index ->
+            val fillProgress by animateFloatAsState(
+                targetValue = if (index <= currentIndex) 1f else 0f,
+                animationSpec = tween(if (reduced) 1 else SynaMotion.StateMs),
+                label = "onboarding-progress-$index",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(3.dp)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(radii.pill))
-                    .then(
-                        if (index <= currentIndex) {
+                    .background(colors.hairline),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(fillProgress)
+                        .then(
                             if (accentFill != null) {
                                 Modifier.drawBehind {
                                     drawAccentFill(accentFill)
                                 }
                             } else {
                                 Modifier.background(accentBrush)
-                            }
-                        } else {
-                            Modifier.background(colors.hairline)
-                        },
-                    ),
-            )
+                            },
+                        ),
+                )
+            }
         }
     }
 }

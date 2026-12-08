@@ -324,7 +324,7 @@ fun ProfileServerCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (server.active) {
-                        GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT)
+                        GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT, ambientSheen = true, reveal = true)
                     }
                 }
                 Text(

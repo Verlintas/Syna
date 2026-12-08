@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
@@ -71,6 +72,7 @@ fun GlassFab(
             .defaultMinSize(minWidth = minSize, minHeight = minSize)
             .alpha(if (enabled) 1f else 0.42f)
             .synaPress(press)
+            .synaAccentGlow(shape = shape, elevation = 18.dp, alpha = 0.28f)
             .synaGlass(
                 shape = shape,
                 tint = colors.transparent,

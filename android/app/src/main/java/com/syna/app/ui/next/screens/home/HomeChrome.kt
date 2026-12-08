@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +40,9 @@ import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.state.home.ServerHealth
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
+import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -219,12 +224,16 @@ fun ServerGlyph(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val sizes = LocalSynaSizes.current
-    val status = when (health) {
-        ServerHealth.HEALTHY -> colors.onlineStart
-        ServerHealth.SYNCING -> colors.warning
-        ServerHealth.OFFLINE -> colors.inkTertiary
-        ServerHealth.UNKNOWN -> colors.inkTertiary
-    }
+    val status by animateColorAsState(
+        targetValue = when (health) {
+            ServerHealth.HEALTHY -> colors.onlineStart
+            ServerHealth.SYNCING -> colors.warning
+            ServerHealth.OFFLINE -> colors.inkTertiary
+            ServerHealth.UNKNOWN -> colors.inkTertiary
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "server-health",
+    )
     Box(modifier = modifier.size(size)) {
         Box(
             modifier = Modifier
@@ -251,6 +260,12 @@ fun ServerGlyph(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .size(sizes.badgeDot)
+                .synaAccentGlow(
+                    shape = CircleShape,
+                    color = status,
+                    elevation = 8.dp,
+                    alpha = if (health == ServerHealth.SYNCING) 0.42f else 0f,
+                )
                 .clip(CircleShape)
                 .background(status)
                 .border(1.5.dp, colors.canvas, CircleShape),

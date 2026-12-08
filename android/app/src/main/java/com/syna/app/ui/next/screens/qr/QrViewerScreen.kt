@@ -52,6 +52,8 @@ import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.synaAccentGlow
+import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.state.chat.QrActions
 import com.syna.app.ui.next.state.chat.QrViewerKind
@@ -332,13 +334,16 @@ private fun QrFrame(
     val radii = LocalSynaRadii.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val shape = RoundedCornerShape(radii.xl)
     Box(
         modifier = modifier
             .widthIn(max = 380.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(radii.xl))
+            .synaReveal()
+            .synaAccentGlow(shape = shape, elevation = 22.dp, alpha = 0.26f)
+            .clip(shape)
             .background(colors.surface)
-            .border(0.8.dp, colors.hairlineStrong, RoundedCornerShape(radii.xl))
+            .border(0.8.dp, colors.hairlineStrong, shape)
             .padding(spacing.lg),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

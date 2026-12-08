@@ -1,13 +1,17 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -19,7 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSpacing
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * A small anchored popup with no Material DropdownMenu underneath.
@@ -63,7 +69,26 @@ fun GlassPopover(
                     dismissOnClickOutside = true,
                 ),
             ) {
-                content()
+                var appeared by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { appeared = true }
+                val reduced = LocalSynaReducedMotion.current
+                val progress by animateFloatAsState(
+                    targetValue = if (appeared) 1f else 0f,
+                    animationSpec = tween(if (reduced) 1 else SynaMotion.SwitcherMs),
+                    label = "syna-popover-enter",
+                )
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = progress
+                        scaleX = 0.96f + 0.04f * progress
+                        scaleY = 0.96f + 0.04f * progress
+                        translationY = with(density) {
+                            (8.dp * (1f - progress)).toPx()
+                        }
+                    },
+                ) {
+                    content()
+                }
             }
         }
     }

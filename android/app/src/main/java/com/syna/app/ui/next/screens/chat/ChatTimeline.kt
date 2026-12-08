@@ -91,6 +91,9 @@ fun ChatTimeline(
     onCancelQueued: (ChatMessageUi) -> Unit = {},
 ) {
     val spacing = LocalSynaSpacing.current
+    val lastMessageKey = remember(items) {
+        items.lastOrNull { it is ChatTimelineItem.Message }?.key
+    }
     val senderHeaders = remember(items, isGroup) {
         buildMap {
             var previousSender: String? = null
@@ -123,6 +126,7 @@ fun ChatTimeline(
                 is ChatTimelineItem.Message -> ChatMessageItem(
                     message = item.message,
                     isGroup = isGroup,
+                    animateIn = item.key == lastMessageKey,
                     showSenderHeader = senderHeaders[item.message.id] == true,
                     highlighted = item.message.id == highlightedMessageId,
                     onLongPress = { onLongPressMessage(item.message) },

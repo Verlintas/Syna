@@ -1,6 +1,9 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,12 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
@@ -106,6 +111,15 @@ fun GlassNavBar(
             animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateSlowMs, easing = SynaMotion.Standard),
             label = "syna-nav-lens",
         )
+        val lensScale = remember { Animatable(1f) }
+        LaunchedEffect(selectedIndex) {
+            if (reduced) {
+                lensScale.snapTo(1f)
+            } else {
+                lensScale.snapTo(0.94f)
+                lensScale.animateTo(1f, spring(dampingRatio = 0.74f, stiffness = 520f))
+            }
+        }
         val lensHeight = if (railHeightPx > 0) {
             with(androidx.compose.ui.platform.LocalDensity.current) {
                 railHeightPx.toDp().coerceAtLeast(sizes.navLensMinHeight)
@@ -120,6 +134,10 @@ fun GlassNavBar(
                 }
                 .width(itemWidth)
                 .height(lensHeight)
+                .graphicsLayer {
+                    scaleX = lensScale.value
+                    scaleY = lensScale.value
+                }
                 .synaAccentLens(
                     shape = RoundedCornerShape(radii.pill),
                     accentFill = accentFill,
@@ -162,11 +180,27 @@ fun GlassNavBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
+                    val iconLift by animateDpAsState(
+                        targetValue = if (isSelected && !reduced) 1.5.dp else 0.dp,
+                        animationSpec = tween(SynaMotion.StateMs),
+                        label = "nav-icon-lift",
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.06f else 1f,
+                        animationSpec = tween(SynaMotion.StateMs),
+                        label = "nav-icon-scale",
+                    )
                     Icon(
                         imageVector = item.icon,
                         contentDescription = null,
                         tint = if (isSelected) colors.onAccent else colors.inkSecondary,
-                        modifier = Modifier.size(if (iconOnly) sizes.navIconOnly else sizes.navIcon),
+                        modifier = Modifier
+                            .offset(y = -iconLift)
+                            .graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
+                            .size(if (iconOnly) sizes.navIconOnly else sizes.navIcon),
                     )
                     if (!iconOnly) {
                         Text(

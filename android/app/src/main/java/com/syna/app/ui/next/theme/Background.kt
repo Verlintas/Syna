@@ -1,13 +1,18 @@
 package com.syna.app.ui.next.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
+
+
 
 /**
  * The canvas behind every new screen.
@@ -23,8 +28,28 @@ fun SynaBackground(
     colors: SynaColors = LocalSynaColors.current,
     appearance: SynaAppearance = colors.appearance,
 ) {
+    val canvas by animateColorAsState(
+        targetValue = colors.canvas,
+        animationSpec = tween(SynaMotion.ScreenMs),
+        label = "syna-canvas",
+    )
+    val canvasTop by animateColorAsState(
+        targetValue = colors.canvasTop,
+        animationSpec = tween(SynaMotion.ScreenMs),
+        label = "syna-canvas-top",
+    )
+    val canvasBottom by animateColorAsState(
+        targetValue = colors.canvasBottom,
+        animationSpec = tween(SynaMotion.ScreenMs),
+        label = "syna-canvas-bottom",
+    )
+    val animated = colors.copy(
+        canvas = canvas,
+        canvasTop = canvasTop,
+        canvasBottom = canvasBottom,
+    )
     Canvas(modifier = modifier.fillMaxSize()) {
-        drawSynaCanvas(colors = colors, appearance = appearance)
+        drawSynaCanvas(colors = animated, appearance = appearance)
     }
 }
 

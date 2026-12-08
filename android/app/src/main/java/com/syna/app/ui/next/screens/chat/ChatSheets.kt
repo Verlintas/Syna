@@ -313,7 +313,7 @@ fun ChatDetailsSheet(
                 )
             }
             if (header.verified) {
-                GlassBadge(text = "Verified", tone = GlassBadgeTone.SUCCESS)
+                GlassBadge(text = "Verified", tone = GlassBadgeTone.SUCCESS, ambientSheen = true, reveal = true)
             }
         }
         Spacer(Modifier.height(spacing.md))

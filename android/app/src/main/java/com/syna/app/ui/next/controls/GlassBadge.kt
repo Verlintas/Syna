@@ -1,5 +1,16 @@
 package com.syna.app.ui.next.controls
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -11,21 +22,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 enum class GlassBadgeTone {
     NEUTRAL,
@@ -36,8 +58,10 @@ enum class GlassBadgeTone {
 }
 
 /**
- * A small, non-interactive status badge. The accent tone is a static closed
- * gradient; badges do not carry their own animation.
+ * A small, non-interactive status badge. The accent tone is a closed gradient.
+ * Gold/blue identity badges may carry the one permitted ambient effect: a very
+ * slow, low-contrast sheen. It is a surface highlight, never a pulse, and it is
+ * disabled under reduced motion.
  */
 @Composable
 fun GlassBadge(
@@ -45,6 +69,8 @@ fun GlassBadge(
     modifier: Modifier = Modifier,
     tone: GlassBadgeTone = GlassBadgeTone.NEUTRAL,
     icon: ImageVector? = null,
+    ambientSheen: Boolean = false,
+    reveal: Boolean = false,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -52,6 +78,7 @@ fun GlassBadge(
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     val accentBrush = LocalSynaAccentBrush.current
+    val reduced = LocalSynaReducedMotion.current
     val shape = RoundedCornerShape(radii.pill)
     val background: Brush? = if (tone == GlassBadgeTone.ACCENT) accentBrush else null
     val fill = when (tone) {
@@ -68,8 +95,24 @@ fun GlassBadge(
         GlassBadgeTone.WARNING -> colors.warning
         GlassBadgeTone.NEUTRAL -> colors.inkSecondary
     }
+    val sheen: () -> Float = if (ambientSheen && !reduced) {
+        val transition = rememberInfiniteTransition(label = "syna-badge-sheen")
+        val phase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(7_200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "syna-badge-sheen-phase",
+        )
+        ({ phase })
+    } else {
+        ({ 0f })
+    }
     Row(
         modifier = modifier
+            .synaReveal(enabled = reveal)
             .then(
                 if (background != null) {
                     Modifier.background(brush = background, shape = shape)
@@ -79,6 +122,25 @@ fun GlassBadge(
                         .border(0.6.dp, colors.hairline, shape)
                 },
             )
+            .clip(shape)
+            .drawWithContent {
+                drawContent()
+                val phase = sheen()
+                if (phase > 0f && phase < 1f) {
+                    val x = size.width * (phase * 1.8f - 0.4f)
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                colors.transparent,
+                                colors.specular.copy(alpha = 0.10f),
+                                colors.transparent,
+                            ),
+                            start = Offset(x - size.width * 0.18f, 0f),
+                            end = Offset(x + size.width * 0.18f, size.height),
+                        ),
+                    )
+                }
+            }
             .defaultMinSize(minHeight = sizes.badgeMinHeight)
             .padding(horizontal = spacing.sm, vertical = sizes.badgeVerticalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -113,35 +175,61 @@ fun GlassUnreadCount(
     modifier: Modifier = Modifier,
     max: Int = 99,
 ) {
-    if (count <= 0) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
-    val label = if (count > max) "$max+" else count.toString()
+    val reduced = LocalSynaReducedMotion.current
+    var lastCount by remember { mutableIntStateOf(count.coerceAtLeast(0)) }
+    LaunchedEffect(count) {
+        if (count > 0) lastCount = count
+    }
+    val label = if (lastCount > max) "$max+" else lastCount.toString()
     val brush = remember(colors.unreadStops) {
         Brush.horizontalGradient(colors.unreadStops)
     }
-    Box(
-        modifier = modifier
-            .defaultMinSize(minWidth = sizes.unreadMinWidth, minHeight = sizes.unreadMinHeight)
-            .background(brush = brush, shape = RoundedCornerShape(radii.pill))
-            .border(
-                0.5.dp,
-                colors.onAccent.copy(alpha = 0.12f),
-                RoundedCornerShape(radii.pill),
-            )
-            .padding(horizontal = sizes.unreadHorizontalPadding, vertical = sizes.unreadVerticalPadding)
-            .semantics { contentDescription = "$count unread" },
-        contentAlignment = Alignment.Center,
+    val pop = remember { Animatable(1f) }
+    LaunchedEffect(count) {
+        if (reduced || count <= 0) {
+            pop.snapTo(1f)
+        } else {
+            pop.snapTo(0.8f)
+            pop.animateTo(1.08f, tween(SynaMotion.StateMs / 2, easing = SynaMotion.Decelerate))
+            pop.animateTo(1f, tween(SynaMotion.StateMs / 2, easing = SynaMotion.Standard))
+        }
+    }
+    AnimatedVisibility(
+        visible = count > 0,
+        modifier = modifier,
+        enter = fadeIn(tween(SynaMotion.StateMs)),
+        exit = fadeOut(tween(SynaMotion.StateMs)) +
+            scaleOut(targetScale = 0.8f, animationSpec = tween(SynaMotion.StateMs)),
     ) {
-        Text(
-            text = label,
-            style = type.micro,
-            color = colors.unreadInk,
-            maxLines = 1,
-            textAlign = TextAlign.Center,
-        )
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = pop.value
+                    scaleY = pop.value
+                }
+                .defaultMinSize(minWidth = sizes.unreadMinWidth, minHeight = sizes.unreadMinHeight)
+                .background(brush = brush, shape = RoundedCornerShape(radii.pill))
+                .border(
+                    0.5.dp,
+                    colors.onAccent.copy(alpha = 0.12f),
+                    RoundedCornerShape(radii.pill),
+                )
+                .padding(horizontal = sizes.unreadHorizontalPadding, vertical = sizes.unreadVerticalPadding)
+                .semantics { contentDescription = "$lastCount unread" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = type.micro,
+                color = colors.unreadInk,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 

@@ -13,6 +13,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -160,6 +166,7 @@ import com.syna.app.ui.next.state.home.shortFingerprint
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.SynaTheme
 import com.syna.app.ui.rememberSynaQrScanner
 import com.syna.app.ui.releaseSharedAttachmentGrant
@@ -692,6 +699,16 @@ fun SynaNextApp(repository: SynaRepository) {
                                     snapshot.state.serverIdHex,
                                     ignoreCase = true,
                                 )
+                        }
+                        var lastChatPeer by rememberSaveable { mutableStateOf<String?>(null) }
+                        var lastChatServerId by rememberSaveable { mutableStateOf<String?>(null) }
+                        var lastChatMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+                        LaunchedEffect(chatPeerNow) {
+                            if (chatPeerNow != null) {
+                                lastChatPeer = chatPeerNow
+                                lastChatServerId = chatServerId
+                                lastChatMessageId = chatTargetMessageId
+                            }
                         }
                         val settingsSection = settingsSectionName?.let { name ->
                             SettingsSection.entries.firstOrNull { it.name == name }
@@ -1419,41 +1436,66 @@ fun SynaNextApp(repository: SynaRepository) {
                                 callbacks = homeCallbacks.appearance,
                             )
 
-                            chatPeerNow != null -> NextChatRoute(
-                                snapshot = snapshot,
-                                repository = repository,
-                                peerIdHex = chatPeerNow,
-                                expectedServerId = chatServerId,
-                                targetMessageId = chatTargetMessageId,
-                                wallpaper = wallpaper,
-                                onBack = {
-                                    chatPeer = null
-                                    chatServerId = null
-                                    chatTargetMessageId = null
-                                },
-                                onOpenContact = { contactSheetId = it },
-                                onOpenConversation = { peer -> openChat(peer) },
-                                onShowToast = { message, supporting ->
-                                    showToast(message, supporting)
-                                },
-                            )
-
-                            else -> NextHomeScreen(
-                                destination = destination,
-                                searchOpen = false,
-                                appearanceOpen = false,
-                                chats = chats,
-                                contacts = contacts,
-                                profile = profile,
-                                search = search,
-                                appearance = appearanceScreenState(
-                                    snapshot.state.settings,
-                                    reducedMotion,
-                                    systemReduced,
-                                ),
-                                callbacks = homeCallbacks,
-                                contactsAddContactOpen = contactsAddOpen,
-                            )
+                            else -> {
+                                Box(Modifier.fillMaxSize()) {
+                                    NextHomeScreen(
+                                        destination = destination,
+                                        searchOpen = false,
+                                        appearanceOpen = false,
+                                        chats = chats,
+                                        contacts = contacts,
+                                        profile = profile,
+                                        search = search,
+                                        appearance = appearanceScreenState(
+                                            snapshot.state.settings,
+                                            reducedMotion,
+                                            systemReduced,
+                                        ),
+                                        callbacks = homeCallbacks,
+                                        contactsAddContactOpen = contactsAddOpen,
+                                    )
+                                    AnimatedVisibility(
+                                        visible = chatPeerNow != null,
+                                        modifier = Modifier.fillMaxSize(),
+                                        enter = if (reducedMotion || systemReduced) {
+                                            fadeIn(tween(1))
+                                        } else {
+                                            slideInHorizontally(
+                                                tween(SynaMotion.ScreenMs),
+                                            ) { it } + fadeIn(tween(SynaMotion.StateMs))
+                                        },
+                                        exit = if (reducedMotion || systemReduced) {
+                                            fadeOut(tween(1))
+                                        } else {
+                                            slideOutHorizontally(
+                                                tween(SynaMotion.ScreenMs),
+                                            ) { it } + fadeOut(tween(SynaMotion.StateMs))
+                                        },
+                                    ) {
+                                        val peer = chatPeerNow ?: lastChatPeer
+                                        if (peer != null) {
+                                            NextChatRoute(
+                                                snapshot = snapshot,
+                                                repository = repository,
+                                                peerIdHex = peer,
+                                                expectedServerId = chatServerId ?: lastChatServerId,
+                                                targetMessageId = chatTargetMessageId ?: lastChatMessageId,
+                                                wallpaper = wallpaper,
+                                                onBack = {
+                                                    chatPeer = null
+                                                    chatServerId = null
+                                                    chatTargetMessageId = null
+                                                },
+                                                onOpenContact = { contactSheetId = it },
+                                                onOpenConversation = { target -> openChat(target) },
+                                                onShowToast = { message, supporting ->
+                                                    showToast(message, supporting)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (createGroupOpen) {

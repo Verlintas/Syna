@@ -117,9 +117,9 @@ fun GlassToastHost(
                     animationSpec = androidx.compose.animation.core.tween(if (reduced) 1 else SynaMotion.ToastMs),
                     initialOffsetY = { it / 2 },
                 ),
-            exit = fadeOut(androidx.compose.animation.core.tween(if (reduced) 1 else 140)) +
+            exit = fadeOut(androidx.compose.animation.core.tween(if (reduced) 1 else com.syna.app.ui.next.theme.SynaMotion.ToastMs)) +
                 slideOutVertically(
-                    animationSpec = androidx.compose.animation.core.tween(if (reduced) 1 else 140),
+                    animationSpec = androidx.compose.animation.core.tween(if (reduced) 1 else com.syna.app.ui.next.theme.SynaMotion.ToastMs),
                     targetOffsetY = { it / 3 },
                 ),
         ) {

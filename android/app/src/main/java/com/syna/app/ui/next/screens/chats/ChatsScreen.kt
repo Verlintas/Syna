@@ -209,7 +209,9 @@ fun ChatsScreen(
                                             chat = chat,
                                             onClick = { callbacks.onOpenChat(chat.id) },
                                             onLongClick = { actionChatId = chat.id },
-                                            modifier = Modifier.padding(horizontal = LocalSynaSpacing.current.xs),
+                                            modifier = Modifier
+                                                .animateItem()
+                                                .padding(horizontal = LocalSynaSpacing.current.xs),
                                         )
                                     }
                                 }
@@ -219,7 +221,9 @@ fun ChatsScreen(
                                             chat = chat,
                                             onClick = { callbacks.onOpenChat(chat.id) },
                                             onLongClick = { actionChatId = chat.id },
-                                            modifier = Modifier.padding(horizontal = LocalSynaSpacing.current.xs),
+                                            modifier = Modifier
+                                                .animateItem()
+                                                .padding(horizontal = LocalSynaSpacing.current.xs),
                                         )
                                     }
                                 }
@@ -243,7 +247,9 @@ fun ChatsScreen(
                                             onClick = { callbacks.onOpenArchived(chat.id) },
                                             onLongClick = { actionChatId = chat.id },
                                             showDivider = false,
-                                            modifier = Modifier.padding(horizontal = LocalSynaSpacing.current.xs),
+                                            modifier = Modifier
+                                                .animateItem()
+                                                .padding(horizontal = LocalSynaSpacing.current.xs),
                                         )
                                     }
                                 }

@@ -5,8 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,6 +95,7 @@ fun NextHomeScreen(
     val reducedMotion = LocalSynaReducedMotion.current
     val overlayOpen = searchOpen || appearanceOpen
     val contentPadding = PaddingValues(bottom = spacing.md)
+    val tabRise = with(LocalDensity.current) { 4.dp.roundToPx() }
     val navItems = remember {
         listOf(
             SynaNavItem("chats", "Chats", Icons.AutoMirrored.Rounded.Chat),
@@ -160,12 +160,9 @@ fun NextHomeScreen(
                             fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                         } else {
                             (
-                                fadeIn(tween(SynaMotion.ScreenMs)) +
-                                    slideInHorizontally(tween(SynaMotion.ScreenMs)) { it / 12 }
-                                ) togetherWith (
-                                fadeOut(tween(140)) +
-                                    slideOutHorizontally(tween(140)) { -it / 18 }
-                                )
+                                fadeIn(tween(SynaMotion.StateMs)) +
+                                    slideInVertically(tween(SynaMotion.StateMs)) { tabRise }
+                                ) togetherWith fadeOut(tween(SynaMotion.StateMs))
                         }
                     },
                     label = "home-destination",

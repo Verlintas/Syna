@@ -1,6 +1,14 @@
 package com.syna.app.ui.next.screens.chat
 
 import android.media.MediaPlayer
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -78,6 +86,7 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.rememberSynaHaptics
+import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.media.rememberAttachmentFile
 import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.composer.VoiceWaveformBars
@@ -120,6 +129,7 @@ fun ChatMessageItem(
     message: ChatMessageUi,
     modifier: Modifier = Modifier,
     isGroup: Boolean = false,
+    animateIn: Boolean = false,
     showSenderHeader: Boolean = false,
     showAvatar: Boolean = true,
     highlighted: Boolean = false,
@@ -147,7 +157,11 @@ fun ChatMessageItem(
         bottomEnd = if (message.outgoing) radii.bubbleTail else radii.bubble,
     )
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .synaReveal(enabled = animateIn),
+    ) {
         val avatarLane = sizes.avatarSm + spacing.sm
         val maxBubbleWidth = if (showGroupAvatar) {
             (maxWidth - avatarLane) * 0.86f
@@ -340,33 +354,52 @@ private fun MessageMeta(
 private fun DeliveryMark(message: ChatMessageUi) {
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
-    val tint = when {
-        message.delivery == DeliveryState.FAILED -> colors.danger
-        message.delivery == DeliveryState.READ -> colors.accent
-        else -> colors.bubbleOutgoingInk.copy(alpha = 0.56f)
-    }
-    val icon = when (message.delivery) {
-        DeliveryState.QUEUED -> Icons.Rounded.Schedule
-        DeliveryState.SENDING -> Icons.Rounded.AccessTime
-        DeliveryState.FAILED -> Icons.Rounded.ErrorOutline
-        DeliveryState.READ -> Icons.Rounded.DoneAll
-        DeliveryState.DELIVERED -> Icons.Rounded.DoneAll
-        DeliveryState.SENT -> Icons.Rounded.Done
-    }
-    val label = when (message.delivery) {
-        DeliveryState.QUEUED -> "Queued"
-        DeliveryState.SENDING -> "Sending"
-        DeliveryState.FAILED -> "Not sent"
-        DeliveryState.READ -> "Read"
-        DeliveryState.DELIVERED -> "Delivered"
-        DeliveryState.SENT -> "Sent"
-    }
-    Icon(
-        imageVector = icon,
-        contentDescription = label,
-        tint = tint,
-        modifier = Modifier.size(sizes.iconXs),
+    val tint by animateColorAsState(
+        targetValue = when {
+            message.delivery == DeliveryState.FAILED -> colors.danger
+            message.delivery == DeliveryState.READ -> colors.accent
+            else -> colors.bubbleOutgoingInk.copy(alpha = 0.56f)
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "delivery-tint",
     )
+    AnimatedContent(
+        targetState = message.delivery,
+        transitionSpec = {
+            (
+                fadeIn(tween(SynaMotion.StateMs)) +
+                    scaleIn(initialScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
+                ) togetherWith (
+                fadeOut(tween(SynaMotion.StateMs)) +
+                    scaleOut(targetScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
+                )
+        },
+        contentAlignment = Alignment.Center,
+        label = "delivery-mark",
+    ) { delivery ->
+        val icon = when (delivery) {
+            DeliveryState.QUEUED -> Icons.Rounded.Schedule
+            DeliveryState.SENDING -> Icons.Rounded.AccessTime
+            DeliveryState.FAILED -> Icons.Rounded.ErrorOutline
+            DeliveryState.READ -> Icons.Rounded.DoneAll
+            DeliveryState.DELIVERED -> Icons.Rounded.DoneAll
+            DeliveryState.SENT -> Icons.Rounded.Done
+        }
+        val label = when (delivery) {
+            DeliveryState.QUEUED -> "Queued"
+            DeliveryState.SENDING -> "Sending"
+            DeliveryState.FAILED -> "Not sent"
+            DeliveryState.READ -> "Read"
+            DeliveryState.DELIVERED -> "Delivered"
+            DeliveryState.SENT -> "Sent"
+        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(sizes.iconXs),
+        )
+    }
 }
 
 @Composable
@@ -801,30 +834,52 @@ private fun VoiceMessageBody(
         playing = true
     }
 
+    val playState = when {
+        file == null -> 0
+        playing -> 2
+        else -> 1
+    }
     Column(modifier = Modifier.widthIn(min = 196.dp, max = 288.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassIconButton(
-                icon = when {
-                    file == null -> Icons.Rounded.Mic
-                    playing -> Icons.Rounded.Pause
-                    else -> Icons.Rounded.PlayArrow
+            AnimatedContent(
+                targetState = playState,
+                modifier = Modifier.size(sizes.controlSmall),
+                transitionSpec = {
+                    (
+                        fadeIn(tween(SynaMotion.StateMs)) +
+                            scaleIn(initialScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
+                        ) togetherWith (
+                        fadeOut(tween(SynaMotion.StateMs)) +
+                            scaleOut(targetScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
+                        )
                 },
-                contentDescription = when {
-                    file == null -> "Download voice message"
-                    playing -> "Pause voice message"
-                    else -> "Play voice message"
-                },
-                onClick = { toggle() },
-                size = sizes.controlSmall,
-                iconSize = sizes.iconMd,
-                tone = SynaIconTone.GLASS,
-            )
+                contentAlignment = Alignment.Center,
+                label = "voice-play-state",
+            ) { state ->
+                GlassIconButton(
+                    icon = when (state) {
+                        0 -> Icons.Rounded.Mic
+                        2 -> Icons.Rounded.Pause
+                        else -> Icons.Rounded.PlayArrow
+                    },
+                    contentDescription = when (state) {
+                        0 -> "Download voice message"
+                        2 -> "Pause voice message"
+                        else -> "Play voice message"
+                    },
+                    onClick = { toggle() },
+                    size = sizes.controlSmall,
+                    iconSize = sizes.iconMd,
+                    tone = SynaIconTone.GLASS,
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 VoiceWaveformBars(
                     amplitudes = content.waveform,
                     progress = if (content.durationMs == 0L) 0f else {
                         (positionMs.toFloat() / content.durationMs.toFloat()).coerceIn(0f, 1f)
                     },
+                    animate = playing,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp),

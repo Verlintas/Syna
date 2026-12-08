@@ -143,8 +143,8 @@ v6 APK.
   IME/sheet/nav coexist.
 - Glass coverage: no default Material Button/TextField/Switch/Checkbox/Chip/TabRow/
   NavigationBar/Sheet action in the new UI.
-- Motion: press 65–80ms, release spring, no constant decorative movement; reduced
-  motion freezes all nonessential motion.
+- Motion: press 90ms, release/state transitions ≥260ms, no constant decorative
+  movement; reduced motion freezes all nonessential motion.
 - Tests: unit + UI screenshot/geometry checks; `assembleDebug`, tests, lint.
 - **LOC: ≥20,000 new Kotlin UI LOC under `ui/next`**, reported with cloc.
 

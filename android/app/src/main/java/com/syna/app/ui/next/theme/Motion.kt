@@ -28,16 +28,28 @@ import androidx.compose.ui.platform.LocalContext
  * enough to feel physical and long enough to hide frame drops on a 60Hz panel.
  */
 object SynaMotion {
-    /** Press compresses in a little under three frames. */
-    const val PressMs = 72
-    const val ReleaseMs = 190
-    const val GlintMs = 280
-    const val StateMs = 180
-    const val StateSlowMs = 260
+    /**
+     * Minimum duration for a state change the user is meant to perceive.
+     * Human visual reaction time is roughly 200–250ms; a 120ms transition can
+     * be over before it is registered. Press feedback is the one exception:
+     * direct manipulation must acknowledge the finger immediately.
+     */
+    const val InteractiveMinMs = 260
+
+    /** Press-in feedback: immediate, not a transition the user waits for. */
+    const val PressMs = 90
+    /** Release, selection and entry transitions never go below the floor. */
+    const val ReleaseMs = 260
+    const val GlintMs = 320
+    const val StateMs = 260
+    const val StateSlowMs = 300
+    const val SwitcherMs = 280
     const val ScreenMs = 320
-    const val SheetMs = 300
-    const val ToastMs = 220
-    const val TooltipMs = 140
+    const val SheetMs = 320
+    const val ToastMs = 280
+    const val TooltipMs = 220
+    const val RevealMs = 280
+    const val StaggerMs = 60
     const val LoadingMs = 900
     const val ProgressMs = 1600
 
@@ -91,8 +103,9 @@ object SynaMotion {
     )
 
     val Fade = tween<Float>(StateMs, easing = Standard)
-    val FadeOut = tween<Float>(140, easing = Accelerate)
+    val FadeOut = tween<Float>(StateMs, easing = Accelerate)
     val ScreenFade = tween<Float>(ScreenMs, easing = Standard)
+    val Reveal = tween<Float>(RevealMs, easing = Decelerate)
 }
 
 /**

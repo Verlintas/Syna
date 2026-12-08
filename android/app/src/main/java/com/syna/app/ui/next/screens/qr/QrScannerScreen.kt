@@ -53,6 +53,7 @@ import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.state.chat.QrActions
 import com.syna.app.ui.next.state.chat.QrScannerStatus
@@ -236,12 +237,14 @@ private fun ScanViewfinder(modifier: Modifier = Modifier) {
         )
         animated
     }
+    val shape = RoundedCornerShape(radii.xl)
     Box(
         modifier = modifier
             .widthIn(max = 340.dp)
             .fillMaxWidth(0.88f)
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(radii.xl))
+            .synaAccentGlow(shape = shape, elevation = 20.dp, alpha = 0.22f)
+            .clip(shape)
             .background(colors.surfaceSunken),
         contentAlignment = Alignment.Center,
     ) {
@@ -271,10 +274,19 @@ private fun ScanViewfinder(modifier: Modifier = Modifier) {
             corner(inset, size.height - inset, 1f, -1f)
             corner(size.width - inset, size.height - inset, -1f, -1f)
             val lineY = size.height * phase
+            val lineStart = Offset(size.width * 0.18f, lineY)
+            val lineEnd = Offset(size.width * 0.82f, lineY)
+            drawLine(
+                color = colors.accent.copy(alpha = 0.12f),
+                start = lineStart,
+                end = lineEnd,
+                strokeWidth = sizes.strokeRim.toPx() * 4.5f,
+                cap = StrokeCap.Round,
+            )
             drawLine(
                 color = colors.accent.copy(alpha = 0.48f),
-                start = Offset(size.width * 0.18f, lineY),
-                end = Offset(size.width * 0.82f, lineY),
+                start = lineStart,
+                end = lineEnd,
                 strokeWidth = sizes.strokeRim.toPx(),
                 cap = StrokeCap.Round,
             )

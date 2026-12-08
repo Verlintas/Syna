@@ -1,5 +1,12 @@
 package com.syna.app.ui.next.screens.onboarding
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +52,8 @@ import com.syna.app.ui.next.state.home.normalizeFingerprint
 import com.syna.app.ui.next.state.home.serverHostLabel
 import com.syna.app.ui.next.state.home.shortFingerprint
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.SynaMotion
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaAccent
@@ -121,10 +130,33 @@ fun OnboardingScreen(
                                         onDismiss = callbacks.onDismissFailure,
                                     )
                                 } else {
-                                    OnboardingStepBody(
-                                        state = state,
-                                        callbacks = callbacks,
-                                    )
+                                    val reduced = LocalSynaReducedMotion.current
+                                    AnimatedContent(
+                                        targetState = state.step,
+                                        transitionSpec = {
+                                            if (reduced) {
+                                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                            } else {
+                                                (
+                                                    fadeIn(tween(SynaMotion.StateMs)) +
+                                                        slideInHorizontally(
+                                                            tween(SynaMotion.StateMs),
+                                                        ) { it / 10 }
+                                                    ) togetherWith (
+                                                    fadeOut(tween(SynaMotion.StateMs)) +
+                                                        slideOutHorizontally(
+                                                            tween(SynaMotion.StateMs),
+                                                        ) { -it / 14 }
+                                                    )
+                                            }
+                                        },
+                                        label = "onboarding-step",
+                                    ) { step ->
+                                        OnboardingStepBody(
+                                            state = state.copy(step = step),
+                                            callbacks = callbacks,
+                                        )
+                                    }
                                 }
                             }
                             item(key = "footnote") {

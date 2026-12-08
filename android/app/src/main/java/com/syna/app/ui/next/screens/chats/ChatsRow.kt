@@ -1,7 +1,15 @@
 package com.syna.app.ui.next.screens.chats
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -88,20 +97,41 @@ fun ChatRow(
         animationSpec = tween(SynaMotion.StateMs),
         label = "chat-row-press",
     )
-    val titleColor = if (chat.muted) colors.inkSecondary else colors.ink
-    val previewColor = when {
-        chat.draft -> colors.accent
-        chat.muted -> colors.inkTertiary
-        chat.hasUnread -> colors.inkSecondary
-        else -> colors.inkTertiary
-    }
-    val timeColor = if (chat.hasUnread) colors.accent else colors.inkTertiary
+    val titleColor by animateColorAsState(
+        targetValue = if (chat.muted) colors.inkSecondary else colors.ink,
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "chat-title-color",
+    )
+    val previewColor by animateColorAsState(
+        targetValue = when {
+            chat.draft -> colors.accent
+            chat.muted -> colors.inkTertiary
+            chat.hasUnread -> colors.inkSecondary
+            else -> colors.inkTertiary
+        },
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "chat-preview-color",
+    )
+    val timeColor by animateColorAsState(
+        targetValue = if (chat.hasUnread) colors.accent else colors.inkTertiary,
+        animationSpec = tween(SynaMotion.StateMs),
+        label = "chat-time-color",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.995f else 1f,
+        animationSpec = tween(SynaMotion.PressMs),
+        label = "chat-row-press-scale",
+    )
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(radii.md))
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .background(pressTint)
                 .combinedClickable(
                     interactionSource = interaction,
@@ -143,7 +173,13 @@ fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (chat.pinned) {
+                    AnimatedVisibility(
+                        visible = chat.pinned,
+                        enter = fadeIn(tween(SynaMotion.StateMs)) +
+                            scaleIn(initialScale = 0.8f, animationSpec = tween(SynaMotion.StateMs)),
+                        exit = fadeOut(tween(SynaMotion.StateMs)) +
+                            scaleOut(targetScale = 0.8f, animationSpec = tween(SynaMotion.StateMs)),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
                             contentDescription = null,
@@ -151,7 +187,13 @@ fun ChatRow(
                             modifier = Modifier.size(13.dp),
                         )
                     }
-                    if (chat.muted) {
+                    AnimatedVisibility(
+                        visible = chat.muted,
+                        enter = fadeIn(tween(SynaMotion.StateMs)) +
+                            scaleIn(initialScale = 0.8f, animationSpec = tween(SynaMotion.StateMs)),
+                        exit = fadeOut(tween(SynaMotion.StateMs)) +
+                            scaleOut(targetScale = 0.8f, animationSpec = tween(SynaMotion.StateMs)),
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
                             contentDescription = null,
@@ -166,30 +208,47 @@ fun ChatRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                 ) {
-                    if (chat.draft) {
-                        Text(
-                            text = "Draft",
-                            style = type.caption,
-                            color = colors.accent,
-                            maxLines = 1,
-                        )
-                    }
-                    if (chat.typing) {
-                        Text(
-                            text = "typing…",
-                            style = type.bodySmall,
-                            color = colors.accent,
-                            maxLines = 1,
-                        )
-                    } else {
-                        Text(
-                            text = chat.preview,
-                            style = type.bodySmall,
-                            color = previewColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                    AnimatedContent(
+                        targetState = Triple(chat.draft, chat.typing, chat.preview),
+                        modifier = Modifier.fillMaxWidth(),
+                        transitionSpec = {
+                            fadeIn(tween(SynaMotion.StateMs)) togetherWith
+                                fadeOut(tween(SynaMotion.StateMs))
+                        },
+                        label = "chat-preview",
+                    ) { previewState ->
+                        val (draft, typing, preview) = previewState
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        ) {
+                            if (draft) {
+                                Text(
+                                    text = "Draft",
+                                    style = type.caption,
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (typing) {
+                                Text(
+                                    text = "typing…",
+                                    style = type.bodySmall,
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                Text(
+                                    text = preview,
+                                    style = type.bodySmall,
+                                    color = previewColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -203,12 +262,15 @@ fun ChatRow(
                     color = timeColor,
                     maxLines = 1,
                 )
-                if (chat.hasUnread) {
-                    GlassUnreadCount(
-                        count = chat.unreadCount,
-                        modifier = Modifier.padding(top = spacing.xs),
-                    )
-                } else if (chat.muted) {
+                GlassUnreadCount(
+                    count = if (chat.hasUnread) chat.unreadCount else 0,
+                    modifier = Modifier.padding(top = spacing.xs),
+                )
+                AnimatedVisibility(
+                    visible = !chat.hasUnread && chat.muted,
+                    enter = fadeIn(tween(SynaMotion.StateMs)),
+                    exit = fadeOut(tween(SynaMotion.StateMs)),
+                ) {
                     Box(
                         modifier = Modifier
                             .padding(top = spacing.xs)
@@ -216,8 +278,6 @@ fun ChatRow(
                             .clip(RoundedCornerShape(radii.pill))
                             .background(colors.inkTertiary.copy(alpha = 0.45f)),
                     )
-                } else {
-                    Spacer(Modifier.height(spacing.xs))
                 }
             }
         }

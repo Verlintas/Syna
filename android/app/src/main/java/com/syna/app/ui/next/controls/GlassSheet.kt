@@ -42,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -86,6 +88,12 @@ fun GlassSheet(
         animationSpec = tween(if (reduced) 1 else SynaMotion.SheetMs),
         label = "syna-sheet-scrim",
     )
+    val panelProgress by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0f,
+        animationSpec = tween(if (reduced) 1 else SynaMotion.SheetMs),
+        label = "syna-sheet-panel",
+    )
+    val density = LocalDensity.current
     val shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet)
 
     Dialog(
@@ -117,6 +125,12 @@ fun GlassSheet(
                     .align(Alignment.BottomCenter)
                     .widthIn(max = sizes.sheetMaxWidth)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = panelProgress
+                        translationY = with(density) {
+                            (48.dp * (1f - panelProgress)).toPx()
+                        }
+                    }
                     .navigationBarsPadding()
                     .clip(shape)
                     .background(colors.sheet)
@@ -219,6 +233,11 @@ fun GlassDialog(
         animationSpec = tween(if (reduced) 1 else SynaMotion.StateSlowMs),
         label = "syna-dialog-scrim",
     )
+    val panelProgress by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0f,
+        animationSpec = tween(if (reduced) 1 else SynaMotion.RevealMs),
+        label = "syna-dialog-panel",
+    )
     val shape = RoundedCornerShape(radii.xl)
 
     Dialog(
@@ -250,6 +269,11 @@ fun GlassDialog(
                     .align(Alignment.Center)
                     .widthIn(max = sizes.dialogMaxWidth)
                     .fillMaxWidth(0.92f)
+                    .graphicsLayer {
+                        alpha = panelProgress
+                        scaleX = 0.96f + 0.04f * panelProgress
+                        scaleY = 0.96f + 0.04f * panelProgress
+                    }
                     .clip(shape)
                     .background(colors.sheet)
                     .heightIn(max = panelMaxHeight)

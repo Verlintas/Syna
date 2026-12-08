@@ -230,7 +230,7 @@ fun NextServerScreen(
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (server.id.equals(activeServerId, ignoreCase = true)) {
-                                GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT)
+                                GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT, ambientSheen = true, reveal = true)
                             } else {
                                 // The whole row switches servers. A second
                                 // text action here collided with the remove

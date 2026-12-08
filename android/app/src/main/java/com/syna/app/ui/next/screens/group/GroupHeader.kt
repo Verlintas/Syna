@@ -136,6 +136,8 @@ fun GroupMemberRow(
                         text = "Owner",
                         tone = GlassBadgeTone.ACCENT,
                         icon = Icons.Rounded.Shield,
+                        ambientSheen = true,
+                        reveal = true,
                     )
 
                     GroupRole.ADMIN -> GlassBadge(

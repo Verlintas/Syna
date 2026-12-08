@@ -1,6 +1,13 @@
 package com.syna.app.ui.next.screens.composer
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,6 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -45,7 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +63,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
@@ -78,6 +89,8 @@ import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaMotion
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlin.math.roundToInt
 
 /**
@@ -224,6 +237,23 @@ fun ComposerActions(
     val sizes = LocalSynaSizes.current
     val reduced = LocalSynaReducedMotion.current
     val spacing = LocalSynaSpacing.current
+    var sendPulse by remember { mutableIntStateOf(0) }
+    val sendScale = remember { Animatable(1f) }
+    val sendRotation = remember { Animatable(0f) }
+    LaunchedEffect(sendPulse) {
+        if (sendPulse == 0) return@LaunchedEffect
+        if (reduced) {
+            sendScale.snapTo(1f)
+            sendRotation.snapTo(0f)
+            return@LaunchedEffect
+        }
+        sendScale.snapTo(1f)
+        sendRotation.snapTo(0f)
+        sendScale.animateTo(0.88f, tween(SynaMotion.PressMs))
+        sendRotation.animateTo(-8f, tween(SynaMotion.PressMs))
+        sendScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 520f))
+        sendRotation.animateTo(0f, tween(SynaMotion.ReleaseMs))
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -242,18 +272,30 @@ fun ComposerActions(
         }
         Crossfade(
             targetState = canSend,
-            animationSpec = tween(if (reduced) 1 else 140),
+            animationSpec = tween(if (reduced) 1 else SynaMotion.StateMs),
             label = "syna-composer-action",
         ) { sending ->
             if (sending) {
-                GlassIconButton(
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "Send message",
-                    onClick = onSend,
-                    size = sizes.touchTarget,
-                    iconSize = sizes.iconLg,
-                    tone = SynaIconTone.ACCENT,
-                )
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = sendScale.value
+                        scaleY = sendScale.value
+                        rotationZ = sendRotation.value
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GlassIconButton(
+                        icon = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send message",
+                        onClick = {
+                            sendPulse += 1
+                            onSend()
+                        },
+                        size = sizes.touchTarget,
+                        iconSize = sizes.iconLg,
+                        tone = SynaIconTone.ACCENT,
+                    )
+                }
             } else {
                 GlassIconButton(
                     icon = Icons.Rounded.Mic,
@@ -543,6 +585,7 @@ fun VoiceRecorderBar(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val cancel = recording.cancelArmed
     Row(
         modifier = modifier
@@ -553,12 +596,42 @@ fun VoiceRecorderBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
+        val dotColor = if (cancel) colors.danger else colors.accent
+        val pulse = if (reduced) {
+            0.5f
+        } else {
+            val transition = rememberInfiniteTransition(label = "syna-recording-pulse")
+            val value by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1_000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "syna-recording-pulse-phase",
+            )
+            value
+        }
         Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(if (cancel) colors.danger else colors.accent),
-        )
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                if (!reduced) {
+                    val radius = size.minDimension / 2f
+                    drawCircle(
+                        color = dotColor.copy(alpha = 0.22f * (1f - pulse)),
+                        radius = radius * (0.52f + 0.48f * pulse),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
         Text(
             text = formatElapsed(recording.elapsedMs),
             style = type.monoStrong,
@@ -567,6 +640,7 @@ fun VoiceRecorderBar(
         VoiceWaveformBars(
             amplitudes = recording.amplitudes,
             progress = 1f,
+            animate = true,
             modifier = Modifier
                 .weight(1f)
                 .height(30.dp),
@@ -617,8 +691,10 @@ fun VoiceWaveformBars(
     modifier: Modifier = Modifier,
     activeColor: androidx.compose.ui.graphics.Color? = null,
     barCount: Int = 32,
+    animate: Boolean = false,
 ) {
     val colors = LocalSynaColors.current
+    val reduced = LocalSynaReducedMotion.current
     val active = activeColor ?: colors.accent
     val inactive = colors.inkTertiary.copy(alpha = 0.46f)
     val values = remember(amplitudes, barCount) {
@@ -630,6 +706,21 @@ fun VoiceWaveformBars(
             }
         }
     }
+    val phase: Float = if (animate && !reduced) {
+        val transition = rememberInfiniteTransition(label = "syna-waveform")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "syna-waveform-phase",
+        )
+        value
+    } else {
+        0f
+    }
     Canvas(modifier = modifier) {
         val count = values.size
         val gap = size.width * 0.012f
@@ -638,7 +729,13 @@ fun VoiceWaveformBars(
         val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
         values.forEachIndexed { index, amplitude ->
             val fraction = (index + 0.5f) / count
-            val height = (size.height * (0.18f + amplitude * 0.82f)).coerceAtLeast(2f)
+            val wobble = if (animate && !reduced) {
+                1f + 0.16f * sin(phase * 2.0 * PI + index * 0.7).toFloat()
+            } else {
+                1f
+            }
+            val height = (size.height * (0.18f + amplitude * 0.82f) * wobble)
+                .coerceIn(2f, size.height)
             drawRoundRect(
                 color = if (fraction <= played) active else inactive,
                 topLeft = Offset(index * (barWidth + gap), (size.height - height) / 2f),
