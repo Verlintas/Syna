@@ -62,6 +62,33 @@ class DataRootMigrationTest {
     }
 
     @Test
+    fun `plan can adopt a selected legacy database`() {
+        withSource { sourceRoot, source ->
+            val target = sourceRoot.resolve("adopted")
+            val safety = sourceRoot.resolve("safety-adopted")
+            val unrelated = AppConfig(
+                databasePath = sourceRoot.resolve("missing").resolve("syna.db").toString(),
+                tlsEnabled = false,
+                tlsDirectory = sourceRoot.resolve("missing").resolve("tls").toString(),
+                blobDirectory = sourceRoot.resolve("missing").resolve("blobs").toString(),
+                avatarDirectory = sourceRoot.resolve("missing").resolve("avatars").toString(),
+            )
+            val plan = DataRootMigration.plan(
+                source = unrelated,
+                targetRoot = target,
+                safetyParent = safety,
+                sourceDatabase = Path.of(source.databasePath),
+            ).getOrThrow()
+            assertEquals(Path.of(source.databasePath), plan.sourceDatabase)
+            val result = DataRootMigration.execute(plan, clock = clock)
+            assertTrue(result.success, result.message)
+            assertTrue(Files.isRegularFile(target.resolve("syna.db")))
+            assertTrue(Files.isRegularFile(target.resolve("blobs").resolve("a.bin")))
+            assertTrue(Files.isRegularFile(target.resolve("tls").resolve("key.pem")))
+        }
+    }
+
+    @Test
     fun `non-empty target is refused before anything is copied`() {
         withSource { sourceRoot, source ->
             val target = sourceRoot.resolve("occupied")

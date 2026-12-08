@@ -206,6 +206,11 @@ you either point the paths back or use **Data migration**. Migration:
 4. copies and verifies every file, then moves the verified copy into place;
 5. updates `server-gui.json`; the old data is left untouched.
 
+If the existing database is at a custom path, use **Choose database** in the
+migration card. The GUI treats the selected `syna.db`'s parent as the legacy
+layout root and reads sibling `tls/`, `blobs/`, and `avatars/` folders. Leave the
+field blank to migrate the paths already saved in the config.
+
 The old folder is never deleted automatically. Remove it only after confirming
 the relay starts and serves messages from the new root.
 

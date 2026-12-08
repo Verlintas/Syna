@@ -91,13 +91,33 @@ object DataRootMigration {
     fun defaultSafetyParent(): Path =
         PlatformPaths.configDirectory().resolve("migration-safety")
 
-    /** Validates a target root and measures the source without copying. */
+    /**
+     * Validates a target root and measures the source without copying.
+     *
+     * [sourceDatabase] lets the operator point at an older `syna.db` whose
+     * sibling `tls/`, `blobs/`, and `avatars/` folders are the source layout.
+     * Leaving it null migrates the paths already saved in the config.
+     */
     fun plan(
         source: AppConfig,
         targetRoot: Path,
         safetyParent: Path = defaultSafetyParent(),
+        sourceDatabase: Path? = null,
     ): Result<DataRootMigrationPlan> = runCatching {
-        buildPlan(source, targetRoot, safetyParent)
+        val effective = sourceDatabase?.let { selected ->
+            val resolved = selected.toAbsolutePath().normalize()
+            val parent = resolved.parent
+                ?: throw IOException("The selected database has no parent folder.")
+            source.copy(
+                storageRoot = "",
+                databasePath = resolved.toString(),
+                tlsEnabled = true,
+                tlsDirectory = parent.resolve(DataRootLayout.TLS_DIRECTORY).toString(),
+                blobDirectory = parent.resolve(DataRootLayout.BLOB_DIRECTORY).toString(),
+                avatarDirectory = parent.resolve(DataRootLayout.AVATAR_DIRECTORY).toString(),
+            )
+        } ?: source
+        buildPlan(effective, targetRoot, safetyParent)
     }
 
     /**

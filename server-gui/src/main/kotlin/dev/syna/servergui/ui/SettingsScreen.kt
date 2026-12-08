@@ -40,6 +40,8 @@ import dev.syna.servergui.core.ServerBinaryResolver
 import dev.syna.servergui.core.resolveLivePaths
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
+import javax.swing.JFileChooser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -65,6 +67,7 @@ fun SettingsScreen(
     var saveFailed by remember { mutableStateOf(false) }
     var languageSaveResult by remember { mutableStateOf<Boolean?>(null) }
     val migrationScope = rememberCoroutineScope()
+    var migrationSourceDatabase by remember { mutableStateOf("") }
     var migrationTarget by remember { mutableStateOf("") }
     var migrationConfirm by remember { mutableStateOf("") }
     var migrationExpanded by remember { mutableStateOf(false) }
@@ -100,6 +103,30 @@ fun SettingsScreen(
         }
     }
 
+    val chooseMigrationSource: () -> Unit = {
+        if (!locked && !migrationRunning) {
+            val chooser = JFileChooser()
+            chooser.dialogTitle = strings[StringKey.MIGRATION_SOURCE_LABEL]
+            chooser.fileSelectionMode = JFileChooser.FILES_ONLY
+            chooser.isAcceptAllFileFilterUsed = true
+            val initial = migrationSourceDatabase.takeIf { it.isNotBlank() }?.let { value ->
+                runCatching { Path.of(value).parent?.toFile() }.getOrNull()
+            } ?: savedLive?.database?.parent?.toFile()
+            if (initial != null && initial.isDirectory) chooser.currentDirectory = initial
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                migrationSourceDatabase = chooser.selectedFile
+                    ?.toPath()
+                    ?.toAbsolutePath()
+                    ?.normalize()
+                    ?.toString()
+                    .orEmpty()
+                migrationConfirm = ""
+                migrationExpanded = false
+                migrationResult = null
+            }
+        }
+    }
+
     val chooseMigrationTarget: () -> Unit = {
         if (!locked && !migrationRunning) {
             val selected = BackupDirectoryChooser.chooseParent(
@@ -112,6 +139,7 @@ fun SettingsScreen(
             if (selected != null) {
                 migrationTarget = selected.toString()
                 migrationConfirm = ""
+                migrationExpanded = false
                 migrationResult = null
             }
         }
@@ -128,6 +156,15 @@ fun SettingsScreen(
             )
             return@begin
         }
+        val selectedSource = migrationSourceDatabase.trim().takeIf { it.isNotEmpty() }?.let { value ->
+            runCatching { Path.of(value) }.getOrElse { error ->
+                migrationResult = DataRootMigrationResult(
+                    success = false,
+                    message = error.message ?: strings[StringKey.MIGRATION_FAILED],
+                )
+                return@begin
+            }
+        }
         migrationScope.launch {
             migrationRunning = true
             migrationResult = null
@@ -136,7 +173,11 @@ fun SettingsScreen(
                 "",
             )
             val plan = withContext(Dispatchers.IO) {
-                DataRootMigration.plan(config, target)
+                DataRootMigration.plan(
+                    source = config,
+                    targetRoot = target,
+                    sourceDatabase = selectedSource,
+                )
             }.getOrElse { error ->
                 migrationRunning = false
                 migrationProgress.value = null
@@ -496,6 +537,40 @@ fun SettingsScreen(
                 color = SynaColors.Gold,
                 title = strings[StringKey.SECTION_DATA_MIGRATION],
             )
+            Spacer(Modifier.height(12.dp))
+            SynaTextField(
+                value = migrationSourceDatabase,
+                onValueChange = {
+                    migrationSourceDatabase = it
+                    migrationConfirm = ""
+                    migrationExpanded = false
+                    migrationResult = null
+                },
+                label = strings[StringKey.MIGRATION_SOURCE_LABEL],
+                enabled = !locked && !migrationRunning,
+                mono = true,
+                supportingText = strings[StringKey.MIGRATION_SOURCE_SUPPORT],
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(
+                    text = strings[StringKey.BUTTON_CHOOSE_DATABASE],
+                    onClick = chooseMigrationSource,
+                    enabled = !locked && !migrationRunning,
+                )
+                if (migrationSourceDatabase.isNotBlank()) {
+                    GhostButton(
+                        text = strings[StringKey.BUTTON_CLEAR],
+                        onClick = {
+                            migrationSourceDatabase = ""
+                            migrationConfirm = ""
+                            migrationExpanded = false
+                            migrationResult = null
+                        },
+                        enabled = !locked && !migrationRunning,
+                    )
+                }
+            }
             Spacer(Modifier.height(12.dp))
             SynaTextField(
                 value = migrationTarget,
