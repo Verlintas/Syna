@@ -49,7 +49,7 @@ mod server_profile;
 
 /// Shared server state.
 pub struct AppState {
-    db: Mutex<Connection>,
+    db: Arc<crate::db::DbPool>,
     database_path: PathBuf,
     identity_storage_bytes: u64,
     min_free_disk_bytes: u64,
@@ -343,7 +343,8 @@ const PUSH_WAKE_BODY: &str = r#"{"wake":true}"#;
 impl AppState {
     /// Opens the server database and creates a new server identity.
     ///
-    /// The blob directory is read from `SYNA_BLOBS`, defaulting to `./blobs`.
+    /// The blob directory is read from `SYNA_BLOBS`, then
+    /// `SYNA_DATA_ROOT/blobs`, and finally `./blobs`.
     pub fn new(database_path: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::new_with_tls_and_blob_dir(database_path, None, default_blob_dir())
     }
@@ -556,8 +557,13 @@ impl AppState {
                 None
             }
         };
+        let db = crate::db::DbPool::new(
+            database_path,
+            connection,
+            crate::hardware::profile().db_pool_size,
+        )?;
         Ok(Self {
-            db: Mutex::new(connection),
+            db,
             database_path: PathBuf::from(database_path),
             identity_storage_bytes: limits.identity_bytes,
             min_free_disk_bytes: limits.min_free_disk_bytes,
@@ -903,10 +909,10 @@ impl AppState {
         }
     }
 
-    fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>, ApiError> {
+    fn db(&self) -> Result<crate::db::DbGuard, ApiError> {
         self.db
-            .lock()
-            .map_err(|_| ApiError::internal("database lock poisoned"))
+            .acquire()
+            .map_err(|_| ApiError::internal("database pool is unavailable"))
     }
 
     /// Refuses durable writes when the host filesystem is below the configured
@@ -1660,10 +1666,7 @@ fn harden_private_directory(path: &std::path::Path) {
 }
 
 fn default_avatar_dir() -> PathBuf {
-    match std::env::var_os("SYNA_AVATARS") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from("./avatars"),
-    }
+    crate::data_root::DataPaths::resolve().avatars
 }
 
 fn avatar_file_path(
@@ -1679,10 +1682,7 @@ fn avatar_file_path(
 }
 
 fn default_blob_dir() -> PathBuf {
-    match std::env::var_os("SYNA_BLOBS") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from("./blobs"),
-    }
+    crate::data_root::DataPaths::resolve().blobs
 }
 
 /// Reads `SYNA_GROUP_LOG_RETENTION_DAYS`, falling back to 180 days.

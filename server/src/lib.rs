@@ -10,9 +10,12 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod db;
 mod store;
 
 pub mod api;
 pub mod backup;
+pub mod data_root;
+pub mod hardware;
 pub mod setup_link;
 pub mod tls;

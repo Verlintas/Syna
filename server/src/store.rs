@@ -646,16 +646,50 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
+/// Opens an additional connection to an already-migrated database.
+///
+/// The pool uses this instead of [open] so schema creation/migration is not run
+/// concurrently by every reader. WAL lets these connections read concurrently;
+/// SQLite's single-writer rule still applies to writes.
+pub(crate) fn open_replica(path: &str) -> Result<Connection, StoreError> {
+    restrict_database_permissions(path)?;
+    let connection = Connection::open(path)?;
+    configure_connection(&connection)?;
+    Ok(connection)
+}
+
+/// Applies the per-connection SQLite pragmas. Cache, mmap, busy timeout, and
+/// WAL checkpoint frequency come from the detected hardware profile; explicit
+/// operator overrides are handled there.
+fn configure_connection(connection: &Connection) -> Result<(), StoreError> {
+    let profile = crate::hardware::profile();
+    let cache_kib = (profile.sqlite_cache_bytes / 1024).max(1);
+    connection.execute_batch(&format!(
+        r#"
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = {busy};
+        PRAGMA synchronous = FULL;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -{cache};
+        PRAGMA mmap_size = {mmap};
+        PRAGMA wal_autocheckpoint = {checkpoint};
+        "#,
+        busy = profile.db_busy_timeout_ms,
+        cache = cache_kib,
+        mmap = profile.sqlite_mmap_bytes,
+        checkpoint = profile.wal_autocheckpoint_pages,
+    ))?;
+    Ok(())
+}
+
 /// Opens the SQLite database and applies the M1 schema.
 pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     restrict_database_permissions(path)?;
     let connection = Connection::open(path)?;
+    configure_connection(&connection)?;
     connection.execute_batch(
         r#"
-        PRAGMA journal_mode = WAL;
-        PRAGMA foreign_keys = ON;
-        PRAGMA busy_timeout = 5000;
-
         CREATE TABLE IF NOT EXISTS identities (
             syna_id TEXT PRIMARY KEY,
             bundle BLOB NOT NULL,

@@ -3,60 +3,83 @@
 
 use std::error::Error;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use syna_server::api::{AppState, app};
 use syna_server::backup;
+use syna_server::data_root::DataPaths;
+use syna_server::hardware;
 use syna_server::setup_link::build_setup_link;
 use syna_server::tls;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+    init_tracing();
+    if let Some(destination) = env_path("SYNA_BACKUP_DIR") {
+        return run_backup(&destination);
+    }
+
+    // The runtime size is derived from the host, not fixed. SQLite is still a
+    // single writer; the extra workers keep I/O moving while readers are busy.
+    let profile = hardware::profile();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(profile.worker_threads)
+        .thread_name("syna-worker")
+        .enable_all()
+        .build()?;
+    runtime.block_on(run_server())
+}
+
+fn init_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
+}
 
-    let database_path = std::env::var("SYNA_DB").unwrap_or_else(|_| "syna.db".to_owned());
-    let tls_enabled = matches!(
-        std::env::var("SYNA_TLS").as_deref(),
-        Ok("1") | Ok("true") | Ok("yes")
+/// Backup mode used by the Server GUI and by operators. It does not start the
+/// HTTP server or open SQLite.
+fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let paths = DataPaths::resolve();
+    let tls_enabled = tls_enabled();
+    let report = backup::create_backup(
+        destination,
+        &paths.database,
+        if tls_enabled {
+            Some(paths.tls.as_path())
+        } else {
+            None
+        },
+        &paths.blobs,
+        &paths.avatars,
+    )?;
+    println!("Backup written to {}", report.destination.display());
+    println!(
+        "Copied {} blob files and {} avatar files; TLS included: {}.",
+        report.blobs, report.avatars, report.included_tls
     );
-    if let Ok(destination) = std::env::var("SYNA_BACKUP_DIR") {
-        let tls_dir =
-            PathBuf::from(std::env::var("SYNA_TLS_DIR").unwrap_or_else(|_| "./tls".to_owned()));
-        let blobs =
-            PathBuf::from(std::env::var("SYNA_BLOBS").unwrap_or_else(|_| "./blobs".to_owned()));
-        let avatars =
-            PathBuf::from(std::env::var("SYNA_AVATARS").unwrap_or_else(|_| "./avatars".to_owned()));
-        let report = backup::create_backup(
-            PathBuf::from(destination).as_path(),
-            PathBuf::from(&database_path).as_path(),
-            if tls_enabled {
-                Some(tls_dir.as_path())
-            } else {
-                None
-            },
-            blobs.as_path(),
-            avatars.as_path(),
-        )?;
-        println!("Backup written to {}", report.destination.display());
-        println!(
-            "Copied {} blob files and {} avatar files; TLS included: {}.",
-            report.blobs, report.avatars, report.included_tls
-        );
-        return Ok(());
+    Ok(())
+}
+
+async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let profile = hardware::profile();
+    tracing::info!(profile = %profile.summary(), "hardware profile");
+    println!("Hardware: {}", profile.summary());
+
+    let paths = DataPaths::resolve();
+    if let Some(root) = paths.root.as_ref() {
+        println!("Syna data root: {}", root.display());
     }
+    let database_path = paths.database.to_string_lossy().into_owned();
+    let tls_enabled = tls_enabled();
+
     // One relay process owns a data directory. The advisory lock is held for
     // the process lifetime so a second relay cannot share WAL/replay state.
     let _data_lock = acquire_data_directory_lock(&database_path)?;
     let material = if tls_enabled {
-        let directory =
-            PathBuf::from(std::env::var("SYNA_TLS_DIR").unwrap_or_else(|_| "./tls".to_owned()));
-        Some(tls::ensure(&directory)?)
+        Some(tls::ensure(&paths.tls)?)
     } else {
         None
     };
@@ -111,6 +134,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     });
     println!("Syna server database: {database_path}");
+    println!("Syna server blobs: {}", paths.blobs.display());
+    println!("Syna server avatars: {}", paths.avatars.display());
     println!("Server ID: {}", hex(&server_id));
     if let Some(material) = material.as_ref() {
         println!("TLS certificate: {}", material.certificate.display());
@@ -164,6 +189,19 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .await?;
     }
     Ok(())
+}
+
+fn tls_enabled() -> bool {
+    matches!(
+        std::env::var("SYNA_TLS").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Holds an exclusive advisory lock on `<database>.lock` for the process
