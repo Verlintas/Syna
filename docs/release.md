@@ -15,9 +15,10 @@ repository.
 > cryptography/protocol implementation. Do not describe a release as
 > production-ready or audited. See [`../SECURITY.md`](../SECURITY.md).
 >
-> **v0.1.5 is the current Community build.** It is the correctness, security and
-> feature-completion follow-up to the Syna Next UI release. The v0.1.4 and
-> v0.1.3 provenance records remain valid for those releases.
+> **v0.1.6 is the current Community build.** It adds the single relay data root,
+> hardware-aware SQLite read-pool sizing, safe migration of existing server
+> data, the restored Interface scale, and the client motion/light pass. The
+> v0.1.5, v0.1.4 and v0.1.3 provenance records remain valid for those releases.
 >
 > **v0.1.2 is superseded for UI use.** It has bottom-navigation and Archived
 > chats layout regressions; v0.1.3 fixes them. The v0.1.2 provenance record
