@@ -132,6 +132,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Cargo downloads
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-${{ env.RUST_TOOLCHAIN }}-v1
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties') }}-v1
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: |
