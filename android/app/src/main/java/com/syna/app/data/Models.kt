@@ -77,7 +77,12 @@ enum class MessageStatus {
 data class Settings(
     val accent: AccentTheme = AccentTheme.RAINBOW,
     val appearance: Appearance = Appearance.GRAPHITE,
-    val uiScale: Float = 1.0f,
+    val uiScale: Float = 0.90f,
+    /**
+     * Set once the operator moves the interface-scale control. Old saves that
+     * never had the flag and still carry the old 1.0 default are migrated once.
+     */
+    val uiScaleConfigured: Boolean = false,
     val pattern: PatternStyle = PatternStyle.DOTS,
     val wallpaper: ChatWallpaper = ChatWallpaper.NONE,
     val wallpaperPath: String = "",
@@ -2222,4 +2227,15 @@ fun PersistedState.markLatestIncomingUnread(
             if (it.id == latest.id) it.copy(read = false) else it
         },
     )
+}
+
+
+/** One-time migration from the old 1.0 interface-scale default. */
+internal fun PersistedState.migrateDefaultUiScale(): PersistedState {
+    val current = settings
+    return if (!current.uiScaleConfigured && current.uiScale == 1.0f) {
+        copy(settings = current.copy(uiScale = 0.90f, uiScaleConfigured = true))
+    } else {
+        this
+    }
 }

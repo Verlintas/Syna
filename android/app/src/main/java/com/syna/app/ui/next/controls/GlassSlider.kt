@@ -217,6 +217,7 @@ fun GlassSliderRow(
     enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val colors = LocalSynaColors.current
     val spacing = LocalSynaSpacing.current
@@ -257,6 +258,7 @@ fun GlassSliderRow(
                 enabled = enabled,
                 valueRange = valueRange,
                 steps = steps,
+                onValueChangeFinished = onValueChangeFinished,
                 contentDescription = label,
             )
         }

@@ -179,6 +179,7 @@ fun appearanceScreenState(
 ): AppearanceScreenState = AppearanceScreenState(
     appearance = settings.appearance.toSynaAppearance(systemDark = false),
     accent = settings.accent.toSynaAccent(),
+    interfaceScale = settings.uiScale.coerceIn(0.8f, 1.3f),
     reducedMotion = reducedMotion,
     systemReducedMotion = systemReducedMotion,
 )
@@ -1029,7 +1030,7 @@ fun UiSnapshot.settingsUiState(
         serverName = state.serverName.ifBlank { "No server" },
         appearance = settings.appearance.toSynaAppearance(systemDark = false),
         accent = settings.accent.toSynaAccent(),
-        interfaceScale = settings.uiScale.coerceIn(0.85f, 1.3f),
+        interfaceScale = settings.uiScale.coerceIn(0.8f, 1.3f),
         messageScale = 1f,
         reducedMotion = reducedMotion,
         wallpaper = settings.toWallpaperUi(),

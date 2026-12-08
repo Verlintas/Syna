@@ -408,6 +408,9 @@ fun NextHomePreviewHost(
         onAccentChange = { option ->
             appearance = appearance.copy(accent = option)
         },
+        onInterfaceScaleChange = { scale ->
+            appearance = appearance.copy(interfaceScale = scale)
+        },
         onReducedMotionChange = { reduced ->
             appearance = appearance.copy(reducedMotion = reduced)
         },

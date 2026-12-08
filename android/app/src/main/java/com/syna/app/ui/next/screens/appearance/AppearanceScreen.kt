@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassIconButton
+import com.syna.app.ui.next.controls.GlassSliderRow
 import com.syna.app.ui.next.controls.GlassSwitchRow
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
@@ -158,6 +160,40 @@ fun AppearanceScreen(
                                 }
                             }
                         }
+                        item(key = "interface-label") {
+                            HomeSectionLabel(
+                                text = "Interface",
+                                modifier = Modifier.padding(top = spacing.xl),
+                            )
+                        }
+                        item(key = "interface-scale") {
+                            var draft by remember(state.interfaceScale) {
+                                mutableFloatStateOf(state.interfaceScale)
+                            }
+                            Column {
+                                GlassSliderRow(
+                                    label = "Interface scale",
+                                    value = draft,
+                                    onValueChange = { draft = it },
+                                    onValueChangeFinished = {
+                                        callbacks.onInterfaceScaleChange(draft)
+                                    },
+                                    valueText = "${(draft * 100).toInt()}%",
+                                    valueRange = 0.80f..1.30f,
+                                    steps = 9,
+                                )
+                                Text(
+                                    text = "Scales controls, spacing, and text together.",
+                                    style = type.caption,
+                                    color = colors.inkTertiary,
+                                    modifier = Modifier.padding(
+                                        start = spacing.lg,
+                                        end = spacing.lg,
+                                        bottom = spacing.xs,
+                                    ),
+                                )
+                            }
+                        }
                         item(key = "motion-label") {
                             HomeSectionLabel(
                                 text = "Motion",
@@ -264,6 +300,10 @@ fun AppearancePreviewHost(
             current = current.copy(accent = option)
             toast.show("${option.label} accent applied")
         },
+        onInterfaceScaleChange = { scale ->
+            current = current.copy(interfaceScale = scale)
+            toast.show("Interface scale ${(scale * 100).toInt()}%")
+        },
         onReducedMotionChange = { reduced ->
             current = current.copy(reducedMotion = reduced)
             toast.show(if (reduced) "Motion frozen" else "Motion allowed")
@@ -293,14 +333,13 @@ fun AppearancePreviewHost(
             }
         }
     }
-    if (fontScale == null) {
-        content()
-    } else {
-        CompositionLocalProvider(
-            LocalDensity provides Density(density.density, fontScale = fontScale),
-            content = content,
-        )
-    }
+    CompositionLocalProvider(
+        LocalDensity provides Density(
+            density = density.density * current.interfaceScale,
+            fontScale = fontScale ?: density.fontScale,
+        ),
+        content = content,
+    )
 }
 
 @Preview(name = "Appearance · 360dp", widthDp = 360, heightDp = 900, showBackground = true)

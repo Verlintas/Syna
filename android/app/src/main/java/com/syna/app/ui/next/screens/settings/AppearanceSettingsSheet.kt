@@ -19,6 +19,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MotionPhotosOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +48,8 @@ import com.syna.app.ui.next.theme.SynaAppearance
 import com.syna.app.ui.next.theme.SynaColorTokens
 
 /**
- * A compact appearance sheet: canvas swatches, accent chips and two controls.
+ * A compact appearance sheet: canvas swatches, accent chips, interface scale,
+ * and reduced motion.
  * The copy stays out of the way; live changes and selected states are visible
  * in the swatches themselves.
  */
@@ -61,6 +66,9 @@ fun AppearanceSettingsSheet(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val largeText = LocalDensity.current.fontScale >= 1.45f
+    var scaleDraft by remember(state.interfaceScale) {
+        mutableFloatStateOf(state.interfaceScale)
+    }
     GlassSheet(
         visible = true,
         onDismissRequest = onDismiss,
@@ -116,13 +124,20 @@ fun AppearanceSettingsSheet(
             }
         }
         GlassSliderRow(
-            label = "Text size",
-            value = state.interfaceScale,
-            onValueChange = actions.onInterfaceScaleChange,
-            valueText = "${(state.interfaceScale * 100).toInt()}%",
-            valueRange = 0.85f..1.30f,
-            steps = 2,
+            label = "Interface scale",
+            value = scaleDraft,
+            onValueChange = { scaleDraft = it },
+            onValueChangeFinished = { actions.onInterfaceScaleChange(scaleDraft) },
+            valueText = "${(scaleDraft * 100).toInt()}%",
+            valueRange = 0.80f..1.30f,
+            steps = 9,
             modifier = Modifier.padding(top = spacing.lg),
+        )
+        Text(
+            text = "Scales controls, spacing, and text together.",
+            style = type.caption,
+            color = colors.inkTertiary,
+            modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
         )
         GlassSwitchRow(
             label = "Reduce motion",

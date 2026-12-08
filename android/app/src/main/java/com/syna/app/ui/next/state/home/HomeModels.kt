@@ -615,6 +615,7 @@ data class SearchCallbacks(
 data class AppearanceScreenState(
     val appearance: SynaAppearance = SynaAppearance.default,
     val accent: SynaAccent = SynaAccent.default,
+    val interfaceScale: Float = 0.9f,
     val reducedMotion: Boolean = false,
     val systemReducedMotion: Boolean = false,
     val appliedNotice: String? = null,
@@ -626,6 +627,7 @@ data class AppearanceScreenState(
 data class AppearanceCallbacks(
     val onAppearanceChange: (SynaAppearance) -> Unit = {},
     val onAccentChange: (SynaAccent) -> Unit = {},
+    val onInterfaceScaleChange: (Float) -> Unit = {},
     val onReducedMotionChange: (Boolean) -> Unit = {},
     val onReset: () -> Unit = {},
     val onDone: () -> Unit = {},

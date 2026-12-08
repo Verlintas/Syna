@@ -623,7 +623,7 @@ object ChatFixtures {
         serverName = "origin.syna.chat",
         appearance = SynaAppearance.DEEP_GREY,
         accent = SynaAccent.RAINBOW,
-        interfaceScale = 1f,
+        interfaceScale = 0.9f,
         messageScale = 1f,
         reducedMotion = false,
         wallpaper = WallpaperUi(WallpaperStyle.WARM, intensity = 0.55f, seed = 4),

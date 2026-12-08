@@ -6266,7 +6266,7 @@ class SynaRepository(context: Context) {
                 publishLocked()
                 return
             }
-            current = loaded.restoreActiveServer()
+            current = loaded.restoreActiveServer().migrateDefaultUiScale()
             storeHealthy = true
             current.identity?.let { stored ->
                 identity = restoreLocalIdentity(

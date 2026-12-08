@@ -192,7 +192,7 @@ fun SynaNextApp(repository: SynaRepository) {
     val systemDark = isSystemInDarkTheme()
     val appearance = snapshot.state.settings.appearance.toSynaAppearance(systemDark)
     val accent = snapshot.state.settings.accent.toSynaAccent()
-    val uiScale = snapshot.state.settings.uiScale.coerceIn(0.85f, 1.30f)
+    val uiScale = snapshot.state.settings.uiScale.coerceIn(0.80f, 1.30f)
     val density = LocalDensity.current
     val toast = rememberGlassToastState()
 
@@ -654,8 +654,8 @@ fun SynaNextApp(repository: SynaRepository) {
     ) {
         CompositionLocalProvider(
             LocalDensity provides Density(
-                density = density.density,
-                fontScale = density.fontScale * uiScale,
+                density = density.density * uiScale,
+                fontScale = density.fontScale,
             ),
         ) {
             val colors = LocalSynaColors.current
@@ -993,6 +993,14 @@ fun SynaNextApp(repository: SynaRepository) {
                                         ),
                                     )
                                 },
+                                onInterfaceScaleChange = { scale ->
+                                    repository.updateSettings(
+                                        snapshot.state.settings.copy(
+                                            uiScale = scale.coerceIn(0.8f, 1.3f),
+                                            uiScaleConfigured = true,
+                                        ),
+                                    )
+                                },
                                 onReducedMotionChange = { next ->
                                     reducedMotion = next
                                     prefs.reducedMotion = next
@@ -1002,6 +1010,8 @@ fun SynaNextApp(repository: SynaRepository) {
                                         snapshot.state.settings.copy(
                                             appearance = com.syna.app.data.Appearance.GRAPHITE,
                                             accent = com.syna.app.data.AccentTheme.RAINBOW,
+                                            uiScale = 0.90f,
+                                            uiScaleConfigured = true,
                                         ),
                                     )
                                     reducedMotion = false
@@ -1297,7 +1307,8 @@ fun SynaNextApp(repository: SynaRepository) {
                                     onInterfaceScaleChange = { scale ->
                                         repository.updateSettings(
                                             snapshot.state.settings.copy(
-                                                uiScale = scale.coerceIn(0.85f, 1.30f),
+                                                uiScale = scale.coerceIn(0.80f, 1.30f),
+                                                uiScaleConfigured = true,
                                             ),
                                         )
                                     },

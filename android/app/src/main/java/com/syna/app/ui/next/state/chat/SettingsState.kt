@@ -115,7 +115,7 @@ data class SettingsUiState(
     val serverName: String,
     val appearance: SynaAppearance = SynaAppearance.default,
     val accent: SynaAccent = SynaAccent.default,
-    val interfaceScale: Float = 1f,
+    val interfaceScale: Float = 0.9f,
     val messageScale: Float = 1f,
     val reducedMotion: Boolean = false,
     val wallpaper: WallpaperUi = WallpaperUi(),
