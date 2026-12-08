@@ -63,6 +63,7 @@ fun GroupChatScreen(
     modifier: Modifier = Modifier,
     wallpaper: com.syna.app.ui.next.state.chat.WallpaperUi =
         com.syna.app.ui.next.state.chat.WallpaperUi(),
+    joinRequests: List<com.syna.app.data.GroupJoinRequest> = emptyList(),
 ) {
     val chat = state.chat
     val chatActions: ChatActions = actions.chat
@@ -324,6 +325,7 @@ fun GroupChatScreen(
         actions = actions,
         onDismiss = { infoOpen = false },
         initialTab = infoTab,
+        joinRequests = joinRequests,
     )
     PinnedMessagesSheet(
         visible = pinnedOpen,

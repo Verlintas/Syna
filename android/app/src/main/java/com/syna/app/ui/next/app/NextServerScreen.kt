@@ -42,8 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.syna.app.data.BannedUser
 import com.syna.app.data.CreatedInvite
 import com.syna.app.data.InviteSummary
+import com.syna.app.data.ServerAddressPreview
 import com.syna.app.data.ServerJoinPreview
 import com.syna.app.data.ServerMemberSummary
 import com.syna.app.data.ServerSummary
@@ -91,6 +93,7 @@ fun NextServerScreen(
     activeRole: String,
     tlsFingerprint: String,
     members: List<ServerMemberSummary>,
+    activeIdentityId: String,
     invites: List<InviteSummary>,
     createdInvite: CreatedInvite?,
     onDismissCreatedInvite: () -> Unit,
@@ -111,6 +114,12 @@ fun NextServerScreen(
     onRemoveActiveServer: () -> Unit,
     onPreviewServer: suspend (String, String?, Boolean) -> ServerJoinPreview,
     onAddServer: (url: String, code: String, setupMode: Boolean, fingerprint: String?, inviteId: String?, acceptUnknownTls: Boolean, expectedServerId: String?) -> Unit,
+    onPreviewAddress: suspend (String) -> ServerAddressPreview,
+    onApplyAddress: suspend (ServerAddressPreview, Boolean) -> Unit,
+    onLoadBans: suspend () -> List<BannedUser>,
+    onCreateBan: suspend (String, String?) -> Unit,
+    onUnban: suspend (String) -> Unit,
+    onTransferOwnership: suspend (String) -> Unit,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -120,6 +129,10 @@ fun NextServerScreen(
     var renameDraft by remember(activeName) { mutableStateOf(activeName) }
     var leaveOpen by remember { mutableStateOf(false) }
     var removeOpen by remember { mutableStateOf(false) }
+    var addressOpen by remember { mutableStateOf(false) }
+    var bansOpen by remember { mutableStateOf(false) }
+    var transferOpen by remember { mutableStateOf(false) }
+    val isOwner = activeRole.equals("owner", ignoreCase = true)
 
     SynaScaffold(
         header = {
@@ -193,13 +206,9 @@ fun NextServerScreen(
                             if (server.id.equals(activeServerId, ignoreCase = true)) {
                                 GlassBadge(text = "Active", tone = GlassBadgeTone.ACCENT)
                             } else {
-                                Text(
-                                    text = "Switch",
-                                    style = type.caption,
-                                    color = colors.accent,
-                                )
-                            }
-                            if (server.id.equals(activeServerId, ignoreCase = true).not()) {
+                                // The whole row switches servers. A second
+                                // text action here collided with the remove
+                                // control at 320dp.
                                 GlassIconButton(
                                     icon = Icons.Rounded.Delete,
                                     contentDescription = "Remove ${server.name}",
@@ -381,6 +390,35 @@ fun NextServerScreen(
                     )
                 }
             }
+            item(key = "administration-header") {
+                GlassListHeader(label = "Server administration")
+            }
+            item(key = "change-address") {
+                GlassListRow(
+                    title = "Change relay address",
+                    subtitle = "Move this saved server to a new HTTPS address without losing history.",
+                    leading = { ServerInitial("A") },
+                    onClick = { addressOpen = true },
+                )
+            }
+            if (isOwner) {
+                item(key = "bans") {
+                    GlassListRow(
+                        title = "Banned identities",
+                        subtitle = "Review and remove owner-managed admissions.",
+                        leading = { ServerInitial("B") },
+                        onClick = { bansOpen = true },
+                    )
+                }
+                item(key = "transfer-owner") {
+                    GlassListRow(
+                        title = "Transfer ownership",
+                        subtitle = "Make another member the only owner of this relay.",
+                        leading = { ServerInitial("O") },
+                        onClick = { transferOpen = true },
+                    )
+                }
+            }
             item(key = "danger-header") {
                 GlassListHeader(label = "Danger zone")
             }
@@ -529,6 +567,30 @@ fun NextServerScreen(
                 modifier = Modifier.padding(top = spacing.xs),
             )
         }
+    }
+
+    ServerAddressChangeSheet(
+        visible = addressOpen,
+        currentUrl = activeUrl,
+        onPreview = onPreviewAddress,
+        onApply = onApplyAddress,
+        onDismiss = { addressOpen = false },
+    )
+    if (isOwner) {
+        ServerBansSheet(
+            visible = bansOpen,
+            onLoad = onLoadBans,
+            onCreate = onCreateBan,
+            onUnban = onUnban,
+            onDismiss = { bansOpen = false },
+        )
+        ServerOwnershipTransferSheet(
+            visible = transferOpen,
+            members = members,
+            selfIdHex = activeIdentityId,
+            onTransfer = onTransferOwnership,
+            onDismiss = { transferOpen = false },
+        )
     }
 }
 

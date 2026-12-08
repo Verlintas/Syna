@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.syna.app.data.CreatedGroupInvite
 import com.syna.app.data.GroupInviteSummary
+import com.syna.app.data.GroupJoinRequest
 import com.syna.app.data.LocalAttachmentStore
 import com.syna.app.data.MUTE_DURATION_ALWAYS
 import com.syna.app.data.ReplyTo
@@ -33,8 +34,13 @@ import com.syna.app.data.displayNameFor
 import com.syna.app.data.forwardTargets
 import com.syna.app.data.groupFor
 import com.syna.app.data.isMutedNow
+import com.syna.app.data.messagesFor
 import com.syna.app.data.reactionTargetRef
 import com.syna.app.data.visibleContacts
+import com.syna.app.ui.CHAT_EXPORT_MIME_TYPE
+import com.syna.app.ui.ChatExportRequest
+import com.syna.app.ui.chatExportFileName
+import com.syna.app.ui.writeChatExport
 import com.syna.app.ui.next.controls.rememberGlassToastState
 import com.syna.app.ui.next.media.openLocalAttachment
 import com.syna.app.ui.next.media.shareLocalAttachment
@@ -74,6 +80,8 @@ import kotlinx.coroutines.withContext
 
 private class NextChatSession(initialDraft: String) {
     var draft by mutableStateOf(initialDraft)
+    var lastSendText by mutableStateOf("")
+    var lastSendAt by mutableStateOf(0L)
     var reply by mutableStateOf<ReplySnippetTarget?>(null)
     var edit by mutableStateOf<EditTarget?>(null)
     var searchOpen by mutableStateOf(false)
@@ -114,9 +122,24 @@ fun NextChatRoute(
     var pendingVoiceStart by remember { mutableStateOf(false) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var pendingSave by remember { mutableStateOf<Pair<MediaItemUi, File>?>(null) }
+    var pendingExport by remember { mutableStateOf<ChatExportRequest?>(null) }
     var faved by remember { mutableStateOf(prefs.favoriteMediaIds) }
     var groupInvites by remember(peerIdHex) { mutableStateOf<List<GroupInviteUi>>(emptyList()) }
+    var groupRequests by remember(peerIdHex) {
+        mutableStateOf<List<GroupJoinRequest>>(emptyList())
+    }
     val group = state.groupFor(peerIdHex)
+
+    fun refreshJoinRequests() {
+        if (group == null) return
+        scope.launch {
+            groupRequests = runCatching {
+                withContext(Dispatchers.IO) {
+                    repository.listGroupJoinRequestsForReview(peerIdHex)
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
 
     LaunchedEffect(peerIdHex, group?.updatedAt, group?.revision) {
         if (group != null) {
@@ -124,6 +147,7 @@ fun NextChatRoute(
                 .onSuccess { summaries ->
                     groupInvites = summaries.map { it.toGroupInviteUi(peerIdHex, group.name) }
                 }
+            refreshJoinRequests()
         }
     }
     LaunchedEffect(peerIdHex, state.messages.size, snapshot.connected) {
@@ -134,6 +158,16 @@ fun NextChatRoute(
         delay(300)
         runCatching {
             repository.setDraft(peerIdHex, session.draft, expectedServerId = expectedServerId)
+        }
+    }
+    // Typing is a state, not a keystroke event: start when the composer becomes
+    // non-empty, keep the short-lived remote indicator alive while it stays
+    // non-empty, and stop the loop on send/clear. No per-character network work.
+    LaunchedEffect(peerIdHex, session.draft.isNotBlank(), session.edit?.messageId, isGroup) {
+        if (isGroup || session.draft.isBlank() || session.edit != null) return@LaunchedEffect
+        while (true) {
+            repository.sendTyping(peerIdHex)
+            delay(3_000)
         }
     }
     DisposableEffect(peerIdHex) {
@@ -301,6 +335,37 @@ fun NextChatRoute(
                 }
                 onShowToast(
                     if (ok) "Saved ${pending.first.title}" else "Could not save the file",
+                    null,
+                )
+            }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(CHAT_EXPORT_MIME_TYPE),
+    ) { uri ->
+        val request = pendingExport
+        pendingExport = null
+        if (uri != null && request != null) {
+            scope.launch {
+                val failure = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val output = context.contentResolver.openOutputStream(uri, "wt")
+                            ?: error("The selected document could not be opened.")
+                        output.use { stream ->
+                            writeChatExport(
+                                output = stream,
+                                contactName = request.contactName,
+                                synaId = request.synaId,
+                                messages = request.messages,
+                                exportedAtMs = request.exportedAtMs,
+                            )
+                        }
+                    }
+                }.exceptionOrNull()
+                onShowToast(
+                    failure?.message?.takeIf { it.isNotBlank() }
+                        ?: "Chat exported as plain text",
                     null,
                 )
             }
@@ -482,13 +547,14 @@ fun NextChatRoute(
         onSearchHit = { session.searchOpen = false },
         onDraftChange = { value ->
             session.draft = value
-            if (!isGroup && value.isNotBlank()) repository.sendTyping(peerIdHex)
         },
-        onSend = { text, reply, edit ->
+        onSend = sendLabel@{ text, reply, edit ->
             if (edit != null) {
                 scope.launch {
                     val failure = runCatching {
-                        repository.editMessage(edit.messageId, text.trim())
+                        withContext(Dispatchers.IO) {
+                            repository.editMessage(edit.messageId, text.trim())
+                        }
                     }.exceptionOrNull()
                     if (failure == null) {
                         session.edit = null
@@ -498,29 +564,39 @@ fun NextChatRoute(
                     }
                 }
             } else if (text.isNotBlank()) {
+                val body = text.trim()
+                val now = System.currentTimeMillis()
+                val duplicate = body == session.lastSendText &&
+                    now - session.lastSendAt < 1_200L
+                if (duplicate) return@sendLabel
+                session.lastSendText = body
+                session.lastSendAt = now
                 val replyTo = session.reply?.toReplyTo()
                 session.draft = ""
                 session.reply = null
                 scope.launch {
                     val failure = runCatching {
-                        if (isGroup) {
-                            repository.sendGroupMessage(
-                                peerIdHex,
-                                text.trim(),
-                                reply = replyTo,
-                                expectedServerId = expectedServerId,
-                            )
-                        } else {
-                            repository.sendMessage(
-                                peerIdHex,
-                                text.trim(),
-                                replyTo,
-                                expectedServerId = expectedServerId,
-                            )
+                        withContext(Dispatchers.IO) {
+                            if (isGroup) {
+                                repository.sendGroupMessage(
+                                    peerIdHex,
+                                    body,
+                                    reply = replyTo,
+                                    expectedServerId = expectedServerId,
+                                )
+                            } else {
+                                repository.sendMessage(
+                                    peerIdHex,
+                                    body,
+                                    replyTo,
+                                    expectedServerId = expectedServerId,
+                                )
+                            }
                         }
                     }.exceptionOrNull()
                     if (failure != null) {
-                        session.draft = text
+                        session.lastSendAt = 0L
+                        session.draft = body
                         onShowToast(
                             failure.message?.takeIf { it.isNotBlank() } ?: "Could not send",
                             null,
@@ -529,7 +605,6 @@ fun NextChatRoute(
                 }
             }
         },
-        onTyping = { if (!isGroup) repository.sendTyping(peerIdHex) },
         onReply = { message ->
             session.reply = ReplySnippetTarget(
                 messageId = message.id,
@@ -641,7 +716,18 @@ fun NextChatRoute(
                 runCatching { repository.clearChat(peerIdHex) }
             }
         },
-        onExportChat = { onShowToast("Chat export is not available yet", null) },
+        onExportChat = {
+            val exportedAt = System.currentTimeMillis()
+            val contactName = state.displayNameFor(peerIdHex)
+            val human = state.contactFor(peerIdHex)?.synaIdHuman ?: peerIdHex
+            pendingExport = ChatExportRequest(
+                contactName = contactName,
+                synaId = human,
+                messages = state.messagesFor(peerIdHex),
+                exportedAtMs = exportedAt,
+            )
+            exportLauncher.launch(chatExportFileName(contactName, exportedAt))
+        },
     )
 
     val groupActions = GroupActions(
@@ -695,6 +781,54 @@ fun NextChatRoute(
                 }
             }
         },
+        onApproveJoinRequest = { requestId ->
+            scope.launch {
+                val failure = runCatching {
+                    withContext(Dispatchers.IO) {
+                        repository.approveGroupJoinRequest(peerIdHex, requestId)
+                    }
+                }.exceptionOrNull()
+                refreshJoinRequests()
+                if (failure != null) {
+                    onShowToast(
+                        failure.message ?: "Could not approve the join request",
+                        null,
+                    )
+                }
+            }
+        },
+        onRejectJoinRequest = { requestId ->
+            scope.launch {
+                val failure = runCatching {
+                    withContext(Dispatchers.IO) {
+                        repository.rejectGroupJoinRequest(peerIdHex, requestId)
+                    }
+                }.exceptionOrNull()
+                refreshJoinRequests()
+                if (failure != null) {
+                    onShowToast(
+                        failure.message ?: "Could not reject the join request",
+                        null,
+                    )
+                }
+            }
+        },
+        onRetryAddJoinRequest = { synaIdHex ->
+            scope.launch {
+                val failure = runCatching {
+                    withContext(Dispatchers.IO) {
+                        repository.retryAddApprovedGroupJoinRequest(peerIdHex, synaIdHex)
+                    }
+                }.exceptionOrNull()
+                refreshJoinRequests()
+                if (failure != null) {
+                    onShowToast(
+                        failure.message ?: "Could not add the approved member",
+                        null,
+                    )
+                }
+            }
+        },
         onMemberAction = { member, action ->
             when (action) {
                 GroupMemberAction.PROFILE -> {
@@ -707,7 +841,46 @@ fun NextChatRoute(
                     }
                 }
                 GroupMemberAction.MESSAGE -> onOpenConversation(member.id)
-                else -> Unit
+                GroupMemberAction.MAKE_ADMIN -> scope.launch {
+                    val failure = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.setGroupMemberRole(peerIdHex, member.id, "admin")
+                        }
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not change the role", null)
+                    }
+                }
+                GroupMemberAction.REMOVE_ADMIN -> scope.launch {
+                    val failure = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.setGroupMemberRole(peerIdHex, member.id, "member")
+                        }
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not change the role", null)
+                    }
+                }
+                GroupMemberAction.REMOVE -> scope.launch {
+                    val failure = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.removeMemberFromGroup(peerIdHex, member.id)
+                        }
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not remove the member", null)
+                    }
+                }
+                GroupMemberAction.TRANSFER_OWNERSHIP -> scope.launch {
+                    val failure = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.transferGroupOwner(peerIdHex, member.id)
+                        }
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not transfer ownership", null)
+                    }
+                }
             }
         },
         onUpdateName = { name ->
@@ -908,6 +1081,7 @@ fun NextChatRoute(
                 state = groupState,
                 actions = groupActions,
                 wallpaper = wallpaper,
+                joinRequests = groupRequests,
             )
         }
     } else {

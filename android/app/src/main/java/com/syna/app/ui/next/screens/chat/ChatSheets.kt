@@ -349,6 +349,15 @@ fun ChatDetailsSheet(
                 onOpenMedia()
             },
         )
+        GlassListRow(
+            title = "Export conversation",
+            subtitle = "Save a plain-text transcript on this device",
+            leading = { RowIcon(Icons.Rounded.Download) },
+            onClick = {
+                onDismiss()
+                actions.onExportChat()
+            },
+        )
         Spacer(Modifier.height(spacing.sm))
         Text(
             text = "Burn after read",

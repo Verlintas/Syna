@@ -281,21 +281,18 @@ fun SynaNextApp(repository: SynaRepository) {
         (
             snapshot.phase == Phase.READY &&
                 snapshot.state.settings.appLockEnabled &&
-                !AppLockSession.unlocked &&
-                !appLockState.disableRequested
+                !AppLockSession.unlocked
             )
 
     LaunchedEffect(Unit) { repository.start() }
     LaunchedEffect(snapshot.phase, snapshot.state.settings.appLockEnabled) {
         if (!snapshot.state.settings.appLockEnabled) {
             AppLockSession.unlocked = false
-            appLockState.disableRequested = false
             appLockState.locked = false
         }
         if (snapshot.phase != Phase.READY) return@LaunchedEffect
         if (snapshot.state.settings.appLockEnabled &&
-            !AppLockSession.unlocked &&
-            !appLockState.disableRequested
+            !AppLockSession.unlocked
         ) {
             appLockState.locked = true
         }
@@ -658,14 +655,6 @@ fun SynaNextApp(repository: SynaRepository) {
                         },
                         onContinue = {
                             appLockState.locked = false
-                        },
-                        onDisableLock = {
-                            AppLockSession.unlocked = false
-                            appLockState.locked = false
-                            appLockState.disableRequested = true
-                            repository.updateSettings(
-                                snapshot.state.settings.copy(appLockEnabled = false),
-                            )
                         },
                     )
 
@@ -1033,6 +1022,7 @@ fun SynaNextApp(repository: SynaRepository) {
                                 activeRole = snapshot.state.serverRole,
                                 tlsFingerprint = snapshot.state.tlsFingerprintHex,
                                 members = serverMembers,
+                                activeIdentityId = snapshot.identityHex,
                                 invites = serverInvites,
                                 createdInvite = createdServerInvite,
                                 onDismissCreatedInvite = { createdServerInvite = null },
@@ -1174,6 +1164,42 @@ fun SynaNextApp(repository: SynaRepository) {
                                             serverError = failure.message ?: "Could not add server"
                                         }
                                     }
+                                },
+                                onPreviewAddress = { url ->
+                                    withContext(Dispatchers.IO) {
+                                        repository.previewServerAddress(url)
+                                    }
+                                },
+                                onApplyAddress = { preview, acceptTls ->
+                                    withContext(Dispatchers.IO) {
+                                        repository.changeServerAddress(
+                                            rawUrl = preview.serverUrl,
+                                            expectedServerUrl = preview.serverUrl,
+                                            expectedServerIdHex = preview.serverIdHex,
+                                            expectedTlsFingerprintHex = preview.tlsFingerprintHex,
+                                            acceptTlsChange = acceptTls,
+                                        )
+                                    }
+                                    showToast("Server address updated")
+                                },
+                                onLoadBans = {
+                                    withContext(Dispatchers.IO) { repository.listBans() }
+                                },
+                                onCreateBan = { id, reason ->
+                                    withContext(Dispatchers.IO) {
+                                        repository.createBan(id, reason)
+                                    }
+                                },
+                                onUnban = { id ->
+                                    withContext(Dispatchers.IO) {
+                                        repository.unban(id)
+                                    }
+                                },
+                                onTransferOwnership = { id ->
+                                    withContext(Dispatchers.IO) {
+                                        repository.transferServerOwnership(id)
+                                    }
+                                    showToast("Ownership transferred")
                                 },
                             )
 
@@ -1783,7 +1809,6 @@ private fun NextAppLock(
     snapshot: UiSnapshot,
     onUnlocked: () -> Unit,
     onContinue: () -> Unit,
-    onDisableLock: () -> Unit,
 ) {
     val context = LocalContext.current
     val keyguard = remember { context.getSystemService(KeyguardManager::class.java) }
@@ -1805,7 +1830,7 @@ private fun NextAppLock(
     }
     fun prompt() {
         if (!secure) {
-            error = "This device has no screen lock. Set one in system settings, or disable App lock."
+            error = "This device has no screen lock. Set one in system settings before using App lock."
             return
         }
         val intent = runCatching {
@@ -1854,7 +1879,6 @@ private fun NextAppLock(
             onOpenDeviceSecurity = {
                 runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
             },
-            onDisableLock = onDisableLock,
         ),
     )
 }

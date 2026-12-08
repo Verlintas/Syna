@@ -301,9 +301,7 @@ private fun MessageMeta(
     val ink = if (message.outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
     val quiet = ink.copy(alpha = 0.56f)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = spacing.xxs),
+        modifier = Modifier.padding(top = spacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
     ) {

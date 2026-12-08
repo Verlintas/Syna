@@ -179,12 +179,16 @@ fun AppLockScreen(
                                         size = SynaButtonSize.SMALL,
                                         modifier = Modifier.padding(top = spacing.sm),
                                     )
-                                    GlassButton(
-                                        text = "Disable App lock",
-                                        onClick = callbacks.onDisableLock,
-                                        variant = com.syna.app.ui.next.controls.SynaButtonVariant.DANGER,
-                                        size = SynaButtonSize.SMALL,
-                                        modifier = Modifier.padding(top = spacing.xs),
+                                    Text(
+                                        text = "App lock can only be turned off after unlocking, " +
+                                            "from Settings → Privacy and security. The lock screen " +
+                                            "never offers a bypass.",
+                                        style = type.caption,
+                                        color = colors.inkTertiary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .padding(top = spacing.xs)
+                                            .widthIn(max = 340.dp),
                                     )
                                 }
                                 item(key = "footnote") {

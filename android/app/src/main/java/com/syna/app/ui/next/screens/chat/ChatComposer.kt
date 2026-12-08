@@ -135,7 +135,6 @@ fun ChatComposer(
                     value = composer.draft,
                     onValueChange = { next ->
                         actions.onDraftChange(next.take(composer.maxLength))
-                        if (next.isNotBlank()) actions.onTyping()
                     },
                     modifier = Modifier.weight(1f),
                     placeholder = composer.hint,

@@ -79,6 +79,7 @@ fun GroupInfoSheet(
     actions: GroupActions,
     onDismiss: () -> Unit,
     initialTab: Int = 0,
+    joinRequests: List<com.syna.app.data.GroupJoinRequest> = emptyList(),
 ) {
     if (!visible) return
     var tab by remember(group.groupId, visible) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
@@ -218,6 +219,7 @@ fun GroupInfoSheet(
             1 -> InvitesTab(
                 group = group,
                 actions = actions,
+                joinRequests = joinRequests,
             )
 
             else -> SettingsTab(
@@ -367,6 +369,7 @@ private fun GroupIdentityBanner(
 private fun InvitesTab(
     group: GroupUiState,
     actions: GroupActions,
+    joinRequests: List<com.syna.app.data.GroupJoinRequest>,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -374,6 +377,27 @@ private fun InvitesTab(
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     Column(modifier = Modifier.fillMaxWidth()) {
+        if (joinRequests.isNotEmpty()) {
+            Text(
+                text = "Join requests",
+                style = type.label,
+                color = colors.ink,
+            )
+            Text(
+                text = "Approve or reject requests before the invite link adds anyone.",
+                style = type.bodySmall,
+                color = colors.inkSecondary,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            joinRequests.forEach { request ->
+                JoinRequestCard(
+                    request = request,
+                    actions = actions,
+                    modifier = Modifier.padding(top = spacing.xs),
+                )
+            }
+            Spacer(Modifier.height(spacing.md))
+        }
         Text(
             text = "Invite links",
             style = type.label,
@@ -424,6 +448,82 @@ private fun InvitesTab(
                 color = colors.inkTertiary,
                 modifier = Modifier.padding(top = spacing.sm),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun JoinRequestCard(
+    request: com.syna.app.data.GroupJoinRequest,
+    actions: GroupActions,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val sizes = LocalSynaSizes.current
+    val pending = request.status.equals("pending", ignoreCase = true)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(radii.md))
+            .background(colors.surfaceRaised)
+            .padding(spacing.md),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassAvatar(
+                initials = request.synaIdHex.take(2).uppercase(),
+                size = sizes.avatarSm,
+                contentDescription = "Join request",
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacing.sm),
+            ) {
+                Text(
+                    text = request.synaIdHex.take(28) + if (request.synaIdHex.length > 28) "…" else "",
+                    style = type.mono,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (pending) "Waiting for review" else "Approved · member add pending",
+                    style = type.caption,
+                    color = colors.inkSecondary,
+                )
+            }
+        }
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            if (pending) {
+                GlassButton(
+                    text = "Reject",
+                    onClick = { actions.onRejectJoinRequest(request.requestId) },
+                    variant = SynaButtonVariant.DANGER,
+                    size = SynaButtonSize.SMALL,
+                )
+                GlassButton(
+                    text = "Approve",
+                    onClick = { actions.onApproveJoinRequest(request.requestId) },
+                    size = SynaButtonSize.SMALL,
+                )
+            } else {
+                GlassButton(
+                    text = "Add member",
+                    onClick = { actions.onRetryAddJoinRequest(request.synaIdHex) },
+                    variant = SynaButtonVariant.SECONDARY,
+                    size = SynaButtonSize.SMALL,
+                )
+            }
         }
     }
 }
@@ -538,7 +638,6 @@ private fun SettingsTab(
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
     var nameDraft by remember(group.name) { mutableStateOf(group.name) }
-    var descriptionDraft by remember(group.description) { mutableStateOf(group.description) }
     val canEdit = group.permissions.canEditInfo
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
