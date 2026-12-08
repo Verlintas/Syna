@@ -81,7 +81,6 @@ fun AppearanceSettingsSheet(
     actions: SettingsActions,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -90,7 +89,7 @@ fun AppearanceSettingsSheet(
         mutableFloatStateOf(state.interfaceScale)
     }
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Appearance",
     ) {

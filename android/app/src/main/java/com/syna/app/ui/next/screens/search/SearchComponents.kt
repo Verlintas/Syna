@@ -397,7 +397,7 @@ fun FileResultRow(
                 interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "Open ${file.name}",
+                onClickLabel = "Show ${file.name} in conversation",
                 onClick = onClick,
             )
             .synaFocusRing(visible = focused, shape = shape)

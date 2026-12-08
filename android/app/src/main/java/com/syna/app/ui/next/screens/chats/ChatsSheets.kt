@@ -14,6 +14,11 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
@@ -136,7 +141,9 @@ fun ChatActionSheet(
     onDismiss: () -> Unit,
     onAction: (String, ChatRowAction) -> Unit,
 ) {
-    val selected = chat ?: return
+    var lastChat by remember { mutableStateOf<ChatSummary?>(null) }
+    SideEffect { if (chat != null) lastChat = chat }
+    val selected = chat ?: lastChat ?: return
     val colors = LocalSynaColors.current
     val spacing = LocalSynaSpacing.current
     GlassSheet(

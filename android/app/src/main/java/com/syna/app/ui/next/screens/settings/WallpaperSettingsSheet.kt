@@ -84,13 +84,12 @@ fun WallpaperSettingsSheet(
     actions: SettingsActions,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val wallpaper = state.wallpaper
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Chat background",
         description = "A quiet backdrop behind every conversation. Patterns stay still.",

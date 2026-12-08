@@ -48,7 +48,6 @@ fun AppIconSettingsSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val context = LocalContext.current
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -60,6 +59,10 @@ fun AppIconSettingsSheet(
     var statusError by remember { mutableStateOf(false) }
 
     LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
+        status = null
+        statusError = false
+        busy = false
         current = withContext(Dispatchers.IO) {
             runCatching { AppIconManager.currentChoice(context) }
                 .getOrDefault(AppIconChoice.DEFAULT)
@@ -97,7 +100,7 @@ fun AppIconSettingsSheet(
     }
 
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "App icon",
         description = "Choose the icon Android shows on your home screen.",

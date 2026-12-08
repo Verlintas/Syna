@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +63,6 @@ fun StorageSettingsSheet(
     actions: SettingsActions,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -70,8 +70,11 @@ fun StorageSettingsSheet(
     val sizes = LocalSynaSizes.current
     val storage = state.storage
     var clearOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) clearOpen = false
+    }
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Storage",
         description = "What this device stores for messages, media and files.",
@@ -176,7 +179,7 @@ fun StorageSettingsSheet(
     }
 
     GlassDialog(
-        visible = clearOpen,
+        visible = visible && clearOpen,
         onDismissRequest = { clearOpen = false },
         title = "Clear the cache?",
         body = "Temporary previews, downloaded media thumbnails and logs are removed. " +

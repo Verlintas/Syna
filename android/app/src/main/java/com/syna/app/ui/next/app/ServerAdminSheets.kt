@@ -60,7 +60,6 @@ fun ServerAddressChangeSheet(
     serverName: String = "",
     serverAvatarPath: String = "",
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -72,10 +71,12 @@ fun ServerAddressChangeSheet(
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(visible) {
-        value = ""
-        preview = null
-        acceptTlsChange = false
-        error = null
+        if (visible) {
+            value = ""
+            preview = null
+            acceptTlsChange = false
+            error = null
+        }
     }
 
     fun check() {
@@ -120,7 +121,7 @@ fun ServerAddressChangeSheet(
     }
 
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Change server address",
         description = currentUrl,
@@ -234,7 +235,6 @@ fun ServerBansSheet(
     serverName: String = "",
     serverAvatarPath: String = "",
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -255,7 +255,7 @@ fun ServerBansSheet(
         }
     }
 
-    LaunchedEffect(visible) { load() }
+    LaunchedEffect(visible) { if (visible) load() }
 
     fun add() {
         val target = synaId.trim()
@@ -279,7 +279,7 @@ fun ServerBansSheet(
     }
 
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Banned identities",
         description = "Owner-only admission control for this relay.",
@@ -387,7 +387,6 @@ fun ServerOwnershipTransferSheet(
     serverName: String = "",
     serverAvatarPath: String = "",
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -396,9 +395,16 @@ fun ServerOwnershipTransferSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val candidates = members.filterNot { it.synaIdHex.equals(selfIdHex, ignoreCase = true) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            selected = null
+            busy = false
+            error = null
+        }
+    }
 
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Transfer ownership",
         description = "The selected member becomes the only relay owner.",

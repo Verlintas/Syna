@@ -22,6 +22,8 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,14 +68,19 @@ fun NextCreateGroupSheet(
     serverName: String = "",
     serverAvatarPath: String = "",
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     var name by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            name = ""
+            selected = emptySet()
+        }
+    }
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "New group",
         description = "Choose people from this server. The group is end-to-end encrypted.",
@@ -154,13 +161,15 @@ fun NextJoinGroupSheet(
     serverName: String = "",
     serverAvatarPath: String = "",
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     var input by remember { mutableStateOf("") }
+    LaunchedEffect(visible) {
+        if (visible) input = ""
+    }
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Join a group",
         description = "Paste the invite link or enter the 10-character code.",
@@ -240,12 +249,11 @@ fun NextForwardSheet(
     onDismiss: () -> Unit,
     onSelect: (ForwardTarget) -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Forward message",
         description = "Choose one conversation on this server.",
@@ -313,12 +321,11 @@ fun NextAddMemberSheet(
     onDismiss: () -> Unit,
     onAdd: (String) -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Add a member",
         description = "People already in the group are hidden.",
@@ -390,18 +397,23 @@ fun NextContactSheet(
     onDelete: () -> Unit,
     onShowQr: () -> Unit,
 ) {
-    if (!visible || contact == null) return
+    var lastContact by remember { mutableStateOf<ContactUi?>(null) }
+    SideEffect { if (contact != null) lastContact = contact }
+    val shownContact = contact ?: lastContact ?: return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    var nicknameDraft by remember(contact.id, nickname) { mutableStateOf(nickname) }
+    var nicknameDraft by remember(shownContact.id, nickname) { mutableStateOf(nickname) }
     var confirmDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) confirmDelete = false
+    }
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
-        title = contact.displayName,
-        description = contact.synaId,
+        title = shownContact.displayName,
+        description = shownContact.synaId,
         actions = {
             GlassButton(
                 text = "Close",
@@ -412,10 +424,10 @@ fun NextContactSheet(
         },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassAvatarInitial(contact)
+            GlassAvatarInitial(shownContact)
             Column(modifier = Modifier.weight(1f).padding(start = spacing.md)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(contact.displayName, style = type.title, color = colors.ink)
+                    Text(shownContact.displayName, style = type.title, color = colors.ink)
                     if (verified) {
                         Icon(
                             imageVector = Icons.Rounded.Verified,
@@ -426,7 +438,7 @@ fun NextContactSheet(
                     }
                 }
                 Text(
-                    text = contact.synaId,
+                    text = shownContact.synaId,
                     style = type.mono,
                     color = colors.inkSecondary,
                 )
@@ -492,7 +504,7 @@ fun NextContactSheet(
             color = colors.inkSecondary,
         )
         Text(
-            text = "Compare this number with ${contact.displayName} in person or over another " +
+            text = "Compare this number with ${shownContact.displayName} in person or over another " +
                 "trusted channel before marking the contact verified.",
             style = type.caption,
             color = colors.inkTertiary,
@@ -530,11 +542,10 @@ fun NextBlockedContactsSheet(
     onDismiss: () -> Unit,
     onUnblock: (ContactUi) -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Blocked contacts",
         description = "${contacts.size} blocked on this device",
@@ -589,12 +600,14 @@ fun NextShareTargetSheet(
     serverName: String = "",
     serverAvatarPath: String = "",
 ) {
-    if (shared == null) return
+    var lastShared by remember { mutableStateOf<SharedPayload?>(null) }
+    SideEffect { if (shared != null) lastShared = shared }
+    val shownShared = shared ?: lastShared ?: return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     GlassSheet(
-        visible = true,
+        visible = shared != null,
         onDismissRequest = { if (!busy) onDismiss() },
         title = "Share to Syna",
         description = when {
@@ -616,9 +629,9 @@ fun NextShareTargetSheet(
             serverName = serverName,
             serverAvatarPath = serverAvatarPath,
         )
-        when (shared) {
+        when (shownShared) {
             is SharedPayload.Text -> Text(
-                text = shared.text.text,
+                text = shownShared.text.text,
                 style = type.bodySmall,
                 color = colors.inkSecondary,
                 maxLines = 4,
@@ -630,7 +643,7 @@ fun NextShareTargetSheet(
                     .padding(spacing.sm),
             )
             is SharedPayload.Attachment -> Text(
-                text = shared.attachment.displayName ?: "Shared file",
+                text = shownShared.attachment.displayName ?: "Shared file",
                 style = type.bodySmall,
                 color = colors.inkSecondary,
                 modifier = Modifier
@@ -640,7 +653,7 @@ fun NextShareTargetSheet(
                     .padding(spacing.sm),
             )
         }
-        val unavailable = (shared as? SharedPayload.Attachment)?.attachment?.unavailableReason
+        val unavailable = (shownShared as? SharedPayload.Attachment)?.attachment?.unavailableReason
         if (unavailable != null) {
             InlineNotice(
                 text = unavailable,
@@ -698,6 +711,7 @@ fun NextTlsPinRotationDialog(
     onCancel: suspend () -> Unit,
     onConfirm: suspend (Boolean) -> Unit,
     onRemoveServer: suspend () -> Unit,
+    visible: Boolean = true,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -708,7 +722,7 @@ fun NextTlsPinRotationDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val canTrust = request.canTrust && typed.trim().equals("TRUST", ignoreCase = true)
     GlassDialog(
-        visible = true,
+        visible = visible,
         onDismissRequest = {},
         title = "Server certificate changed",
         body = "Syna does not update a TLS pin automatically. Verify the new fingerprint " +

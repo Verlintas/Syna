@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,12 +82,22 @@ fun GroupInfoSheet(
     initialTab: Int = 0,
     joinRequests: List<com.syna.app.data.GroupJoinRequest> = emptyList(),
 ) {
-    if (!visible) return
-    var tab by remember(group.groupId, visible) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var tab by remember(group.groupId) {
+        mutableIntStateOf(initialTab.coerceIn(0, 2))
+    }
     var memberQuery by remember(group.groupId) { mutableStateOf("") }
     var pendingRemove by remember { mutableStateOf<GroupMemberUi?>(null) }
     var pendingTransfer by remember { mutableStateOf<GroupMemberUi?>(null) }
     var leaveOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(visible, initialTab) {
+        if (visible) {
+            tab = initialTab.coerceIn(0, 2)
+            memberQuery = ""
+            pendingRemove = null
+            pendingTransfer = null
+            leaveOpen = false
+        }
+    }
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -105,7 +116,7 @@ fun GroupInfoSheet(
     }
 
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Group info",
         description = "${group.name} · ${group.memberCount} members",
@@ -231,7 +242,7 @@ fun GroupInfoSheet(
     }
 
     GlassDialog(
-        visible = pendingRemove != null,
+        visible = visible && pendingRemove != null,
         onDismissRequest = { pendingRemove = null },
         title = "Remove ${pendingRemove?.name.orEmpty()}?",
         body = "They lose access to new messages. Removing a member rotates the " +
@@ -256,7 +267,7 @@ fun GroupInfoSheet(
         },
     )
     GlassDialog(
-        visible = pendingTransfer != null,
+        visible = visible && pendingTransfer != null,
         onDismissRequest = { pendingTransfer = null },
         title = "Transfer ownership?",
         body = "${pendingTransfer?.name.orEmpty()} becomes the owner. You stay an " +
@@ -281,7 +292,7 @@ fun GroupInfoSheet(
         },
     )
     GlassDialog(
-        visible = leaveOpen,
+        visible = visible && leaveOpen,
         onDismissRequest = { leaveOpen = false },
         title = "Leave ${group.name}?",
         body = "You will stop receiving new messages. If you are the last owner, " +

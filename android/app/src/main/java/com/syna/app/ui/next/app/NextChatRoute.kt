@@ -1105,9 +1105,14 @@ fun NextChatRoute(
         )
     }
 
-    session.forwardSource?.let { source ->
+    var lastForwardSource by remember { mutableStateOf<ChatMessageUi?>(null) }
+    LaunchedEffect(session.forwardSource) {
+        session.forwardSource?.let { lastForwardSource = it }
+    }
+    val forwardSource = session.forwardSource ?: lastForwardSource
+    if (forwardSource != null) {
         NextForwardSheet(
-            visible = true,
+            visible = session.forwardSource != null,
             targets = state.forwardTargets(excludeConversationId = peerIdHex),
             busy = session.forwardBusy,
             error = session.forwardError,
@@ -1118,7 +1123,7 @@ fun NextChatRoute(
                 scope.launch {
                     val failure = runCatching {
                         repository.forwardMessage(
-                            source.id,
+                            forwardSource.id,
                             target.conversationId,
                             expectedServerId = expectedServerId,
                         )

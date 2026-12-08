@@ -43,13 +43,12 @@ fun NotificationSettingsSheet(
     actions: SettingsActions,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val notifications = state.notifications
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Notifications",
         description = "What reaches this device when Syna is in the background.",

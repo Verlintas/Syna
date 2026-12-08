@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import com.syna.app.LauncherShortcutPublisher
 import com.syna.app.SynaDeliveryService
 import com.syna.app.SynaNavigation
 import com.syna.app.data.Phase
+import com.syna.app.data.PinRotationRequest
 import com.syna.app.data.ServerJoinPreview
 import com.syna.app.data.SetupLink
 import com.syna.app.data.SynaRepository
@@ -143,6 +145,7 @@ import com.syna.app.ui.next.state.home.ChatFilter
 import com.syna.app.ui.next.state.home.ChatRowAction
 import com.syna.app.ui.next.state.home.ChatsCallbacks
 import com.syna.app.ui.next.state.home.ContactsCallbacks
+import com.syna.app.ui.next.state.home.ContactUi
 import com.syna.app.ui.next.state.home.HomeDestination
 import com.syna.app.ui.next.state.home.HomeShellCallbacks
 import com.syna.app.ui.next.state.home.OnboardingCallbacks
@@ -251,6 +254,12 @@ fun SynaNextApp(repository: SynaRepository) {
     var pendingScannedSetup by remember { mutableStateOf<SetupLink?>(null) }
     var contactPreview by remember { mutableStateOf<com.syna.app.data.ContactPreview?>(null) }
     var scannedContactInput by remember { mutableStateOf<String?>(null) }
+    var lastScannedSetup by remember { mutableStateOf<SetupLink?>(null) }
+    var lastContactPreview by remember {
+        mutableStateOf<com.syna.app.data.ContactPreview?>(null)
+    }
+    var lastPinRotation by remember { mutableStateOf<PinRotationRequest?>(null) }
+    var lastContactSheet by remember { mutableStateOf<ContactSheetSnapshot?>(null) }
     var onboardingForm by remember {
         mutableStateOf(
             OnboardingFormState(
@@ -1404,10 +1413,18 @@ fun SynaNextApp(repository: SynaRepository) {
                                     onManageStorage = { openAppSettings(context) },
                                     onReset = {
                                         scope.launch {
-                                            runCatching { repository.resetAccount() }
-                                            settingsOpen = false
-                                            destinationName = HomeDestination.CHATS.name
-                                            chatPeer = null
+                                            val failure = runCatching {
+                                                repository.resetAccount()
+                                            }.exceptionOrNull()
+                                            if (failure == null) {
+                                                settingsOpen = false
+                                                destinationName = HomeDestination.CHATS.name
+                                                chatPeer = null
+                                            } else {
+                                                showToast(
+                                                    failure.message ?: "Could not reset local data",
+                                                )
+                                            }
                                         }
                                     },
                                     onSignOut = {
@@ -1527,9 +1544,8 @@ fun SynaNextApp(repository: SynaRepository) {
                             }
                         }
 
-                        if (createGroupOpen) {
-                            NextCreateGroupSheet(
-                                visible = true,
+                        NextCreateGroupSheet(
+                            visible = createGroupOpen,
                                 contacts = snapshot.state.visibleContacts().map {
                                     it.toContactUi(snapshot.state)
                                 },
@@ -1556,10 +1572,8 @@ fun SynaNextApp(repository: SynaRepository) {
                                     }
                                 },
                             )
-                        }
-                        if (joinGroupOpen) {
-                            NextJoinGroupSheet(
-                                visible = true,
+                        NextJoinGroupSheet(
+                            visible = joinGroupOpen,
                                 serverName = snapshot.state.serverName,
                                 serverAvatarPath = snapshot.state.serverAvatarPath,
                                 busy = joinGroupBusy,
@@ -1585,10 +1599,9 @@ fun SynaNextApp(repository: SynaRepository) {
                                 },
                                 onScan = { scanner.launch() },
                             )
-                        }
-                        contactSheetId?.let { id ->
-                            val contact = snapshot.state.contactFor(id)
-                            if (contact != null) {
+                        val contactId = contactSheetId
+                        val currentContactSheet = contactId?.let { id ->
+                            snapshot.state.contactFor(id)?.let { contact ->
                                 val ui = contact.toContactUi(snapshot.state)
                                 val selfKey = snapshot.identitySigningPublic
                                     .takeIf { it.isNotBlank() }
@@ -1603,8 +1616,7 @@ fun SynaNextApp(repository: SynaRepository) {
                                         null
                                     }
                                 }
-                                NextContactSheet(
-                                    visible = true,
+                                ContactSheetSnapshot(
                                     contact = ui,
                                     verified = contact.verified,
                                     nickname = snapshot.state.settings.nicknameFor(
@@ -1613,76 +1625,103 @@ fun SynaNextApp(repository: SynaRepository) {
                                     ).orEmpty(),
                                     blocked = id in snapshot.state.blockedPeerIds,
                                     safetyNumber = safety,
-                                    onDismiss = { contactSheetId = null },
-                                    onMessage = {
-                                        contactSheetId = null
-                                        openChat(id)
-                                    },
-                                    onCopyId = {
-                                        copyToClipboard(context, "Syna ID", contact.synaIdHuman)
-                                        showToast("Syna ID copied")
-                                    },
-                                    onToggleVerified = { verified ->
-                                        scope.launch {
-                                            runCatching {
-                                                repository.setContactVerified(id, verified)
-                                            }
-                                        }
-                                    },
-                                    onSaveNickname = { nickname ->
-                                        val updated = snapshot.state.settings.withContactNickname(
-                                            snapshot.state.serverIdHex,
-                                            id,
-                                            nickname,
-                                        )
-                                        updated.onSuccess { repository.updateSettings(it) }
-                                            .onFailure {
-                                                showToast(it.message ?: "Nickname is not valid")
-                                            }
-                                    },
-                                    onDelete = {
-                                        scope.launch {
-                                            runCatching { repository.deleteContact(id) }
-                                            contactSheetId = null
-                                            if (chatPeer == id) chatPeer = null
-                                        }
-                                    },
-                                    onShowQr = {
-                                        contactSheetId = null
-                                        qrViewer = QrViewerUiState(
-                                            kind = com.syna.app.ui.next.state.chat.QrViewerKind.IDENTITY,
-                                            title = contact.displayName,
-                                            subtitle = snapshot.state.serverName,
-                                            payload = contact.synaIdHuman,
-                                            displayName = contact.displayName,
-                                            initials = com.syna.app.ui.next.state.home.initialsFor(
-                                                contact.displayName,
-                                            ),
-                                            synaId = contact.synaIdHuman,
-                                            verified = contact.verified,
-                                        )
-                                    },
                                 )
-                            } else {
+                            }
+                        }
+                        SideEffect {
+                            if (currentContactSheet != null) {
+                                lastContactSheet = currentContactSheet
+                            }
+                        }
+                        LaunchedEffect(contactId, currentContactSheet) {
+                            if (contactId != null && currentContactSheet == null) {
                                 contactSheetId = null
                             }
                         }
-                        if (blockedOpen) {
-                            NextBlockedContactsSheet(
-                                visible = true,
-                                contacts = snapshot.state.blockedPeerIds.mapNotNull { id ->
-                                    snapshot.state.contactFor(id)?.toContactUi(snapshot.state)
+                        val shownContactSheet = currentContactSheet ?: lastContactSheet
+                        if (shownContactSheet != null) {
+                            val contact = shownContactSheet.contact
+                            val id = contact.id
+                            NextContactSheet(
+                                visible = currentContactSheet != null,
+                                contact = contact,
+                                verified = shownContactSheet.verified,
+                                nickname = shownContactSheet.nickname,
+                                blocked = shownContactSheet.blocked,
+                                safetyNumber = shownContactSheet.safetyNumber,
+                                onDismiss = { contactSheetId = null },
+                                onMessage = {
+                                    contactSheetId = null
+                                    openChat(id)
                                 },
-                                onDismiss = { blockedOpen = false },
-                                onUnblock = { contact ->
+                                onCopyId = {
+                                    copyToClipboard(context, "Syna ID", contact.synaId)
+                                    showToast("Syna ID copied")
+                                },
+                                onToggleVerified = { verified ->
                                     scope.launch {
                                         runCatching {
-                                            repository.setBlocked(contact.id, false)
+                                            repository.setContactVerified(id, verified)
                                         }
                                     }
                                 },
+                                onSaveNickname = { nickname ->
+                                    val updated = snapshot.state.settings.withContactNickname(
+                                        snapshot.state.serverIdHex,
+                                        id,
+                                        nickname,
+                                    )
+                                    updated.onSuccess { repository.updateSettings(it) }
+                                        .onFailure {
+                                            showToast(it.message ?: "Nickname is not valid")
+                                        }
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        val failure = runCatching {
+                                            repository.deleteContact(id)
+                                        }.exceptionOrNull()
+                                        if (failure == null) {
+                                            contactSheetId = null
+                                            if (chatPeer == id) chatPeer = null
+                                        } else {
+                                            showToast(
+                                                failure.message ?: "Could not delete contact",
+                                            )
+                                        }
+                                    }
+                                },
+                                onShowQr = {
+                                    contactSheetId = null
+                                    qrViewer = QrViewerUiState(
+                                        kind = com.syna.app.ui.next.state.chat.QrViewerKind.IDENTITY,
+                                        title = contact.displayName,
+                                        subtitle = snapshot.state.serverName,
+                                        payload = contact.synaId,
+                                        displayName = contact.displayName,
+                                        initials = com.syna.app.ui.next.state.home.initialsFor(
+                                            contact.displayName,
+                                        ),
+                                        synaId = contact.synaId,
+                                        verified = contact.verified,
+                                    )
+                                },
                             )
                         }
+                        NextBlockedContactsSheet(
+                            visible = blockedOpen,
+                            contacts = snapshot.state.blockedPeerIds.mapNotNull { id ->
+                                snapshot.state.contactFor(id)?.toContactUi(snapshot.state)
+                            },
+                            onDismiss = { blockedOpen = false },
+                            onUnblock = { contact ->
+                                scope.launch {
+                                    runCatching {
+                                        repository.setBlocked(contact.id, false)
+                                    }
+                                }
+                            },
+                        )
                         qrViewer?.let { viewer ->
                             QrViewerScreen(
                                 state = viewer,
@@ -1713,12 +1752,18 @@ fun SynaNextApp(repository: SynaRepository) {
                             )
                         }
 
-                        pendingScannedSetup?.let { link ->
+                        SideEffect {
+                            if (pendingScannedSetup != null) {
+                                lastScannedSetup = pendingScannedSetup
+                            }
+                        }
+                        val setup = pendingScannedSetup ?: lastScannedSetup
+                        if (setup != null) {
                             GlassDialog(
-                                visible = true,
+                                visible = pendingScannedSetup != null,
                                 onDismissRequest = { pendingScannedSetup = null },
                                 title = "Add server from QR",
-                                body = link.serverUrl,
+                                body = setup.serverUrl,
                                 actions = {
                                     GlassButton(
                                         text = "Cancel",
@@ -1728,15 +1773,15 @@ fun SynaNextApp(repository: SynaRepository) {
                                     )
                                     GlassButton(
                                         text = "Add server",
-                                        onClick = { connectScannedSetup(link) },
+                                        onClick = { connectScannedSetup(setup) },
                                         size = SynaButtonSize.MEDIUM,
                                     )
                                 },
                             ) {
                                 Text(
-                                    text = "Mode: ${if (link.setupMode) "owner setup" else "invite"}\n" +
+                                    text = "Mode: ${if (setup.setupMode) "owner setup" else "invite"}\n" +
                                         "TLS pin: ${
-                                            link.tlsFingerprint?.let(::shortFingerprint)
+                                            setup.tlsFingerprint?.let(::shortFingerprint)
                                                 ?: "first-use trust"
                                         }",
                                     style = LocalSynaTypography.current.bodySmall,
@@ -1744,9 +1789,15 @@ fun SynaNextApp(repository: SynaRepository) {
                                 )
                             }
                         }
-                        contactPreview?.let { preview ->
+                        SideEffect {
+                            if (contactPreview != null) {
+                                lastContactPreview = contactPreview
+                            }
+                        }
+                        val preview = contactPreview ?: lastContactPreview
+                        if (preview != null) {
                             GlassDialog(
-                                visible = true,
+                                visible = contactPreview != null,
                                 onDismissRequest = {
                                     contactPreview = null
                                     scannedContactInput = null
@@ -1803,23 +1854,23 @@ fun SynaNextApp(repository: SynaRepository) {
                 }
 
                 if (!appLocked) {
-                    pendingShare?.let { shared ->
-                        NextShareTargetSheet(
-                            shared = shared,
-                            targets = snapshot.shareTargets(),
-                            serverName = snapshot.state.serverName,
-                            serverAvatarPath = snapshot.state.serverAvatarPath,
-                            busy = shareSending,
-                            status = shareStatus,
-                            error = shareError,
-                            onDismiss = {
-                                if (!shareSending) {
-                                    releaseSharedAttachmentGrant(context, shared)
-                                    ShareTargetInbox.discard()
-                                }
-                            },
-                            onSelect = { target ->
-                                if (!shareSending) {
+                    val shared = pendingShare
+                    NextShareTargetSheet(
+                        shared = shared,
+                        targets = snapshot.shareTargets(),
+                        serverName = snapshot.state.serverName,
+                        serverAvatarPath = snapshot.state.serverAvatarPath,
+                        busy = shareSending,
+                        status = shareStatus,
+                        error = shareError,
+                        onDismiss = {
+                            if (!shareSending && shared != null) {
+                                releaseSharedAttachmentGrant(context, shared)
+                                ShareTargetInbox.discard()
+                            }
+                        },
+                        onSelect = { target ->
+                            if (!shareSending && shared != null) {
                                 shareSending = true
                                 shareStatus = null
                                 shareError = null
@@ -1876,15 +1927,21 @@ fun SynaNextApp(repository: SynaRepository) {
                                 }
                             },
                         )
-                    }
                 }
 
-                snapshot.pinRotation?.let { pending ->
+                SideEffect {
+                    if (snapshot.pinRotation != null) {
+                        lastPinRotation = snapshot.pinRotation
+                    }
+                }
+                val pinRotation = snapshot.pinRotation ?: lastPinRotation
+                if (pinRotation != null) {
                     NextTlsPinRotationDialog(
-                        request = pending,
+                        request = pinRotation,
+                        visible = snapshot.pinRotation != null,
                         onCancel = { repository.cancelTlsPinRotation() },
                         onConfirm = { confirmed ->
-                            repository.confirmTlsPinRotation(pending, confirmed)
+                            repository.confirmTlsPinRotation(pinRotation, confirmed)
                         },
                         onRemoveServer = { repository.removeServerAfterIdentityChange() },
                     )
@@ -2062,6 +2119,14 @@ private fun NextFatalScreen(
         )
     }
 }
+
+private data class ContactSheetSnapshot(
+    val contact: ContactUi,
+    val verified: Boolean,
+    val nickname: String,
+    val blocked: Boolean,
+    val safetyNumber: String?,
+)
 
 private fun nextOnboardingCallbacks(
     form: OnboardingFormState,

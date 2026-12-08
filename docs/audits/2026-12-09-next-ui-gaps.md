@@ -8,6 +8,38 @@ Sources: six read-only audits (composer, unfinished UI, server identity, motion,
 theme/detail, interaction feedback). This file merges them without dropping a
 finding; overlapping findings are grouped under one root cause.
 
+## Progress — 2026-12-09 (`fix/ui-detail-audit`)
+
+Done in the first fix batch:
+
+- Composer: CMP-01…07, including the real tray/input overlap, the fixed “+”
+  slot, animated bands, adaptive 320/200 layout, back/semantics, and the
+  voice/edit/pending contracts that are UI-owned.
+- Interaction foundation: INT-01…10, plus screen-level press/haptic work in
+  chat rows, message bubbles, pinned banner, group member rows, media viewer,
+  app lock, contacts/search rows, settings/appearance/wallpaper pickers and
+  create-group rows.
+- Server identity: SRV-01…03 and most of SRV-04/05. The custom server image now
+  reaches the switcher, profile, servers screen, settings, contacts/search
+  headers, About, QR viewer, share/create/join sheets and server-admin headers.
+- Overlays: MOT-01/MOT-02 retained sheet/dialog/popover exits, drag-to-dismiss
+  and scrollable long menus.
+- Unfinished UI: UNF-01…09 mostly hidden or wired; reset/delete failures now
+  surface, the fake video/wallpaper/About/invite/pending-upload paths are gone
+  or truthful, and the group overflow menu no longer opens Group Info.
+- Motion policy: `PressMs` is 260ms; visible animations below 260ms are being
+  removed, with reduced-motion snap preserved.
+
+Still open for the next batches:
+
+- THM-01…09 (contrast tokens, bubble/media overlay tokens, shared top bar,
+  progress/field/toast semantics, destructive dialog tone, system appearance).
+- P1-01/02 (320/200 header/gutter/top-bar/list-row anatomy), P1-04 (settings
+  IA), P1-05/06/07/08 (copy, a11y, media/QR, notification/device edge states),
+  P1-10/11/12/13/14 (light precision, reduced-motion gaps, server layout/member
+  avatars, remaining unfinished wiring).
+- P2-01…30 are tracked below as polish backlog.
+
 ## Global constraints
 
 - [ ] **G-01 Motion policy (updated).** Every visible animation is at least

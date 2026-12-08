@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -154,6 +156,9 @@ fun NextServerScreen(
     var transferOpen by remember { mutableStateOf(false) }
     var avatarBusy by remember { mutableStateOf(false) }
     var avatarError by remember { mutableStateOf<String?>(null) }
+    var lastCreatedInvite by remember { mutableStateOf<CreatedInvite?>(null) }
+    SideEffect { if (createdInvite != null) lastCreatedInvite = createdInvite }
+    val shownInvite = createdInvite ?: lastCreatedInvite
     val isOwner = activeRole.equals("owner", ignoreCase = true)
     val scope = rememberCoroutineScope()
     val avatarPicker = rememberLauncherForActivityResult(
@@ -682,31 +687,31 @@ fun NextServerScreen(
         },
     )
 
-    createdInvite?.let { invite ->
+    if (shownInvite != null) {
         GlassSheet(
-            visible = true,
+            visible = createdInvite != null,
             onDismissRequest = onDismissCreatedInvite,
             title = "Server invite",
             description = "The invite is shown once. Copy or share it now.",
             actions = {
                 GlassButton(
                     text = "Copy",
-                    onClick = { onCopyInvite(invite) },
+                    onClick = { onCopyInvite(shownInvite) },
                     variant = SynaButtonVariant.GHOST,
                     size = SynaButtonSize.SMALL,
                     leadingIcon = Icons.Rounded.ContentCopy,
                 )
                 GlassButton(
                     text = "Share",
-                    onClick = { onShareInvite(invite) },
+                    onClick = { onShareInvite(shownInvite) },
                     size = SynaButtonSize.SMALL,
                     leadingIcon = Icons.Rounded.Share,
                 )
             },
         ) {
-            Text(invite.link, style = type.mono, color = colors.inkSecondary)
+            Text(shownInvite.link, style = type.mono, color = colors.inkSecondary)
             Text(
-                text = "Code ${invite.code} · ${invite.maxUses} uses",
+                text = "Code ${shownInvite.code} · ${shownInvite.maxUses} uses",
                 style = type.caption,
                 color = colors.inkTertiary,
                 modifier = Modifier.padding(top = spacing.xs),
@@ -776,7 +781,6 @@ private fun AddServerSheet(
     onPreview: suspend (String, String?, Boolean) -> ServerJoinPreview,
     onConnect: (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -789,11 +793,23 @@ private fun AddServerSheet(
     var preview by remember { mutableStateOf<ServerJoinPreview?>(null) }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            mode = PairingMode.OWNER_SETUP
+            url = ""
+            code = ""
+            fingerprint = ""
+            acceptUnknown = false
+            preview = null
+            working = false
+            error = null
+        }
+    }
     val canPreview = validateServerUrl(url) == null &&
         validateFingerprint(fingerprint) == null &&
         (mode == PairingMode.OWNER_SETUP || code.trim().length >= 6)
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = { if (!working) onDismiss() },
         title = "Add a server",
         description = "The relay's signed identity and TLS pin are checked before connecting.",

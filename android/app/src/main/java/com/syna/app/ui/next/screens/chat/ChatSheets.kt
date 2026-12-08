@@ -36,6 +36,11 @@ import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,15 +94,17 @@ fun MessageActionsSheet(
     onRequestDelete: (ChatMessageUi) -> Unit = {},
     onMessageInfo: (ChatMessageUi) -> Unit = {},
 ) {
-    if (!visible || message == null) return
+    var lastMessage by remember { mutableStateOf<ChatMessageUi?>(null) }
+    SideEffect { if (message != null) lastMessage = message }
+    val shown = message ?: lastMessage ?: return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
-        title = if (message.outgoing) "Your message" else message.senderName,
-        description = "${formatDateTime(message.timestampMs)} · ${deliveryLabel(message.delivery)}",
+        title = if (shown.outgoing) "Your message" else shown.senderName,
+        description = "${formatDateTime(shown.timestampMs)} · ${deliveryLabel(shown.delivery)}",
     ) {
         FlowRow(
             modifier = Modifier
@@ -107,11 +114,11 @@ fun MessageActionsSheet(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             QuickReactions.forEach { emoji ->
-                val selected = message.reaction(emoji)?.selfReacted == true
+                val selected = shown.reaction(emoji)?.selfReacted == true
                 GlassChip(
                     label = emoji,
                     onClick = {
-                        actions.onToggleReaction(message.id, emoji)
+                        actions.onToggleReaction(shown.id, emoji)
                         onDismiss()
                     },
                     selected = selected,
@@ -125,24 +132,24 @@ fun MessageActionsSheet(
                     label = "Reply",
                     icon = Icons.Rounded.Reply,
                     onClick = {
-                        actions.onReply(message)
+                        actions.onReply(shown)
                         onDismiss()
                     },
                 ),
             )
-            if (message.canEdit) {
+            if (shown.canEdit) {
                 add(
                     GlassMenuItem(
                         label = "Edit message",
                         icon = Icons.Rounded.Edit,
                         onClick = {
-                            actions.onEdit(message)
+                            actions.onEdit(shown)
                             onDismiss()
                         },
                     ),
                 )
             }
-            val copyText = when (val content = message.content) {
+            val copyText = when (val content = shown.content) {
                 is MessageContent.Text -> content.text
                 is MessageContent.File -> content.fileName
                 is MessageContent.Voice -> content.transcript
@@ -155,7 +162,7 @@ fun MessageActionsSheet(
                         label = "Copy text",
                         icon = Icons.Rounded.ContentCopy,
                         onClick = {
-                            actions.onCopy(message)
+                            actions.onCopy(shown)
                             onDismiss()
                         },
                     ),
@@ -166,47 +173,47 @@ fun MessageActionsSheet(
                     label = "Forward",
                     icon = Icons.AutoMirrored.Rounded.ArrowForward,
                     onClick = {
-                        actions.onForward(message)
+                        actions.onForward(shown)
                         onDismiss()
                     },
                 ),
             )
             add(
                 GlassMenuItem(
-                    label = if (message.pinned) "Unpin message" else "Pin message",
+                    label = if (shown.pinned) "Unpin message" else "Pin message",
                     icon = Icons.Rounded.PushPin,
                     onClick = {
-                        if (message.pinned) {
-                            actions.onUnpin(message.id)
+                        if (shown.pinned) {
+                            actions.onUnpin(shown.id)
                         } else {
-                            actions.onPin(message)
+                            actions.onPin(shown)
                         }
                         onDismiss()
                     },
                 ),
             )
-            if (message.content is MessageContent.File ||
-                message.content is MessageContent.Media ||
-                message.content is MessageContent.Image
+            if (shown.content is MessageContent.File ||
+                shown.content is MessageContent.Media ||
+                shown.content is MessageContent.Image
             ) {
                 add(
                     GlassMenuItem(
                         label = "Open attachment",
                         icon = Icons.Rounded.OpenInNew,
                         onClick = {
-                            actions.onOpenAttachment(message)
+                            actions.onOpenAttachment(shown)
                             onDismiss()
                         },
                     ),
                 )
             }
-            if (message.canDownload) {
+            if (shown.canDownload) {
                 add(
                     GlassMenuItem(
                         label = "Download",
                         icon = Icons.Rounded.Download,
                         onClick = {
-                            actions.onDownload(message)
+                            actions.onDownload(shown)
                             onDismiss()
                         },
                     ),
@@ -218,11 +225,11 @@ fun MessageActionsSheet(
                     icon = Icons.Rounded.Info,
                     onClick = {
                         onDismiss()
-                        onMessageInfo(message)
+                        onMessageInfo(shown)
                     },
                 ),
             )
-            if (message.outgoing) {
+            if (shown.outgoing) {
                 add(
                     GlassMenuItem(
                         label = "Delete message",
@@ -230,7 +237,7 @@ fun MessageActionsSheet(
                         destructive = true,
                         onClick = {
                             onDismiss()
-                            onRequestDelete(message)
+                            onRequestDelete(shown)
                         },
                     ),
                 )
@@ -265,7 +272,6 @@ fun ChatDetailsSheet(
     onRequestClear: () -> Unit = {},
     onRequestBlock: () -> Unit = {},
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
@@ -273,7 +279,7 @@ fun ChatDetailsSheet(
     val sizes = LocalSynaSizes.current
     val header = state.header
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Conversation details",
         description = header.title,
@@ -447,22 +453,24 @@ fun PinnedMessagesSheet(
     onDismiss: () -> Unit,
     onJump: (ChatMessageUi) -> Unit,
 ) {
-    if (!visible) return
+    var lastMessages by remember { mutableStateOf<List<ChatMessageUi>>(emptyList()) }
+    SideEffect { if (visible) lastMessages = messages }
+    val shownMessages = if (visible) messages else lastMessages
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Pinned messages",
-        description = if (messages.isEmpty()) {
+        description = if (shownMessages.isEmpty()) {
             "No messages are pinned in this conversation."
         } else {
-            "${messages.size} pinned in this conversation"
+            "${shownMessages.size} pinned in this conversation"
         },
     ) {
-        if (messages.isEmpty()) {
+        if (shownMessages.isEmpty()) {
             Text(
                 text = "Long-press a message and choose Pin message to keep it here.",
                 style = type.body,
@@ -470,7 +478,7 @@ fun PinnedMessagesSheet(
                 modifier = Modifier.padding(vertical = spacing.lg),
             )
         } else {
-            messages.forEach { message ->
+            shownMessages.forEach { message ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -545,33 +553,35 @@ fun MessageInfoSheet(
     message: ChatMessageUi?,
     onDismiss: () -> Unit,
 ) {
-    if (!visible || message == null) return
+    var lastMessage by remember { mutableStateOf<ChatMessageUi?>(null) }
+    SideEffect { if (message != null) lastMessage = message }
+    val shown = message ?: lastMessage ?: return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Message info",
-        description = if (message.outgoing) "Sent by you" else "Sent by ${message.senderName}",
+        description = if (shown.outgoing) "Sent by you" else "Sent by ${shown.senderName}",
     ) {
-        InfoRow("Kind", message.content.kind.name.lowercase())
-        InfoRow("Sent", formatDateTime(message.timestampMs))
-        InfoRow("Delivery", deliveryLabel(message.delivery))
-        if (message.editedAtMs != null) {
-            InfoRow("Edited", formatDateTime(message.editedAtMs))
+        InfoRow("Kind", shown.content.kind.name.lowercase())
+        InfoRow("Sent", formatDateTime(shown.timestampMs))
+        InfoRow("Delivery", deliveryLabel(shown.delivery))
+        if (shown.editedAtMs != null) {
+            InfoRow("Edited", formatDateTime(shown.editedAtMs))
         }
         InfoRow("Encryption", "End-to-end · MLS session")
-        if (message.reactions.isNotEmpty()) {
+        if (shown.reactions.isNotEmpty()) {
             InfoRow(
                 "Reactions",
-                message.reactions.joinToString("  ") { "${it.emoji} ${it.count}" },
+                shown.reactions.joinToString("  ") { "${it.emoji} ${it.count}" },
             )
         }
-        if (message.reply != null) {
-            InfoRow("Reply to", message.reply.senderName)
+        if (shown.reply != null) {
+            InfoRow("Reply to", shown.reply.senderName)
         }
-        if (message.burn != null) {
+        if (shown.burn != null) {
             InfoRow("Burn after read", "Enabled")
         }
         Text(

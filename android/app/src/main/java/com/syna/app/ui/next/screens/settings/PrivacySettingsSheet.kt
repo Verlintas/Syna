@@ -60,14 +60,13 @@ fun PrivacySettingsSheet(
     actions: SettingsActions,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
     val privacy = state.privacy
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Privacy and security",
         description = "Choose what other people can see and what this device keeps.",

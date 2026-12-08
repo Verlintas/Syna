@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,15 +62,17 @@ fun DevicesSettingsSheet(
     actions: SettingsActions,
     onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     var pendingRemove by remember { mutableStateOf<LinkedDeviceUi?>(null) }
     val current = state.devices.firstOrNull { it.current }
     val others = state.devices.filter { !it.current }
+    LaunchedEffect(visible) {
+        if (visible) pendingRemove = null
+    }
     GlassSheet(
-        visible = true,
+        visible = visible,
         onDismissRequest = onDismiss,
         title = "Linked devices",
         description = "Every device receives its own session keys. Remove devices you " +
@@ -140,7 +143,7 @@ fun DevicesSettingsSheet(
     }
 
     GlassDialog(
-        visible = pendingRemove != null,
+        visible = visible && pendingRemove != null,
         onDismissRequest = { pendingRemove = null },
         title = "Remove ${pendingRemove?.name.orEmpty()}?",
         body = "That device loses its session and must be linked again. It cannot " +
