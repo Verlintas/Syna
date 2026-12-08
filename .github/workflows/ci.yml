@@ -4,6 +4,10 @@ on:
   push:
     # Release tags run the dedicated Android and Server GUI release workflows.
     # Running the full CI again on the same tag only competes for runners.
+    # Keep an explicit branch filter: with only a tag filter, GitHub would not
+    # run this workflow for branch pushes.
+    branches:
+      - "**"
     tags-ignore:
       - "v*"
   pull_request:
