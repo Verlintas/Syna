@@ -360,6 +360,7 @@ enum class ContactsEmptyReason {
 data class ContactsCallbacks(
     val onQueryChange: (String) -> Unit = {},
     val onAddContact: (String) -> Unit = {},
+    val onScanAddContact: () -> Unit = {},
     val onOpenContact: (String) -> Unit = {},
     val onMessageContact: (String) -> Unit = {},
     val onAcceptRequest: (String) -> Unit = {},

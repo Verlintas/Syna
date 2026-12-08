@@ -134,7 +134,13 @@ class SynaDeliveryService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         dismissReceiverRegistered = true
-        startForegroundCompat(connectionNotification("Starting…"))
+        if (!startForegroundCompat(connectionNotification("Starting…"))) {
+            // Android 15+ can exhaust the dataSync foreground-service budget.
+            // Never crash the process (and the open UI) because a background
+            // delivery window is unavailable; stop this service instead.
+            stopSelf()
+            return
+        }
         notificationJob = scope.launch {
             repository.snapshot.collectLatest { snapshot ->
                 if (snapshot.phase != Phase.READY || !snapshot.state.onboardingComplete) {
@@ -200,7 +206,10 @@ class SynaDeliveryService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat(connectionNotification("Connected"))
+        if (!startForegroundCompat(connectionNotification("Connected"))) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent != null) {
             when (intent.action) {
                 NotificationReplyContract.ACTION_SEND_REPLY -> handleReplyIntent(intent)
@@ -1027,7 +1036,7 @@ class SynaDeliveryService : Service() {
         )
     }.getOrNull()
 
-    private fun startForegroundCompat(notification: Notification) {
+    private fun startForegroundCompat(notification: Notification): Boolean = try {
         ServiceCompat.startForeground(
             this,
             CONNECTION_ID,
@@ -1038,6 +1047,12 @@ class SynaDeliveryService : Service() {
                 0
             },
         )
+        true
+    } catch (failure: Exception) {
+        if (BuildConfig.DEBUG) {
+            android.util.Log.w(TAG, "Foreground delivery window unavailable", failure)
+        }
+        false
     }
 
     private fun notifyCompat(id: Int, notification: Notification): Boolean {
@@ -1086,6 +1101,7 @@ class SynaDeliveryService : Service() {
     )
 
     private companion object {
+        const val TAG = "SynaDelivery"
         const val CHANNEL_SERVICE = "syna-service"
         const val CHANNEL_MESSAGES = MESSAGE_NOTIFICATION_CHANNEL_ID
         const val CONNECTION_ID = 1001

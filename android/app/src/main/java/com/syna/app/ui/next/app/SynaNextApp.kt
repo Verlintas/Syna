@@ -78,6 +78,7 @@ import com.syna.app.data.base64UrlBytes
 import com.syna.app.data.contactFor
 import com.syna.app.data.displayNameFor
 import com.syna.app.data.forwardTargets
+import com.syna.app.data.togglePinnedConversation
 import com.syna.app.data.groupFor
 import com.syna.app.data.isConversationPinned
 import com.syna.app.data.isMutedNow
@@ -778,7 +779,13 @@ fun SynaNextApp(repository: SynaRepository) {
                                     scope.launch {
                                         val failure = runCatching {
                                             when (action) {
-                                                ChatRowAction.PIN, ChatRowAction.UNPIN -> Unit
+                                                ChatRowAction.PIN, ChatRowAction.UNPIN ->
+                                                    repository.updateSettings(
+                                                        snapshot.state.settings.togglePinnedConversation(
+                                                            snapshot.state.serverIdHex,
+                                                            id,
+                                                        ),
+                                                    )
                                                 ChatRowAction.MUTE -> repository.setMuteDuration(
                                                     id,
                                                     com.syna.app.data.MUTE_DURATION_ALWAYS,
@@ -811,6 +818,7 @@ fun SynaNextApp(repository: SynaRepository) {
                             ),
                             contacts = ContactsCallbacks(
                                 onQueryChange = { contactsQuery = it },
+                                onScanAddContact = { scanner.launch() },
                                 onAddContact = { input ->
                                     scope.launch {
                                         val preview = runCatching {
@@ -1023,6 +1031,7 @@ fun SynaNextApp(repository: SynaRepository) {
                                 tlsFingerprint = snapshot.state.tlsFingerprintHex,
                                 members = serverMembers,
                                 activeIdentityId = snapshot.identityHex,
+                                serverAvatarPath = snapshot.state.serverAvatarPath,
                                 invites = serverInvites,
                                 createdInvite = createdServerInvite,
                                 onDismissCreatedInvite = { createdServerInvite = null },
@@ -1200,6 +1209,16 @@ fun SynaNextApp(repository: SynaRepository) {
                                         repository.transferServerOwnership(id)
                                     }
                                     showToast("Ownership transferred")
+                                },
+                                onUpdateServerAvatar = { uri ->
+                                    withContext(Dispatchers.IO) {
+                                        repository.updateServerAvatar(uri)
+                                    }
+                                },
+                                onClearServerAvatar = {
+                                    withContext(Dispatchers.IO) {
+                                        repository.clearServerAvatar()
+                                    }
                                 },
                             )
 

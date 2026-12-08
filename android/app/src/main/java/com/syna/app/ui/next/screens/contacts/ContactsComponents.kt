@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonSearch
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
@@ -480,6 +481,7 @@ fun AddContactSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     onAddContact: (String) -> Unit,
+    onScanQr: () -> Unit,
     onShareInvite: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
@@ -506,9 +508,16 @@ fun AddContactSheet(
                 size = SynaButtonSize.SMALL,
             )
             GlassButton(
+                text = "Scan QR",
+                onClick = onScanQr,
+                variant = SynaButtonVariant.SECONDARY,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.QrCode2,
+            )
+            GlassButton(
                 text = "Share my invite",
                 onClick = onShareInvite,
-                variant = SynaButtonVariant.SECONDARY,
+                variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.SMALL,
                 leadingIcon = Icons.Rounded.Share,
             )

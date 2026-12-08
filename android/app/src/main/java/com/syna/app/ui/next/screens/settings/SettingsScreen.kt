@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
@@ -88,6 +89,7 @@ fun SettingsScreen(
     initialSection: SettingsSection? = null,
 ) {
     var appearanceOpen by remember { mutableStateOf(initialSection == SettingsSection.APPEARANCE) }
+    var appIconOpen by remember { mutableStateOf(false) }
     var privacyOpen by remember { mutableStateOf(initialSection == SettingsSection.PRIVACY) }
     var notificationsOpen by remember { mutableStateOf(initialSection == SettingsSection.NOTIFICATIONS) }
     var wallpaperOpen by remember { mutableStateOf(initialSection == SettingsSection.WALLPAPER) }
@@ -141,6 +143,12 @@ fun SettingsScreen(
                             title = "Appearance",
                             subtitle = "${state.appearance.label} · ${state.accent.label}",
                             onClick = { appearanceOpen = true },
+                        )
+                        SettingsRow(
+                            icon = Icons.Rounded.Apps,
+                            title = "App icon",
+                            subtitle = "Choose the launcher icon",
+                            onClick = { appIconOpen = true },
                         )
                         SettingsRow(
                             icon = Icons.Rounded.Wallpaper,
@@ -248,6 +256,10 @@ fun SettingsScreen(
         }
     }
 
+    AppIconSettingsSheet(
+        visible = appIconOpen,
+        onDismiss = { appIconOpen = false },
+    )
     AppearanceSettingsSheet(
         visible = appearanceOpen,
         state = state,

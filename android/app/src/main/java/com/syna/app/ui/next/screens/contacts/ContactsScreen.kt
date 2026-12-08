@@ -209,6 +209,7 @@ fun ContactsScreen(
         visible = addContactOpen,
         onDismiss = { addContactOpen = false },
         onAddContact = callbacks.onAddContact,
+        onScanQr = callbacks.onScanAddContact,
         onShareInvite = callbacks.onShareInvite,
     )
 }

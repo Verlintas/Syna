@@ -1,5 +1,9 @@
 package com.syna.app.ui.next.app
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +53,7 @@ import com.syna.app.data.ServerAddressPreview
 import com.syna.app.data.ServerJoinPreview
 import com.syna.app.data.ServerMemberSummary
 import com.syna.app.data.ServerSummary
+import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
@@ -65,6 +70,7 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
 import com.syna.app.ui.next.state.home.PairingMode
@@ -94,6 +100,7 @@ fun NextServerScreen(
     tlsFingerprint: String,
     members: List<ServerMemberSummary>,
     activeIdentityId: String,
+    serverAvatarPath: String,
     invites: List<InviteSummary>,
     createdInvite: CreatedInvite?,
     onDismissCreatedInvite: () -> Unit,
@@ -120,6 +127,8 @@ fun NextServerScreen(
     onCreateBan: suspend (String, String?) -> Unit,
     onUnban: suspend (String) -> Unit,
     onTransferOwnership: suspend (String) -> Unit,
+    onUpdateServerAvatar: suspend (Uri) -> Unit,
+    onClearServerAvatar: suspend () -> Unit,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -132,7 +141,24 @@ fun NextServerScreen(
     var addressOpen by remember { mutableStateOf(false) }
     var bansOpen by remember { mutableStateOf(false) }
     var transferOpen by remember { mutableStateOf(false) }
+    var avatarBusy by remember { mutableStateOf(false) }
+    var avatarError by remember { mutableStateOf<String?>(null) }
     val isOwner = activeRole.equals("owner", ignoreCase = true)
+    val scope = rememberCoroutineScope()
+    val avatarPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                avatarBusy = true
+                avatarError = null
+                avatarError = runCatching { onUpdateServerAvatar(uri) }
+                    .exceptionOrNull()
+                    ?.message
+                avatarBusy = false
+            }
+        }
+    }
 
     SynaScaffold(
         header = {
@@ -243,33 +269,95 @@ fun NextServerScreen(
                 Column(
                     modifier = Modifier.padding(horizontal = spacing.xl),
                 ) {
-                    Text(
-                        text = activeName.ifBlank { activeUrl },
-                        style = type.title,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = activeUrl,
-                        style = type.mono,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     Row(
-                        modifier = Modifier.padding(top = spacing.xs),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassBadge(
-                            text = activeRole.ifBlank { "Member" },
-                            tone = GlassBadgeTone.NEUTRAL,
-                            icon = Icons.Rounded.VerifiedUser,
+                        GlassAvatar(
+                            initials = activeName.trim().take(1).uppercase().ifBlank { "S" },
+                            size = LocalSynaSizes.current.avatarLg,
+                            image = rememberAvatarImage(serverAvatarPath),
+                            contentDescription = "Server photo",
                         )
-                        if (tlsFingerprint.isNotBlank()) {
-                            GlassBadge(
-                                text = "TLS ${tlsFingerprint.take(12).uppercase()}",
-                                tone = GlassBadgeTone.SUCCESS,
-                                icon = Icons.Rounded.Key,
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = spacing.md),
+                        ) {
+                            Text(
+                                text = activeName.ifBlank { activeUrl },
+                                style = type.title,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = activeUrl,
+                                style = type.mono,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier.padding(top = spacing.xs),
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GlassBadge(
+                                    text = activeRole.ifBlank { "Member" },
+                                    tone = GlassBadgeTone.NEUTRAL,
+                                    icon = Icons.Rounded.VerifiedUser,
+                                )
+                                if (tlsFingerprint.isNotBlank()) {
+                                    GlassBadge(
+                                        text = "TLS ${tlsFingerprint.take(12).uppercase()}",
+                                        tone = GlassBadgeTone.SUCCESS,
+                                        icon = Icons.Rounded.Key,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isOwner) {
+                        Row(
+                            modifier = Modifier.padding(top = spacing.sm),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        ) {
+                            GlassButton(
+                                text = if (avatarBusy) "Working…" else "Change photo",
+                                onClick = {
+                                    avatarPicker.launch(
+                                        PickVisualMediaRequest(
+                                            ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                        ),
+                                    )
+                                },
+                                enabled = !avatarBusy,
+                                variant = SynaButtonVariant.SECONDARY,
+                                size = SynaButtonSize.SMALL,
+                            )
+                            if (serverAvatarPath.isNotBlank()) {
+                                GlassButton(
+                                    text = "Remove photo",
+                                    onClick = {
+                                        scope.launch {
+                                            avatarBusy = true
+                                            avatarError = runCatching { onClearServerAvatar() }
+                                                .exceptionOrNull()
+                                                ?.message
+                                            avatarBusy = false
+                                        }
+                                    },
+                                    enabled = !avatarBusy,
+                                    variant = SynaButtonVariant.GHOST,
+                                    size = SynaButtonSize.SMALL,
+                                )
+                            }
+                        }
+                        avatarError?.let {
+                            Text(
+                                text = it,
+                                style = type.bodySmall,
+                                color = colors.danger,
+                                modifier = Modifier.padding(top = spacing.xs),
                             )
                         }
                     }
