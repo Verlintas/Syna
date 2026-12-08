@@ -254,8 +254,6 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" \
             --profile minimal --component rustfmt --component clippy
           rustup default "$RUST_TOOLCHAIN"
-          rustup target add --toolchain "$RUST_TOOLCHAIN" \
-            aarch64-linux-android x86_64-linux-android
           rustc --version
 
       - name: Set up JDK 17
@@ -264,16 +262,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Cache Gradle dependencies
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-android-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties') }}-v1
-          restore-keys: |
-            ${{ runner.os }}-android-gradle-
-
+      # The signed job reuses the unsigned job's APK and AAB. The NDK install
+      # remains here so the release workflow policy and toolchain checks are
+      # identical in both Android release jobs.
       - name: Cache pinned Android NDK
         if: runner.os == 'Linux'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -335,15 +326,11 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "SYNA_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 
-      - name: Cache Cargo dependencies and Android targets
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - name: Download the unsigned artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-android-cargo-${{ hashFiles('Cargo.lock') }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NDK_VERSION }}-v1
-          restore-keys: |
-            ${{ runner.os }}-android-cargo-${{ hashFiles('Cargo.lock') }}-
+          name: syna-unsigned-release
+          path: unsigned
 
       - name: Decode release keystore
         env:
@@ -355,10 +342,7 @@ jobs:
           printf '%s' "$SYNA_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
           test -s "$KEYSTORE"
 
-      - name: Build Rust Android libraries
-        run: ./android/scripts/build-rust.sh
-
-      - name: Build signed release
+      - name: Sign and verify the unsigned release artifacts
         env:
           SYNA_KEYSTORE: ${{ runner.temp }}/syna-release.jks
           SYNA_KEYSTORE_PASSWORD: ${{ secrets.SYNA_KEYSTORE_PASSWORD }}
@@ -366,19 +350,39 @@ jobs:
           SYNA_KEY_PASSWORD: ${{ secrets.SYNA_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          cd android
-          ./gradlew --no-daemon --no-build-cache -Dorg.gradle.caching=false \
-            :app:clean :app:testDebugUnitTest :app:lintDebug \
-            :app:assembleRelease :app:bundleRelease :app:verifyReleaseConfig
+          # shellcheck source=scripts/release-common.sh
+          . scripts/release-common.sh
+          APKSIGNER="$(release_require_android_tool apksigner 'apksigner' '' "$GITHUB_WORKSPACE")"
+          ZIPALIGN="$(release_require_android_tool zipalign 'zipalign' '' "$GITHUB_WORKSPACE")"
 
-      - name: Stage and verify signed release
-        run: |
-          set -euo pipefail
+          UNSIGNED_APK="$(find unsigned -type f -name 'app-release-unsigned.apk' -print -quit)"
+          UNSIGNED_AAB="$(find unsigned -type f -name 'app-release.aab' -print -quit)"
+          test -n "$UNSIGNED_APK"
+          test -n "$UNSIGNED_AAB"
+
           STAGE="$GITHUB_WORKSPACE/build/ci-android-release"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
-          cp android/app/build/outputs/apk/release/app-release.apk "$STAGE/app-release.apk"
-          cp android/app/build/outputs/bundle/release/app-release.aab "$STAGE/app-release.aab"
+
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$STAGE/app-release.apk"
+          "$APKSIGNER" sign \
+            --ks "$SYNA_KEYSTORE" \
+            --ks-key-alias "$SYNA_KEY_ALIAS" \
+            --ks-pass "env:SYNA_KEYSTORE_PASSWORD" \
+            --key-pass "env:SYNA_KEY_PASSWORD" \
+            --out "$STAGE/app-release-signed.apk" \
+            "$STAGE/app-release.apk"
+          mv "$STAGE/app-release-signed.apk" "$STAGE/app-release.apk"
+
+          cp "$UNSIGNED_AAB" "$STAGE/app-release.aab"
+          jarsigner \
+            -keystore "$SYNA_KEYSTORE" \
+            -storepass:env SYNA_KEYSTORE_PASSWORD \
+            -keypass:env SYNA_KEY_PASSWORD \
+            -sigalg SHA256withRSA \
+            -digestalg SHA-256 \
+            "$STAGE/app-release.aab" "$SYNA_KEY_ALIAS"
+
           unzip -Z1 "$STAGE/app-release.aab" | grep -qx 'META-INF/MANIFEST.MF'
           unzip -Z1 "$STAGE/app-release.aab" | grep -qE '^META-INF/[^/]+\.(RSA|DSA|EC)$'
           if unzip -Z1 "$STAGE/app-release.aab" | grep -Eiq \
