@@ -61,7 +61,7 @@ impl DbPool {
         let size = if path == ":memory:" {
             1
         } else {
-            requested_size.clamp(1, 32)
+            requested_size.clamp(1, 64)
         };
         let mut connections = Vec::with_capacity(size);
         connections.push(first);
