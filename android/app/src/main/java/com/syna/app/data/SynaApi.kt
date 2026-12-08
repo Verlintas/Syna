@@ -8,6 +8,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import com.syna.app.BuildConfig
+import okhttp3.ConnectionSpec
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -296,6 +298,15 @@ class SynaApi(
     pinnedTlsFingerprint: String? = null,
     allowUnknownCertificate: Boolean = false,
 ) {
+    init {
+        // Cleartext is a debug-only development path. Release builds must never
+        // construct an HTTP client, even if a URL reaches the repository from a
+        // stale setup link or a pasted address.
+        require(BuildConfig.DEBUG || baseUrl.startsWith("https://")) {
+            "Release builds require an https:// server address."
+        }
+    }
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -328,6 +339,12 @@ class SynaApi(
         .followRedirects(false)
         .followSslRedirects(false)
         .apply {
+            if (baseUrl.startsWith("https://")) {
+                // rustls on the relay is TLS 1.3-only. Requiring modern TLS on
+                // the client also prevents a downgrade to legacy TLS suites on
+                // older Android releases.
+                connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            }
             val trust = tlsTrustManager ?: return@apply
             val context = SSLContext.getInstance("TLS")
             context.init(null, arrayOf(trust), SecureRandom())
@@ -1461,6 +1478,9 @@ fun normalizeServerUrl(input: String): String {
     }
     if (url.query != null || url.fragment != null) {
         throw IllegalArgumentException("The server address cannot include a query or fragment.")
+    }
+    if (url.username.isNotEmpty() || url.password.isNotEmpty()) {
+        throw IllegalArgumentException("The server address cannot include credentials.")
     }
     if (url.encodedPath != "/" && url.encodedPath.isNotEmpty()) {
         throw IllegalArgumentException("The server address cannot include a path.")

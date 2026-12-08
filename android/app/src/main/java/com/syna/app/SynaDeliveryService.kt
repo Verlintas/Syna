@@ -1037,15 +1037,20 @@ class SynaDeliveryService : Service() {
     }.getOrNull()
 
     private fun startForegroundCompat(notification: Notification): Boolean = try {
+        val type = when {
+            // A messaging app should use the remote-messaging type, which is
+            // not subject to the six-hour dataSync budget on Android 15+.
+            Build.VERSION.SDK_INT >= 34 ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
+        }
         ServiceCompat.startForeground(
             this,
             CONNECTION_ID,
             notification,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            } else {
-                0
-            },
+            type,
         )
         true
     } catch (failure: Exception) {
