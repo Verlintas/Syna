@@ -39,6 +39,8 @@ local.properties
 # Logs and local coverage output
 *.log
 /coverage/
+__pycache__/
+*.pyc
 
 # Local release bundles and internal design scratch
 /*.zip
