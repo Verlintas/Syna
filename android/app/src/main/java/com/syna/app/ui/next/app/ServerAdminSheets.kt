@@ -1,12 +1,18 @@
 package com.syna.app.ui.next.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Delete
@@ -14,6 +20,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,8 +31,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.syna.app.data.BannedUser
 import com.syna.app.data.ServerAddressPreview
 import com.syna.app.data.ServerMemberSummary
@@ -50,6 +58,7 @@ import kotlinx.coroutines.launch
  * through the repository before allowing a save, so a typed URL never bypasses
  * the server identity/TLS review.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ServerAddressChangeSheet(
     visible: Boolean,
@@ -161,7 +170,10 @@ fun ServerAddressChangeSheet(
                     .fillMaxWidth()
                     .padding(top = spacing.md),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
                     GlassBadge(
                         text = if (reviewed.identityMatches) "Same server identity" else "Identity mismatch",
                         tone = if (reviewed.identityMatches) GlassBadgeTone.SUCCESS else GlassBadgeTone.DANGER,
@@ -296,7 +308,12 @@ fun ServerBansSheet(
                         .padding(vertical = spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    SemanticIconDisc(Icons.Rounded.Block)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = spacing.sm),
+                    ) {
                         Text(
                             text = ban.synaIdHex.take(28) + if (ban.synaIdHex.length > 28) "…" else "",
                             style = type.label,
@@ -426,16 +443,25 @@ fun ServerOwnershipTransferSheet(
                     .padding(vertical = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                SemanticIconDisc(Icons.Rounded.Person)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = spacing.sm),
+                ) {
                     Text(
                         text = member.displayName.ifBlank { member.synaIdHex.take(20) },
                         style = type.label,
                         color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = member.synaIdHex.take(28) + "…",
+                        text = "${serverRoleLabel(member.role)} · ${member.synaIdHex.take(20)}…",
                         style = type.mono,
                         color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 GlassButton(
@@ -486,5 +512,25 @@ fun ServerOwnershipTransferSheet(
                 modifier = Modifier.padding(top = spacing.xs),
             )
         }
+    }
+}
+
+@Composable
+private fun SemanticIconDisc(icon: ImageVector) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    Box(
+        modifier = Modifier
+            .size(sizes.listIconDisc)
+            .clip(CircleShape)
+            .background(colors.accentSoft),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(sizes.iconSm),
+        )
     }
 }

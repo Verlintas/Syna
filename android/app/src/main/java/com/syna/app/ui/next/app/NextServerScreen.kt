@@ -1,11 +1,12 @@
 package com.syna.app.ui.next.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,13 +14,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -30,9 +28,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -52,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.data.BannedUser
@@ -61,13 +62,13 @@ import com.syna.app.data.ServerAddressPreview
 import com.syna.app.data.ServerJoinPreview
 import com.syna.app.data.ServerMemberSummary
 import com.syna.app.data.ServerSummary
-import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassCircularProgress
 import com.syna.app.ui.next.controls.GlassCheckboxRow
 import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassListHeader
 import com.syna.app.ui.next.controls.GlassListRow
@@ -80,16 +81,17 @@ import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.layout.synaTopBarSurface
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
 import com.syna.app.ui.next.screens.home.ServerGlyph
+import com.syna.app.ui.next.state.chat.formatDateTime
 import com.syna.app.ui.next.state.home.PairingMode
 import com.syna.app.ui.next.state.home.ServerHealth
-import com.syna.app.ui.next.state.home.initialsFor
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.state.home.validateFingerprint
 import com.syna.app.ui.next.state.home.validateServerUrl
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -146,7 +148,11 @@ fun NextServerScreen(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val sizes = LocalSynaSizes.current
     var addOpen by remember { mutableStateOf(false) }
+    var addSubmitted by remember { mutableStateOf(false) }
+    var addSawBusy by remember { mutableStateOf(false) }
+    var addError by remember { mutableStateOf<String?>(null) }
     var renameOpen by remember { mutableStateOf(false) }
     var renameDraft by remember(activeName) { mutableStateOf(activeName) }
     var leaveOpen by remember { mutableStateOf(false) }
@@ -154,6 +160,7 @@ fun NextServerScreen(
     var addressOpen by remember { mutableStateOf(false) }
     var bansOpen by remember { mutableStateOf(false) }
     var transferOpen by remember { mutableStateOf(false) }
+    var memberOpen by remember { mutableStateOf<ServerMemberSummary?>(null) }
     var avatarBusy by remember { mutableStateOf(false) }
     var avatarError by remember { mutableStateOf<String?>(null) }
     var lastCreatedInvite by remember { mutableStateOf<CreatedInvite?>(null) }
@@ -161,6 +168,22 @@ fun NextServerScreen(
     val shownInvite = createdInvite ?: lastCreatedInvite
     val isOwner = activeRole.equals("owner", ignoreCase = true)
     val scope = rememberCoroutineScope()
+    // The add-server sheet stays up until the host reports a finished attempt:
+    // first the busy edge, then either success (close) or an error (stay open).
+    LaunchedEffect(addSubmitted, busy, error) {
+        if (!addSubmitted) return@LaunchedEffect
+        if (busy) {
+            addSawBusy = true
+        } else if (addSawBusy) {
+            addSubmitted = false
+            addSawBusy = false
+            if (error == null) {
+                addOpen = false
+            } else {
+                addError = error
+            }
+        }
+    }
     val avatarPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -181,7 +204,7 @@ fun NextServerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas.copy(alpha = 0.94f)),
+                    .synaTopBarSurface(),
             ) {
                 Row(
                     modifier = Modifier
@@ -193,11 +216,18 @@ fun NextServerScreen(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
                         onClick = onBack,
-                        size = LocalSynaSizes.current.touchTarget,
+                        size = sizes.touchTarget,
                         tone = SynaIconTone.GLASS,
                     )
                     Column(modifier = Modifier.weight(1f).padding(horizontal = spacing.xs)) {
-                        Text("Servers", style = type.screenTitle, color = colors.ink)
+                        Text(
+                            text = "Servers",
+                            style = type.screenTitle,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -224,6 +254,7 @@ fun NextServerScreen(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = "Refresh server data",
                         onClick = onRefresh,
+                        size = sizes.touchTarget,
                         tone = SynaIconTone.GLASS,
                     )
                 }
@@ -257,7 +288,9 @@ fun NextServerScreen(
                     ),
                     subtitle = buildString {
                         append(server.url)
-                        if (server.role.isNotBlank()) append(" · ").append(server.role)
+                        if (server.role.isNotBlank()) {
+                            append(" · ").append(serverRoleLabel(server.role))
+                        }
                     },
                     selected = isActive,
                     leading = {
@@ -297,7 +330,10 @@ fun NextServerScreen(
             item(key = "add-server") {
                 GlassButton(
                     text = "Add another server",
-                    onClick = { addOpen = true },
+                    onClick = {
+                        addError = null
+                        addOpen = true
+                    },
                     variant = SynaButtonVariant.SECONDARY,
                     size = SynaButtonSize.MEDIUM,
                     leadingIcon = Icons.Rounded.Add,
@@ -356,7 +392,7 @@ fun NextServerScreen(
                                 verticalArrangement = Arrangement.spacedBy(spacing.xs),
                             ) {
                                 GlassBadge(
-                                    text = activeRole.ifBlank { "Member" },
+                                    text = serverRoleLabel(activeRole),
                                     tone = GlassBadgeTone.NEUTRAL,
                                     icon = Icons.Rounded.VerifiedUser,
                                 )
@@ -450,12 +486,12 @@ fun NextServerScreen(
                 ) {
                     GlassButton(
                         text = when {
-                            activeRole.equals("owner", ignoreCase = true).not() -> "Owner only"
+                            !isOwner -> "Owner only"
                             busy -> "Working…"
                             else -> "Create invite"
                         },
                         onClick = onCreateInvite,
-                        enabled = !busy && activeRole.equals("owner", ignoreCase = true),
+                        enabled = !busy && isOwner,
                         variant = SynaButtonVariant.SECONDARY,
                         size = SynaButtonSize.MEDIUM,
                         leadingIcon = Icons.Rounded.PersonAdd,
@@ -471,10 +507,10 @@ fun NextServerScreen(
                     )
                 }
             }
-            if (invites.isEmpty()) {
+            if (invites.isEmpty() && error == null) {
                 item(key = "no-invites") {
                     Text(
-                        text = if (activeRole.equals("owner", ignoreCase = true)) {
+                        text = if (isOwner) {
                             "No server invites. Create one when someone needs to join this relay."
                         } else {
                             "Only the server owner can create or list server invites."
@@ -490,8 +526,14 @@ fun NextServerScreen(
                     GlassListRow(
                         title = "Invite ${invite.inviteId.take(8)}",
                         subtitle = buildString {
-                            append("${invite.uses}/${invite.maxUses} uses")
-                            append(" · ").append(invite.status)
+                            append(
+                                if (invite.maxUses <= 0) {
+                                    pluralize(invite.uses, "use")
+                                } else {
+                                    "${invite.uses} of ${pluralize(invite.maxUses, "use")}"
+                                },
+                            )
+                            append(" · ").append(inviteStatusLabel(invite.status))
                         },
                         trailing = {
                             if (!invite.status.equals("revoked", ignoreCase = true)) {
@@ -510,10 +552,10 @@ fun NextServerScreen(
             item(key = "members-header") {
                 GlassListHeader(label = "Members")
             }
-            if (members.isEmpty()) {
+            if (members.isEmpty() && error == null) {
                 item(key = "no-members") {
                     Text(
-                        text = if (activeRole.equals("owner", ignoreCase = true)) {
+                        text = if (isOwner) {
                             "No members were returned by this server."
                         } else {
                             "Only the server owner can view the member directory."
@@ -526,17 +568,18 @@ fun NextServerScreen(
             } else {
                 items(members.size, key = { "member-${members[it].synaIdHex}" }) { index ->
                     val member = members[index]
+                    val isSelf = member.synaIdHex.equals(activeIdentityId, ignoreCase = true)
                     GlassListRow(
                         title = member.displayName.ifBlank { member.synaIdHex },
-                        subtitle = "${member.role} · ${member.synaIdHex.take(12)}…",
-                        leading = {
-                            GlassAvatar(
-                                initials = initialsFor(
-                                    member.displayName.ifBlank { member.synaIdHex },
-                                ),
-                                size = LocalSynaSizes.current.listIconDisc,
-                            )
+                        subtitle = buildString {
+                            append(serverRoleLabel(member.role))
+                            if (isSelf) append(" · You")
+                            if (member.createdAt > 0L) {
+                                append(" · joined ").append(formatDateTime(member.createdAt))
+                            }
                         },
+                        leading = { ServerActionIcon(Icons.Rounded.Person) },
+                        onClick = { memberOpen = member },
                     )
                 }
             }
@@ -600,9 +643,13 @@ fun NextServerScreen(
         visible = addOpen,
         onDismiss = { addOpen = false },
         onPreview = onPreviewServer,
+        busy = busy && addSubmitted,
+        externalError = addError,
         onConnect = { url, code, setupMode, fingerprint, inviteId, accept, expected ->
+            addSawBusy = false
+            addError = null
+            addSubmitted = true
             onAddServer(url, code, setupMode, fingerprint, inviteId, accept, expected)
-            addOpen = false
         },
     )
 
@@ -644,6 +691,7 @@ fun NextServerScreen(
         title = "Leave this server?",
         body = "Your identity is deleted on the relay and this server is unlinked. Local " +
             "history for this server is removed. Other servers stay.",
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -668,6 +716,7 @@ fun NextServerScreen(
         title = "Remove server from this device?",
         body = "This unlinks the relay and deletes its local state on this device. The " +
             "server itself keeps running for everyone else.",
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -709,9 +758,21 @@ fun NextServerScreen(
                 )
             },
         ) {
-            Text(shownInvite.link, style = type.mono, color = colors.inkSecondary)
+            if (shownInvite.link.isNotBlank()) {
+                Text(
+                    text = shownInvite.link,
+                    style = type.mono,
+                    color = colors.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                text = "Code ${shownInvite.code} · ${shownInvite.maxUses} uses",
+                text = if (shownInvite.code.isNotBlank()) {
+                    "Code ${shownInvite.code} · ${pluralize(shownInvite.maxUses, "use")}"
+                } else {
+                    pluralize(shownInvite.maxUses, "use")
+                },
                 style = type.caption,
                 color = colors.inkTertiary,
                 modifier = Modifier.padding(top = spacing.xs),
@@ -748,6 +809,98 @@ fun NextServerScreen(
             serverAvatarPath = serverAvatarPath,
         )
     }
+    ServerMemberProfileSheet(
+        member = memberOpen,
+        selfIdHex = activeIdentityId,
+        onDismiss = { memberOpen = null },
+    )
+}
+
+/**
+ * A member's identity card. The row previously only displayed a truncated Syna
+ * ID; this keeps the full ID reachable and copyable without pretending there is
+ * a local contact profile for every server member.
+ */
+@Composable
+private fun ServerMemberProfileSheet(
+    member: ServerMemberSummary?,
+    selfIdHex: String,
+    onDismiss: () -> Unit,
+) {
+    var lastMember by remember { mutableStateOf<ServerMemberSummary?>(null) }
+    SideEffect { if (member != null) lastMember = member }
+    val shown = member ?: lastMember ?: return
+    val isSelf = shown.synaIdHex.equals(selfIdHex, ignoreCase = true)
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val context = LocalContext.current
+    GlassSheet(
+        visible = member != null,
+        onDismissRequest = onDismiss,
+        title = shown.displayName.ifBlank { "Server member" },
+        description = buildString {
+            append(serverRoleLabel(shown.role))
+            if (isSelf) append(" · You")
+        },
+        actions = {
+            GlassButton(
+                text = "Copy Syna ID",
+                onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(
+                            ClipData.newPlainText("Syna ID", shown.synaIdHex),
+                        )
+                },
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.ContentCopy,
+            )
+            GlassButton(
+                text = "Close",
+                onClick = onDismiss,
+                size = SynaButtonSize.SMALL,
+            )
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ServerActionIcon(Icons.Rounded.Person)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacing.md),
+            ) {
+                Text(
+                    text = shown.displayName.ifBlank { "Unnamed member" },
+                    style = type.title,
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (shown.createdAt > 0L) {
+                    Text(
+                        text = "Joined ${formatDateTime(shown.createdAt)}",
+                        style = type.caption,
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+        }
+        Text(
+            text = "Syna ID",
+            style = type.label,
+            color = colors.inkSecondary,
+            modifier = Modifier.padding(top = spacing.md),
+        )
+        Text(
+            text = shown.synaIdHex,
+            style = type.mono,
+            color = colors.ink,
+        )
+    }
 }
 
 @Composable
@@ -779,6 +932,8 @@ private fun AddServerSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     onPreview: suspend (String, String?, Boolean) -> ServerJoinPreview,
+    busy: Boolean,
+    externalError: String?,
     onConnect: (String, String, Boolean, String?, String?, Boolean, String?) -> Unit,
 ) {
     val colors = LocalSynaColors.current
@@ -791,8 +946,9 @@ private fun AddServerSheet(
     var fingerprint by remember { mutableStateOf("") }
     var acceptUnknown by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<ServerJoinPreview?>(null) }
-    var working by remember { mutableStateOf(false) }
+    var previewing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var externalDismissed by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
         if (visible) {
             mode = PairingMode.OWNER_SETUP
@@ -801,23 +957,25 @@ private fun AddServerSheet(
             fingerprint = ""
             acceptUnknown = false
             preview = null
-            working = false
+            previewing = false
             error = null
+            externalDismissed = false
         }
     }
+    val shownError = error ?: externalError?.takeUnless { externalDismissed }
     val canPreview = validateServerUrl(url) == null &&
         validateFingerprint(fingerprint) == null &&
         (mode == PairingMode.OWNER_SETUP || code.trim().length >= 6)
     GlassSheet(
         visible = visible,
-        onDismissRequest = { if (!working) onDismiss() },
+        onDismissRequest = { if (!busy && !previewing) onDismiss() },
         title = "Add a server",
         description = "The relay's signed identity and TLS pin are checked before connecting.",
         actions = {
             GlassButton(
                 text = "Cancel",
                 onClick = onDismiss,
-                enabled = !working,
+                enabled = !busy && !previewing,
                 variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.MEDIUM,
             )
@@ -830,6 +988,7 @@ private fun AddServerSheet(
                 mode = it
                 preview = null
                 error = null
+                externalDismissed = true
             },
             label = { it.label },
         )
@@ -839,6 +998,7 @@ private fun AddServerSheet(
                 url = it
                 preview = null
                 error = null
+                externalDismissed = true
             },
             label = "Server address",
             placeholder = "https://relay.example.com",
@@ -850,13 +1010,17 @@ private fun AddServerSheet(
                 code = it.take(128)
                 preview = null
                 error = null
+                externalDismissed = true
             },
             label = if (mode == PairingMode.OWNER_SETUP) "Setup code" else "Invite code",
             modifier = Modifier.padding(top = spacing.sm),
         )
         GlassTextField(
             value = fingerprint,
-            onValueChange = { fingerprint = it.take(128) },
+            onValueChange = {
+                fingerprint = it.take(128)
+                externalDismissed = true
+            },
             label = "TLS fingerprint (optional)",
             modifier = Modifier.padding(top = spacing.sm),
         )
@@ -869,9 +1033,9 @@ private fun AddServerSheet(
                 modifier = Modifier.padding(top = spacing.xs),
             )
         }
-        if (error != null) {
+        if (shownError != null) {
             InlineNotice(
-                text = error.orEmpty(),
+                text = shownError,
                 tone = InlineNoticeTone.ERROR,
                 modifier = Modifier.padding(top = spacing.sm),
             )
@@ -901,8 +1065,9 @@ private fun AddServerSheet(
                             error = "Enter a valid server address and code."
                             return@GlassButton
                         }
-                        working = true
+                        previewing = true
                         error = null
+                        externalDismissed = true
                         scope.launch {
                             runCatching {
                                 onPreview(url, fingerprint.takeIf { it.isNotBlank() }, acceptUnknown)
@@ -911,11 +1076,11 @@ private fun AddServerSheet(
                                     error = it.message?.takeIf(String::isNotBlank)
                                         ?: "The server could not be verified."
                                 }
-                            working = false
+                            previewing = false
                         }
                     },
-                    loading = working,
-                    enabled = !working,
+                    loading = previewing,
+                    enabled = !previewing && !busy,
                     size = SynaButtonSize.LARGE,
                     modifier = Modifier.weight(1f),
                 )
@@ -924,7 +1089,8 @@ private fun AddServerSheet(
                     text = "Connect",
                     onClick = {
                         val checked = preview ?: return@GlassButton
-                        working = true
+                        error = null
+                        externalDismissed = false
                         onConnect(
                             checked.serverUrl,
                             code,
@@ -935,8 +1101,8 @@ private fun AddServerSheet(
                             checked.serverIdHex,
                         )
                     },
-                    loading = working,
-                    enabled = !working,
+                    loading = busy,
+                    enabled = !busy && !previewing,
                     size = SynaButtonSize.LARGE,
                     modifier = Modifier.weight(1f),
                 )
@@ -946,7 +1112,7 @@ private fun AddServerSheet(
                         preview = null
                         error = null
                     },
-                    enabled = !working,
+                    enabled = !busy && !previewing,
                     variant = SynaButtonVariant.GHOST,
                     size = SynaButtonSize.LARGE,
                 )

@@ -49,6 +49,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -159,6 +162,7 @@ fun GlassSheet(
                         indication = null,
                         interactionSource = null,
                         enabled = visible,
+                        onClickLabel = "Dismiss sheet",
                         onClick = onDismissRequest,
                     ),
             )
@@ -178,7 +182,8 @@ fun GlassSheet(
                     .background(colors.sheet)
                     .animateContentSize(contentSizeSpec)
                     .heightIn(max = panelMaxHeight)
-                    .padding(bottom = spacing.sm),
+                    .padding(bottom = spacing.sm)
+                    .semantics { paneTitle = title },
             ) {
                 Column(
                     modifier = Modifier
@@ -263,6 +268,7 @@ fun GlassSheet(
                                 text = title,
                                 style = type.heading,
                                 color = colors.ink,
+                                modifier = Modifier.semantics { heading() },
                             )
                             if (description != null) {
                                 Text(
@@ -323,6 +329,12 @@ fun GlassSheet(
 }
 
 /**
+ * Tone for a centered dialog. A destructive prompt tints its icon with the
+ * danger token so a delete confirmation cannot look like an ordinary notice.
+ */
+enum class GlassDialogTone { NEUTRAL, DANGER }
+
+/**
  * A centered glass dialog. The body scrolls when the window is short; actions
  * wrap onto extra rows instead of overflowing at 200% font.
  *
@@ -338,6 +350,7 @@ fun GlassDialog(
     modifier: Modifier = Modifier,
     body: String? = null,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    tone: GlassDialogTone = GlassDialogTone.NEUTRAL,
     actions: (@Composable FlowRowScope.() -> Unit)? = null,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -393,6 +406,7 @@ fun GlassDialog(
                         indication = null,
                         interactionSource = null,
                         enabled = visible,
+                        onClickLabel = "Dismiss dialog",
                         onClick = onDismissRequest,
                     ),
             )
@@ -411,20 +425,28 @@ fun GlassDialog(
                     .animateContentSize(contentSizeSpec)
                     .heightIn(max = panelMaxHeight)
                     .verticalScroll(rememberScrollState())
-                    .padding(spacing.xl),
+                    .padding(spacing.xl)
+                    .semantics { paneTitle = title },
             ) {
                 if (icon != null) {
+                    val destructive = tone == GlassDialogTone.DANGER
                     androidx.compose.foundation.layout.Box(
                         modifier = Modifier
                             .size(sizes.circularProgressSize)
                             .clip(CircleShape)
-                            .background(colors.accentSoft),
+                            .background(
+                                if (destructive) {
+                                    colors.danger.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                                } else {
+                                    colors.accentSoft
+                                },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         androidx.compose.material3.Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = colors.accent,
+                            tint = if (destructive) colors.danger else colors.accent,
                             modifier = Modifier.size(sizes.iconMd),
                         )
                     }
@@ -434,6 +456,7 @@ fun GlassDialog(
                     text = title,
                     style = type.heading,
                     color = colors.ink,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (body != null) {
                     Text(

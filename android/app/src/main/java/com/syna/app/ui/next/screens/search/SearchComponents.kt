@@ -46,6 +46,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.media.rememberAvatarImage
@@ -67,6 +69,7 @@ import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaFocusRing
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.screens.home.HomeSectionLabel
 import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.screens.home.TokenOrnament
@@ -85,6 +88,7 @@ import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaDimens
 import com.syna.app.ui.next.theme.SynaMotion
 
 @Composable
@@ -93,6 +97,7 @@ fun SearchHeader(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     avatarPath: String = "",
+    gutter: Dp = SynaDimens.spacing.xl,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -101,8 +106,8 @@ fun SearchHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.xl)
-            .padding(top = spacing.md, bottom = spacing.sm),
+            .padding(horizontal = gutter)
+            .padding(vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.md),
     ) {
@@ -110,15 +115,17 @@ fun SearchHeader(
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
             contentDescription = "Close search",
             onClick = onClose,
-            size = sizes.controlMedium,
-            iconSize = sizes.iconMd,
+            size = sizes.touchTarget,
+            iconSize = sizes.iconLg,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "Search",
-                style = type.screenTitle,
+                style = type.heading,
                 color = colors.ink,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -128,13 +135,15 @@ fun SearchHeader(
                 if (serverName.isNotBlank()) {
                     ServerGlyph(
                         name = serverName,
-                        size = 18.dp,
+                        size = sizes.iconSm,
                         avatarPath = avatarPath,
                     )
+                } else {
+                    TokenOrnament(modifier = Modifier.size(sizes.iconSm), compact = true)
                 }
                 Text(
                     text = serverName,
-                    style = type.bodySmall,
+                    style = type.caption,
                     color = colors.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -153,6 +162,7 @@ fun PersonResultRow(
     person: SearchPersonUi,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showDivider: Boolean = true,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -171,6 +181,7 @@ fun PersonResultRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .synaPress(press)
             .clip(shape)
             .background(pressTint)
             .onFocusChanged { focused = it.isFocused }
@@ -178,12 +189,27 @@ fun PersonResultRow(
                 interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "Open ${person.displayName}",
+                onClickLabel = "Open contact",
                 onClick = onClick,
             )
             .synaFocusRing(visible = focused, shape = shape)
             .defaultMinSize(minHeight = sizes.listRowMinHeight)
-            .padding(horizontal = spacing.lg, vertical = spacing.sm),
+            .semantics {
+                contentDescription = buildString {
+                    append(person.displayName)
+                    if (person.verified) append(", verified")
+                    when (person.presence) {
+                        Presence.ONLINE -> append(", online")
+                        Presence.AWAY -> append(", away")
+                        Presence.OFFLINE -> append(", offline")
+                        Presence.UNKNOWN -> Unit
+                    }
+                    if (person.sharedServerLabel.isNotBlank()) {
+                        append(", ").append(person.sharedServerLabel)
+                    }
+                }
+            }
+            .padding(vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.md),
     ) {
@@ -208,7 +234,7 @@ fun PersonResultRow(
                 if (person.verified) {
                     Icon(
                         imageVector = Icons.Rounded.Verified,
-                        contentDescription = "Verified identity",
+                        contentDescription = null,
                         tint = colors.accent,
                         modifier = Modifier.size(14.dp),
                     )
@@ -222,7 +248,7 @@ fun PersonResultRow(
                         append(person.sharedServerLabel)
                     }
                 },
-                style = type.caption,
+                style = type.bodySmall,
                 color = colors.inkTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -236,7 +262,9 @@ fun PersonResultRow(
             modifier = Modifier.size(sizes.iconSm),
         )
     }
-    GlassDivider(insetStart = spacing.lg + sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md)
+    if (showDivider) {
+        GlassDivider(insetStart = sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md)
+    }
 }
 
 /**
@@ -249,6 +277,7 @@ fun MessageResultRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     avatarPath: String? = null,
+    showDivider: Boolean = true,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -267,6 +296,7 @@ fun MessageResultRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .synaPress(press)
             .clip(shape)
             .background(pressTint)
             .onFocusChanged { focused = it.isFocused }
@@ -274,12 +304,12 @@ fun MessageResultRow(
                 interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "Open message in ${message.chatTitle}",
+                onClickLabel = "Open message",
                 onClick = onClick,
             )
             .synaFocusRing(visible = focused, shape = shape)
             .defaultMinSize(minHeight = sizes.listRowMinHeight)
-            .padding(horizontal = spacing.lg, vertical = spacing.sm),
+            .padding(vertical = spacing.sm),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(spacing.md),
     ) {
@@ -310,6 +340,8 @@ fun MessageResultRow(
                     style = type.caption,
                     color = colors.inkTertiary,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (message.senderName != null) {
@@ -328,7 +360,9 @@ fun MessageResultRow(
             )
         }
     }
-    GlassDivider(insetStart = spacing.lg + sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md)
+    if (showDivider) {
+        GlassDivider(insetStart = sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md)
+    }
 }
 
 @Composable
@@ -372,6 +406,7 @@ fun FileResultRow(
     file: SearchFileUi,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showDivider: Boolean = true,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -390,6 +425,7 @@ fun FileResultRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .synaPress(press)
             .clip(shape)
             .background(pressTint)
             .onFocusChanged { focused = it.isFocused }
@@ -397,28 +433,33 @@ fun FileResultRow(
                 interactionSource = press.interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "Show ${file.name} in conversation",
+                onClickLabel = "Open attachment",
                 onClick = onClick,
             )
             .synaFocusRing(visible = focused, shape = shape)
             .defaultMinSize(minHeight = sizes.listRowMinHeight)
-            .padding(horizontal = spacing.lg, vertical = spacing.sm),
+            .padding(vertical = spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.md),
     ) {
         Box(
-            modifier = Modifier
-                .size(sizes.listIconDisc)
-                .clip(CircleShape)
-                .background(colors.surfaceRaised),
+            modifier = Modifier.size(sizes.avatarMd + sizes.avatarRingGap * 2f),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = fileIcon(file.kind),
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier.size(sizes.listIcon),
-            )
+            Box(
+                modifier = Modifier
+                    .size(sizes.avatarMd)
+                    .clip(CircleShape)
+                    .background(colors.surfaceRaised),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = fileIcon(file.kind),
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(sizes.listIcon),
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -436,7 +477,7 @@ fun FileResultRow(
                     append(" · ")
                     append(file.timeLabel)
                 },
-                style = type.caption,
+                style = type.bodySmall,
                 color = colors.inkTertiary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -444,7 +485,9 @@ fun FileResultRow(
             )
         }
     }
-    GlassDivider(insetStart = spacing.lg + sizes.listIconDisc + spacing.md)
+    if (showDivider) {
+        GlassDivider(insetStart = sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md)
+    }
 }
 
 private fun fileIcon(kind: SearchFileKind): ImageVector = when (kind) {
@@ -483,7 +526,9 @@ fun SearchReadyContent(
             ) {
                 HomeSectionLabel(
                     text = "Recent searches",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
                 )
                 GlassIconButton(
                     icon = Icons.Rounded.Close,
@@ -510,12 +555,15 @@ fun SearchReadyContent(
             HomeSectionLabel(
                 text = "People on ${state.serverName}",
                 count = state.people.size,
-                modifier = Modifier.padding(top = spacing.xl),
+                modifier = Modifier
+                    .padding(top = spacing.xl)
+                    .semantics { heading() },
             )
             state.people.forEachIndexed { index, person ->
                 PersonResultRow(
                     person = person,
                     onClick = { onOpenPerson(person.id) },
+                    showDivider = index != state.people.lastIndex,
                     modifier = if (index == state.people.lastIndex) {
                         Modifier.padding(bottom = spacing.xs)
                     } else {
@@ -553,32 +601,39 @@ fun SearchMessagePanel(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = spacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (serverName.isNotBlank()) {
-            ServerGlyph(
-                name = serverName,
-                size = 108.dp,
-                selected = true,
-                avatarPath = avatarPath,
-            )
-        } else {
-            TokenOrnament(modifier = Modifier.size(108.dp), compact = true)
+        // The ornament never takes the space the recovery actions need at
+        // 320dp/200%; the copy alone carries the state there.
+        if (!largeText) {
+            if (serverName.isNotBlank()) {
+                ServerGlyph(
+                    name = serverName,
+                    size = 96.dp,
+                    selected = true,
+                    avatarPath = avatarPath,
+                )
+            } else {
+                TokenOrnament(modifier = Modifier.size(96.dp), compact = true)
+            }
         }
         Text(
             text = title,
-            style = type.heading,
+            style = if (largeText) type.title else type.heading,
             color = colors.ink,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = spacing.lg),
+            modifier = Modifier
+                .padding(top = if (largeText) spacing.sm else spacing.lg)
+                .semantics { heading() },
         )
         Text(
             text = body,
-            style = type.body,
+            style = if (largeText) type.bodySmall else type.body,
             color = colors.inkSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier

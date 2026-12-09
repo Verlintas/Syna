@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.controls
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -31,6 +32,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -76,7 +78,15 @@ fun GlassAvatar(
         modifier = modifier
             .size(ringSize)
             .semantics {
-                if (contentDescription != null) this.contentDescription = contentDescription
+                if (contentDescription != null) {
+                    this.contentDescription = contentDescription
+                    // Presence is a state, not part of the name, so TalkBack
+                    // reads "Ada, online" instead of "Ada Online".
+                    when {
+                        online -> stateDescription = "Online"
+                        selected -> stateDescription = "Selected"
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -127,7 +137,7 @@ fun GlassAvatar(
                 targetState = image,
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
-                    if (reduced) {
+                    val fadeScale = if (reduced) {
                         fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                     } else {
                         (
@@ -144,6 +154,16 @@ fun GlassAvatar(
                                 )
                             )
                     }
+                    // A reduced-motion crossfade must not inherit the default
+                    // spring size transform.
+                    fadeScale.using(
+                        SizeTransform(
+                            clip = false,
+                            sizeAnimationSpec = { _, _ ->
+                                if (reduced) tween(1) else tween(SynaMotion.StateMs)
+                            },
+                        ),
+                    )
                 },
                 contentAlignment = Alignment.Center,
                 label = "avatar-image",

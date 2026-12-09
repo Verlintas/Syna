@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassButton
+import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.GlassDivider
 import com.syna.app.ui.next.controls.GlassListRow
 import com.syna.app.ui.next.controls.GlassSettingsRow
@@ -34,6 +36,10 @@ import com.syna.app.ui.next.state.home.ChatSummary
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+
+/** One plural rule for counts printed in this sheet family. */
+private fun countLabel(count: Int, singular: String, plural: String = singular + "s"): String =
+    if (count == 1) "$count $singular" else "$count $plural"
 
 /**
  * The new-conversation sheet.
@@ -110,7 +116,7 @@ fun NewConversationSheet(
                 GlassListRow(
                     title = chat.title,
                     subtitle = if (chat.kind == com.syna.app.ui.next.state.home.ChatKind.GROUP) {
-                        if (chat.memberCount == 1) "1 member" else "${chat.memberCount} members"
+                        countLabel(chat.memberCount, "member")
                     } else {
                         chat.presence.label.takeIf { it.isNotBlank() }
                     },
@@ -142,6 +148,7 @@ fun ChatActionSheet(
     onAction: (String, ChatRowAction) -> Unit,
 ) {
     var lastChat by remember { mutableStateOf<ChatSummary?>(null) }
+    var deleteTarget by remember { mutableStateOf<ChatSummary?>(null) }
     SideEffect { if (chat != null) lastChat = chat }
     val selected = chat ?: lastChat ?: return
     val colors = LocalSynaColors.current
@@ -152,12 +159,12 @@ fun ChatActionSheet(
         title = selected.title,
         description = when {
             selected.archived -> "Archived conversation"
-            selected.isGroup -> "Group · ${selected.memberCount} members"
+            selected.isGroup -> "Group · ${countLabel(selected.memberCount, "member")}"
             else -> selected.presence.label.ifBlank { "Direct conversation" }
         },
         actions = {
             GlassButton(
-                text = "Close",
+                text = "Cancel",
                 onClick = onDismiss,
                 variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.SMALL,
@@ -194,7 +201,7 @@ fun ChatActionSheet(
             GlassSettingsRow(
                 icon = Icons.Rounded.DoneAll,
                 title = "Mark as read",
-                subtitle = "Clear the ${selected.unreadCount} unread messages on this device.",
+                subtitle = "Clear ${countLabel(selected.unreadCount, "unread message")} on this device.",
                 onClick = {
                     onAction(selected.id, ChatRowAction.MARK_READ)
                     onDismiss()
@@ -217,7 +224,9 @@ fun ChatActionSheet(
         GlassButton(
             text = "Delete conversation",
             onClick = {
-                onAction(selected.id, ChatRowAction.DELETE)
+                // A local delete is irreversible, so it opens a confirmation
+                // instead of firing straight from the action list.
+                deleteTarget = selected
                 onDismiss()
             },
             modifier = Modifier
@@ -244,4 +253,34 @@ fun ChatActionSheet(
         // when the last row is short at 200% font.
         androidx.compose.foundation.layout.Spacer(Modifier.padding(bottom = 2.dp))
     }
+    GlassDialog(
+        visible = deleteTarget != null,
+        onDismissRequest = { deleteTarget = null },
+        title = "Delete this conversation?",
+        body = "It is removed from this device only. Other members keep their copy " +
+            "and can still message you.",
+        icon = Icons.Rounded.Delete,
+        tone = GlassDialogTone.DANGER,
+        actions = {
+            GlassButton(
+                text = "Cancel",
+                onClick = { deleteTarget = null },
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.MEDIUM,
+            )
+            GlassButton(
+                text = "Delete",
+                onClick = {
+                    val target = deleteTarget
+                    deleteTarget = null
+                    if (target != null) {
+                        onAction(target.id, ChatRowAction.DELETE)
+                    }
+                },
+                variant = SynaButtonVariant.DANGER,
+                size = SynaButtonSize.MEDIUM,
+                leadingIcon = Icons.Rounded.Delete,
+            )
+        },
+    )
 }

@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -78,11 +79,14 @@ fun GlassLinearProgress(
             .fillMaxWidth()
             .height(height)
             .semantics {
-                if (progress != null) {
-                    progressBarRangeInfo = ProgressBarRangeInfo(
+                contentDescription?.let { this.contentDescription = it }
+                progressBarRangeInfo = if (progress != null) {
+                    ProgressBarRangeInfo(
                         current = progress.coerceIn(0f, 1f),
                         range = 0f..1f,
                     )
+                } else {
+                    ProgressBarRangeInfo.Indeterminate
                 }
             },
     ) {
@@ -188,11 +192,14 @@ fun GlassCircularProgress(
         modifier = modifier
             .size(size)
             .semantics {
-                if (progress != null) {
-                    progressBarRangeInfo = ProgressBarRangeInfo(
+                contentDescription?.let { this.contentDescription = it }
+                progressBarRangeInfo = if (progress != null) {
+                    ProgressBarRangeInfo(
                         current = progress.coerceIn(0f, 1f),
                         range = 0f..1f,
                     )
+                } else {
+                    ProgressBarRangeInfo.Indeterminate
                 }
             },
     ) {

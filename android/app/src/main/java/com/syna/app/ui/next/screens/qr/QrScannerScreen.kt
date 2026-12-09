@@ -43,6 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +60,7 @@ import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.layout.synaTopBarSurface
 import com.syna.app.ui.next.state.chat.QrActions
 import com.syna.app.ui.next.state.chat.QrScannerStatus
 import com.syna.app.ui.next.state.chat.QrScannerUiState
@@ -90,7 +96,7 @@ fun QrScannerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas.copy(alpha = 0.94f)),
+                    .synaTopBarSurface(),
             ) {
                 Row(
                     modifier = Modifier
@@ -117,7 +123,7 @@ fun QrScannerScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = "Invites, identities and device links",
+                            text = "Syna IDs, server invites and device links",
                             style = type.caption,
                             color = colors.inkSecondary,
                         )
@@ -131,15 +137,12 @@ fun QrScannerScreen(
                             iconSize = sizes.iconSm,
                             tone = SynaIconTone.GLASS,
                             selected = state.torchOn,
+                            modifier = Modifier.semantics {
+                                stateDescription = if (state.torchOn) "On" else "Off"
+                            },
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(sizes.strokeHairline)
-                        .background(colors.hairline),
-                )
             }
         },
     ) { contentModifier ->
@@ -321,6 +324,29 @@ private fun ScannerStatusPanel(
     val sizes = LocalSynaSizes.current
     val error = state.status == QrScannerStatus.ERROR ||
         state.status == QrScannerStatus.UNAVAILABLE
+    val scannedKind = scannedPayloadKind(state.lastPayload)
+    val headingText = when (state.status) {
+        QrScannerStatus.REQUESTING_PERMISSION -> "Camera permission needed"
+        QrScannerStatus.FOUND -> when (scannedKind) {
+            ScannedPayloadKind.SERVER_INVITE -> "Server invite found"
+            ScannedPayloadKind.SYNA_ID -> "Syna ID found"
+            ScannedPayloadKind.DEVICE_LINK -> "Device link found"
+            ScannedPayloadKind.UNKNOWN -> "Code found"
+        }
+        QrScannerStatus.ERROR -> "Scanning stopped"
+        QrScannerStatus.UNAVAILABLE -> "Scanning unavailable"
+        QrScannerStatus.SCANNING -> "Point at a code"
+    }
+    val detailText = when (state.status) {
+        QrScannerStatus.FOUND -> "Scanned on this device. Review it before you continue."
+        else -> state.error ?: state.hint
+    }
+    val useLabel = when (scannedKind) {
+        ScannedPayloadKind.SERVER_INVITE -> "Use this invite"
+        ScannedPayloadKind.SYNA_ID -> "Add this Syna ID"
+        ScannedPayloadKind.DEVICE_LINK -> "Link this device"
+        ScannedPayloadKind.UNKNOWN -> "Use this code"
+    }
     val icon = when (state.status) {
         QrScannerStatus.REQUESTING_PERMISSION -> Icons.Rounded.CameraAlt
         QrScannerStatus.FOUND -> Icons.Rounded.QrCodeScanner
@@ -334,7 +360,8 @@ private fun ScannerStatusPanel(
             .padding(top = spacing.xl)
             .clip(RoundedCornerShape(radii.lg))
             .background(if (error) colors.danger.copy(alpha = 0.10f) else colors.surface)
-            .padding(spacing.xl),
+            .padding(spacing.xl)
+            .semantics { liveRegion = LiveRegionMode.Polite },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -352,20 +379,16 @@ private fun ScannerStatusPanel(
             )
         }
         Text(
-            text = when (state.status) {
-                QrScannerStatus.REQUESTING_PERMISSION -> "Camera permission needed"
-                QrScannerStatus.FOUND -> "Invite found"
-                QrScannerStatus.ERROR -> "Scanning stopped"
-                QrScannerStatus.UNAVAILABLE -> "Scanning unavailable"
-                QrScannerStatus.SCANNING -> "Point at a code"
-            },
+            text = headingText,
             style = type.heading,
             color = colors.ink,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = spacing.md),
+            modifier = Modifier
+                .padding(top = spacing.md)
+                .semantics { heading() },
         )
         Text(
-            text = state.error ?: state.hint,
+            text = detailText,
             style = type.body,
             color = colors.inkSecondary,
             textAlign = TextAlign.Center,
@@ -414,7 +437,7 @@ private fun ScannerStatusPanel(
 
                 QrScannerStatus.FOUND -> {
                     GlassButton(
-                        text = "Use this invite",
+                        text = useLabel,
                         onClick = { state.lastPayload?.let(actions.onResult) },
                         variant = SynaButtonVariant.PRIMARY,
                         size = SynaButtonSize.MEDIUM,
@@ -488,4 +511,19 @@ private fun ScannerStatusPanel(
             )
         }
     }
+}
+
+/**
+ * The scanner state carries the payload, not its kind, so the result copy is
+ * derived from the same prefixes the rest of the identity surfaces use. The
+ * vocabulary stays "Syna ID", "Server invite" and "Device link" everywhere.
+ */
+private enum class ScannedPayloadKind { SERVER_INVITE, SYNA_ID, DEVICE_LINK, UNKNOWN }
+
+private fun scannedPayloadKind(payload: String?): ScannedPayloadKind = when {
+    payload.isNullOrBlank() -> ScannedPayloadKind.UNKNOWN
+    payload.startsWith("syna://id/") -> ScannedPayloadKind.SYNA_ID
+    payload.startsWith("syna://link/") -> ScannedPayloadKind.DEVICE_LINK
+    payload.contains("/join/") -> ScannedPayloadKind.SERVER_INVITE
+    else -> ScannedPayloadKind.UNKNOWN
 }

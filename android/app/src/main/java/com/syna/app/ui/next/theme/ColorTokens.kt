@@ -27,6 +27,8 @@ data class SynaColors(
     val surfaceSunken: Color,
     val sheet: Color,
     val scrim: Color,
+    /** Content drawn on top of [scrim] (media play buttons, duration pills). */
+    val onScrim: Color,
 
     // Type and iconography.
     val ink: Color,
@@ -192,6 +194,7 @@ internal object SynaColorTokens {
         surfaceSunken = surfaceSunken,
         sheet = sheet,
         scrim = Color(0xFF000000).copy(alpha = 0.62f),
+        onScrim = Color(0xFFF7F7F8),
         ink = InkDark,
         inkSecondary = InkDark.copy(alpha = 0.68f),
         inkTertiary = InkDark.copy(alpha = 0.44f),
@@ -248,6 +251,10 @@ internal object SynaColorTokens {
         surfaceSunken = surfaceSunken,
         sheet = sheet,
         scrim = Color(0xFF111214).copy(alpha = 0.24f),
+        // A scrim over media is dark in every appearance, so its content is
+        // always light. Using `ink` here made white play glyphs invisible on a
+        // light scrim in Paper.
+        onScrim = Color(0xFFF7F7F8),
         ink = InkLight,
         inkSecondary = InkLight.copy(alpha = 0.66f),
         inkTertiary = InkLight.copy(alpha = 0.44f),

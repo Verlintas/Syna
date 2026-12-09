@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -172,6 +174,31 @@ fun SynaSectionHeader(
                 }
             }
         }
+    }
+}
+
+/**
+ * The one top-bar treatment shared by Chat, Settings, About, QR, Media,
+ * Servers and Profile: no opaque band over the field. The scaffold already
+ * paints the canvas or the chat wallpaper behind the header, so the bar stays
+ * transparent and a single hairline marks the boundary.
+ *
+ * Headers are siblings of the scrolling content in [SynaScaffold], never an
+ * overlay, so transparency cannot let content slide under a title.
+ */
+@Composable
+fun Modifier.synaTopBarSurface(): Modifier {
+    val colors = LocalSynaColors.current
+    val hair = LocalSynaSpacing.current.hair
+    return drawBehind {
+        val stroke = hair.toPx()
+        val y = size.height - stroke / 2f
+        drawLine(
+            color = colors.hairline,
+            start = Offset(0f, y),
+            end = Offset(size.width, y),
+            strokeWidth = stroke,
+        )
     }
 }
 

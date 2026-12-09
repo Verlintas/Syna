@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.SynaOverlayStyle
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaColors
@@ -72,11 +73,11 @@ fun GlassTooltipBubble(
             .widthIn(max = 280.dp)
             .synaGlass(
                 shape = shape,
-                tint = colors.sheet.copy(alpha = 0.96f),
+                tint = colors.sheet.copy(alpha = SynaOverlayStyle.SurfaceAlpha),
                 emphasized = true,
                 elevation = 12.dp,
             )
-            .synaRim(shape = shape)
+            .synaRim(shape = shape, intensity = SynaOverlayStyle.RimIntensity)
             .padding(horizontal = spacing.md, vertical = spacing.sm),
     ) {
         Text(

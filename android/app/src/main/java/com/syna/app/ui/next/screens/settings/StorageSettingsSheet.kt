@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Delete
@@ -33,9 +32,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.controls.GlassBadge
+import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.GlassListRow
 import com.syna.app.ui.next.controls.GlassLinearProgress
 import com.syna.app.ui.next.controls.GlassSheet
@@ -45,8 +48,8 @@ import com.syna.app.ui.next.state.chat.SettingsActions
 import com.syna.app.ui.next.state.chat.SettingsUiState
 import com.syna.app.ui.next.state.chat.StorageUsageUi
 import com.syna.app.ui.next.state.chat.formatFileSize
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -66,7 +69,6 @@ fun StorageSettingsSheet(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     val storage = state.storage
     var clearOpen by remember { mutableStateOf(false) }
@@ -81,22 +83,30 @@ fun StorageSettingsSheet(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = formatFileSize(storage.totalBytes),
                     style = type.display,
                     color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${storage.attachmentCount} attachments on this device",
+                    text = "${pluralize(storage.attachmentCount, "attachment")} on this device",
                     style = type.caption,
                     color = colors.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            GlassBadgeStorage()
+            GlassBadge(
+                text = "Local",
+                tone = GlassBadgeTone.NEUTRAL,
+                icon = Icons.Rounded.Storage,
+            )
         }
         Spacer(Modifier.height(spacing.md))
         if (storage.totalBytes > 0L) {
@@ -185,6 +195,7 @@ fun StorageSettingsSheet(
         body = "Temporary previews, downloaded media thumbnails and logs are removed. " +
             "Your messages, attachments and encryption keys stay intact.",
         icon = Icons.Rounded.Delete,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -206,46 +217,18 @@ fun StorageSettingsSheet(
 }
 
 @Composable
-private fun GlassBadgeStorage() {
-    val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
-    val spacing = LocalSynaSpacing.current
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(LocalSynaRadii.current.pill))
-            .background(colors.surfaceRaised)
-            .padding(horizontal = spacing.sm, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Storage,
-            contentDescription = null,
-            tint = colors.inkSecondary,
-            modifier = Modifier.size(LocalSynaSizes.current.badgeIcon),
-        )
-        Text(
-            text = "Local",
-            style = type.caption,
-            color = colors.inkSecondary,
-            modifier = Modifier.padding(start = 4.dp),
-        )
-    }
-}
-
-@Composable
 private fun StorageBar(
     storage: StorageUsageUi,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSynaColors.current
-    val sizes = LocalSynaSizes.current
     val segments = listOf(
         storage.messagesBytes to colors.success,
         storage.mediaBytes to colors.accent,
         storage.filesBytes to colors.warning,
         storage.cacheBytes to colors.inkTertiary,
     )
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.clip(CircleShape)) {
         val radius = size.height / 2f
         drawRoundRect(
             color = colors.surfaceSunken,
@@ -263,13 +246,6 @@ private fun StorageBar(
                 left += width
             }
         }
-        drawRoundRect(
-            color = colors.transparent,
-            cornerRadius = CornerRadius(radius),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = sizes.strokeHairline.toPx(),
-            ),
-        )
     }
 }
 
@@ -312,6 +288,8 @@ private fun LegendRow(
             text = label,
             style = type.bodySmall,
             color = colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
                 .padding(start = spacing.xs),
@@ -320,12 +298,15 @@ private fun LegendRow(
             text = "${(fraction * 100).toInt()}%",
             style = type.micro,
             color = colors.inkTertiary,
+            maxLines = 1,
             modifier = Modifier.padding(end = spacing.sm),
         )
         Text(
             text = formatFileSize(bytes),
             style = type.mono,
             color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

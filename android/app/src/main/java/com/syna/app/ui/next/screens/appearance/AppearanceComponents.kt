@@ -316,12 +316,25 @@ fun ThemeTokenProof(
                     selected = true,
                     size = sizes.avatarLg,
                 )
-                ServerGlyph(
-                    name = "Sample server",
-                    size = 44.dp,
-                    health = com.syna.app.ui.next.state.home.ServerHealth.HEALTHY,
-                    selected = true,
-                )
+                // Neutral sample mark: this is not a real server from the
+                // account, so it must not borrow the active server's name or
+                // health. The caption names it as a sample.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ServerGlyph(
+                        name = "Sample server",
+                        size = 44.dp,
+                        health = com.syna.app.ui.next.state.home.ServerHealth.UNKNOWN,
+                        selected = false,
+                    )
+                    Text(
+                        text = "Sample server",
+                        style = type.micro,
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = spacing.xxs),
+                    )
+                }
                 GlassUnreadCount(count = 128)
                 GlassBadge(
                     text = "ACCENT BADGE",

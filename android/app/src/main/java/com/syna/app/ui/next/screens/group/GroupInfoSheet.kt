@@ -2,6 +2,7 @@ package com.syna.app.ui.next.screens.group
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,7 +44,7 @@ import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassDialog
-import com.syna.app.ui.next.controls.GlassIconButton
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.GlassSearchField
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.GlassSwitchRow
@@ -51,7 +52,6 @@ import com.syna.app.ui.next.controls.GlassTabs
 import com.syna.app.ui.next.controls.GlassTextField
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
-import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.state.chat.GroupActions
 import com.syna.app.ui.next.state.chat.GroupInviteUi
 import com.syna.app.ui.next.state.chat.GroupMemberAction
@@ -59,6 +59,7 @@ import com.syna.app.ui.next.state.chat.GroupMemberUi
 import com.syna.app.ui.next.state.chat.GroupRole
 import com.syna.app.ui.next.state.chat.GroupUiState
 import com.syna.app.ui.next.state.chat.formatDateTime
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
@@ -73,6 +74,7 @@ import com.syna.app.ui.next.theme.LocalSynaTypography
  * local mutations, because they are signed membership operations in the data
  * layer.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GroupInfoSheet(
     visible: Boolean,
@@ -119,7 +121,7 @@ fun GroupInfoSheet(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Group info",
-        description = "${group.name} · ${group.memberCount} members",
+        description = "${group.name} · ${pluralize(group.memberCount, "member")}",
     ) {
         GroupIdentityBanner(group = group)
         Spacer(Modifier.height(spacing.md))
@@ -136,19 +138,23 @@ fun GroupInfoSheet(
                     onValueChange = { memberQuery = it },
                     placeholder = "Search members",
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = spacing.sm),
                     horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
                 ) {
                     GlassBadge(
-                        text = "${group.memberCount} members",
+                        text = pluralize(group.memberCount, "member"),
                         tone = GlassBadgeTone.NEUTRAL,
                         icon = Icons.Rounded.Group,
                     )
                     GlassBadge(
-                        text = "${group.members.count { it.role == GroupRole.ADMIN }} admins",
+                        text = pluralize(
+                            group.members.count { it.role == GroupRole.ADMIN },
+                            "admin",
+                        ),
                         tone = GlassBadgeTone.NEUTRAL,
                         icon = Icons.Rounded.Shield,
                     )
@@ -160,6 +166,33 @@ fun GroupInfoSheet(
                         )
                     }
                 }
+                // Membership actions stay above the (potentially long) member
+                // list so they remain reachable at 320dp/200% without scrolling.
+                if (group.permissions.canInvite) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = spacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                    ) {
+                        GlassButton(
+                            text = "Add member",
+                            onClick = actions.onOpenAddMember,
+                            variant = SynaButtonVariant.SECONDARY,
+                            size = SynaButtonSize.MEDIUM,
+                            leadingIcon = Icons.Rounded.PersonAdd,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassButton(
+                            text = "Invite link",
+                            onClick = { tab = 1 },
+                            variant = SynaButtonVariant.GHOST,
+                            size = SynaButtonSize.MEDIUM,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
                 Column(modifier = Modifier.padding(top = spacing.sm)) {
                     filteredMembers.forEach { member ->
                         GroupMemberRow(
@@ -168,6 +201,15 @@ fun GroupInfoSheet(
                                 group.permissions.canPromoteMembers,
                             canTransfer = group.permissions.canTransferOwnership,
                             isOwner = member.role == GroupRole.OWNER,
+                            canPromote = group.canActOn(
+                                member,
+                                GroupMemberAction.MAKE_ADMIN,
+                            ),
+                            canRemove = group.canActOn(member, GroupMemberAction.REMOVE),
+                            canTransferOwnership = group.canActOn(
+                                member,
+                                GroupMemberAction.TRANSFER_OWNERSHIP,
+                            ),
                             onClick = {
                                 if (!member.isSelf) {
                                     actions.onMemberAction(member, GroupMemberAction.PROFILE)
@@ -185,9 +227,15 @@ fun GroupInfoSheet(
                                     GroupMemberAction.REMOVE_ADMIN ->
                                         actions.onMakeAdmin(member, false)
 
-                                    GroupMemberAction.REMOVE -> pendingRemove = member
+                                    GroupMemberAction.REMOVE ->
+                                        if (group.canActOn(member, action)) {
+                                            pendingRemove = member
+                                        }
+
                                     GroupMemberAction.TRANSFER_OWNERSHIP ->
-                                        pendingTransfer = member
+                                        if (group.canActOn(member, action)) {
+                                            pendingTransfer = member
+                                        }
                                 }
                             },
                         )
@@ -198,30 +246,6 @@ fun GroupInfoSheet(
                             style = type.bodySmall,
                             color = colors.inkSecondary,
                             modifier = Modifier.padding(vertical = spacing.lg),
-                        )
-                    }
-                }
-                if (group.permissions.canInvite) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = spacing.sm),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                    ) {
-                        GlassButton(
-                            text = "Add member",
-                            onClick = actions.onOpenAddMember,
-                            variant = SynaButtonVariant.SECONDARY,
-                            size = SynaButtonSize.MEDIUM,
-                            leadingIcon = Icons.Rounded.PersonAdd,
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlassButton(
-                            text = "Invite link",
-                            onClick = { tab = 1 },
-                            variant = SynaButtonVariant.GHOST,
-                            size = SynaButtonSize.MEDIUM,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -248,6 +272,7 @@ fun GroupInfoSheet(
         body = "They lose access to new messages. Removing a member rotates the " +
             "group keys for everyone who remains.",
         icon = Icons.Rounded.PersonRemove,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -273,6 +298,7 @@ fun GroupInfoSheet(
         body = "${pendingTransfer?.name.orEmpty()} becomes the owner. You stay an " +
             "admin, but cannot undo this action yourself.",
         icon = Icons.Rounded.Shield,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -298,6 +324,7 @@ fun GroupInfoSheet(
         body = "You will stop receiving new messages. If you are the last owner, " +
             "the group becomes read-only for everyone.",
         icon = Icons.AutoMirrored.Rounded.Logout,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Stay",
@@ -358,6 +385,7 @@ private fun GroupIdentityBanner(
                 style = type.title,
                 color = colors.ink,
                 maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = group.description,
@@ -367,11 +395,6 @@ private fun GroupIdentityBanner(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = group.initials.firstOrNull()?.toString().orEmpty(),
-            style = type.display,
-            color = colors.inkTertiary.copy(alpha = 0.18f),
-        )
     }
 }
 
@@ -385,8 +408,6 @@ private fun InvitesTab(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    val radii = LocalSynaRadii.current
-    val sizes = LocalSynaSizes.current
     Column(modifier = Modifier.fillMaxWidth()) {
         if (joinRequests.isNotEmpty()) {
             Text(
@@ -474,7 +495,6 @@ private fun JoinRequestCard(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
-    val sizes = LocalSynaSizes.current
     val pending = request.status.equals("pending", ignoreCase = true)
     Column(
         modifier = modifier
@@ -484,11 +504,7 @@ private fun JoinRequestCard(
             .padding(spacing.md),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassAvatar(
-                initials = request.synaIdHex.take(2).uppercase(),
-                size = sizes.avatarSm,
-                contentDescription = "Join request",
-            )
+            SemanticIconDisc(Icons.Rounded.PersonAdd)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -552,7 +568,6 @@ private fun InviteCard(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
-    val sizes = LocalSynaSizes.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -562,12 +577,18 @@ private fun InviteCard(
             .padding(spacing.md),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = invite.code,
-                style = type.monoStrong,
-                color = if (invite.revoked) colors.inkTertiary else colors.ink,
-                modifier = Modifier.weight(1f),
-            )
+            if (invite.code.isNotBlank()) {
+                Text(
+                    text = invite.code,
+                    style = type.monoStrong,
+                    color = if (invite.revoked) colors.inkTertiary else colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             GlassBadge(
                 text = if (invite.revoked) "Revoked" else "Active",
                 tone = if (invite.revoked) GlassBadgeTone.NEUTRAL else GlassBadgeTone.SUCCESS,
@@ -576,11 +597,8 @@ private fun InviteCard(
         Text(
             text = buildString {
                 append(
-                    when {
-                        invite.usesLeft == null -> "Unlimited uses"
-                        invite.usesLeft == 1 -> "1 use left"
-                        else -> "${invite.usesLeft} uses left"
-                    },
+                    invite.usesLeft?.let { pluralize(it, "use left", "uses left") }
+                        ?: "Unlimited uses",
                 )
                 append(" · ")
                 append(
@@ -647,7 +665,6 @@ private fun SettingsTab(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    val sizes = LocalSynaSizes.current
     var nameDraft by remember(group.name) { mutableStateOf(group.name) }
     val canEdit = group.permissions.canEditInfo
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -723,6 +740,26 @@ private fun SettingsTab(
                 color = colors.inkTertiary,
             )
         }
+    }
+}
+
+@Composable
+private fun SemanticIconDisc(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    val colors = LocalSynaColors.current
+    val sizes = LocalSynaSizes.current
+    Box(
+        modifier = Modifier
+            .size(sizes.listIconDisc)
+            .clip(CircleShape)
+            .background(colors.accentSoft),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(sizes.iconSm),
+        )
     }
 }
 

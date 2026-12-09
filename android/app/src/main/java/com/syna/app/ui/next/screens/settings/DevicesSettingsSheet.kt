@@ -1,9 +1,12 @@
 package com.syna.app.ui.next.screens.settings
 
+import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +20,6 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -36,6 +38,7 @@ import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.SynaButtonSize
@@ -44,6 +47,7 @@ import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.state.chat.LinkedDeviceUi
 import com.syna.app.ui.next.state.chat.SettingsActions
 import com.syna.app.ui.next.state.chat.SettingsUiState
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
@@ -52,9 +56,14 @@ import com.syna.app.ui.next.theme.LocalSynaTypography
 
 /**
  * Linked devices. This is the one place where the current device is visually
- * distinct from the others; every remote row offers verify and remove without
- * hiding the consequence of either action.
+ * distinct from the others.
+ *
+ * Trust has one treatment: a verified device shows a static "Verified" badge
+ * that is not a button, and an unverified device shows exactly one "Verify"
+ * action. Re-verifying an already verified device is not offered, so there is
+ * never a fake button that repeats the same operation.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DevicesSettingsSheet(
     visible: Boolean,
@@ -88,18 +97,20 @@ fun DevicesSettingsSheet(
             )
         }
         Spacer(Modifier.height(spacing.md))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             Text(
                 text = "Other devices",
                 style = type.label,
                 color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             GlassBadge(
-                text = if (others.isEmpty()) "None" else "${others.size} linked",
+                text = if (others.isEmpty()) "None" else pluralize(others.size, "linked device"),
                 tone = GlassBadgeTone.NEUTRAL,
                 icon = Icons.Rounded.Devices,
             )
@@ -124,13 +135,15 @@ fun DevicesSettingsSheet(
         }
         Row(
             modifier = Modifier.padding(top = spacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Verified,
                 contentDescription = null,
                 tint = colors.inkTertiary,
-                modifier = Modifier.size(LocalSynaSizes.current.iconXs),
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(LocalSynaSizes.current.iconXs),
             )
             Text(
                 text = "Verify a device after linking it. Unverified devices can read " +
@@ -149,6 +162,7 @@ fun DevicesSettingsSheet(
         body = "That device loses its session and must be linked again. It cannot " +
             "read new messages after removal.",
         icon = Icons.Rounded.Delete,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Keep device",
@@ -169,6 +183,7 @@ fun DevicesSettingsSheet(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceCard(
     device: LinkedDeviceUi,
@@ -194,7 +209,7 @@ private fun DeviceCard(
             )
             .padding(spacing.md),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.Top) {
             Box(
                 modifier = Modifier
                     .size(sizes.avatarMd)
@@ -215,57 +230,51 @@ private fun DeviceCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = spacing.sm),
+                    .padding(start = spacing.sm),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                ) {
                     Text(
                         text = device.name,
                         style = type.label,
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (currentDevice) {
                         GlassBadge(
                             text = "This device",
                             tone = GlassBadgeTone.ACCENT,
-                            modifier = Modifier.padding(start = spacing.xs),
                         )
                     }
                 }
                 Text(
-                    text = "${device.platform} · ${formatLastActive(device.lastActiveMs)}",
+                    text = "${device.platform} · Last active ${formatLastActive(device.lastActiveMs)}",
                     style = type.caption,
                     color = colors.inkSecondary,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = device.location,
                     style = type.micro,
                     color = colors.inkTertiary,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!currentDevice) {
-                if (device.verified) {
-                    GlassIconButton(
-                        icon = Icons.Rounded.Verified,
-                        contentDescription = "Verified device",
-                        onClick = { actions.onVerifyDevice(device) },
-                        size = sizes.controlSmall,
-                        iconSize = sizes.iconSm,
-                        tone = SynaIconTone.GLASS,
-                        selected = true,
-                    )
-                } else {
-                    GlassButton(
-                        text = "Verify",
-                        onClick = { actions.onVerifyDevice(device) },
-                        variant = SynaButtonVariant.GHOST,
-                        size = SynaButtonSize.SMALL,
-                    )
-                }
+        }
+        if (!currentDevice) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = spacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                DeviceTrustStatus(device = device, onVerify = { actions.onVerifyDevice(device) })
                 if (onRemove != null) {
                     GlassIconButton(
                         icon = Icons.Rounded.Delete,
@@ -281,14 +290,39 @@ private fun DeviceCard(
     }
 }
 
-/** Coarse last-active text; exact timestamps stay in diagnostics. */
-fun formatLastActive(lastActiveMs: Long, nowMs: Long = System.currentTimeMillis()): String {
-    val delta = (nowMs - lastActiveMs).coerceAtLeast(0L)
-    return when {
-        delta < 60_000L -> "active now"
-        delta < 3_600_000L -> "${delta / 60_000L} min ago"
-        delta < 86_400_000L -> "${delta / 3_600_000L} h ago"
-        delta < 7 * 86_400_000L -> "${delta / 86_400_000L} d ago"
-        else -> "inactive for a while"
+/**
+ * The one trust treatment. Verified is informational and has no click target;
+ * unverified has a single explicit action.
+ */
+@Composable
+private fun DeviceTrustStatus(
+    device: LinkedDeviceUi,
+    onVerify: () -> Unit,
+) {
+    if (device.verified) {
+        GlassBadge(
+            text = "Verified",
+            tone = GlassBadgeTone.SUCCESS,
+            icon = Icons.Rounded.Verified,
+        )
+    } else {
+        GlassButton(
+            text = "Verify",
+            onClick = onVerify,
+            variant = SynaButtonVariant.GHOST,
+            size = SynaButtonSize.SMALL,
+        )
     }
 }
+
+/**
+ * Coarse last-active text. [DateUtils] supplies the locale-aware relative form
+ * so this screen never hardcodes "Today"/"Yesterday" in English.
+ */
+fun formatLastActive(lastActiveMs: Long, nowMs: Long = System.currentTimeMillis()): String =
+    DateUtils.getRelativeTimeSpanString(
+        lastActiveMs,
+        nowMs,
+        DateUtils.MINUTE_IN_MILLIS,
+        DateUtils.FORMAT_ABBREV_RELATIVE,
+    ).toString()

@@ -90,6 +90,14 @@ data class SynaSizes(
     val listRowMinHeight: Dp = 64.dp,
     val listIconDisc: Dp = 34.dp,
     val listIcon: Dp = 17.dp,
+    /**
+     * One leading slot for every list row. It matches a 40dp avatar plus its
+     * 3dp presence-ring gap (46dp) and also fits the 34dp icon disc, so titles
+     * and dividers line up across mixed lists.
+     */
+    val listLeadingSlot: Dp = 46.dp,
+    /** Reserved end slot so trailing text/controls share one alignment line. */
+    val listTrailingSlot: Dp = 24.dp,
     val menuMinWidth: Dp = 220.dp,
     val menuMaxWidth: Dp = 320.dp,
     val popoverMaxWidth: Dp = 300.dp,
@@ -108,6 +116,10 @@ data class SynaSizes(
     val sectionInlineWidth: Dp = 520.dp,
     val stackBreakpoint: Dp = 400.dp,
     val headerActionSlot: Dp = 48.dp,
+    /** Shared top-bar height used by screen headers and the chat header. */
+    val topBarHeight: Dp = 56.dp,
+    /** Smallest square tile in the media/photo grid at 320dp. */
+    val gridTile: Dp = 100.dp,
     val dividerInset: Dp = 16.dp,
     val badgeDot: Dp = 7.dp,
     val unreadHorizontalPadding: Dp = 6.dp,

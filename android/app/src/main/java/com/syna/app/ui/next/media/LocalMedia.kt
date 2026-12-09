@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.text.format.Formatter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -15,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.syna.app.data.LocalAttachmentStore
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -28,15 +30,15 @@ import kotlinx.coroutines.withContext
 @Composable
 fun rememberAvatarImage(path: String?, maxPx: Int = 384): ImageBitmap? {
     val context = LocalContext.current.applicationContext
-    val state by produceState<ImageBitmap?>(
-        initialValue = null,
+    val decoded by produceState<Pair<String?, ImageBitmap?>>(
+        initialValue = null to null,
         key1 = path,
         key2 = maxPx,
     ) {
         // A changed path must never keep showing the previous avatar while the
         // new file decodes, so clear synchronously when the producer restarts.
-        value = null
-        value = withContext(Dispatchers.IO) {
+        value = path to null
+        value = path to withContext(Dispatchers.IO) {
             val file = path?.takeIf { it.isNotBlank() }?.let(::File)
             if (file == null || !file.isFile) {
                 null
@@ -45,7 +47,49 @@ fun rememberAvatarImage(path: String?, maxPx: Int = 384): ImageBitmap? {
             }
         }
     }
-    return state
+    // The decoded pair is compared with the current key during composition, so
+    // even the frame in which the producer restarts cannot paint a stale image.
+    return if (decoded.first == path) decoded.second else null
+}
+
+/**
+ * One friendly, locale-aware byte label shared by every media surface. The
+ * platform formatter uses the user's locale for the decimal mark and unit
+ * abbreviation instead of a hardcoded English "KB/MB" string.
+ */
+fun formatMediaSize(context: Context, bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return runCatching { Formatter.formatFileSize(context, safe) }
+        .getOrElse { safe.toString() }
+}
+
+/**
+ * A friendly file-kind label. The raw MIME subtype is never shown to a person;
+ * unknown types fall back to the neutral "File" instead of leaking "PDF" or
+ * "OCTET-STREAM" into the media list.
+ */
+fun friendlyMimeLabel(mime: String): String {
+    val normalized = mime.trim().lowercase(Locale.ROOT)
+    return when {
+        normalized.startsWith("image/") -> "Image"
+        normalized.startsWith("video/") -> "Video"
+        normalized.startsWith("audio/") -> "Audio"
+        normalized.startsWith("text/") -> "Text"
+        normalized.contains("pdf") -> "PDF document"
+        normalized.contains("zip") ||
+            normalized.contains("compressed") ||
+            normalized.contains("archive") -> "Archive"
+        normalized.contains("sheet") ||
+            normalized.contains("excel") ||
+            normalized.contains("spreadsheet") -> "Spreadsheet"
+        normalized.contains("presentation") ||
+            normalized.contains("powerpoint") -> "Presentation"
+        normalized.contains("word") ||
+            normalized.contains("document") -> "Document"
+        normalized.contains("json") ||
+            normalized.contains("xml") -> "Data file"
+        else -> "File"
+    }
 }
 
 @Composable

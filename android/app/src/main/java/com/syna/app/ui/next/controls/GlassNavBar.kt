@@ -82,6 +82,7 @@ fun GlassNavBar(
     onSelect: (SynaNavItem) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    onReSelect: ((SynaNavItem) -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
     val colors = LocalSynaColors.current
@@ -192,13 +193,15 @@ fun GlassNavBar(
                             enabled = enabled,
                             role = Role.Tab,
                             indication = null,
-                            onClickLabel = item.label,
                             onClick = {
                                 if (!isSelected) {
                                     haptics.selectionTick()
                                     onSelect(item)
                                 } else {
+                                    // Re-tapping the current destination is an
+                                    // acknowledgement; screens may scroll to top.
                                     haptics.tap()
+                                    onReSelect?.invoke(item)
                                 }
                             },
                         )
@@ -216,12 +219,14 @@ fun GlassNavBar(
                 ) {
                     val iconLift by animateDpAsState(
                         targetValue = if (isSelected && !reduced) 1.5.dp else 0.dp,
-                        animationSpec = tween(SynaMotion.StateMs),
+                        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
                         label = "nav-icon-lift",
                     )
                     val iconScale by animateFloatAsState(
                         targetValue = if (isSelected) 1.06f else 1f,
-                        animationSpec = tween(SynaMotion.StateMs),
+                        // Reduced motion snaps the scale; the icon lift above
+                        // is already gated, so nothing springs or travels.
+                        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
                         label = "nav-icon-scale",
                     )
                     Icon(

@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -60,6 +61,7 @@ import com.syna.app.ui.next.state.chat.SettingsUiState
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaAccent
@@ -94,21 +96,33 @@ fun AppearanceSettingsSheet(
         title = "Appearance",
     ) {
         Text("Canvas", style = type.label, color = colors.ink)
-        FlowRow(
+        // The number of columns and the tile width are derived from the real
+        // sheet width. Three fixed 104dp swatches overflowed a 320dp sheet and
+        // let the selected border/check touch the clip edge.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = spacing.sm),
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs),
-            maxItemsInEachRow = if (largeText) 2 else 3,
         ) {
-            SynaAppearance.options.forEach { option ->
-                CanvasSwatch(
-                    appearance = option,
-                    accent = state.accent,
-                    selected = state.appearance == option,
-                    onClick = { actions.onAppearanceChange(option) },
-                )
+            val columns = if (largeText || maxWidth < 300.dp) 2 else 3
+            val gap = spacing.xs
+            val itemWidth = ((maxWidth - gap * (columns - 1)) / columns)
+                .coerceAtLeast(LocalSynaSizes.current.touchTarget * 1.5f)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalArrangement = Arrangement.spacedBy(gap),
+                maxItemsInEachRow = columns,
+            ) {
+                SynaAppearance.options.forEach { option ->
+                    CanvasSwatch(
+                        appearance = option,
+                        accent = state.accent,
+                        selected = state.appearance == option,
+                        width = itemWidth,
+                        onClick = { actions.onAppearanceChange(option) },
+                    )
+                }
             }
         }
         Text(
@@ -172,6 +186,7 @@ private fun CanvasSwatch(
     appearance: SynaAppearance,
     accent: SynaAccent,
     selected: Boolean,
+    width: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
@@ -200,7 +215,7 @@ private fun CanvasSwatch(
     )
     Column(
         modifier = Modifier
-            .width(if (LocalDensity.current.fontScale >= 1.45f) 132.dp else 104.dp)
+            .width(width)
             .clip(shape)
             .synaPress(press)
             .onFocusChanged { focused = it.isFocused }

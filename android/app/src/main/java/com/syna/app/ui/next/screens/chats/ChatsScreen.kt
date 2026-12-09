@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.screens.chats
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +45,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -73,6 +76,7 @@ import com.syna.app.ui.next.state.home.ChatsScreenState
 import com.syna.app.ui.next.state.home.HomeFixtures
 import com.syna.app.ui.next.state.home.ServerUi
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -100,18 +104,28 @@ fun ChatsScreen(
     val actionChat = state.chats.firstOrNull { it.id == actionChatId }
     val layoutDirection = LocalLayoutDirection.current
     val spacing = LocalSynaSpacing.current
+    // Placement follows the shared state duration; reduced motion removes the
+    // placement animation so a reorder snaps to its final position.
+    val reducedMotion = LocalSynaReducedMotion.current
 
     SynaWithViewport(modifier = modifier) { viewport ->
         SynaScaffold(
             header = {
-                ChatsHeader(
-                    state = state,
-                    callbacks = callbacks,
-                    onNewConversation = {
-                        callbacks.onCompose()
-                        newConversationOpen = true
-                    },
-                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    ChatsHeader(
+                        state = state,
+                        callbacks = callbacks,
+                        onNewConversation = {
+                            callbacks.onCompose()
+                            newConversationOpen = true
+                        },
+                        modifier = Modifier.widthIn(max = viewport.contentMaxWidth),
+                        gutter = viewport.gutter,
+                    )
+                }
             },
             content = { scaffoldModifier ->
                 Box(
@@ -124,8 +138,12 @@ fun ChatsScreen(
                             .widthIn(max = viewport.contentMaxWidth)
                             .fillMaxSize(),
                         transitionSpec = {
-                            fadeIn(tween(SynaMotion.StateMs)) togetherWith
-                                fadeOut(tween(SynaMotion.StateMs))
+                            if (reducedMotion) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                fadeIn(tween(SynaMotion.StateMs)) togetherWith
+                                    fadeOut(tween(SynaMotion.StateMs))
+                            }
                         },
                         label = "syna-server-list",
                     ) { serverId ->
@@ -233,9 +251,11 @@ fun ChatsScreen(
                                                 chat = chat,
                                                 onClick = { callbacks.onOpenChat(chat.id) },
                                                 onLongClick = { actionChatId = chat.id },
-                                                modifier = Modifier
-                                                    .animateItem()
-                                                    .padding(horizontal = LocalSynaSpacing.current.xs),
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                                                    placementSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                                                    fadeOutSpec = if (reducedMotion) snap() else tween(SynaMotion.StateMs),
+                                                ),
                                             )
                                         }
                                     }
@@ -245,9 +265,11 @@ fun ChatsScreen(
                                                 chat = chat,
                                                 onClick = { callbacks.onOpenChat(chat.id) },
                                                 onLongClick = { actionChatId = chat.id },
-                                                modifier = Modifier
-                                                    .animateItem()
-                                                    .padding(horizontal = LocalSynaSpacing.current.xs),
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                                                    placementSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                                                    fadeOutSpec = if (reducedMotion) snap() else tween(SynaMotion.StateMs),
+                                                ),
                                             )
                                         }
                                     }
@@ -256,11 +278,7 @@ fun ChatsScreen(
                                             count = state.archivedChats.size,
                                             expanded = state.showArchived,
                                             onClick = callbacks.onToggleArchived,
-                                            modifier = Modifier.padding(
-                                                top = LocalSynaSpacing.current.sm,
-                                                start = LocalSynaSpacing.current.xs,
-                                                end = LocalSynaSpacing.current.xs,
-                                            ),
+                                            modifier = Modifier.padding(top = LocalSynaSpacing.current.sm),
                                         )
                                     }
                                     if (state.showArchived && state.archivedChats.isNotEmpty()) {
@@ -271,9 +289,11 @@ fun ChatsScreen(
                                                 onClick = { callbacks.onOpenArchived(chat.id) },
                                                 onLongClick = { actionChatId = chat.id },
                                                 showDivider = false,
-                                                modifier = Modifier
-                                                    .animateItem()
-                                                    .padding(horizontal = LocalSynaSpacing.current.xs),
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                                                    placementSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                                                    fadeOutSpec = if (reducedMotion) snap() else tween(SynaMotion.StateMs),
+                                                ),
                                             )
                                         }
                                     }
@@ -426,18 +446,19 @@ private fun ChatsEmptyPanel(
     ) {
         // A decorative mark must not push the only recovery action below the
         // fold at 320dp/200%. At that scale the words carry the state and the
-        // ornament is dropped entirely.
+        // ornament is dropped entirely; otherwise it is capped so it can never
+        // take more than a fraction of a compact viewport.
         if (!largeText) {
             if (server.id.isNotBlank()) {
                 ServerGlyph(
                     name = server.name,
-                    size = 118.dp,
+                    size = 96.dp,
                     health = server.health,
                     selected = true,
                     avatarPath = server.avatarPath,
                 )
             } else {
-                TokenOrnament(modifier = Modifier.size(118.dp))
+                TokenOrnament(modifier = Modifier.size(96.dp), compact = true)
             }
         }
         Text(
@@ -445,7 +466,9 @@ private fun ChatsEmptyPanel(
             style = if (largeText) type.title else type.heading,
             color = colors.ink,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = if (largeText) spacing.sm else spacing.lg),
+            modifier = Modifier
+                .padding(top = if (largeText) spacing.sm else spacing.lg)
+                .semantics { heading() },
         )
         Text(
             text = body,

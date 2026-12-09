@@ -101,6 +101,7 @@ import com.syna.app.ui.next.state.home.SearchStatus
 import com.syna.app.ui.next.state.home.ServerHealth
 import com.syna.app.ui.next.state.home.ServerUi
 import com.syna.app.ui.next.state.home.initialsFor
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.SynaAccent
 import com.syna.app.ui.next.theme.SynaAppearance
 import java.io.File
@@ -220,7 +221,7 @@ fun UiSnapshot.serverUiList(): List<ServerUi> {
             id = summary.id,
             name = summary.name.ifBlank { summary.url },
             url = summary.url,
-            roleLabel = summary.role.ifBlank { "Member" },
+            roleLabel = serverRoleLabel(summary.role),
             unread = summary.unread,
             active = summary.id.equals(activeId, ignoreCase = true),
             health = when {
@@ -253,6 +254,32 @@ fun UiSnapshot.serverUiList(): List<ServerUi> {
             ),
         )
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Shared labels                                                              */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * One vocabulary for a server role. The relay reports `owner`/`admin`/`member`
+ * in lowercase; a raw lowercase badge reads like a debug value, so every surface
+ * maps through this helper instead.
+ */
+fun serverRoleLabel(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+    "owner" -> "Owner"
+    "admin", "administrator" -> "Admin"
+    "member" -> "Member"
+    "" -> "Member"
+    else -> raw.trim().replaceFirstChar { it.uppercase() }
+}
+
+/** A human status for a server invite summary. */
+fun inviteStatusLabel(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+    "active", "valid" -> "Active"
+    "revoked" -> "Revoked"
+    "expired", "exhausted" -> "Expired"
+    "pending" -> "Pending"
+    else -> raw.trim().replaceFirstChar { it.uppercase() }.ifBlank { "Unknown" }
 }
 
 fun UiSnapshot.conversationSummaries(): List<ChatSummary> {
@@ -491,7 +518,7 @@ fun timeoutLabel(ms: Long): String = when (ms) {
     30_000L -> "after 30 seconds"
     60_000L -> "after 1 minute"
     300_000L -> "after 5 minutes"
-    else -> "after ${ms / 60_000} minutes"
+    else -> "after ${pluralize((ms / 60_000L).toInt(), "minute")}"
 }
 
 /* ------------------------------------------------------------------------- */
@@ -695,7 +722,7 @@ fun UiSnapshot.chatUiState(
             title = title,
             initials = initialsFor(title),
             subtitle = if (isGroup) {
-                "$memberCount members"
+                pluralize(memberCount, "member")
             } else {
                 "${state.serverName.ifBlank { "Syna" }} · " +
                     if (connected) "Connected" else "Offline"
@@ -999,8 +1026,9 @@ fun GroupInviteSummary.toGroupInviteUi(groupId: String, groupName: String): Grou
     GroupInviteUi(
         id = inviteId,
         // The summary endpoint returns neither the human code nor the shareable
-        // link. Do not derive a code from the internal invite ID.
-        code = "Code unavailable",
+        // link. Emit blank strings so every surface hides the code/link rows
+        // instead of showing a fabricated value.
+        code = "",
         link = "",
         createdAtMs = createdAt,
         expiresAtMs = expiresAt.takeIf { it > 0L },

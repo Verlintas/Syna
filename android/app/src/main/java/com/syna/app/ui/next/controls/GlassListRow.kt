@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -29,15 +30,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaEnabledAlpha
 import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -46,6 +50,11 @@ import com.syna.app.ui.next.theme.SynaMotion
 /**
  * A plain content row. It is not glass: rows, cards and list bodies stay
  * neutral. Press feedback is a quiet tint, not a travelling highlight.
+ *
+ * One anatomy for every caller: a fixed `SynaSizes.listLeadingSlot` leading
+ * slot, a `type.body` title, a `type.bodySmall` subtitle and one trailing
+ * alignment line. The divider starts where the title starts and is skipped on
+ * the last row (`isLast`), so a list never ends with a stray hairline.
  */
 @Composable
 fun GlassListRow(
@@ -58,7 +67,8 @@ fun GlassListRow(
     enabled: Boolean = true,
     selected: Boolean = false,
     showDivider: Boolean = true,
-    dividerInset: androidx.compose.ui.unit.Dp = LocalSynaSpacing.current.lg,
+    dividerInset: Dp? = null,
+    isLast: Boolean = false,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -75,15 +85,23 @@ fun GlassListRow(
     )
     var focused by remember { mutableStateOf(false) }
     val dimAlpha = synaEnabledAlpha(enabled)
+    val reduced = LocalSynaReducedMotion.current
     val pressTint by animateColorAsState(
         targetValue = when {
             press.pressed && enabled -> colors.ink.copy(alpha = 0.035f)
             selected -> colors.accentSoft
             else -> colors.transparent
         },
-        animationSpec = tween(SynaMotion.StateMs),
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
         label = "syna-row-press",
     )
+    // The title starts after the leading slot and its gap; the divider shares
+    // that line so mixed icon/avatar lists do not look ragged.
+    val autoDividerInset = if (leading != null) {
+        spacing.lg + sizes.listLeadingSlot + spacing.md
+    } else {
+        spacing.lg
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -109,19 +127,28 @@ fun GlassListRow(
                     visible = focused && interactive,
                     shape = shape,
                 )
-                .semantics { this.selected = selected }
+                .semantics {
+                    // Only a row that can be chosen reports a selected state.
+                    if (onClick != null) this.selected = selected
+                    if (!enabled) disabled()
+                }
                 .defaultMinSize(minHeight = sizes.listRowMinHeight)
                 .padding(horizontal = spacing.lg, vertical = spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
             if (leading != null) {
-                leading()
+                Box(
+                    modifier = Modifier.widthIn(min = sizes.listLeadingSlot),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    leading()
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = type.label,
+                    style = type.body,
                     color = colors.ink,
                     // Rows grow with the font instead of clipping words. At
                     // 320dp/200% a short subtitle needs four to six lines.
@@ -140,11 +167,18 @@ fun GlassListRow(
                 }
             }
             if (trailing != null) {
-                trailing()
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = sizes.listTrailingSlot)
+                        .padding(start = spacing.sm),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    trailing()
+                }
             }
         }
-        if (showDivider) {
-            GlassDivider(insetStart = dividerInset)
+        if (showDivider && !isLast) {
+            GlassDivider(insetStart = dividerInset ?: autoDividerInset)
         }
     }
 }

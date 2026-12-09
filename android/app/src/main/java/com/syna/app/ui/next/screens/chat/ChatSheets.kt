@@ -1,5 +1,7 @@
 package com.syna.app.ui.next.screens.chat
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassBadge
@@ -53,6 +58,7 @@ import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassChip
 import com.syna.app.ui.next.controls.GlassChipVariant
 import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.GlassListRow
 import com.syna.app.ui.next.controls.GlassMenuPanel
 import com.syna.app.ui.next.controls.GlassMenuItem
@@ -60,6 +66,9 @@ import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.GlassSwitchRow
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
+import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaFocusRing
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.state.chat.AttachmentTransfer
 import com.syna.app.ui.next.state.chat.ChatActions
 import com.syna.app.ui.next.state.chat.ChatHeaderUi
@@ -72,11 +81,17 @@ import com.syna.app.ui.next.state.chat.formatDateTime
 import com.syna.app.ui.next.state.chat.previewForMessage
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaMotion
 
 private val QuickReactions = listOf("❤️", "👍", "😂", "🔥", "😮", "🙏", "✅")
+
+/** One plural rule for every count this sheet family prints. */
+private fun countLabel(count: Int, singular: String, plural: String = singular + "s"): String =
+    if (count == 1) "$count $singular" else "$count $plural"
 
 /**
  * The long-press action surface. Reaction chips stay at the top where the
@@ -310,7 +325,7 @@ fun ChatDetailsSheet(
                 )
                 Text(
                     text = if (header.isGroup) {
-                        "${header.memberCount} members · encrypted group"
+                        "${countLabel(header.memberCount, "member")} · encrypted group"
                     } else {
                         "Direct conversation · end-to-end encrypted"
                     },
@@ -390,6 +405,7 @@ fun ChatDetailsSheet(
                     onClick = { actions.onSetBurnAfterRead(value) },
                     selected = state.burnAfterReadMs == value,
                     variant = GlassChipVariant.FILTER,
+                    role = Role.RadioButton,
                     leadingIcon = if (value > 0L) Icons.Rounded.LocalFireDepartment else null,
                 )
             }
@@ -437,12 +453,15 @@ private fun RowIcon(
     )
 }
 
+/**
+ * Must stay within the protocol's accepted burn-after-reading values
+ * (8000/30000/120000 ms); the repository rejects anything else.
+ */
 val BurnPolicyOptions: List<Pair<String, Long>> = listOf(
     "Off" to 0L,
-    "10s" to 10_000L,
-    "1m" to 60_000L,
-    "1h" to 3_600_000L,
-    "24h" to 86_400_000L,
+    "8s" to 8_000L,
+    "30s" to 30_000L,
+    "2m" to 120_000L,
 )
 
 @Composable
@@ -467,7 +486,7 @@ fun PinnedMessagesSheet(
         description = if (shownMessages.isEmpty()) {
             "No messages are pinned in this conversation."
         } else {
-            "${shownMessages.size} pinned in this conversation"
+            "${countLabel(shownMessages.size, "message")} pinned in this conversation"
         },
     ) {
         if (shownMessages.isEmpty()) {
@@ -479,55 +498,101 @@ fun PinnedMessagesSheet(
             )
         } else {
             shownMessages.forEach { message ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = spacing.sm)
-                        .clip(RoundedCornerShape(radii.md))
-                        .background(colors.surfaceRaised)
-                        .clickable(role = Role.Button) {
-                            onDismiss()
-                            onJump(message)
-                        }
-                        .padding(spacing.md),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(LocalSynaSizes.current.iconXs),
-                        )
-                        Text(
-                            text = if (message.outgoing) "You" else message.senderName,
-                            style = type.caption,
-                            color = colors.accent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = spacing.xs),
-                        )
-                        Text(
-                            text = formatClock(message.timestampMs),
-                            style = type.micro,
-                            color = colors.inkTertiary,
-                        )
-                        GlassIconButtonSmall(
-                            icon = Icons.Rounded.PushPin,
-                            contentDescription = "Unpin message",
-                            onClick = { actions.onUnpin(message.id) },
-                        )
-                    }
-                    Text(
-                        text = previewForMessage(message),
-                        style = type.body,
-                        color = colors.ink,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = spacing.xs),
-                    )
-                }
+                PinnedMessageCard(
+                    message = message,
+                    onUnpin = { actions.onUnpin(message.id) },
+                    onJump = {
+                        onDismiss()
+                        onJump(message)
+                    },
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun PinnedMessageCard(
+    message: ChatMessageUi,
+    onUnpin: () -> Unit,
+    onJump: () -> Unit,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val radii = LocalSynaRadii.current
+    val reduced = LocalSynaReducedMotion.current
+    val shape = RoundedCornerShape(radii.md)
+    val press = rememberSynaPressState(enabled = true)
+    var focused by remember { mutableStateOf(false) }
+    val pressTint by animateColorAsState(
+        targetValue = if (press.pressed) {
+            colors.ink.copy(alpha = 0.07f)
+        } else {
+            colors.surfaceRaised
+        },
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "pinned-message-press",
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = spacing.sm)
+            .synaPress(press)
+            .clip(shape)
+            .background(pressTint)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                interactionSource = press.interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = "Jump to pinned message",
+                onClick = onJump,
+            )
+            .synaFocusRing(visible = focused, shape = shape)
+            .semantics {
+                contentDescription = buildString {
+                    append(if (message.outgoing) "Your pinned message" else "Pinned message from ${message.senderName}")
+                    append(" at ${formatClock(message.timestampMs)}. ")
+                    append(previewForMessage(message))
+                }
+            }
+            .padding(spacing.md),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(LocalSynaSizes.current.iconXs),
+            )
+            Text(
+                text = if (message.outgoing) "You" else message.senderName,
+                style = type.caption,
+                color = colors.accent,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacing.xs),
+            )
+            Text(
+                text = formatClock(message.timestampMs),
+                style = type.micro,
+                color = colors.inkTertiary,
+            )
+            GlassIconButtonSmall(
+                icon = Icons.Rounded.PushPin,
+                contentDescription = "Unpin message",
+                onClick = onUnpin,
+            )
+        }
+        Text(
+            text = previewForMessage(message),
+            style = type.body,
+            color = colors.ink,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = spacing.xs),
+        )
     }
 }
 
@@ -635,6 +700,7 @@ fun DeleteMessageDialog(
         body = "It disappears for you immediately. Other members may keep a copy " +
             "on devices where the message was already delivered.",
         icon = Icons.Rounded.Delete,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",
@@ -669,9 +735,10 @@ fun ClearChatDialog(
         body = "Messages, media and drafts are removed from this device only. " +
             "This cannot be undone.",
         icon = Icons.Rounded.Delete,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
-                text = "Keep conversation",
+                text = "Cancel",
                 onClick = onDismiss,
                 variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.MEDIUM,
@@ -707,6 +774,7 @@ fun BlockContactDialog(
                 "unblock them from conversation details at any time."
         },
         icon = Icons.Rounded.Block,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",

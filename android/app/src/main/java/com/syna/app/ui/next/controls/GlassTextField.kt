@@ -25,8 +25,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -37,8 +40,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.synaEnabledAlpha
 import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
@@ -68,6 +73,7 @@ fun GlassTextField(
     leadingIcon: ImageVector? = null,
     trailingIcon: ImageVector? = null,
     onTrailingIconClick: (() -> Unit)? = null,
+    trailingActionLabel: String = "Text field action",
     trailingSlot: (@Composable () -> Unit)? = null,
     supporting: String? = null,
     error: Boolean = false,
@@ -129,6 +135,14 @@ fun GlassTextField(
         label = "syna-field-trailing-scale",
     )
     val helper = supporting ?: if (error) "Check this value" else null
+    // A rejected value announces itself once, on the transition into error.
+    // It never repeats while the user keeps typing.
+    val haptics = rememberSynaHaptics()
+    var wasError by remember { mutableStateOf(error) }
+    LaunchedEffect(error) {
+        if (error && !wasError) haptics.reject()
+        wasError = error
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (label != null) {
@@ -173,6 +187,9 @@ fun GlassTextField(
                     .defaultMinSize(minHeight = sizes.touchTarget)
                     .semantics {
                         contentDescription?.let { this.contentDescription = it }
+                        if (error) {
+                            stateDescription = helper ?: "Check this value"
+                        }
                     },
                 enabled = enabled,
                 textStyle = type.body.copy(
@@ -222,7 +239,7 @@ fun GlassTextField(
                             if (onTrailingIconClick != null) {
                                 GlassIconButton(
                                     icon = trailingIcon,
-                                    contentDescription = "Text field action",
+                                    contentDescription = trailingActionLabel,
                                     onClick = onTrailingIconClick,
                                     size = sizes.fieldActionSize,
                                     iconSize = sizes.iconSm,

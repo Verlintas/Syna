@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -97,6 +98,8 @@ import com.syna.app.ui.next.glass.SynaPressState
 import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaReveal
+import com.syna.app.ui.next.media.formatMediaSize
+import com.syna.app.ui.next.media.friendlyMimeLabel
 import com.syna.app.ui.next.media.rememberAttachmentFile
 import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.composer.VoiceWaveformBars
@@ -109,7 +112,6 @@ import com.syna.app.ui.next.state.chat.ReactionUi
 import com.syna.app.ui.next.state.chat.ReplySnippet
 import com.syna.app.ui.next.state.chat.formatClock
 import com.syna.app.ui.next.state.chat.formatDuration
-import com.syna.app.ui.next.state.chat.formatFileSize
 import com.syna.app.ui.next.state.chat.formatShortCountdown
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
@@ -182,6 +184,10 @@ fun ChatMessageItem(
     )
     val incoming = !message.outgoing
     val showGroupAvatar = isGroup && incoming
+    // Only a locked burn message has a tap action on the bubble itself. A plain
+    // text or attachment bubble is content: it keeps the long-press menu but is
+    // not exposed to accessibility as a button.
+    val revealBurnOnTap = message.burn?.revealed == false
     val bubbleShape = RoundedCornerShape(
         topStart = radii.bubble,
         topEnd = radii.bubble,
@@ -274,9 +280,10 @@ fun ChatMessageItem(
                             .combinedClickable(
                                 interactionSource = bubbleInteraction,
                                 indication = null,
-                                role = Role.Button,
+                                role = if (revealBurnOnTap) Role.Button else null,
+                                onClickLabel = if (revealBurnOnTap) "Reveal message" else null,
                                 onClick = {
-                                    if (message.burn?.revealed == false) onRevealBurn()
+                                    if (revealBurnOnTap) onRevealBurn()
                                 },
                                 onLongClick = {
                                     haptics.longPress()
@@ -392,25 +399,30 @@ private fun MessageMeta(
 private fun DeliveryMark(message: ChatMessageUi) {
     val colors = LocalSynaColors.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val tint by animateColorAsState(
         targetValue = when {
             message.delivery == DeliveryState.FAILED -> colors.danger
             message.delivery == DeliveryState.READ -> colors.accent
             else -> colors.bubbleOutgoingInk.copy(alpha = 0.56f)
         },
-        animationSpec = tween(SynaMotion.StateMs),
+        animationSpec = if (reduced) snap() else tween(SynaMotion.StateMs),
         label = "delivery-tint",
     )
     AnimatedContent(
         targetState = message.delivery,
         transitionSpec = {
-            (
-                fadeIn(tween(SynaMotion.StateMs)) +
-                    scaleIn(initialScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
-                ) togetherWith (
-                fadeOut(tween(SynaMotion.StateMs)) +
-                    scaleOut(targetScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
-                )
+            if (reduced) {
+                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+            } else {
+                (
+                    fadeIn(tween(SynaMotion.StateMs)) +
+                        scaleIn(initialScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
+                    ) togetherWith (
+                    fadeOut(tween(SynaMotion.StateMs)) +
+                        scaleOut(targetScale = 0.9f, animationSpec = tween(SynaMotion.StateMs))
+                    )
+            }
         },
         contentAlignment = Alignment.Center,
         label = "delivery-mark",
@@ -603,10 +615,11 @@ private fun MessageBody(
 
                 is MessageContent.Image -> {
                     val bitmap = rememberAttachmentImage(content.blobId, content.serverId)
+                    val photoLabel = content.caption?.trim()?.takeIf { it.isNotEmpty() } ?: "Photo"
                     if (bitmap != null) {
                         Image(
                             bitmap = bitmap,
-                            contentDescription = "Photo",
+                            contentDescription = photoLabel,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -645,7 +658,7 @@ private fun MessageBody(
                                     } else {
                                         "Open photo"
                                     },
-                                    contentDescription = "Photo",
+                                    contentDescription = photoLabel,
                                     onClick = onOpenMedia,
                                     onLongClick = onLongPress,
                                 ),
@@ -696,7 +709,7 @@ private fun MessageBody(
                                     interaction = mediaInteraction,
                                     haptics = haptics,
                                     onClickLabel = "Open video",
-                                    contentDescription = "Video",
+                                    contentDescription = "Video, ${formatDuration(content.durationMs)}",
                                     onClick = onOpenMedia,
                                     onLongClick = onLongPress,
                                 ),
@@ -705,13 +718,13 @@ private fun MessageBody(
                                 modifier = Modifier
                                     .size(sizes.fab)
                                     .clip(CircleShape)
-                                    .background(colors.scrim.copy(alpha = 0.46f)),
+                                    .background(colors.scrim.copy(alpha = 0.62f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = null,
-                                    tint = colors.ink,
+                                    tint = colors.onScrim,
                                     modifier = Modifier.size(sizes.iconLg),
                                 )
                             }
@@ -854,6 +867,7 @@ private fun BurnBadge(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val reduced = LocalSynaReducedMotion.current
     val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
     val expiresAt = burn.expiresAtMs
     var nowMs by remember(expiresAt) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -876,9 +890,11 @@ private fun BurnBadge(
         0f
     }
     val urgent = remaining in 1L..3_000L
+    // The ring breathes only while a message is about to disappear. Reduced
+    // motion keeps the urgent warning colour but snaps the scale to rest.
     val pulse by animateFloatAsState(
-        targetValue = if (urgent) 1.04f else 1f,
-        animationSpec = tween(SynaMotion.StateMs),
+        targetValue = if (urgent && !reduced) 1.04f else 1f,
+        animationSpec = if (reduced) snap() else tween(SynaMotion.StateMs),
         label = "burn-ring-pulse",
     )
     val ringColor = if (urgent) colors.warning else colors.accent
@@ -1099,6 +1115,7 @@ private fun FileMessageBody(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val context = LocalContext.current
     val ink = if (outgoing) colors.bubbleOutgoingInk else colors.bubbleIncomingInk
     Column(modifier = Modifier.widthIn(min = 200.dp, max = 300.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1129,7 +1146,7 @@ private fun FileMessageBody(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${formatFileSize(content.bytes)} · ${mimeLabel(content.mime)}",
+                    text = "${formatMediaSize(context, content.bytes)} · ${mimeLabel(content.mime)}",
                     style = type.micro,
                     color = ink.copy(alpha = 0.62f),
                     maxLines = 1,
@@ -1197,16 +1214,7 @@ private fun FileMessageBody(
     }
 }
 
-internal fun mimeLabel(mime: String): String {
-    val subtype = mime.substringAfter('/', "").uppercase()
-    return when {
-        mime.startsWith("image/") -> "Image"
-        mime.startsWith("video/") -> "Video"
-        mime.startsWith("audio/") -> "Audio"
-        subtype.isNotEmpty() -> subtype
-        else -> "File"
-    }
-}
+internal fun mimeLabel(mime: String): String = friendlyMimeLabel(mime)
 
 /**
  * Media inside a bubble is one action node: tap opens it, long press still

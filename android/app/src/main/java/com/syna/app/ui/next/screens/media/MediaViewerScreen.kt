@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -59,6 +60,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,8 @@ import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.layout.synaTopBarSurface
+import com.syna.app.ui.next.media.formatMediaSize
 import com.syna.app.ui.next.media.rememberAttachmentImage
 import com.syna.app.ui.next.screens.chat.PhotoArtwork
 import com.syna.app.ui.next.screens.chat.mimeLabel
@@ -89,7 +93,6 @@ import com.syna.app.ui.next.state.chat.MediaViewerActions
 import com.syna.app.ui.next.state.chat.MediaViewerUiState
 import com.syna.app.ui.next.state.chat.formatDateTime
 import com.syna.app.ui.next.state.chat.formatDuration
-import com.syna.app.ui.next.state.chat.formatFileSize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
@@ -143,7 +146,7 @@ fun MediaViewerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas.copy(alpha = 0.94f)),
+                    .synaTopBarSurface(),
             ) {
                 Row(
                     modifier = Modifier
@@ -268,7 +271,6 @@ fun MediaViewerScreen(
                 MediaFooter(
                     item = current,
                     transfer = transfer,
-                    favorite = state.isFavorite(current),
                     actions = actions,
                 )
             }
@@ -301,15 +303,8 @@ fun MediaViewerScreen(
                             MediaItemKind.FILE -> FilePage(item = item)
                         }
                     }
-                    if (state.items.size > 1) {
-                        GlassBadge(
-                            text = "${pagerState.currentPage + 1} / ${state.items.size}",
-                            tone = GlassBadgeTone.NEUTRAL,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = spacing.md),
-                        )
-                    }
+                    // The header already carries the one pager indicator
+                    // ("3 of 12"). No second floating counter is drawn here.
                 }
             }
         }
@@ -424,10 +419,13 @@ private fun ZoomablePhoto(
         Text(
             text = if (scale > 1.01f) "Double-tap to fit" else "Double-tap to zoom",
             style = LocalSynaTypography.current.micro,
-            color = colors.ink.copy(alpha = 0.55f),
+            color = colors.onScrim,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(LocalSynaSpacing.current.md),
+                .padding(LocalSynaSpacing.current.md)
+                .clip(RoundedCornerShape(LocalSynaRadii.current.pill))
+                .background(colors.scrim.copy(alpha = 0.62f))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
 }
@@ -503,6 +501,7 @@ private fun FilePage(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val context = LocalContext.current
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -533,7 +532,7 @@ private fun FilePage(
             modifier = Modifier.padding(top = spacing.md),
         )
         Text(
-            text = "${formatFileSize(item.bytes)} · ${mimeLabel(item.mime)}",
+            text = "${formatMediaSize(context, item.bytes)} · ${mimeLabel(item.mime)}",
             style = type.bodySmall,
             color = colors.inkSecondary,
             modifier = Modifier.padding(top = spacing.xs),
@@ -556,13 +555,13 @@ private fun FilePage(
 private fun MediaFooter(
     item: MediaItemUi,
     transfer: MediaTransferUi,
-    favorite: Boolean,
     actions: MediaViewerActions,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -579,7 +578,7 @@ private fun MediaFooter(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${formatFileSize(item.bytes)} · ${mimeLabel(item.mime)}",
+                    text = "${formatMediaSize(context, item.bytes)} · ${mimeLabel(item.mime)}",
                     style = type.micro,
                     color = colors.inkTertiary,
                     maxLines = 1,
@@ -669,15 +668,6 @@ private fun MediaFooter(
                 }
             }
             GlassIconButton(
-                icon = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = if (favorite) "Remove from favourites" else "Add to favourites",
-                onClick = { actions.onToggleFavorite(item) },
-                size = sizes.controlSmall,
-                iconSize = sizes.iconSm,
-                tone = SynaIconTone.GLASS,
-                selected = favorite,
-            )
-            GlassIconButton(
                 icon = Icons.Rounded.Share,
                 contentDescription = "Share ${item.title}",
                 onClick = { actions.onShare(item) },
@@ -757,13 +747,6 @@ fun MediaEmptyState(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = spacing.xs),
         )
-        GlassButton(
-            text = "Back to conversation",
-            onClick = onBack,
-            variant = SynaButtonVariant.SECONDARY,
-            size = SynaButtonSize.SMALL,
-            modifier = Modifier.padding(top = spacing.lg),
-        )
     }
 }
 
@@ -792,7 +775,7 @@ fun MediaErrorState(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.Refresh,
+                imageVector = Icons.Rounded.ErrorOutline,
                 contentDescription = null,
                 tint = colors.danger,
                 modifier = Modifier.size(sizes.iconLg),
@@ -810,13 +793,6 @@ fun MediaErrorState(
             color = colors.inkSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = spacing.xs),
-        )
-        GlassButton(
-            text = "Back to conversation",
-            onClick = onBack,
-            variant = SynaButtonVariant.SECONDARY,
-            size = SynaButtonSize.SMALL,
-            modifier = Modifier.padding(top = spacing.lg),
         )
     }
 }

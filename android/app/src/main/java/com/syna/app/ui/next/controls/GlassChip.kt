@@ -2,6 +2,7 @@ package com.syna.app.ui.next.controls
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -26,12 +27,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
+import com.syna.app.ui.next.glass.synaCompactWidth
 import com.syna.app.ui.next.glass.synaEnabledAlpha
 import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
@@ -68,6 +71,7 @@ fun GlassChip(
     leadingIcon: ImageVector? = null,
     leading: (@Composable () -> Unit)? = null,
     trailingText: String? = null,
+    role: Role = if (variant == GlassChipVariant.FILTER) Role.Checkbox else Role.Button,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -89,6 +93,18 @@ fun GlassChip(
     val selectedFill = variant == GlassChipVariant.FILTER && selected
     val foreground = if (selectedFill) colors.onAccent else colors.ink
     val leadingTint = if (selectedFill) colors.onAccent else colors.accent
+    val toggleableRole = role == Role.Checkbox || role == Role.RadioButton || role == Role.Switch
+    val compact = synaCompactWidth()
+    // Filter chips toggle; assist/suggestion chips are plain actions. The
+    // haptic vocabulary follows that difference.
+    val activate: () -> Unit = {
+        if (variant == GlassChipVariant.FILTER) {
+            haptics.toggle(!selected)
+        } else {
+            haptics.tap()
+        }
+        onClick()
+    }
 
     Box(
         modifier = modifier
@@ -101,27 +117,41 @@ fun GlassChip(
                 accentFill = if (selectedFill) accentFill else null,
                 fillBrush = if (selectedFill && accentFill == null) accentBrush else null,
                 emphasized = selectedFill,
-                elevation = if (selectedFill) elevation.medium else elevation.small,
+                elevation = when {
+                    selectedFill && compact -> elevation.small
+                    selectedFill -> elevation.medium
+                    else -> elevation.small
+                },
             )
             .synaRim(shape = shape, glow = { press.glow.value })
             .onFocusChanged { focused = it.isFocused }
-            .clickable(
-                interactionSource = press.interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Checkbox,
-                onClickLabel = label,
-                onClick = {
-                    if (variant == GlassChipVariant.FILTER) {
-                        haptics.toggle(!selected)
-                    } else {
-                        haptics.tap()
-                    }
-                    onClick()
+            .then(
+                if (toggleableRole) {
+                    // Checkbox/radio chips expose a real toggle state, not a
+                    // bare "selected" flag, and merge their label into one node.
+                    Modifier.toggleable(
+                        value = selected,
+                        interactionSource = press.interactionSource,
+                        indication = null,
+                        enabled = enabled,
+                        role = role,
+                        onValueChange = { activate() },
+                    )
+                } else {
+                    Modifier.clickable(
+                        interactionSource = press.interactionSource,
+                        indication = null,
+                        enabled = enabled,
+                        role = role,
+                        onClick = activate,
+                    )
                 },
             )
             .synaFocusRing(visible = focused && enabled, shape = shape)
-            .semantics { this.selected = selected }
+            .semantics(mergeDescendants = true) {
+                if (!toggleableRole && selected) this.selected = true
+                if (!enabled) disabled()
+            }
             .padding(horizontal = spacing.md, vertical = spacing.xs),
         contentAlignment = Alignment.Center,
     ) {

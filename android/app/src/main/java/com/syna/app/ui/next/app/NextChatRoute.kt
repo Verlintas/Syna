@@ -91,6 +91,7 @@ private class NextChatSession(initialDraft: String) {
     var forwardBusy by mutableStateOf(false)
     var forwardError by mutableStateOf<String?>(null)
     var addMemberOpen by mutableStateOf(false)
+    var profileMember by mutableStateOf<GroupMemberUi?>(null)
     var groupBusy by mutableStateOf(false)
     var groupError by mutableStateOf<String?>(null)
 }
@@ -142,10 +143,17 @@ fun NextChatRoute(
 
     LaunchedEffect(peerIdHex, group?.updatedAt, group?.revision) {
         if (group != null) {
-            runCatching { repository.listGroupInvites(group.groupIdHex) }
-                .onSuccess { summaries ->
-                    groupInvites = summaries.map { it.toGroupInviteUi(peerIdHex, group.name) }
-                }
+            val result = runCatching { repository.listGroupInvites(group.groupIdHex) }
+            result.onSuccess { summaries ->
+                groupInvites = summaries.map { it.toGroupInviteUi(peerIdHex, group.name) }
+            }
+            result.exceptionOrNull()?.let { failure ->
+                onShowToast(
+                    failure.message?.takeIf { it.isNotBlank() }
+                        ?: "Could not load the group invites",
+                    null,
+                )
+            }
             refreshJoinRequests()
         }
     }
@@ -736,6 +744,28 @@ fun NextChatRoute(
         },
     )
 
+    // Built before the actions so every member action can consult the same
+    // policy as the rendered rows (owner/self targets must not be actionable).
+    val groupState = if (isGroup) {
+        snapshot.groupUiState(
+            groupIdHex = peerIdHex,
+            draft = session.draft,
+            reply = session.reply,
+            edit = session.edit,
+            recording = recorder.recording,
+            searchOpen = session.searchOpen,
+            searchQuery = session.searchQuery,
+            invites = groupInvites,
+        )
+    } else {
+        null
+    }
+
+    fun canActOn(member: GroupMemberUi, action: GroupMemberAction): Boolean =
+        action == GroupMemberAction.PROFILE ||
+            action == GroupMemberAction.MESSAGE ||
+            groupState?.canActOn(member, action) == true
+
     val groupActions = GroupActions(
         chat = chatActions,
         onBack = chatActions.onBack,
@@ -842,14 +872,12 @@ fun NextChatRoute(
             }
         },
         onMemberAction = { member, action ->
-            when (action) {
+            if (canActOn(member, action)) when (action) {
                 GroupMemberAction.PROFILE -> {
                     if (state.contactFor(member.id) != null) {
                         onOpenContact(member.id)
                     } else {
-                        val manager = context.getSystemService(ClipboardManager::class.java)
-                        manager?.setPrimaryClip(ClipData.newPlainText("Syna ID", member.id))
-                        onShowToast("Syna ID copied", null)
+                        session.profileMember = member
                     }
                 }
                 GroupMemberAction.MESSAGE -> onOpenConversation(member.id)
@@ -897,7 +925,11 @@ fun NextChatRoute(
         },
         onUpdateName = { name ->
             scope.launch {
-                runCatching { repository.renameGroup(peerIdHex, name) }
+                val failure = runCatching { repository.renameGroup(peerIdHex, name) }
+                    .exceptionOrNull()
+                if (failure != null) {
+                    onShowToast(failure.message ?: "Could not rename the group", null)
+                }
             }
         },
         onUpdateDescription = {},
@@ -930,36 +962,47 @@ fun NextChatRoute(
             }
         },
         onTransferOwnership = { member ->
-            scope.launch {
-                val failure = runCatching {
-                    repository.transferGroupOwner(peerIdHex, member.id)
-                }.exceptionOrNull()
-                if (failure != null) {
-                    onShowToast(failure.message ?: "Could not transfer ownership", null)
+            if (groupState?.canActOn(member, GroupMemberAction.TRANSFER_OWNERSHIP) == true) {
+                scope.launch {
+                    val failure = runCatching {
+                        repository.transferGroupOwner(peerIdHex, member.id)
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not transfer ownership", null)
+                    }
                 }
             }
         },
         onRemoveMember = { member ->
-            scope.launch {
-                val failure = runCatching {
-                    repository.removeMemberFromGroup(peerIdHex, member.id)
-                }.exceptionOrNull()
-                if (failure != null) {
-                    onShowToast(failure.message ?: "Could not remove the member", null)
+            if (groupState?.canActOn(member, GroupMemberAction.REMOVE) == true) {
+                scope.launch {
+                    val failure = runCatching {
+                        repository.removeMemberFromGroup(peerIdHex, member.id)
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not remove the member", null)
+                    }
                 }
             }
         },
         onMakeAdmin = { member, makeAdmin ->
-            scope.launch {
-                val failure = runCatching {
-                    repository.setGroupMemberRole(
-                        peerIdHex,
-                        member.id,
-                        if (makeAdmin) "admin" else "member",
-                    )
-                }.exceptionOrNull()
-                if (failure != null) {
-                    onShowToast(failure.message ?: "Could not change the role", null)
+            val action = if (makeAdmin) {
+                GroupMemberAction.MAKE_ADMIN
+            } else {
+                GroupMemberAction.REMOVE_ADMIN
+            }
+            if (groupState?.canActOn(member, action) == true) {
+                scope.launch {
+                    val failure = runCatching {
+                        repository.setGroupMemberRole(
+                            peerIdHex,
+                            member.id,
+                            if (makeAdmin) "admin" else "member",
+                        )
+                    }.exceptionOrNull()
+                    if (failure != null) {
+                        onShowToast(failure.message ?: "Could not change the role", null)
+                    }
                 }
             }
         },
@@ -1078,16 +1121,6 @@ fun NextChatRoute(
     }
 
     if (isGroup) {
-        val groupState = snapshot.groupUiState(
-            groupIdHex = peerIdHex,
-            draft = session.draft,
-            reply = session.reply,
-            edit = session.edit,
-            recording = recorder.recording,
-            searchOpen = session.searchOpen,
-            searchQuery = session.searchQuery,
-            invites = groupInvites,
-        )
         if (groupState != null) {
             GroupChatScreen(
                 state = groupState,
@@ -1149,6 +1182,23 @@ fun NextChatRoute(
             error = session.groupError,
             onDismiss = { session.addMemberOpen = false },
             onAdd = groupActions.onAddMember,
+        )
+        NextMemberProfileSheet(
+            member = session.profileMember,
+            onDismiss = { session.profileMember = null },
+            onCopyId = {
+                session.profileMember?.let { member ->
+                    val manager = context.getSystemService(ClipboardManager::class.java)
+                    manager?.setPrimaryClip(ClipData.newPlainText("Syna ID", member.id))
+                    onShowToast("Syna ID copied", null)
+                }
+            },
+            onMessage = {
+                session.profileMember?.let { member ->
+                    session.profileMember = null
+                    onOpenConversation(member.id)
+                }
+            },
         )
     }
 }

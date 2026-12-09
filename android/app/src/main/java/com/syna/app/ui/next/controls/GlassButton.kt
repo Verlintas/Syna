@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.controls
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -54,9 +55,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaAccentGlow
+import com.syna.app.ui.next.glass.synaCompactWidth
 import com.syna.app.ui.next.glass.synaEnabledAlpha
 import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
+import com.syna.app.ui.next.glass.synaGlowAlpha
+import com.syna.app.ui.next.glass.synaGlowElevation
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
@@ -127,6 +131,7 @@ fun GlassButton(
     val accentBrush = LocalSynaAccentBrush.current
     val accentFill = LocalSynaAccentFill.current
     val reduced = LocalSynaReducedMotion.current
+    val compact = synaCompactWidth()
     val shape = RoundedCornerShape(radii.pill)
     val interactive = enabled && !loading
     val press = rememberSynaPressState(
@@ -172,11 +177,13 @@ fun GlassButton(
             .alpha(enabledAlpha)
             .synaPress(press)
             .then(
-                if (variant == SynaButtonVariant.PRIMARY && enabled) {
+                // The accent halo is off while disabled or loading and its
+                // elevation is trimmed on 320dp so it cannot clip or overlap.
+                if (variant == SynaButtonVariant.PRIMARY && enabled && !loading) {
                     Modifier.synaAccentGlow(
                         shape = shape,
-                        elevation = 14.dp,
-                        alpha = 0.24f,
+                        elevation = synaGlowElevation(14.dp),
+                        alpha = synaGlowAlpha(0.24f),
                         progress = { press.glow.value },
                     )
                 } else {
@@ -193,7 +200,7 @@ fun GlassButton(
                     null
                 },
                 emphasized = variant == SynaButtonVariant.PRIMARY || selected,
-                elevation = elevationTokens.medium,
+                elevation = if (compact) elevationTokens.small else elevationTokens.medium,
             )
             .clip(shape)
             .onFocusChanged { focused = it.isFocused }
@@ -230,7 +237,7 @@ fun GlassButton(
                     AnimatedContent(
                         targetState = loading,
                         transitionSpec = {
-                            if (reduced) {
+                            val content = if (reduced) {
                                 fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                             } else {
                                 (
@@ -247,6 +254,16 @@ fun GlassButton(
                                         )
                                     )
                             }
+                            // Never inherit the default spring size transform;
+                            // reduced motion snaps it with the crossfade.
+                            content.using(
+                                SizeTransform(
+                                    clip = false,
+                                    sizeAnimationSpec = { _, _ ->
+                                        if (reduced) tween(1) else tween(SynaMotion.StateMs)
+                                    },
+                                ),
+                            )
                         },
                         label = "syna-button-leading",
                     ) { isLoading ->

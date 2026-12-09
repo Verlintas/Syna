@@ -314,6 +314,9 @@ fun buildChatTimeline(
     )
 
     val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    // Localized weekday names carry no English "Today"/"Yesterday" literals and
+    // still read as a day header. Older days fall back to the locale's short date.
+    val recentFormatter = DateTimeFormatter.ofPattern("EEEE", locale)
     val labelFormatter = DateTimeFormatter.ofPattern("EEEE, MMM d", locale)
     val olderFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
     val result = ArrayList<ChatTimelineItem>(entries.size + 4)
@@ -325,8 +328,7 @@ fun buildChatTimeline(
         if (day != currentDay) {
             currentDay = day
             val label = when {
-                day == today -> "Today"
-                day == today.minusDays(1) -> "Yesterday"
+                day == today || day == today.minusDays(1) -> day.format(recentFormatter)
                 day.year == today.year -> day.format(labelFormatter)
                 else -> day.format(olderFormatter)
             }
@@ -429,20 +431,20 @@ fun previewForMessage(message: ChatMessageUi): String = when (val content = mess
 }
 
 /** 00:07, 03:42, 1:02:03. */
-fun formatDuration(durationMs: Long): String {
+fun formatDuration(durationMs: Long, locale: Locale = Locale.getDefault()): String {
     val totalSeconds = (max(0L, durationMs) / 1000L)
     val hours = totalSeconds / 3600L
     val minutes = (totalSeconds % 3600L) / 60L
     val seconds = totalSeconds % 60L
     return if (hours > 0L) {
-        "%d:%02d:%02d".format(Locale.US, hours, minutes, seconds)
+        "%d:%02d:%02d".format(locale, hours, minutes, seconds)
     } else {
-        "%d:%02d".format(Locale.US, minutes, seconds)
+        "%d:%02d".format(locale, minutes, seconds)
     }
 }
 
 /** 950 B, 12.4 KB, 4.8 MB, 1.2 GB. */
-fun formatFileSize(bytes: Long): String {
+fun formatFileSize(bytes: Long, locale: Locale = Locale.getDefault()): String {
     val safe = max(0L, bytes)
     if (safe < 1024L) return "$safe B"
     val units = arrayOf("KB", "MB", "GB", "TB")
@@ -453,7 +455,7 @@ fun formatFileSize(bytes: Long): String {
         unit++
     }
     val pattern = if (value >= 100.0) "%.0f %s" else "%.1f %s"
-    return String.format(Locale.US, pattern, value, units[unit])
+    return String.format(locale, pattern, value, units[unit])
 }
 
 /** 24s, 4m, 2h. Used by burn-after-read and invite expiry. */
@@ -468,17 +470,24 @@ fun formatShortCountdown(remainingMs: Long): String {
 }
 
 /** A deterministic clock label in the 24-hour form used across the new UI. */
-fun formatClock(timestampMs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-    val time = Instant.ofEpochMilli(timestampMs).atZone(zone).toLocalTime()
-    return "%02d:%02d".format(Locale.US, time.hour, time.minute)
-}
+fun formatClock(
+    timestampMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+): String = DateTimeFormatter
+    .ofPattern("HH:mm", locale)
+    .withZone(zone)
+    .format(Instant.ofEpochMilli(timestampMs))
 
-/** A longer timestamp for media and message details. */
-fun formatDateTime(timestampMs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-    val at = Instant.ofEpochMilli(timestampMs).atZone(zone)
-    return "${at.month.name.take(3).lowercase(Locale.US).replaceFirstChar { it.uppercase() }} " +
-        "${at.dayOfMonth}, ${formatClock(timestampMs, zone)}"
-}
+/** A longer timestamp for media and message details, formatted for the locale. */
+fun formatDateTime(
+    timestampMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+): String = DateTimeFormatter
+    .ofPattern("MMM d, HH:mm", locale)
+    .withZone(zone)
+    .format(Instant.ofEpochMilli(timestampMs))
 
 /** The initials shown by avatars, capped so a long name cannot overflow a disc. */
 fun initialsFor(name: String): String {

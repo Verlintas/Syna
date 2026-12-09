@@ -1,6 +1,7 @@
 package com.syna.app.ui.next.controls
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -39,6 +40,8 @@ import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.glass.synaEnabledAlpha
 import com.syna.app.ui.next.glass.synaFocusRing
 import com.syna.app.ui.next.glass.synaGlass
+import com.syna.app.ui.next.glass.synaGlowAlpha
+import com.syna.app.ui.next.glass.synaGlowElevation
 import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
@@ -118,11 +121,11 @@ fun GlassIconButton(
                 .matchParentSize()
                 .synaPress(press)
                 .then(
-                    if (accentTone) {
+                    if (accentTone && enabled && !loading) {
                         Modifier.synaAccentGlow(
                             shape = shape,
-                            elevation = 12.dp,
-                            alpha = 0.30f,
+                            elevation = synaGlowElevation(12.dp),
+                            alpha = synaGlowAlpha(0.30f),
                             progress = { press.glow.value },
                         )
                     } else {
@@ -158,7 +161,7 @@ fun GlassIconButton(
             AnimatedContent(
                 targetState = loading,
                 transitionSpec = {
-                    if (reduced) {
+                    val content = if (reduced) {
                         fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                     } else {
                         (
@@ -175,6 +178,16 @@ fun GlassIconButton(
                                 )
                             )
                     }
+                    // The loading crossfade keeps its reserved icon slot; the
+                    // size transform snaps under reduced motion.
+                    content.using(
+                        SizeTransform(
+                            clip = false,
+                            sizeAnimationSpec = { _, _ ->
+                                if (reduced) tween(1) else tween(SynaMotion.StateMs)
+                            },
+                        ),
+                    )
                 },
                 label = "syna-icon-content",
             ) { isLoading ->

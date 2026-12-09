@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.runtime.Composable
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 
@@ -31,6 +32,7 @@ fun ResetAppDialog(
             "Syna data on this device once the reset completes. It cannot be undone. " +
             "You will need a new invitation to create an identity again.",
         icon = Icons.Rounded.DeleteForever,
+        tone = GlassDialogTone.DANGER,
         actions = {
             GlassButton(
                 text = "Cancel",

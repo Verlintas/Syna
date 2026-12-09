@@ -1,24 +1,20 @@
 package com.syna.app.ui.next.screens.profile
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -33,7 +29,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Verified
@@ -48,21 +43,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassCircularProgress
 import com.syna.app.ui.next.media.rememberAvatarImage
-import com.syna.app.ui.next.screens.qr.QrCodeImage
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
@@ -73,11 +62,9 @@ import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.controls.GlassTextField
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
-import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.SynaPanel
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
-import com.syna.app.ui.next.screens.home.ReviewPanel
 import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.home.ProfileIdentityUi
 import com.syna.app.ui.next.state.home.ProfilePhotoAction
@@ -87,13 +74,10 @@ import com.syna.app.ui.next.state.home.ProfileSettingGroupUi
 import com.syna.app.ui.next.state.home.ProfileSettingRowUi
 import com.syna.app.ui.next.state.home.ServerHealth
 import com.syna.app.ui.next.state.home.serverHealthLabel
-import com.syna.app.ui.next.state.home.serverRoleDescription
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
-import kotlin.math.abs
 
 /**
  * The identity hero.
@@ -111,7 +95,9 @@ fun IdentityHero(
     onCopyId: () -> Unit,
     onEditName: () -> Unit,
     onEditPhoto: () -> Unit,
-    onShareQr: () -> Unit,
+    // The QR has one home: the profile top bar. Kept as an optional parameter so
+    // existing callers stay source-compatible.
+    onShareQr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSynaColors.current
@@ -158,21 +144,13 @@ fun IdentityHero(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = spacing.md)
-                .clip(RoundedCornerShape(LocalSynaRadii.current.sm))
-                .background(colors.surfaceRaised.copy(alpha = 0.5f))
-                .padding(start = spacing.md, top = spacing.xs, bottom = spacing.xs),
+                .padding(top = spacing.md),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             Text(
-                text = "syna:",
-                style = type.mono,
-                color = colors.inkTertiary,
-                maxLines = 1,
-            )
-            Text(
-                text = identity.shortId,
+                // One identity string for the whole destination.
+                text = synaIdLabel(identity.synaIdHuman),
                 style = type.monoStrong,
                 color = colors.inkSecondary,
                 maxLines = 1,
@@ -183,7 +161,7 @@ fun IdentityHero(
                 icon = Icons.Rounded.ContentCopy,
                 contentDescription = "Copy Syna ID",
                 onClick = onCopyId,
-                size = 40.dp,
+                size = sizes.touchTarget,
                 iconSize = sizes.iconXs,
             )
         }
@@ -209,16 +187,20 @@ fun IdentityHero(
                 size = SynaButtonSize.SMALL,
                 leadingIcon = Icons.Rounded.PhotoLibrary,
             )
-            GlassButton(
-                text = "Share QR",
-                onClick = onShareQr,
-                variant = SynaButtonVariant.TONAL,
-                size = SynaButtonSize.SMALL,
-                leadingIcon = Icons.Rounded.QrCode2,
-            )
         }
 
     }
+}
+
+/** The single canonical identity string, e.g. `syna:7f3a9c2e…d005`. */
+internal fun synaIdLabel(raw: String): String {
+    val trimmed = raw.trim().removePrefix("syna:")
+    val compact = if (trimmed.length <= 28) {
+        trimmed
+    } else {
+        "${trimmed.take(8)}…${trimmed.takeLast(4)}"
+    }
+    return if (compact.isEmpty()) "syna:" else "syna:$compact"
 }
 
 @Composable
@@ -266,7 +248,9 @@ private fun IdentityDetails(
                 color = colors.ink,
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() },
             )
             if (identity.verified) {
                 Icon(
@@ -313,7 +297,10 @@ fun ProfileServerCard(
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    ReviewPanel(modifier = modifier) {
+    SynaPanel(
+        modifier = modifier,
+        contentPadding = PaddingValues(spacing.lg),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -516,92 +503,8 @@ private fun iconFor(setting: ProfileSetting) = when (setting) {
 }
 
 /**
- * A deterministic, non-scannable QR-like mark for milestone 2 reviews. The
- * real encoder remains in the QR data layer and is wired in integration.
+ * Edits the display name that contacts and server members see.
  */
-@Composable
-fun ContactCodePreview(
-    seed: String,
-    modifier: Modifier = Modifier,
-    contentDescription: String = "Contact code preview",
-) {
-    val colors = LocalSynaColors.current
-    Canvas(
-        modifier = modifier
-            .clip(RoundedCornerShape(LocalSynaRadii.current.md))
-            .background(colors.surface)
-            .semantics { this.contentDescription = contentDescription },
-    ) {
-        drawContactCode(seed = seed, colors = colors)
-    }
-}
-
-private fun DrawScope.drawContactCode(
-    seed: String,
-    colors: com.syna.app.ui.next.theme.SynaColors,
-) {
-    val modules = 25
-    val quiet = 2
-    val total = modules + quiet * 2
-    val cell = size.minDimension / total
-    fun module(x: Int, y: Int): Boolean {
-        if (x < 0 || y < 0 || x >= modules || y >= modules) return false
-        val finder: Boolean = when {
-            x in 0..6 && y in 0..6 -> {
-                val edge = x == 0 || y == 0 || x == 6 || y == 6
-                val center = x in 2..4 && y in 2..4
-                edge || center
-            }
-            x in modules - 7..modules - 1 && y in 0..6 -> {
-                val lx = x - (modules - 7)
-                val edge = lx == 0 || y == 0 || lx == 6 || y == 6
-                val center = lx in 2..4 && y in 2..4
-                edge || center
-            }
-            x in 0..6 && y in modules - 7..modules - 1 -> {
-                val ly = y - (modules - 7)
-                val edge = x == 0 || ly == 0 || x == 6 || ly == 6
-                val center = x in 2..4 && ly in 2..4
-                edge || center
-            }
-            (x < 8 && y < 8) || (x > modules - 9 && y < 8) || (x < 8 && y > modules - 9) -> false
-            else -> {
-                var h = seed.hashCode() xor (x * 73_856_093) xor (y * 19_349_663)
-                h = h xor (h ushr 16)
-                h *= -2_048_147_547
-                h = h xor (h ushr 13)
-                (h ushr 5) and 1 == 1
-            }
-        }
-        return finder
-    }
-    for (y in 0 until modules) {
-        for (x in 0 until modules) {
-            if (!module(x, y)) continue
-            drawRect(
-                color = colors.ink,
-                topLeft = Offset(
-                    x = (x + quiet) * cell,
-                    y = (y + quiet) * cell,
-                ),
-                size = Size(cell + 0.2f, cell + 0.2f),
-            )
-        }
-    }
-    // A quiet accent corner prevents the preview from pretending to be a
-    // complete machine-readable code while still using the active token.
-    drawCircle(
-        color = colors.accent,
-        radius = cell * 1.4f,
-        center = Offset((quiet + modules - 3.5f) * cell, (quiet + modules - 3.5f) * cell),
-    )
-    drawCircle(
-        color = colors.surface,
-        radius = cell * 0.55f,
-        center = Offset((quiet + modules - 3.5f) * cell, (quiet + modules - 3.5f) * cell),
-    )
-}
-
 @Composable
 fun EditNameSheet(
     visible: Boolean,
@@ -757,78 +660,4 @@ private fun ProfilePhotoRow(
         },
         onClick = onClick,
     )
-}
-
-@Composable
-fun ShareCodeSheet(
-    visible: Boolean,
-    identity: ProfileIdentityUi,
-    onDismiss: () -> Unit,
-    onCopyId: () -> Unit,
-    onShare: () -> Unit,
-) {
-    val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
-    val spacing = LocalSynaSpacing.current
-    GlassSheet(
-        visible = visible,
-        onDismissRequest = onDismiss,
-        title = "Share contact code",
-        description = "Anyone on this server can scan or paste this identity to start a verified conversation.",
-        actions = {
-            GlassButton(
-                text = "Copy ID",
-                onClick = onCopyId,
-                variant = SynaButtonVariant.GHOST,
-                size = SynaButtonSize.SMALL,
-                leadingIcon = Icons.Rounded.ContentCopy,
-            )
-            GlassButton(
-                text = "Open QR",
-                onClick = {
-                    onDismiss()
-                    onShare()
-                },
-                size = SynaButtonSize.SMALL,
-                leadingIcon = Icons.Rounded.QrCode2,
-            )
-        },
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            QrCodeImage(
-                payload = "syna:${identity.synaIdHuman.removePrefix("syna:")}",
-                modifier = Modifier
-                    .widthIn(max = 248.dp)
-                    .padding(horizontal = spacing.xs),
-                contentDescription = "Syna ID QR code for ${identity.displayName}",
-            )
-            Text(
-                text = identity.displayName,
-                style = type.title,
-                color = colors.ink,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = spacing.md),
-            )
-            Text(
-                text = "syna:${identity.synaIdHuman.removePrefix("syna:")}",
-                style = type.mono,
-                color = colors.inkSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = spacing.xs),
-            )
-            Text(
-                text = "Anyone with this code can add you on this server. It contains no message " +
-                    "content or account password.",
-                style = type.caption,
-                color = colors.inkTertiary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .padding(top = spacing.sm)
-                    .widthIn(max = 320.dp),
-            )
-        }
-    }
 }

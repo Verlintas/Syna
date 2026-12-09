@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,7 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.SynaOverlayStyle
 import com.syna.app.ui.next.glass.synaGlass
 import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaColors
@@ -41,11 +46,15 @@ import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaMotion
 import kotlinx.coroutines.delay
 
+/** Visual tone for a toast. Failures read as errors, not as neutral news. */
+enum class GlassToastTone { NEUTRAL, ERROR }
+
 /** Data carried by one toast. Kept immutable so AnimatedVisibility can hold it. */
 data class GlassToastData(
     val message: String,
     val icon: ImageVector? = null,
     val supporting: String? = null,
+    val tone: GlassToastTone = GlassToastTone.NEUTRAL,
 )
 
 /**
@@ -68,8 +77,14 @@ class GlassToastState {
         icon: ImageVector? = null,
         supporting: String? = null,
         durationMs: Int = 2_600,
+        tone: GlassToastTone = GlassToastTone.NEUTRAL,
     ) {
-        data = GlassToastData(message = message, icon = icon, supporting = supporting)
+        data = GlassToastData(
+            message = message,
+            icon = icon,
+            supporting = supporting,
+            tone = tone,
+        )
         this.durationMs = durationMs
         visible = true
         token += 1
@@ -123,20 +138,25 @@ fun GlassToastHost(
                     targetOffsetY = { it / 3 },
                 ),
         ) {
-            val toastIcon = state.data.icon
+            val toneError = state.data.tone == GlassToastTone.ERROR
+            val toastIcon = state.data.icon ?: if (toneError) Icons.Rounded.ErrorOutline else null
+            val toastTint = if (toneError) colors.danger else colors.accent
             val supporting = state.data.supporting
             Row(
                 modifier = Modifier
                     .padding(horizontal = spacing.lg, vertical = spacing.md)
                     .widthIn(max = 480.dp)
                     .fillMaxWidth()
+                    // Announced once when it appears; the host is not a live
+                    // ticker, so the region is polite rather than assertive.
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .synaGlass(
                         shape = shape,
-                        tint = colors.sheet.copy(alpha = 0.90f),
+                        tint = colors.sheet.copy(alpha = SynaOverlayStyle.SurfaceAlpha),
                         emphasized = true,
                         elevation = 18.dp,
                     )
-                    .synaRim(shape = shape)
+                    .synaRim(shape = shape, intensity = SynaOverlayStyle.RimIntensity)
                     .padding(horizontal = spacing.lg, vertical = spacing.md),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Start,
@@ -145,7 +165,7 @@ fun GlassToastHost(
                     Icon(
                         imageVector = toastIcon,
                         contentDescription = null,
-                        tint = colors.accent,
+                        tint = toastTint,
                         modifier = Modifier
                             .padding(end = spacing.sm)
                             .size(19.dp),

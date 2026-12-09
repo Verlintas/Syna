@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,8 +19,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
@@ -27,11 +28,11 @@ import com.syna.app.AppIconChangeResult
 import com.syna.app.AppIconChoice
 import com.syna.app.AppIconManager
 import com.syna.app.R
-import com.syna.app.ui.next.controls.GlassBadge
-import com.syna.app.ui.next.controls.GlassBadgeTone
+import com.syna.app.ui.next.controls.GlassCircularProgress
 import com.syna.app.ui.next.controls.GlassListRow
 import com.syna.app.ui.next.controls.GlassSheet
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,10 @@ import kotlinx.coroutines.withContext
  * Launcher icon picker. The aliases are declared in the manifest; this sheet
  * only asks [AppIconManager] to switch the selected alias and re-reads Android's
  * actual state before showing a selection.
+ *
+ * While one alias is being applied every row is disabled and dimmed, the busy
+ * row carries a spinner, and no tap can silently do nothing: the current row has
+ * no click action and the other rows are rejected until the switch completes.
  */
 @Composable
 fun AppIconSettingsSheet(
@@ -52,17 +57,19 @@ fun AppIconSettingsSheet(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val sizes = LocalSynaSizes.current
     val scope = rememberCoroutineScope()
     var current by remember { mutableStateOf<AppIconChoice?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var busyChoice by remember { mutableStateOf<AppIconChoice?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+    val busy = busyChoice != null
 
     LaunchedEffect(visible) {
         if (!visible) return@LaunchedEffect
         status = null
         statusError = false
-        busy = false
+        busyChoice = null
         current = withContext(Dispatchers.IO) {
             runCatching { AppIconManager.currentChoice(context) }
                 .getOrDefault(AppIconChoice.DEFAULT)
@@ -71,7 +78,7 @@ fun AppIconSettingsSheet(
 
     fun choose(choice: AppIconChoice) {
         if (busy || choice == current) return
-        busy = true
+        busyChoice = choice
         status = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -95,7 +102,7 @@ fun AppIconSettingsSheet(
             } else {
                 result.message ?: "The launcher icon could not be changed."
             }
-            busy = false
+            busyChoice = null
         }
     }
 
@@ -106,23 +113,38 @@ fun AppIconSettingsSheet(
         description = "Choose the icon Android shows on your home screen.",
     ) {
         AppIconChoice.entries.forEach { choice ->
+            val busyRow = busyChoice == choice
+            val selected = choice == current
             GlassListRow(
                 title = choice.label,
-                subtitle = if (choice == current) "Current launcher icon" else "Tap to switch",
+                subtitle = when {
+                    busyRow -> "Applying launcher icon…"
+                    selected -> "Current launcher icon"
+                    busy -> "Available when the current switch finishes"
+                    else -> "Tap to switch"
+                },
                 leading = {
                     AppIconPreview(choice)
                 },
                 trailing = {
-                    if (choice == current) {
-                        GlassBadge(
-                            text = "Selected",
-                            tone = GlassBadgeTone.ACCENT,
-                            icon = Icons.Rounded.Check,
+                    when {
+                        busyRow -> GlassCircularProgress(
+                            progress = null,
+                            size = sizes.iconMd,
+                            strokeWidth = 2.dp,
+                            contentDescription = "Applying ${choice.label} icon",
+                        )
+                        selected -> Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(sizes.iconSm),
                         )
                     }
                 },
-                selected = choice == current,
-                onClick = { choose(choice) },
+                selected = selected,
+                enabled = !busy,
+                onClick = if (busy || selected) null else ({ choose(choice) }),
             )
         }
         status?.let {

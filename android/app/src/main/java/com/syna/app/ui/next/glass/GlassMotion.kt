@@ -10,12 +10,52 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
+import com.syna.app.ui.next.theme.SynaDimens
 import com.syna.app.ui.next.theme.SynaMotion
 import kotlinx.coroutines.delay
+
+/**
+ * One material for every floating overlay: menus, toasts, tooltips and the
+ * small floating badges. They previously drifted apart (0.90/0.94/0.96), which
+ * made side-by-side overlays look like different materials.
+ *
+ * The values are opacity fractions applied to the theme tokens, never colour
+ * literals.
+ */
+object SynaOverlayStyle {
+    /** Surface fill opacity for a floating glass panel. */
+    const val SurfaceAlpha = 0.94f
+    /** Hairline opacity for dividers/edges inside a floating overlay. */
+    const val HairlineAlpha = 0.10f
+    /** Static rim brightness for a floating overlay. */
+    const val RimIntensity = 1.05f
+}
+
+/**
+ * True for a 320–359dp window. Glows are trimmed there so the halo cannot be
+ * clipped by the window edge or bleed onto a neighbouring control.
+ *
+ * Reads the window constraints rather than the control's measured width, so it
+ * is safe to call before layout.
+ */
+@Composable
+fun synaCompactWidth(): Boolean {
+    val width = LocalWindowInfo.current.containerDpSize.width
+    return width.isSpecified && width < SynaDimens.breakpoints.compactWidth
+}
+
+/** The accent-glow elevation/alpha for the current window width. */
+@Composable
+fun synaGlowElevation(full: Dp): Dp = if (synaCompactWidth()) full * 0.55f else full
+
+@Composable
+fun synaGlowAlpha(full: Float): Float = if (synaCompactWidth()) full * 0.65f else full
 
 /**
  * A one-shot reveal for content that appears as a result of navigation or a

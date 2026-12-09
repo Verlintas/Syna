@@ -23,6 +23,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassCircularProgress
@@ -67,11 +69,18 @@ fun SearchScreen(
     SynaWithViewport(modifier = modifier) { viewport ->
         SynaScaffold(
             header = {
-                SearchHeader(
-                    serverName = state.serverName,
-                    avatarPath = state.avatarPath,
-                    onClose = callbacks.onClose,
-                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    SearchHeader(
+                        serverName = state.serverName,
+                        avatarPath = state.avatarPath,
+                        onClose = callbacks.onClose,
+                        modifier = Modifier.widthIn(max = viewport.contentMaxWidth),
+                        gutter = viewport.gutter,
+                    )
+                }
             },
             content = { scaffoldModifier ->
                 Box(
@@ -141,20 +150,23 @@ fun SearchScreen(
                                         HomeSectionLabel(
                                             text = section.title,
                                             count = section.count,
-                                            modifier = Modifier.padding(top = spacing.md),
+                                            modifier = Modifier
+                                                .padding(top = spacing.md)
+                                                .semantics { heading() },
                                         )
                                     }
                                     when (section.scope) {
-                                        SearchScope.PEOPLE -> state.people.forEach { person ->
+                                        SearchScope.PEOPLE -> state.people.forEachIndexed { index, person ->
                                             item(key = "person-${person.id}") {
                                                 PersonResultRow(
                                                     person = person,
                                                     onClick = { callbacks.onOpenPerson(person.id) },
+                                                    showDivider = index != state.people.lastIndex,
                                                 )
                                             }
                                         }
 
-                                        SearchScope.MESSAGES -> state.messages.forEach { message ->
+                                        SearchScope.MESSAGES -> state.messages.forEachIndexed { index, message ->
                                             item(key = "message-${message.id}") {
                                                 MessageResultRow(
                                                     message = message,
@@ -170,15 +182,17 @@ fun SearchScreen(
                                                             }
                                                         }
                                                         ?.avatarPath,
+                                                    showDivider = index != state.messages.lastIndex,
                                                 )
                                             }
                                         }
 
-                                        SearchScope.FILES -> state.files.forEach { file ->
+                                        SearchScope.FILES -> state.files.forEachIndexed { index, file ->
                                             item(key = "file-${file.id}") {
                                                 FileResultRow(
                                                     file = file,
                                                     onClick = { callbacks.onOpenFile(file.id) },
+                                                    showDivider = index != state.files.lastIndex,
                                                 )
                                             }
                                         }

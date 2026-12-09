@@ -121,7 +121,7 @@ data class ChatSummary(
     val presenceLabel: String
         get() = when {
             typing -> "typing…"
-            kind == ChatKind.GROUP -> "$memberCount members"
+            kind == ChatKind.GROUP -> pluralize(memberCount, "member")
             presence == Presence.ONLINE -> "Online"
             presence == Presence.AWAY -> "Away"
             presence == Presence.OFFLINE -> "Offline"
@@ -132,7 +132,10 @@ data class ChatSummary(
     val accessibilityLabel: String
         get() = buildString {
             append(title)
-            if (kind == ChatKind.GROUP) append(", group, $memberCount members")
+            if (kind == ChatKind.GROUP) {
+                append(", group, ")
+                append(pluralize(memberCount, "member"))
+            }
             if (pinned) append(", pinned")
             if (muted) append(", muted")
             if (hasUnread) append(", $unreadCount unread")
@@ -427,8 +430,7 @@ data class ProfileServerUi(
     val memberLabel: String
         get() = when {
             memberCount <= 0 -> "Server"
-            memberCount == 1 -> "1 member"
-            else -> "$memberCount members"
+            else -> pluralize(memberCount, "member")
         }
 }
 

@@ -10,9 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +26,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassBadge
@@ -98,6 +100,9 @@ fun GroupMemberRow(
     onClick: () -> Unit,
     onAction: (GroupMemberAction) -> Unit,
     modifier: Modifier = Modifier,
+    canPromote: Boolean = canManage,
+    canRemove: Boolean = canManage,
+    canTransferOwnership: Boolean = canTransfer,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
@@ -108,7 +113,14 @@ fun GroupMemberRow(
     val shape = RoundedCornerShape(radii.sm)
     var menuOpen by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
-    val press = rememberSynaPressState(enabled = true)
+    val press = rememberSynaPressState(enabled = !member.isSelf)
+    // A self row is a label, not an action. The owner can never be demoted,
+    // removed or replaced from their own row; the menu only appears when at
+    // least one real action is available.
+    val canChangeRole = canPromote && !isOwner && !member.isSelf
+    val canRemoveMember = canRemove && !isOwner && !member.isSelf
+    val canTransferMember = canTransferOwnership && !isOwner && !member.isSelf
+    val showActions = canChangeRole || canRemoveMember || canTransferMember
     val pressTint by animateColorAsState(
         targetValue = if (press.pressed) {
             colors.ink.copy(alpha = 0.035f)
@@ -136,11 +148,13 @@ fun GroupMemberRow(
             .clickable(
                 interactionSource = press.interactionSource,
                 indication = null,
+                enabled = !member.isSelf,
                 role = Role.Button,
                 onClickLabel = "Open ${member.name}",
                 onClick = onClick,
             )
-            .synaFocusRing(visible = focused, shape = shape)
+            .synaFocusRing(visible = focused && !member.isSelf, shape = shape)
+            .semantics { if (member.isSelf) disabled() }
             .padding(horizontal = spacing.xs, vertical = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -150,9 +164,9 @@ fun GroupMemberRow(
             online = member.online,
             selected = isOwner,
             contentDescription = member.name,
-            modifier = Modifier
-                .clip(CircleShape)
-                .padding(end = spacing.sm),
+            // The avatar owns its ring bounds; clipping here cut the selected
+            // ring off at every edge.
+            modifier = Modifier.padding(end = spacing.sm),
         )
         Column(
             modifier = Modifier
@@ -207,7 +221,7 @@ fun GroupMemberRow(
                 }
             }
         }
-        if (!member.isSelf && (canManage || canTransfer)) {
+        if (showActions) {
             GlassMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
@@ -230,7 +244,7 @@ fun GroupMemberRow(
                             },
                         ),
                     )
-                    if (canManage) {
+                    if (canChangeRole) {
                         add(
                             GlassMenuItem(
                                 label = if (member.role == GroupRole.ADMIN) {
@@ -250,6 +264,8 @@ fun GroupMemberRow(
                                 },
                             ),
                         )
+                    }
+                    if (canRemoveMember) {
                         add(
                             GlassMenuItem(
                                 label = "Remove from group",
@@ -261,7 +277,7 @@ fun GroupMemberRow(
                             ),
                         )
                     }
-                    if (canTransfer) {
+                    if (canTransferMember) {
                         add(
                             GlassMenuItem(
                                 label = "Transfer ownership",
@@ -276,7 +292,7 @@ fun GroupMemberRow(
                 },
                 anchor = {
                     GlassIconButton(
-                        icon = Icons.Rounded.Shield,
+                        icon = Icons.Rounded.MoreHoriz,
                         contentDescription = "Actions for ${member.name}",
                         onClick = { menuOpen = true },
                         size = sizes.controlSmall,

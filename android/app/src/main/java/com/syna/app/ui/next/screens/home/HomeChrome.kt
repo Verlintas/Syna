@@ -300,11 +300,18 @@ fun ServerGlyph(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .size(sizes.badgeDot)
-                .synaAccentGlow(
-                    shape = CircleShape,
-                    color = status,
-                    elevation = 8.dp,
-                    alpha = if (health == ServerHealth.SYNCING) 0.42f else 0f,
+                .then(
+                    if (health == ServerHealth.SYNCING) {
+                        // Glow uses the shared accent-glow default alpha; no
+                        // screen-local opacity override.
+                        Modifier.synaAccentGlow(
+                            shape = CircleShape,
+                            color = status,
+                            elevation = 8.dp,
+                        )
+                    } else {
+                        Modifier
+                    },
                 )
                 .clip(CircleShape)
                 .background(status)

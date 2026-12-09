@@ -29,7 +29,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -76,7 +80,8 @@ fun GlassTabs(
             .fillMaxWidth()
             .alpha(dimAlpha)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = spacing.xs),
+            .padding(horizontal = spacing.xs)
+            .semantics { collectionInfo = CollectionInfo(rowCount = 1, columnCount = tabs.size) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEachIndexed { index, title ->
@@ -114,7 +119,6 @@ fun GlassTabs(
                         enabled = enabled,
                         role = Role.Tab,
                         indication = null,
-                        onClickLabel = title,
                         onClick = {
                             if (!isSelected) {
                                 haptics.selectionTick()
@@ -125,7 +129,15 @@ fun GlassTabs(
                         },
                     )
                     .synaFocusRing(visible = focused && enabled, shape = tabShape)
-                    .semantics { this.selected = isSelected }
+                    .semantics {
+                        this.selected = isSelected
+                        collectionItemInfo = CollectionItemInfo(
+                            rowIndex = 0,
+                            rowSpan = 1,
+                            columnIndex = index,
+                            columnSpan = 1,
+                        )
+                    }
                     .padding(horizontal = spacing.md),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -183,7 +195,8 @@ fun GlassTabsWithCounts(
             .fillMaxWidth()
             .alpha(dimAlpha)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = spacing.xs),
+            .padding(horizontal = spacing.xs)
+            .semantics { collectionInfo = CollectionInfo(rowCount = 1, columnCount = tabs.size) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEachIndexed { index, (title, count) ->
@@ -221,7 +234,6 @@ fun GlassTabsWithCounts(
                         enabled = enabled,
                         role = Role.Tab,
                         indication = null,
-                        onClickLabel = title,
                         onClick = {
                             if (!isSelected) {
                                 haptics.selectionTick()
@@ -232,7 +244,15 @@ fun GlassTabsWithCounts(
                         },
                     )
                     .synaFocusRing(visible = focused && enabled, shape = tabShape)
-                    .semantics { this.selected = isSelected }
+                    .semantics {
+                        this.selected = isSelected
+                        collectionItemInfo = CollectionItemInfo(
+                            rowIndex = 0,
+                            rowSpan = 1,
+                            columnIndex = index,
+                            columnSpan = 1,
+                        )
+                    }
                     .padding(horizontal = spacing.md),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

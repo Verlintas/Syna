@@ -46,9 +46,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.media.rememberAvatarImage
@@ -64,7 +66,7 @@ import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaFocusRing
-import com.syna.app.ui.next.screens.home.HomeSectionLabel
+import com.syna.app.ui.next.glass.synaPress
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
 import com.syna.app.ui.next.screens.home.ServerGlyph
@@ -82,24 +84,26 @@ import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaDimens
 import com.syna.app.ui.next.theme.SynaMotion
+import kotlinx.coroutines.delay
 
 @Composable
 fun ContactsHeader(
     state: ContactsScreenState,
     onAddContact: () -> Unit,
     modifier: Modifier = Modifier,
+    gutter: Dp = SynaDimens.spacing.xl,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    val largeText = LocalDensity.current.fontScale >= 1.45f
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.xl)
-            .padding(top = spacing.md, bottom = spacing.sm),
+            .padding(horizontal = gutter)
+            .padding(vertical = spacing.sm),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -109,16 +113,24 @@ fun ContactsHeader(
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = "Contacts",
-                        style = if (largeText) type.heading else type.screenTitle,
+                        style = type.heading,
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
                     )
                     if (state.contacts.isNotEmpty()) {
                         GlassBadge(
                             text = state.contacts.size.toString(),
                             tone = GlassBadgeTone.NEUTRAL,
-                            modifier = Modifier.padding(start = spacing.sm, bottom = 3.dp),
+                            modifier = Modifier
+                                .padding(start = spacing.sm, bottom = 3.dp)
+                                .semantics {
+                                    contentDescription = pluralize(
+                                        state.contacts.size,
+                                        "contact",
+                                    )
+                                },
                         )
                     }
                 }
@@ -132,9 +144,11 @@ fun ContactsHeader(
                     if (state.serverName.isNotBlank()) {
                         ServerGlyph(
                             name = state.serverName,
-                            size = 18.dp,
+                            size = sizes.iconSm,
                             avatarPath = state.avatarPath,
                         )
+                    } else {
+                        TokenOrnament(modifier = Modifier.size(sizes.iconSm), compact = true)
                     }
                     Text(
                         text = buildString {
@@ -144,7 +158,7 @@ fun ContactsHeader(
                                 append(pluralize(state.pendingCount, "request"))
                             }
                         },
-                        style = type.bodySmall,
+                        style = type.caption,
                         color = colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -194,6 +208,7 @@ fun ContactRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .synaPress(press)
                 .clip(shape)
                 .background(pressTint)
                 .onFocusChanged { focused = it.isFocused }
@@ -201,13 +216,13 @@ fun ContactRow(
                     interactionSource = press.interactionSource,
                     indication = null,
                     role = Role.Button,
-                    onClickLabel = "Open ${contact.displayName}",
+                    onClickLabel = "Open contact",
                     onClick = onClick,
                 )
                 .synaFocusRing(visible = focused, shape = shape)
                 .semantics { contentDescription = contact.accessibilityLabel }
                 .defaultMinSize(minHeight = sizes.listRowMinHeight)
-                .padding(end = spacing.lg),
+                .padding(vertical = spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
@@ -236,7 +251,7 @@ fun ContactRow(
                     if (contact.verified) {
                         Icon(
                             imageVector = Icons.Rounded.Verified,
-                            contentDescription = "Verified identity",
+                            contentDescription = null,
                             tint = colors.accent,
                             modifier = Modifier.size(14.dp),
                         )
@@ -244,7 +259,7 @@ fun ContactRow(
                 }
                 Text(
                     text = contact.handle,
-                    style = type.mono,
+                    style = type.bodySmall,
                     color = colors.inkTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -295,7 +310,7 @@ fun ContactRow(
         }
         if (showDivider) {
             GlassDivider(
-                insetStart = spacing.lg + sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md,
+                insetStart = sizes.avatarMd + sizes.avatarRingGap * 2f + spacing.md,
             )
         }
     }
@@ -320,7 +335,7 @@ fun ContactRequestRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.lg, vertical = spacing.md),
+            .padding(vertical = spacing.md),
     ) {
         Row(
             verticalAlignment = Alignment.Top,
@@ -389,7 +404,7 @@ fun ContactRequestRow(
             )
         }
     }
-    GlassDivider(insetStart = spacing.lg, insetEnd = spacing.lg)
+    GlassDivider()
 }
 
 /**
@@ -412,6 +427,7 @@ fun ContactsEmptyPanel(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val largeText = LocalDensity.current.fontScale >= 1.45f
     val title = when (reason) {
         ContactsEmptyReason.NO_CONTACTS -> "No contacts yet"
         ContactsEmptyReason.NO_SEARCH_MATCHES -> "Nobody here matches"
@@ -433,26 +449,33 @@ fun ContactsEmptyPanel(
             .padding(horizontal = spacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (serverName.isNotBlank()) {
-            ServerGlyph(
-                name = serverName,
-                size = 112.dp,
-                selected = true,
-                avatarPath = avatarPath,
-            )
-        } else {
-            TokenOrnament(modifier = Modifier.size(112.dp), compact = true)
+        // At 320dp/200% the ornamental mark would push the recovery action
+        // below the fold, so only the copy is drawn. Otherwise it is capped at
+        // a size that still leaves room for the actions.
+        if (!largeText) {
+            if (serverName.isNotBlank()) {
+                ServerGlyph(
+                    name = serverName,
+                    size = 96.dp,
+                    selected = true,
+                    avatarPath = avatarPath,
+                )
+            } else {
+                TokenOrnament(modifier = Modifier.size(96.dp), compact = true)
+            }
         }
         Text(
             text = title,
-            style = type.heading,
+            style = if (largeText) type.title else type.heading,
             color = colors.ink,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = spacing.lg),
+            modifier = Modifier
+                .padding(top = if (largeText) spacing.sm else spacing.lg)
+                .semantics { heading() },
         )
         Text(
             text = body,
-            style = type.body,
+            style = if (largeText) type.bodySmall else type.body,
             color = colors.inkSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier
@@ -527,36 +550,61 @@ fun AddContactSheet(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
+    val reduced = LocalSynaReducedMotion.current
     var query by rememberSaveable { mutableStateOf("") }
     var showError by remember { mutableStateOf(false) }
+    // QR scanning and sharing launch another activity. The sheet must finish
+    // its exit before that happens so no dialog stays composed under the
+    // external surface. The action is held until the retained exit is done.
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     LaunchedEffect(visible) {
         if (!visible) {
             query = ""
             showError = false
         }
     }
+    LaunchedEffect(visible, pendingAction, reduced) {
+        if (!visible) {
+            val action = pendingAction ?: return@LaunchedEffect
+            if (!reduced) delay(SynaMotion.SheetMs.toLong())
+            pendingAction = null
+            action()
+        }
+    }
     GlassSheet(
         visible = visible,
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            pendingAction = null
+            onDismiss()
+        },
         title = "Add a contact",
         description = "Paste a Syna ID or an invite link from this server.",
         actions = {
             GlassButton(
                 text = "Cancel",
-                onClick = onDismiss,
+                onClick = {
+                    pendingAction = null
+                    onDismiss()
+                },
                 variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.SMALL,
             )
             GlassButton(
                 text = "Scan QR",
-                onClick = onScanQr,
+                onClick = {
+                    pendingAction = onScanQr
+                    onDismiss()
+                },
                 variant = SynaButtonVariant.SECONDARY,
                 size = SynaButtonSize.SMALL,
                 leadingIcon = Icons.Rounded.QrCode2,
             )
             GlassButton(
                 text = "Share my invite",
-                onClick = onShareInvite,
+                onClick = {
+                    pendingAction = onShareInvite
+                    onDismiss()
+                },
                 variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.SMALL,
                 leadingIcon = Icons.Rounded.Share,

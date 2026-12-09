@@ -71,6 +71,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -94,7 +95,7 @@ import com.syna.app.ui.next.state.chat.PendingAttachmentUi
 import com.syna.app.ui.next.state.chat.ReplyTargetUi
 import com.syna.app.ui.next.state.chat.SettingsActions
 import com.syna.app.ui.next.state.chat.VoiceRecordingUi
-import com.syna.app.ui.next.state.chat.formatFileSize
+import com.syna.app.ui.next.media.formatMediaSize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaRadii
 import com.syna.app.ui.next.theme.LocalSynaReducedMotion
@@ -497,79 +498,99 @@ fun PendingAttachments(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
-    FlowRow(
+    val context = LocalContext.current
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-        verticalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
-        pending.forEach { item ->
-            Row(
-                modifier = Modifier
-                    .widthIn(max = sizes.menuMaxWidth)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(radii.sm))
-                    .background(colors.surfaceRaised)
-                    .padding(start = spacing.sm, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = if (item.option == AttachmentOption.PHOTO ||
-                        item.option == AttachmentOption.CAMERA
-                    ) {
-                        Icons.Rounded.InsertPhoto
-                    } else {
-                        Icons.Rounded.Folder
-                    },
-                    contentDescription = null,
-                    tint = if (item.failed) colors.danger else colors.accent,
-                    modifier = Modifier.size(sizes.iconMd),
-                )
-                Column(
+        if (pending.size > 1) {
+            Text(
+                text = pendingCountLabel(pending.size),
+                style = type.micro,
+                color = colors.inkTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = spacing.xxs),
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            pending.forEach { item ->
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = spacing.sm),
+                        .widthIn(max = sizes.menuMaxWidth)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(radii.sm))
+                        .background(colors.surfaceRaised)
+                        .padding(start = spacing.sm, end = spacing.xs, top = spacing.xs, bottom = spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = item.name,
-                        style = type.caption,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = when {
-                            item.failed -> "Upload failed"
-                            item.isUploading -> formatFileSize(item.bytes)
-                            else -> formatFileSize(item.bytes)
+                    Icon(
+                        imageVector = if (item.option == AttachmentOption.PHOTO ||
+                            item.option == AttachmentOption.CAMERA
+                        ) {
+                            Icons.Rounded.InsertPhoto
+                        } else {
+                            Icons.Rounded.Folder
                         },
-                        style = type.micro,
-                        color = if (item.failed) colors.danger else colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        contentDescription = null,
+                        tint = if (item.failed) colors.danger else colors.accent,
+                        modifier = Modifier.size(sizes.iconMd),
                     )
-                    if (item.isUploading) {
-                        GlassLinearProgress(
-                            progress = item.progress,
-                            modifier = Modifier.padding(top = 3.dp),
-                            height = 3.dp,
-                            contentDescription = "Uploading ${item.name}",
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = spacing.sm),
+                    ) {
+                        Text(
+                            text = item.name,
+                            style = type.caption,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Text(
+                            text = when {
+                                item.failed -> "Upload failed"
+                                item.isUploading -> "${formatMediaSize(context, item.bytes)} · " +
+                                    "${(item.progress.coerceIn(0f, 1f) * 100).toInt()}%"
+                                else -> formatMediaSize(context, item.bytes)
+                            },
+                            style = type.micro,
+                            color = if (item.failed) colors.danger else colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.isUploading) {
+                            GlassLinearProgress(
+                                progress = item.progress,
+                                modifier = Modifier.padding(top = 3.dp),
+                                height = 3.dp,
+                                contentDescription = "Uploading ${item.name}",
+                            )
+                        }
                     }
+                    GlassIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Remove ${item.name}",
+                        onClick = { onRemove(item.id) },
+                        size = sizes.controlSmall,
+                        iconSize = sizes.iconSm,
+                        tone = SynaIconTone.GLASS,
+                    )
                 }
-                GlassIconButton(
-                    icon = Icons.Rounded.Close,
-                    contentDescription = "Remove ${item.name}",
-                    onClick = { onRemove(item.id) },
-                    size = sizes.controlSmall,
-                    iconSize = sizes.iconSm,
-                    tone = SynaIconTone.GLASS,
-                )
             }
         }
     }
 }
+
+/** Plural-aware pending count; never renders "1 files". */
+private fun pendingCountLabel(count: Int): String =
+    if (count == 1) "1 file" else "$count files"
 
 /** Burn-after-read policy is visible while composing, not hidden in a menu. */
 @Composable
@@ -646,7 +667,6 @@ fun VoiceRecorderBar(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
-    val reduced = LocalSynaReducedMotion.current
     val cancel = recording.cancelArmed
     BoxWithConstraints(
         modifier = modifier
@@ -662,44 +682,16 @@ fun VoiceRecorderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
-            if (!compact) {
-                val dotColor = if (cancel) colors.danger else colors.accent
-                val pulse = if (reduced) {
-                    0.5f
-                } else {
-                    val transition = rememberInfiniteTransition(label = "syna-recording-pulse")
-                    val value by transition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1_000, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart,
-                        ),
-                        label = "syna-recording-pulse-phase",
-                    )
-                    value
-                }
-                Box(
-                    modifier = Modifier.size(22.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (!reduced) {
-                            val radius = size.minDimension / 2f
-                            drawCircle(
-                                color = dotColor.copy(alpha = 0.22f * (1f - pulse)),
-                                radius = radius * (0.52f + 0.48f * pulse),
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                }
-            }
+            // Cancel is always visible: a recording must be discardable without
+            // guessing a hidden swipe, including at compact widths.
+            GlassIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Cancel recording",
+                onClick = onCancel,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconSm,
+                tone = SynaIconTone.GLASS,
+            )
             Text(
                 text = formatElapsed(recording.elapsedMs),
                 style = type.monoStrong,
@@ -757,6 +749,10 @@ fun formatElapsed(elapsedMs: Long): String {
  * A compact waveform used by voice bubbles and the recorder. The inactive bars
  * are secondary ink; the played portion is the active accent. It is a plain
  * Canvas so a long recording does not allocate one composable per bar.
+ *
+ * When [animate] is true this is an approved continuous state indicator for
+ * live recording/playback; reduced motion freezes it at the static bar heights.
+ * No other caller may switch the loop on for decoration.
  */
 @Composable
 fun VoiceWaveformBars(

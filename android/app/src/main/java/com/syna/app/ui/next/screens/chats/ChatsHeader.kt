@@ -2,6 +2,7 @@ package com.syna.app.ui.next.screens.chats
 
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassCount
@@ -55,14 +59,17 @@ import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.home.ChatsCallbacks
 import com.syna.app.ui.next.state.home.ChatsScreenState
 import com.syna.app.ui.next.state.home.conversationCountLabel
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.state.home.serverRoleDescription
 import com.syna.app.ui.next.state.home.unreadTotalLabel
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaElevation
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
+import com.syna.app.ui.next.theme.SynaDimens
 import com.syna.app.ui.next.theme.SynaMotion
 
 /**
@@ -79,17 +86,17 @@ fun ChatsHeader(
     callbacks: ChatsCallbacks,
     onNewConversation: () -> Unit,
     modifier: Modifier = Modifier,
+    gutter: Dp = SynaDimens.spacing.xl,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    val sizes = LocalSynaSizes.current
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.xl)
-            .padding(top = spacing.md, bottom = spacing.sm),
+            .padding(horizontal = gutter)
+            .padding(vertical = spacing.sm),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -115,9 +122,11 @@ fun ChatsHeader(
         ) {
             Text(
                 text = "Chats",
-                style = type.screenTitle,
+                style = type.heading,
                 color = colors.ink,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
             )
             if (state.activeChats.isNotEmpty()) {
                 GlassCount(
@@ -147,6 +156,7 @@ private fun ServerSwitcherDropdown(
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
     val elevation = LocalSynaElevation.current
+    val reduced = LocalSynaReducedMotion.current
     val press = rememberSynaPressState(enabled = true, releaseHaptic = false)
     val shape = RoundedCornerShape(radii.pill)
     var focused by remember { mutableStateOf(false) }
@@ -216,7 +226,7 @@ private fun ServerSwitcherDropdown(
                 Crossfade(
                     targetState = state.server.copy(unread = 0),
                     modifier = Modifier.weight(1f, fill = false),
-                    animationSpec = tween(SynaMotion.StateSlowMs),
+                    animationSpec = if (reduced) snap() else tween(SynaMotion.StateSlowMs),
                     label = "syna-server-chip",
                 ) { server ->
                     Row(
@@ -270,7 +280,7 @@ private fun ChatsOverflowMenu(
         icon = Icons.Rounded.MoreVert,
         contentDescription = "Chats menu",
         onClick = { expanded = true },
-        iconSize = LocalSynaSizes.current.iconMd,
+        iconSize = LocalSynaSizes.current.iconLg,
     )
     GlassSheet(
         visible = expanded,
@@ -279,7 +289,7 @@ private fun ChatsOverflowMenu(
         description = state.server.name,
         actions = {
             GlassButton(
-                text = "Close",
+                text = "Cancel",
                 onClick = { expanded = false },
                 variant = SynaButtonVariant.GHOST,
                 size = SynaButtonSize.SMALL,
@@ -326,7 +336,7 @@ private fun ChatsOverflowMenu(
             icon = Icons.Rounded.DoneAll,
             title = "Mark all as read",
             subtitle = if (state.unreadTotal > 0) {
-                "Clear ${state.unreadTotal} unread messages."
+                "Clear ${pluralize(state.unreadTotal, "unread message")}."
             } else {
                 "Every conversation is already read."
             },
@@ -341,7 +351,7 @@ private fun ChatsOverflowMenu(
             subtitle = if (state.archivedChats.isEmpty()) {
                 "Nothing archived on this server."
             } else {
-                "${state.archivedChats.size} saved conversations."
+                "${pluralize(state.archivedChats.size, "saved conversation")}."
             },
             onClick = {
                 expanded = false

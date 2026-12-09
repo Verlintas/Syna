@@ -6,6 +6,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,6 +95,7 @@ fun ChatTimeline(
     onCancelQueued: (ChatMessageUi) -> Unit = {},
 ) {
     val spacing = LocalSynaSpacing.current
+    val reducedMotion = LocalSynaReducedMotion.current
     val lastMessageKey = remember(items) {
         items.lastOrNull { it is ChatTimelineItem.Message }?.key
     }
@@ -128,10 +130,17 @@ fun ChatTimeline(
                 is ChatTimelineItem.System -> SystemEventRow(event = item.event)
                 is ChatTimelineItem.Message -> ChatMessageItem(
                     message = item.message,
+                    // Placement fades/slides over the shared state duration;
+                    // reduced motion removes the placement animation entirely so
+                    // a reorder snaps to its final position.
                     modifier = Modifier.animateItem(
-                        fadeInSpec = null,
-                        placementSpec = null,
-                        fadeOutSpec = tween(SynaMotion.StateMs),
+                        fadeInSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                        placementSpec = if (reducedMotion) null else tween(SynaMotion.StateMs),
+                        fadeOutSpec = if (reducedMotion) {
+                            snap()
+                        } else {
+                            tween(SynaMotion.StateMs)
+                        },
                     ),
                     isGroup = isGroup,
                     animateIn = item.key == lastMessageKey,
@@ -303,6 +312,7 @@ fun PinnedBanner(
     val spacing = LocalSynaSpacing.current
     val radii = LocalSynaRadii.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
     val shape = RoundedCornerShape(radii.md)
     val press = rememberSynaPressState(enabled = true)
     val pressTint by animateColorAsState(
@@ -311,7 +321,7 @@ fun PinnedBanner(
         } else {
             colors.transparent
         },
-        animationSpec = tween(SynaMotion.StateMs),
+        animationSpec = if (reduced) snap() else tween(SynaMotion.StateMs),
         label = "pinned-press-tint",
     )
     Row(
@@ -373,8 +383,11 @@ fun PinnedBanner(
 }
 
 /**
- * Typing is a small, local animation. Under reduced motion the dots are a
- * static three-dot glyph, and the header still carries the text label.
+ * Typing is a small, local animation. It is an approved continuous state
+ * indicator (the only place besides recording and the waveform where a loop is
+ * allowed); there is no decorative loop elsewhere on the timeline. Under reduced
+ * motion the dots freeze at their static mid-frame and the text label still
+ * carries the whole meaning.
  */
 @Composable
 fun TypingIndicator(

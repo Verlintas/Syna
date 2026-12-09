@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.SynaOverlayStyle
 import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.theme.LocalSynaAccentBrush
 import com.syna.app.ui.next.theme.LocalSynaColors
@@ -121,7 +122,7 @@ fun GlassBadge(
                 } else {
                     Modifier
                         .background(fill, shape)
-                        .border(0.6.dp, colors.hairline, shape)
+                        .border(0.6.dp, colors.hairline.copy(alpha = SynaOverlayStyle.HairlineAlpha), shape)
                 },
             )
             .clip(shape)
@@ -200,17 +201,19 @@ fun GlassUnreadCount(
         if (reduced || count <= 0) {
             pop.snapTo(1f)
         } else {
-            pop.snapTo(0.8f)
-            pop.animateTo(1.08f, tween(SynaMotion.StateMs / 2, easing = SynaMotion.Decelerate))
-            pop.animateTo(1f, tween(SynaMotion.StateMs / 2, easing = SynaMotion.Standard))
+            // One 260ms pop. The old two 130ms halves were below the visible
+            // animation floor; the settle is now a single perceived motion.
+            pop.snapTo(0.86f)
+            pop.animateTo(1f, tween(SynaMotion.StateMs, easing = SynaMotion.Decelerate))
         }
     }
+    val visibilitySpec = if (reduced) tween<Float>(1) else tween(SynaMotion.StateMs)
     AnimatedVisibility(
         visible = count > 0,
         modifier = modifier,
-        enter = fadeIn(tween(SynaMotion.StateMs)),
-        exit = fadeOut(tween(SynaMotion.StateMs)) +
-            scaleOut(targetScale = 0.8f, animationSpec = tween(SynaMotion.StateMs)),
+        enter = fadeIn(visibilitySpec),
+        exit = fadeOut(visibilitySpec) +
+            scaleOut(targetScale = 0.8f, animationSpec = visibilitySpec),
     ) {
         Box(
             modifier = Modifier

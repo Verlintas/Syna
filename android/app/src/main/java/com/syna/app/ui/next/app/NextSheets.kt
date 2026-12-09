@@ -3,15 +3,14 @@ package com.syna.app.ui.next.app
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -48,8 +47,11 @@ import com.syna.app.ui.next.media.rememberAvatarImage
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
 import com.syna.app.ui.next.screens.home.ServerGlyph
+import com.syna.app.ui.next.state.chat.GroupMemberUi
+import com.syna.app.ui.next.state.chat.GroupRole
 import com.syna.app.ui.next.state.home.ContactUi
 import com.syna.app.ui.next.state.home.initialsFor
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
@@ -284,7 +286,13 @@ fun NextForwardSheet(
                 ) {
                     TargetAvatar(target)
                     Column(modifier = Modifier.weight(1f).padding(start = spacing.sm)) {
-                        Text(target.name, style = type.label, color = colors.ink)
+                        Text(
+                            text = target.name,
+                            style = type.label,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = if (target.isGroup) "Group" else "Direct conversation",
                             style = type.caption,
@@ -351,13 +359,26 @@ fun NextAddMemberSheet(
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BoxInitial(contact.displayName)
+                    GlassAvatar(
+                        initials = contact.initials,
+                        size = LocalSynaSizes.current.avatarMd,
+                        image = rememberAvatarImage(contact.avatarPath),
+                        contentDescription = contact.displayName,
+                    )
                     Column(modifier = Modifier.weight(1f).padding(start = spacing.sm)) {
-                        Text(contact.displayName, style = type.label, color = colors.ink)
+                        Text(
+                            text = contact.displayName,
+                            style = type.label,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = contact.handle,
                             style = type.caption,
                             color = colors.inkTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     GlassButton(
@@ -381,6 +402,7 @@ fun NextAddMemberSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NextContactSheet(
     visible: Boolean,
@@ -444,17 +466,17 @@ fun NextContactSheet(
                 )
             }
         }
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = spacing.md),
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             GlassButton(
                 text = "Message",
                 onClick = onMessage,
                 size = SynaButtonSize.MEDIUM,
-                modifier = Modifier.weight(1f),
             )
             GlassButton(
                 text = "QR",
@@ -548,7 +570,7 @@ fun NextBlockedContactsSheet(
         visible = visible,
         onDismissRequest = onDismiss,
         title = "Blocked contacts",
-        description = "${contacts.size} blocked on this device",
+        description = "${pluralize(contacts.size, "contact")} blocked on this device",
         actions = {
             GlassButton(
                 text = "Close",
@@ -566,8 +588,20 @@ fun NextBlockedContactsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(contact.displayName, style = type.label, color = colors.ink)
-                    Text(contact.synaId, style = type.caption, color = colors.inkTertiary)
+                    Text(
+                        text = contact.displayName,
+                        style = type.label,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = contact.synaId,
+                        style = type.caption,
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 GlassButton(
                     text = "Unblock",
@@ -686,7 +720,13 @@ fun NextShareTargetSheet(
                 ) {
                     TargetAvatar(target)
                     Column(modifier = Modifier.weight(1f).padding(start = spacing.sm)) {
-                        Text(target.name, style = type.label, color = colors.ink)
+                        Text(
+                            text = target.name,
+                            style = type.label,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = if (target.isGroup) "Group" else "Direct conversation",
                             style = type.caption,
@@ -892,25 +932,6 @@ private fun TargetAvatar(target: ForwardTarget) {
 }
 
 @Composable
-private fun BoxInitial(name: String) {
-    val colors = LocalSynaColors.current
-    val sizes = LocalSynaSizes.current
-    androidx.compose.foundation.layout.Box(
-        modifier = Modifier
-            .size(sizes.avatarMd)
-            .clip(CircleShape)
-            .background(colors.accentSoft),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = name.trim().take(1).uppercase().ifBlank { "S" },
-            style = LocalSynaTypography.current.label,
-            color = colors.accent,
-        )
-    }
-}
-
-@Composable
 private fun GlassAvatarInitial(contact: ContactUi) {
     com.syna.app.ui.next.controls.GlassAvatar(
         initials = contact.initials,
@@ -934,4 +955,81 @@ private fun GlassSwitchLikeRow(
         supporting = "Marks this contact's identity as verified on this device.",
         modifier = modifier,
     )
+}
+
+/**
+ * A group member's identity card for members who are not a local contact. The
+ * old fallback silently copied the Syna ID; showing the identity first keeps the
+ * copy and message actions explicit.
+ */
+@Composable
+fun NextMemberProfileSheet(
+    member: GroupMemberUi?,
+    onDismiss: () -> Unit,
+    onCopyId: () -> Unit,
+    onMessage: () -> Unit,
+) {
+    var lastMember by remember { mutableStateOf<GroupMemberUi?>(null) }
+    SideEffect { if (member != null) lastMember = member }
+    val shown = member ?: lastMember ?: return
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    val sizes = LocalSynaSizes.current
+    GlassSheet(
+        visible = member != null,
+        onDismissRequest = onDismiss,
+        title = shown.name,
+        description = when (shown.role) {
+            GroupRole.OWNER -> "Owner"
+            GroupRole.ADMIN -> "Admin"
+            GroupRole.MEMBER -> "Member"
+        },
+        actions = {
+            GlassButton(
+                text = "Copy Syna ID",
+                onClick = onCopyId,
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.ContentCopy,
+            )
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassAvatar(
+                initials = shown.initials,
+                size = sizes.avatarLg,
+                selected = shown.verified,
+                contentDescription = shown.name,
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacing.md),
+            ) {
+                Text(
+                    text = shown.name,
+                    style = type.title,
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = shown.id,
+                    style = type.mono,
+                    color = colors.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!shown.isSelf) {
+            GlassButton(
+                text = "Message",
+                onClick = onMessage,
+                size = SynaButtonSize.MEDIUM,
+                modifier = Modifier.padding(top = spacing.md),
+            )
+        }
+    }
 }

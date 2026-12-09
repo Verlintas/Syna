@@ -1,5 +1,8 @@
 package com.syna.app.ui.next.screens.profile
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -14,11 +18,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,11 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.syna.app.ui.next.controls.GlassBadge
-import com.syna.app.ui.next.controls.GlassBadgeTone
 import com.syna.app.ui.next.controls.GlassButton
 import com.syna.app.ui.next.controls.GlassIconButton
 import com.syna.app.ui.next.controls.GlassListRow
@@ -41,6 +48,7 @@ import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.rememberGlassToastState
 import com.syna.app.ui.next.layout.SynaScaffold
 import com.syna.app.ui.next.layout.SynaWithViewport
+import com.syna.app.ui.next.layout.synaTopBarSurface
 import com.syna.app.ui.next.screens.home.HomeSectionLabel
 import com.syna.app.ui.next.screens.home.InlineNotice
 import com.syna.app.ui.next.screens.home.InlineNoticeTone
@@ -56,11 +64,13 @@ import com.syna.app.ui.next.state.home.ProfileSetting
 import com.syna.app.ui.next.state.home.serverHealthLabel
 import com.syna.app.ui.next.state.home.serverRoleDescription
 import com.syna.app.ui.next.theme.LocalSynaColors
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaAccent
 import com.syna.app.ui.next.theme.SynaAppearance
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * The You destination.
@@ -80,17 +90,26 @@ fun ProfileScreen(
 ) {
     var editNameOpen by rememberSaveable { mutableStateOf(false) }
     var photoOpen by rememberSaveable { mutableStateOf(false) }
-    var shareOpen by rememberSaveable { mutableStateOf(false) }
     val layoutDirection = LocalLayoutDirection.current
     val spacing = LocalSynaSpacing.current
     val colors = LocalSynaColors.current
 
     SynaWithViewport(modifier = modifier) { viewport ->
+        val listState = rememberLazyListState()
+        val scrolled by remember {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > 0
+            }
+        }
         SynaScaffold(
             header = {
                 ProfileHeader(
                     state = state,
-                    onShareQr = { shareOpen = true },
+                    gutter = viewport.gutter,
+                    showDivider = scrolled,
+                    // Profile and Settings both open the one existing QR viewer.
+                    onShowQr = callbacks.onShareQr,
                 )
             },
             content = { scaffoldModifier ->
@@ -99,6 +118,7 @@ fun ProfileScreen(
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .widthIn(max = viewport.contentMaxWidth)
                             .fillMaxSize()
@@ -135,7 +155,6 @@ fun ProfileScreen(
                                 onCopyId = callbacks.onCopyId,
                                 onEditName = { editNameOpen = true },
                                 onEditPhoto = { photoOpen = true },
-                                onShareQr = { shareOpen = true },
                                 modifier = Modifier.padding(top = if (state.error != null) spacing.lg else 0.dp),
                             )
                         }
@@ -143,7 +162,9 @@ fun ProfileScreen(
                         item(key = "server-label") {
                             HomeSectionLabel(
                                 text = "Your server",
-                                modifier = Modifier.padding(top = spacing.xl),
+                                modifier = Modifier
+                                    .padding(top = spacing.xl)
+                                    .semantics { heading() },
                             )
                         }
                         item(key = "server-card") {
@@ -165,7 +186,9 @@ fun ProfileScreen(
                                 HomeSectionLabel(
                                     text = "Other servers",
                                     count = state.servers.size - 1,
-                                    modifier = Modifier.padding(top = spacing.md),
+                                    modifier = Modifier
+                                        .padding(top = spacing.md)
+                                        .semantics { heading() },
                                 )
                             }
                             val others = state.servers.filterNot { it.id == state.activeServerId }
@@ -183,7 +206,9 @@ fun ProfileScreen(
                                 Column {
                                     HomeSectionLabel(
                                         text = group.title,
-                                        modifier = Modifier.padding(top = spacing.lg),
+                                        modifier = Modifier
+                                            .padding(top = spacing.lg)
+                                            .semantics { heading() },
                                     )
                                     ProfileSettingsGroup(
                                         group = group,
@@ -225,56 +250,71 @@ fun ProfileScreen(
         onDismiss = { photoOpen = false },
         onAction = callbacks.onEditPhoto,
     )
-    ShareCodeSheet(
-        visible = shareOpen,
-        identity = state.identity,
-        onDismiss = { shareOpen = false },
-        onCopyId = callbacks.onCopyId,
-        onShare = callbacks.onShareQr,
-    )
 }
 
 @Composable
 private fun ProfileHeader(
     state: ProfileScreenState,
-    onShareQr: () -> Unit,
+    gutter: Dp,
+    showDivider: Boolean,
+    onShowQr: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    Row(
+    val reduced = LocalSynaReducedMotion.current
+    val dividerAlpha by animateFloatAsState(
+        targetValue = if (showDivider) 1f else 0f,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "profile-topbar-divider",
+    )
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.xl)
-            .padding(top = spacing.md, bottom = spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.md),
+            .synaTopBarSurface(),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "You",
-                style = type.screenTitle,
-                color = colors.ink,
-                maxLines = 1,
-            )
-            Text(
-                text = state.identity.synaIdHuman.let { id ->
-                    if (id.length <= 28) "syna:$id" else "syna:${id.take(8)}…${id.takeLast(4)}"
-                },
-                style = type.mono,
-                color = colors.inkTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = spacing.xs),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = gutter)
+                .padding(vertical = spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.md),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "You",
+                    style = type.screenTitle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = synaIdLabel(state.identity.synaIdHuman),
+                    style = type.mono,
+                    color = colors.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = spacing.xs),
+                )
+            }
+            // The single QR entry for Profile, the same destination and label as
+            // the Settings identity card.
+            GlassIconButton(
+                icon = Icons.Rounded.QrCode2,
+                contentDescription = "Show your Syna ID QR code",
+                onClick = onShowQr,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconMd,
             )
         }
-        GlassIconButton(
-            icon = Icons.Rounded.QrCode2,
-            contentDescription = "Share contact code",
-            onClick = onShareQr,
-            size = sizes.controlMedium,
-            iconSize = sizes.iconMd,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(sizes.strokeHairline)
+                .background(colors.hairline.copy(alpha = dividerAlpha)),
         )
     }
 }
@@ -340,7 +380,7 @@ fun ProfilePreviewHost(
     val toast = rememberGlassToastState()
     val callbacks = ProfileCallbacks(
         onCopyId = { toast.show("Syna ID copied") },
-        onShareQr = { toast.show("Contact code shared") },
+        onShareQr = { toast.show("QR code opened") },
         onEditName = { name ->
             current = current.copy(identity = current.identity.copy(displayName = name))
             toast.show("Display name updated")

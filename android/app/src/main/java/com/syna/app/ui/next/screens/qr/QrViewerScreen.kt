@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,6 +56,7 @@ import com.syna.app.ui.next.controls.SynaIconTone
 import com.syna.app.ui.next.glass.synaAccentGlow
 import com.syna.app.ui.next.glass.synaReveal
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.layout.synaTopBarSurface
 import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.chat.QrActions
 import com.syna.app.ui.next.state.chat.QrViewerKind
@@ -102,7 +104,7 @@ fun QrViewerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.canvas.copy(alpha = 0.94f)),
+                    .synaTopBarSurface(),
             ) {
                 Row(
                     modifier = Modifier
@@ -254,10 +256,16 @@ fun QrViewerScreen(
                 }
                 Spacer(Modifier.height(spacing.sm))
                 Text(
+                    text = viewerIdentityLabel(state.kind),
+                    style = type.label,
+                    color = colors.inkSecondary,
+                )
+                Text(
                     text = state.synaId,
                     style = type.monoStrong,
                     color = colors.ink,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = spacing.xxs),
                 )
                 Spacer(Modifier.height(spacing.lg))
                 Text(
@@ -298,15 +306,6 @@ fun QrViewerScreen(
                             leadingIcon = Icons.Rounded.Share,
                         )
                     }
-                    if (state.kind != QrViewerKind.DEVICE_LINK) {
-                        GlassButton(
-                            text = "Scan a code",
-                            onClick = actions.onShowScanner,
-                            variant = SynaButtonVariant.GHOST,
-                            size = SynaButtonSize.MEDIUM,
-                            leadingIcon = Icons.Rounded.QrCodeScanner,
-                        )
-                    }
                 }
                 Row(
                     modifier = Modifier.padding(top = spacing.xl),
@@ -336,6 +335,10 @@ fun QrViewerScreen(
 /**
  * A themed frame with four accent corner brackets. The QR card inside remains
  * pure paper so a scanner never has to contend with a tinted background.
+ *
+ * The accent glow is an elevation shadow. On a 320dp window the 16dp gutter
+ * cannot contain a 22dp shadow, so compact widths keep a small in-bounds glow
+ * instead of letting the light be clipped at the screen edge.
  */
 @Composable
 private fun QrFrame(
@@ -347,45 +350,58 @@ private fun QrFrame(
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
     val shape = RoundedCornerShape(radii.xl)
-    Box(
-        modifier = modifier
-            .widthIn(max = 380.dp)
-            .fillMaxWidth()
-            .synaReveal()
-            .synaAccentGlow(shape = shape, elevation = 22.dp, alpha = 0.26f)
-            .clip(shape)
-            .background(colors.surface)
-            .border(0.8.dp, colors.hairlineStrong, shape)
-            .padding(spacing.lg),
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val inset = 10.dp.toPx()
-            val length = 26.dp.toPx()
-            val stroke = sizes.strokeStrong.toPx()
-            val color = colors.accent
-            fun corner(x: Float, y: Float, dx: Float, dy: Float) {
-                drawLine(
-                    color = color,
-                    start = Offset(x, y),
-                    end = Offset(x + dx * length, y),
-                    strokeWidth = stroke,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = color,
-                    start = Offset(x, y),
-                    end = Offset(x, y + dy * length),
-                    strokeWidth = stroke,
-                    cap = StrokeCap.Round,
-                )
+        val glowElevation = if (maxWidth < 360.dp) 8.dp else 22.dp
+        Box(
+            modifier = Modifier
+                .widthIn(max = 380.dp)
+                .fillMaxWidth()
+                .synaReveal()
+                .synaAccentGlow(shape = shape, elevation = glowElevation)
+                .clip(shape)
+                .background(colors.surface)
+                .border(0.8.dp, colors.hairlineStrong, shape)
+                .padding(spacing.lg),
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val inset = 10.dp.toPx()
+                val length = 26.dp.toPx()
+                val stroke = sizes.strokeStrong.toPx()
+                val color = colors.accent
+                fun corner(x: Float, y: Float, dx: Float, dy: Float) {
+                    drawLine(
+                        color = color,
+                        start = Offset(x, y),
+                        end = Offset(x + dx * length, y),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = color,
+                        start = Offset(x, y),
+                        end = Offset(x, y + dy * length),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                corner(inset, inset, 1f, 1f)
+                corner(size.width - inset, inset, -1f, 1f)
+                corner(inset, size.height - inset, 1f, -1f)
+                corner(size.width - inset, size.height - inset, -1f, -1f)
             }
-            corner(inset, inset, 1f, 1f)
-            corner(size.width - inset, inset, -1f, 1f)
-            corner(inset, size.height - inset, 1f, -1f)
-            corner(size.width - inset, size.height - inset, -1f, -1f)
+            content()
         }
-        content()
     }
+}
+
+/** One identity vocabulary across the viewer and the scanner. */
+private fun viewerIdentityLabel(kind: QrViewerKind): String = when (kind) {
+    QrViewerKind.IDENTITY -> "Syna ID"
+    QrViewerKind.GROUP_INVITE -> "Server invite"
+    QrViewerKind.DEVICE_LINK -> "Device link"
 }
 
 @Composable

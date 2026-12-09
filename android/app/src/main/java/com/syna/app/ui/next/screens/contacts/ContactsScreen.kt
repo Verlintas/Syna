@@ -26,8 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassSearchField
 import com.syna.app.ui.next.controls.GlassToastHost
 import com.syna.app.ui.next.controls.rememberGlassToastState
@@ -76,10 +77,17 @@ fun ContactsScreen(
     SynaWithViewport(modifier = modifier) { viewport ->
         SynaScaffold(
             header = {
-                ContactsHeader(
-                    state = state,
-                    onAddContact = { addContactOpen = true },
-                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    ContactsHeader(
+                        state = state,
+                        onAddContact = { addContactOpen = true },
+                        modifier = Modifier.widthIn(max = viewport.contentMaxWidth),
+                        gutter = viewport.gutter,
+                    )
+                }
             },
             content = { scaffoldModifier ->
                 Box(
@@ -115,7 +123,9 @@ fun ContactsScreen(
                                 HomeSectionLabel(
                                     text = "Pending requests",
                                     count = state.requests.size,
-                                    modifier = Modifier.padding(top = spacing.md),
+                                    modifier = Modifier
+                                        .padding(top = spacing.md)
+                                        .semantics { heading() },
                                 )
                             }
                             items(state.requests, key = { "request-${it.id}" }) { request ->
@@ -180,7 +190,9 @@ fun ContactsScreen(
                                             "All contacts"
                                         },
                                         count = state.visibleContacts().size,
-                                        modifier = Modifier.padding(top = spacing.md),
+                                        modifier = Modifier
+                                            .padding(top = spacing.md)
+                                            .semantics { heading() },
                                     )
                                 }
                                 sections.forEach { section ->
@@ -192,7 +204,6 @@ fun ContactsScreen(
                                             contact = contact,
                                             onClick = { callbacks.onOpenContact(contact.id) },
                                             onMessage = { callbacks.onMessageContact(contact.id) },
-                                            modifier = Modifier.padding(horizontal = spacing.xs),
                                             showDivider = contact != section.contacts.last(),
                                         )
                                     }
@@ -236,6 +247,7 @@ private fun LetterHeader(letter: String) {
             text = letter,
             style = type.caption,
             color = colors.accent,
+            modifier = Modifier.semantics { heading() },
         )
         HomeHairline(modifier = Modifier.weight(1f))
     }

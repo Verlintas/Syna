@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +77,7 @@ import com.syna.app.LauncherShortcutNavigation
 import com.syna.app.LauncherShortcutPublisher
 import com.syna.app.SynaDeliveryService
 import com.syna.app.SynaNavigation
+import com.syna.app.data.LocalAttachmentStore
 import com.syna.app.data.Phase
 import com.syna.app.data.PinRotationRequest
 import com.syna.app.data.ServerJoinPreview
@@ -115,6 +117,7 @@ import com.syna.app.ui.next.controls.GlassToastHost
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.rememberGlassToastState
+import com.syna.app.ui.next.media.openLocalAttachment
 import com.syna.app.ui.next.screens.about.AboutScreen
 import com.syna.app.ui.next.screens.appearance.AppearanceScreen
 import com.syna.app.ui.next.screens.applock.AppLockScreen
@@ -190,6 +193,7 @@ fun SynaNextApp(repository: SynaRepository) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember(context) { NextUiPreferences(context) }
+    val attachmentStore = remember(context) { LocalAttachmentStore.forContext(context) }
     var reducedMotion by remember { mutableStateOf(prefs.reducedMotion) }
     val systemReduced = com.syna.app.ui.next.theme.rememberSynaSystemReducedMotion()
     val systemDark = isSystemInDarkTheme()
@@ -398,10 +402,12 @@ fun SynaNextApp(repository: SynaRepository) {
         if (snapshot.phase == Phase.READY && serverOpen) {
             serverBusy = true
             serverError = null
-            val members = runCatching { repository.listMembers() }.getOrElse { emptyList() }
-            val invites = runCatching { repository.listInvites() }.getOrElse { emptyList() }
-            serverMembers = members
-            serverInvites = invites
+            val members = runCatching { repository.listMembers() }
+            val invites = runCatching { repository.listInvites() }
+            members.onSuccess { serverMembers = it }
+            invites.onSuccess { serverInvites = it }
+            serverError = members.exceptionOrNull()?.message
+                ?: invites.exceptionOrNull()?.message
             serverBusy = false
         }
     }
@@ -414,8 +420,13 @@ fun SynaNextApp(repository: SynaRepository) {
         }
     }
 
-    fun showToast(message: String, supporting: String? = null) {
-        toast.show(message = message, supporting = supporting)
+    fun showToast(
+        message: String,
+        supporting: String? = null,
+        tone: com.syna.app.ui.next.controls.GlassToastTone =
+            com.syna.app.ui.next.controls.GlassToastTone.NEUTRAL,
+    ) {
+        toast.show(message = message, supporting = supporting, tone = tone)
     }
 
     var avatarCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -428,7 +439,12 @@ fun SynaNextApp(repository: SynaRepository) {
                 avatarBusy = true
                 try {
                     runCatching { repository.updateAvatar(uri) }
-                        .onFailure { showToast(it.message ?: "Could not update the photo") }
+                        .onFailure {
+                            showToast(
+                                it.message ?: "Could not update the photo",
+                                tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                            )
+                        }
                 } finally {
                     avatarBusy = false
                 }
@@ -445,7 +461,12 @@ fun SynaNextApp(repository: SynaRepository) {
                 avatarBusy = true
                 try {
                     runCatching { repository.updateAvatar(target) }
-                        .onFailure { showToast(it.message ?: "Could not update the photo") }
+                        .onFailure {
+                            showToast(
+                                it.message ?: "Could not update the photo",
+                                tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                            )
+                        }
                 } finally {
                     avatarBusy = false
                 }
@@ -455,13 +476,19 @@ fun SynaNextApp(repository: SynaRepository) {
     fun launchAvatarCamera() {
         val target = createCameraTarget(context)
         if (target == null) {
-            showToast("The camera could not be opened")
+            showToast(
+                "The camera could not be opened",
+                tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+            )
         } else {
             avatarCameraUri = target.second
             runCatching { avatarCamera.launch(target.second) }
                 .onFailure {
                     avatarCameraUri = null
-                    showToast("The camera could not be opened")
+                    showToast(
+                "The camera could not be opened",
+                tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+            )
                 }
         }
     }
@@ -545,12 +572,18 @@ fun SynaNextApp(repository: SynaRepository) {
                 if (preview != null) {
                     contactPreview = preview
                 } else {
-                    showToast("That Syna ID could not be verified")
+                    showToast(
+                        "That Syna ID could not be verified",
+                        tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                    )
                 }
             }
             return
         }
-        showToast("Not a Syna setup, invite or identity code")
+        showToast(
+            "Not a Syna setup, invite or identity code",
+            tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+        )
     }
 
     val scanner = rememberSynaQrScanner { raw -> handleScan(raw) }
@@ -592,14 +625,20 @@ fun SynaNextApp(repository: SynaRepository) {
                 it.key.equals(targetServer, ignoreCase = true)
             }
             if (saved == null) {
-                showToast("That server is no longer saved on this device")
+                showToast(
+                    "That server is no longer saved on this device",
+                    tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                )
                 SynaNavigation.consumeServer()
                 SynaNavigation.consumePeer()
                 return@LaunchedEffect
             }
             val switched = runCatching { repository.switchServer(saved.key) }.isSuccess
             if (!switched) {
-                showToast("That server could not be switched")
+                showToast(
+                    "That server could not be switched",
+                    tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                )
                 SynaNavigation.consumeServer()
                 SynaNavigation.consumePeer()
             }
@@ -615,7 +654,10 @@ fun SynaNextApp(repository: SynaRepository) {
                 contact != null && !contact.hidden
             }
             if (!available) {
-                showToast("That conversation is no longer available on this device")
+                showToast(
+                    "That conversation is no longer available on this device",
+                    tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                )
                 SynaNavigation.consumePeer()
                 SynaNavigation.consumeServer()
                 return@LaunchedEffect
@@ -776,7 +818,10 @@ fun SynaNextApp(repository: SynaRepository) {
                                     scope.launch {
                                         runCatching { repository.switchServer(id) }
                                             .onFailure {
-                                                showToast("Could not switch server")
+                                                showToast(
+                                                    "Could not switch server",
+                                                    tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                                                )
                                             }
                                     }
                                 },
@@ -786,7 +831,9 @@ fun SynaNextApp(repository: SynaRepository) {
                                     searchOpen = true
                                     searchQuery = chatQuery
                                 },
-                                onCompose = {},
+                                onCompose = {
+                                    destinationName = HomeDestination.CONTACTS.name
+                                },
                                 onNewChat = {
                                     destinationName = HomeDestination.CONTACTS.name
                                 },
@@ -846,7 +893,10 @@ fun SynaNextApp(repository: SynaRepository) {
                                             }
                                         }.exceptionOrNull()
                                         if (failure != null) {
-                                            showToast(failure.message ?: "Action failed")
+                                            showToast(
+                                                failure.message ?: "Action failed",
+                                                tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                                            )
                                         }
                                     }
                                 },
@@ -865,7 +915,10 @@ fun SynaNextApp(repository: SynaRepository) {
                                             scannedContactInput = input
                                             contactPreview = preview
                                         } else {
-                                            showToast("That Syna ID could not be verified")
+                                            showToast(
+                        "That Syna ID could not be verified",
+                        tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                    )
                                         }
                                     }
                                 },
@@ -887,7 +940,10 @@ fun SynaNextApp(repository: SynaRepository) {
                                         if (invite != null) {
                                             shareText(context, invite.link, "Server invite")
                                         } else {
-                                            showToast("Only server owners can create invites")
+                                            showToast(
+                                                "Only server owners can create invites",
+                                                tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                                            )
                                         }
                                     }
                                 },
@@ -920,6 +976,12 @@ fun SynaNextApp(repository: SynaRepository) {
                                             avatarBusy = true
                                             try {
                                                 runCatching { repository.clearAvatar() }
+                                                    .onFailure {
+                                                        showToast(
+                                                            it.message
+                                                                ?: "Could not remove the photo",
+                                                        )
+                                                    }
                                             } finally {
                                                 avatarBusy = false
                                             }
@@ -977,10 +1039,59 @@ fun SynaNextApp(repository: SynaRepository) {
                                     val message = snapshot.state.messages.firstOrNull {
                                         it.id == messageId
                                     }
-                                    if (message != null) {
+                                    val attachment = message?.attachment
+                                    if (message == null || attachment == null) {
+                                        showToast(
+                                            "This message has no file to open",
+                                            tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                                        )
+                                    } else {
                                         searchOpen = false
                                         openChat(message.peerIdHex)
                                         chatTargetMessageId = messageId
+                                        val serverId = snapshot.state.serverIdHex
+                                        val label = attachment.fileName
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "The file"
+                                        scope.launch {
+                                            var file = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    attachmentStore.materialize(
+                                                        attachment.blobId,
+                                                        serverId,
+                                                    )
+                                                }.getOrNull()
+                                            }
+                                            if (file == null) {
+                                                val failure = runCatching {
+                                                    repository.downloadAttachment(message.id)
+                                                }.exceptionOrNull()
+                                                if (failure != null) {
+                                                    showToast(
+                                                        failure.message
+                                                            ?: "Could not download $label",
+                                                    )
+                                                    return@launch
+                                                }
+                                                file = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        attachmentStore.materialize(
+                                                            attachment.blobId,
+                                                            serverId,
+                                                        )
+                                                    }.getOrNull()
+                                                }
+                                            }
+                                            val opened = file?.let {
+                                                openLocalAttachment(context, it, attachment.mime)
+                                            } == true
+                                            if (!opened) {
+                                                showToast(
+                                                    "$label could not be opened",
+                                                    tone = com.syna.app.ui.next.controls.GlassToastTone.ERROR,
+                                                )
+                                            }
+                                        }
                                     }
                                 },
                                 onRecentClick = { searchQuery = it },
@@ -1157,12 +1268,13 @@ fun SynaNextApp(repository: SynaRepository) {
                                 onRefresh = {
                                     scope.launch {
                                         serverBusy = true
-                                        serverMembers = runCatching {
-                                            repository.listMembers()
-                                        }.getOrElse { serverMembers }
-                                        serverInvites = runCatching {
-                                            repository.listInvites()
-                                        }.getOrElse { serverInvites }
+                                        serverError = null
+                                        val members = runCatching { repository.listMembers() }
+                                        val invites = runCatching { repository.listInvites() }
+                                        members.onSuccess { serverMembers = it }
+                                        invites.onSuccess { serverInvites = it }
+                                        serverError = members.exceptionOrNull()?.message
+                                            ?: invites.exceptionOrNull()?.message
                                         serverBusy = false
                                     }
                                 },
@@ -1497,6 +1609,16 @@ fun SynaNextApp(repository: SynaRepository) {
                                             systemReduced,
                                         ),
                                         callbacks = homeCallbacks,
+                                        // While a chat covers the archive the home
+                                        // screen still sits behind it. Drop its
+                                        // semantics so TalkBack cannot focus the
+                                        // hidden bottom bar or list; pointer input
+                                        // still reaches the visible chat overlay.
+                                        modifier = if (chatPeerNow != null) {
+                                            Modifier.clearAndSetSemantics { }
+                                        } else {
+                                            Modifier
+                                        },
                                         contactsAddContactOpen = contactsAddOpen,
                                         profileAvatarBusy = avatarBusy,
                                     )
@@ -1662,6 +1784,10 @@ fun SynaNextApp(repository: SynaRepository) {
                                     scope.launch {
                                         runCatching {
                                             repository.setContactVerified(id, verified)
+                                        }.onFailure {
+                                            showToast(
+                                                it.message ?: "Could not change verification",
+                                            )
                                         }
                                     }
                                 },
@@ -1718,6 +1844,8 @@ fun SynaNextApp(repository: SynaRepository) {
                                 scope.launch {
                                     runCatching {
                                         repository.setBlocked(contact.id, false)
+                                    }.onFailure {
+                                        showToast(it.message ?: "Could not unblock the contact")
                                     }
                                 }
                             },

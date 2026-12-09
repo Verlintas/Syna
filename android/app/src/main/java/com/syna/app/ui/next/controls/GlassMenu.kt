@@ -31,9 +31,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.syna.app.ui.next.glass.SynaOverlayStyle
 import com.syna.app.ui.next.glass.rememberSynaHaptics
 import com.syna.app.ui.next.glass.rememberSynaPressState
 import com.syna.app.ui.next.glass.synaEnabledAlpha
@@ -44,6 +47,7 @@ import com.syna.app.ui.next.glass.synaRim
 import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaElevation
 import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
@@ -98,6 +102,7 @@ fun GlassMenuPanel(
     val elevation = LocalSynaElevation.current
     val type = LocalSynaTypography.current
     val haptics = rememberSynaHaptics()
+    val reduced = LocalSynaReducedMotion.current
     val shape = RoundedCornerShape(radii.lg)
     val hasIconColumn = items.any { it.icon != null || it.leading != null }
     Column(
@@ -105,11 +110,11 @@ fun GlassMenuPanel(
             .widthIn(min = sizes.menuMinWidth, max = sizes.menuMaxWidth)
             .synaGlass(
                 shape = shape,
-                tint = colors.sheet.copy(alpha = 0.94f),
+                tint = colors.sheet.copy(alpha = SynaOverlayStyle.SurfaceAlpha),
                 emphasized = true,
                 elevation = elevation.toast,
             )
-            .synaRim(shape = shape, intensity = 1.05f)
+            .synaRim(shape = shape, intensity = SynaOverlayStyle.RimIntensity)
             .padding(vertical = spacing.xs),
     ) {
         items.forEachIndexed { index, item ->
@@ -127,7 +132,7 @@ fun GlassMenuPanel(
                 } else {
                     colors.transparent
                 },
-                animationSpec = tween(SynaMotion.StateMs),
+                animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
                 label = "syna-menu-press-$index",
             )
             val foreground = when {
@@ -149,7 +154,6 @@ fun GlassMenuPanel(
                         indication = null,
                         enabled = item.enabled,
                         role = Role.Button,
-                        onClickLabel = item.label,
                         onClick = {
                             if (item.destructive) haptics.warn() else haptics.confirm()
                             onDismissRequest()
@@ -157,7 +161,13 @@ fun GlassMenuPanel(
                         },
                     )
                     .synaFocusRing(visible = focused && item.enabled, shape = rowShape)
-                    .semantics { this.selected = item.selected }
+                    .semantics(mergeDescendants = true) {
+                        if (item.selected) this.selected = true
+                        // Destructive rows announce their tone instead of
+                        // repeating the label as an onClick label.
+                        if (item.destructive) stateDescription = "Destructive action"
+                        if (!item.enabled) disabled()
+                    }
                     .padding(horizontal = spacing.lg, vertical = spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -225,7 +235,7 @@ fun GlassMenuPanel(
                         .fillMaxWidth()
                         .padding(horizontal = spacing.lg)
                         .height(sizes.strokeHairline)
-                        .background(colors.hairline),
+                        .background(colors.hairline.copy(alpha = SynaOverlayStyle.HairlineAlpha)),
                 )
             }
         }

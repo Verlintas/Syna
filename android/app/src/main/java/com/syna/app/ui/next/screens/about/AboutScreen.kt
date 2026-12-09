@@ -1,22 +1,24 @@
 package com.syna.app.ui.next.screens.about
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -29,13 +31,18 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
@@ -46,23 +53,32 @@ import com.syna.app.ui.next.controls.GlassListRow
 import com.syna.app.ui.next.controls.SynaButtonSize
 import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.SynaIconTone
+import com.syna.app.ui.next.glass.SynaPanel
 import com.syna.app.ui.next.layout.SynaScaffold
+import com.syna.app.ui.next.layout.SynaWithViewport
+import com.syna.app.ui.next.layout.synaTopBarSurface
 import com.syna.app.ui.next.screens.home.ServerGlyph
 import com.syna.app.ui.next.state.chat.AboutActions
 import com.syna.app.ui.next.state.chat.AboutLibraryUi
 import com.syna.app.ui.next.state.chat.AboutLinkUi
 import com.syna.app.ui.next.state.chat.AboutUiState
+import com.syna.app.ui.next.state.home.pluralize
 import com.syna.app.ui.next.theme.LocalSynaColors
-import com.syna.app.ui.next.theme.LocalSynaRadii
+import com.syna.app.ui.next.theme.LocalSynaReducedMotion
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import com.syna.app.ui.next.theme.LocalSynaTypography
 import com.syna.app.ui.next.theme.SynaLogoMark
+import com.syna.app.ui.next.theme.SynaMotion
 
 /**
  * About is a privacy and build-integrity page, not a marketing page. It states
  * what the protocol does, what the server can see, which build is installed and
  * which third-party code is inside it.
+ *
+ * Every card is the same [SynaPanel] and every informational row is the same
+ * [GlassListRow]; the hero is the only content-shaped block. Badge rows use
+ * FlowRow so a 320dp/200% viewport wraps instead of clipping.
  */
 @Composable
 fun AboutScreen(
@@ -73,105 +89,92 @@ fun AboutScreen(
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    SynaScaffold(
-        modifier = modifier,
-        header = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvas.copy(alpha = 0.94f)),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacing.sm, vertical = spacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        onClick = actions.onBack,
-                        size = LocalSynaSizes.current.touchTarget,
-                        iconSize = LocalSynaSizes.current.iconLg,
-                        tone = SynaIconTone.GLASS,
-                    )
-                    Text(
-                        text = "About Syna",
-                        style = type.heading,
-                        color = colors.ink,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = spacing.xs),
-                    )
-                    GlassIconButton(
-                        icon = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy version information",
-                        onClick = actions.onCopyVersion,
-                        size = LocalSynaSizes.current.controlSmall,
-                        iconSize = LocalSynaSizes.current.iconSm,
-                        tone = SynaIconTone.GLASS,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(LocalSynaSizes.current.strokeHairline)
-                        .background(colors.hairline),
-                )
+    SynaWithViewport(modifier = modifier) { viewport ->
+        val gutter = viewport.gutter
+        val listState = rememberLazyListState()
+        val scrolled by remember {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > 0
             }
-        },
-    ) { contentModifier ->
-        Box(
-            modifier = contentModifier.fillMaxSize(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .widthIn(max = LocalSynaSizes.current.contentMaxWidth)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = spacing.xxxl),
+        }
+        SynaScaffold(
+            header = {
+                AboutTopBar(
+                    gutter = gutter,
+                    showDivider = scrolled,
+                    onBack = actions.onBack,
+                    onCopyVersion = actions.onCopyVersion,
+                )
+            },
+        ) { contentModifier ->
+            Box(
+                modifier = contentModifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
             ) {
-                item(key = "hero") {
-                    AboutHero(state = state)
-                }
-                item(key = "security-header") {
-                    GlassListHeader(label = "Security")
-                }
-                item(key = "security") {
-                    SecurityCard(state = state)
-                }
-                item(key = "build-header") {
-                    GlassListHeader(label = "Build")
-                }
-                item(key = "build") {
-                    BuildCard(state = state, onCopy = actions.onCopyDiagnostics)
-                }
-                if (state.links.isNotEmpty()) {
-                    item(key = "links-header") {
-                        GlassListHeader(label = "Privacy and source")
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .widthIn(max = viewport.contentMaxWidth)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = spacing.xxxl),
+                ) {
+                    item(key = "hero") {
+                        AboutHero(state = state, gutter = gutter)
                     }
-                    item(key = "links") {
-                        AboutLinks(links = state.links, onOpen = actions.onOpenLink)
+                    item(key = "security-header") {
+                        AboutSectionLabel(label = "Security", gutter = gutter)
                     }
-                }
-                item(key = "libraries-header") {
-                    GlassListHeader(label = "Software and licenses")
-                }
-                item(key = "libraries") {
-                    LibrariesCard(libraries = state.libraries)
-                }
-                item(key = "footer") {
-                    Text(
-                        text = "Syna keeps the keys on the edges. This server sees " +
-                            "ciphertext, routing metadata and the minimum needed to deliver " +
-                            "a message.",
-                        style = type.caption,
-                        color = colors.inkTertiary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = spacing.xxxl, vertical = spacing.xxl),
-                    )
+                    item(key = "security") {
+                        SecurityCard(
+                            state = state,
+                            modifier = Modifier.padding(horizontal = gutter),
+                        )
+                    }
+                    item(key = "build-header") {
+                        AboutSectionLabel(label = "Build", gutter = gutter)
+                    }
+                    item(key = "build") {
+                        BuildCard(
+                            state = state,
+                            onCopy = actions.onCopyDiagnostics,
+                            modifier = Modifier.padding(horizontal = gutter),
+                        )
+                    }
+                    if (state.links.isNotEmpty()) {
+                        item(key = "links-header") {
+                            AboutSectionLabel(label = "Privacy and source", gutter = gutter)
+                        }
+                        item(key = "links") {
+                            AboutLinks(
+                                links = state.links,
+                                onOpen = actions.onOpenLink,
+                                modifier = Modifier.padding(horizontal = gutter),
+                            )
+                        }
+                    }
+                    item(key = "libraries-header") {
+                        AboutSectionLabel(label = "Software and licenses", gutter = gutter)
+                    }
+                    item(key = "libraries") {
+                        LibrariesCard(
+                            libraries = state.libraries,
+                            modifier = Modifier.padding(horizontal = gutter),
+                        )
+                    }
+                    item(key = "footer") {
+                        Text(
+                            text = "Syna keeps the keys on the edges. This server sees " +
+                                "ciphertext, routing metadata and the minimum needed to deliver " +
+                                "a message.",
+                            style = type.caption,
+                            color = colors.inkTertiary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = gutter + spacing.lg, vertical = spacing.xxl),
+                        )
+                    }
                 }
             }
         }
@@ -179,15 +182,98 @@ fun AboutScreen(
 }
 
 @Composable
-private fun AboutHero(state: AboutUiState) {
+private fun AboutTopBar(
+    gutter: Dp,
+    showDivider: Boolean,
+    onBack: () -> Unit,
+    onCopyVersion: () -> Unit,
+) {
     val colors = LocalSynaColors.current
     val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
+    val reduced = LocalSynaReducedMotion.current
+    val dividerAlpha by animateFloatAsState(
+        targetValue = if (showDivider) 1f else 0f,
+        animationSpec = if (reduced) tween(1) else tween(SynaMotion.StateMs),
+        label = "about-topbar-divider",
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.xl, vertical = spacing.xl),
+            .synaTopBarSurface(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = gutter, vertical = spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconLg,
+                tone = SynaIconTone.GLASS,
+            )
+            Text(
+                text = "About Syna",
+                style = type.screenTitle,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = spacing.xs)
+                    .semantics { heading() },
+            )
+            GlassIconButton(
+                icon = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy version information",
+                onClick = onCopyVersion,
+                size = sizes.touchTarget,
+                iconSize = sizes.iconMd,
+                tone = SynaIconTone.GLASS,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(sizes.strokeHairline)
+                .background(colors.hairline.copy(alpha = dividerAlpha)),
+        )
+    }
+}
+
+@Composable
+private fun AboutSectionLabel(
+    label: String,
+    gutter: Dp,
+) {
+    // GlassListHeader adds spacing.lg of its own; cards are inset by the gutter,
+    // so this lands the label on the row title inside the card.
+    GlassListHeader(
+        label = label,
+        modifier = Modifier
+            .padding(horizontal = gutter)
+            .semantics { heading() },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AboutHero(
+    state: AboutUiState,
+    gutter: Dp,
+) {
+    val colors = LocalSynaColors.current
+    val type = LocalSynaTypography.current
+    val spacing = LocalSynaSpacing.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = gutter, vertical = spacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         SynaLogoMark(
@@ -198,12 +284,18 @@ private fun AboutHero(state: AboutUiState) {
             text = state.appName,
             style = type.display,
             color = colors.ink,
-            modifier = Modifier.padding(top = spacing.md),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(top = spacing.md)
+                .semantics { heading() },
         )
-        Row(
-            modifier = Modifier.padding(top = spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             GlassBadge(
                 text = "Version ${state.versionName}",
@@ -218,6 +310,8 @@ private fun AboutHero(state: AboutUiState) {
             text = state.channel,
             style = type.caption,
             color = colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = spacing.xs),
         )
         Text(
@@ -238,28 +332,32 @@ private fun AboutHero(state: AboutUiState) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = spacing.xs),
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-        ) {
-            if (state.serverName.isNotBlank()) {
+        if (state.serverName.isNotBlank()) {
+            FlowRow(
+                modifier = Modifier.padding(top = spacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
                 ServerGlyph(
                     name = state.serverName,
                     size = 20.dp,
                     avatarPath = state.avatarPath,
                 )
+                Text(
+                    text = state.serverName,
+                    style = type.caption,
+                    color = colors.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                text = state.serverName,
-                style = type.caption,
-                color = colors.inkTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
-        Row(
-            modifier = Modifier.padding(top = spacing.md),
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.md),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             GlassBadge(
                 text = "End-to-end",
@@ -276,76 +374,79 @@ private fun AboutHero(state: AboutUiState) {
 }
 
 @Composable
-private fun SecurityCard(state: AboutUiState) {
-    val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
+private fun SecurityCard(
+    state: AboutUiState,
+    modifier: Modifier = Modifier,
+) {
     val spacing = LocalSynaSpacing.current
-    val radii = LocalSynaRadii.current
     val security = state.security
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md)
-            .clip(RoundedCornerShape(radii.lg))
-            .background(colors.surface)
-            .padding(spacing.md),
-    ) {
+    SynaPanel(modifier = modifier) {
         SecurityRow(
             icon = Icons.Rounded.Lock,
             title = "End-to-end encryption",
             body = "Messages are sealed on this device. The relay forwards ciphertext.",
             active = security.endToEndEncryption,
+            showDivider = true,
         )
         SecurityRow(
             icon = Icons.Rounded.Key,
             title = "Forward secrecy",
             body = "Session keys rotate; a compromised long-term key cannot decrypt old messages.",
             active = security.forwardSecrecy,
+            showDivider = true,
         )
         SecurityRow(
             icon = Icons.Rounded.Fingerprint,
             title = "Metadata minimised",
             body = "No phone number, contact upload or address book sync is required.",
             active = security.metadataMinimised,
+            showDivider = security.totalDevices > 0,
         )
         if (security.totalDevices > 0) {
             SecurityRow(
                 icon = Icons.Rounded.Shield,
                 title = "Verified devices",
-                body = "${security.verifiedDevices} of ${security.totalDevices} linked devices verified.",
+                body = "${security.verifiedDevices} of " +
+                    "${pluralize(security.totalDevices, "linked device")} verified.",
                 active = security.verifiedDevices >= security.totalDevices,
+                showDivider = security.totalDevices > 0,
             )
         }
-        Spacer(Modifier.height(spacing.xs))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(radii.sm))
-                .background(colors.surfaceSunken)
-                .padding(spacing.sm),
+        GlassListRow(
+            title = "Safety number",
+            subtitle = security.safetyNumber.ifBlank {
+                "Compared per contact in a contact profile."
+            },
+            leading = {
+                Box(
+                    modifier = Modifier
+                        .size(LocalSynaSizes.current.listIconDisc)
+                        .clip(CircleShape)
+                        .background(LocalSynaColors.current.surfaceRaised),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = LocalSynaColors.current.inkTertiary,
+                        modifier = Modifier.size(LocalSynaSizes.current.listIcon),
+                    )
+                }
+            },
+            showDivider = false,
+        )
+        FlowRow(
+            modifier = Modifier.padding(
+                start = spacing.lg,
+                end = spacing.lg,
+                bottom = spacing.md,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            Text(
-                text = "Safety number",
-                style = type.caption,
-                color = colors.inkSecondary,
-            )
-            if (security.safetyNumber.isNotBlank()) {
-                Text(
-                    text = security.safetyNumber,
-                    style = type.mono,
-                    color = colors.ink,
-                )
-            } else {
-                Text(
-                    text = "Compared per contact in a contact profile.",
-                    style = type.bodySmall,
-                    color = colors.inkSecondary,
-                )
-            }
             GlassBadge(
                 text = security.protocolVersion,
                 tone = GlassBadgeTone.NEUTRAL,
-                modifier = Modifier.padding(top = spacing.xs),
             )
         }
     }
@@ -357,131 +458,84 @@ private fun SecurityRow(
     title: String,
     body: String,
     active: Boolean,
+    showDivider: Boolean,
 ) {
     val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
-    val spacing = LocalSynaSpacing.current
     val sizes = LocalSynaSizes.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = spacing.xs),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(sizes.listIconDisc)
-                .clip(CircleShape)
-                .background(if (active) colors.success.copy(alpha = 0.13f) else colors.surfaceRaised),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (active) colors.success else colors.inkTertiary,
-                modifier = Modifier.size(sizes.listIcon),
+    GlassListRow(
+        title = title,
+        subtitle = body,
+        leading = {
+            Box(
+                modifier = Modifier
+                    .size(sizes.listIconDisc)
+                    .clip(CircleShape)
+                    .background(
+                        if (active) colors.success.copy(alpha = 0.13f) else colors.surfaceRaised,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (active) colors.success else colors.inkTertiary,
+                    modifier = Modifier.size(sizes.listIcon),
+                )
+            }
+        },
+        trailing = {
+            GlassBadge(
+                text = if (active) "On" else "Off",
+                tone = if (active) GlassBadgeTone.SUCCESS else GlassBadgeTone.NEUTRAL,
             )
-        }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = spacing.sm),
-        ) {
-            Text(
-                text = title,
-                style = type.label,
-                color = colors.ink,
-            )
-            Text(
-                text = body,
-                style = type.bodySmall,
-                color = colors.inkSecondary,
-            )
-        }
-    }
+        },
+        showDivider = showDivider,
+    )
 }
 
 @Composable
 private fun BuildCard(
     state: AboutUiState,
     onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
     val spacing = LocalSynaSpacing.current
-    val radii = LocalSynaRadii.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md)
-            .clip(RoundedCornerShape(radii.lg))
-            .background(colors.surface)
-            .padding(spacing.md),
-    ) {
-        BuildRow("Version", "${state.versionName} (${state.versionCode})")
-        BuildRow("Build type", state.buildType)
-        if (state.buildTimestamp.isNotBlank()) {
-            BuildRow("Build time", state.buildTimestamp)
-        }
-        BuildRow("Channel", state.channel)
-        BuildRow("Server", state.serverName) {
-            if (state.serverName.isNotBlank()) {
-                ServerGlyph(
-                    name = state.serverName,
-                    size = 18.dp,
-                    avatarPath = state.avatarPath,
-                )
-            }
-        }
-        BuildRow("Diagnostic ID", state.diagnosticId.ifBlank { "Not available" }, mono = true)
-        GlassButton(
-            text = "Copy diagnostic info",
-            onClick = onCopy,
-            variant = SynaButtonVariant.GHOST,
-            size = SynaButtonSize.SMALL,
-            leadingIcon = Icons.Rounded.ContentCopy,
-            modifier = Modifier.padding(top = spacing.sm),
-        )
+    val rows = buildList {
+        add("Version" to "${state.versionName} (${state.versionCode})")
+        add("Build type" to state.buildType)
+        if (state.buildTimestamp.isNotBlank()) add("Build time" to state.buildTimestamp)
+        add("Channel" to state.channel)
+        add("Server" to state.serverName)
+        add("Diagnostic ID" to state.diagnosticId.ifBlank { "Not available" })
     }
-}
-
-@Composable
-private fun BuildRow(
-    label: String,
-    value: String,
-    mono: Boolean = false,
-    leading: (@Composable () -> Unit)? = null,
-) {
-    val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
-    val spacing = LocalSynaSpacing.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (leading != null) {
-            Box(modifier = Modifier.padding(end = spacing.xs)) {
-                leading()
-            }
+    SynaPanel(modifier = modifier) {
+        rows.forEachIndexed { index, (label, value) ->
+            GlassListRow(
+                title = label,
+                subtitle = value,
+                leading = if (label == "Server") {
+                    {
+                        ServerGlyph(
+                            name = state.serverName,
+                            size = 18.dp,
+                            avatarPath = state.avatarPath,
+                        )
+                    }
+                } else {
+                    null
+                },
+                showDivider = index != rows.lastIndex,
+            )
         }
-        Text(
-            text = label,
-            style = type.bodySmall,
-            color = colors.inkSecondary,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = value,
-            style = if (mono) type.mono else type.bodySmall,
-            color = colors.ink,
-            modifier = Modifier
-                .weight(1.4f)
-                .padding(start = spacing.sm),
-            textAlign = TextAlign.End,
-        )
+        Box(modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.sm)) {
+            GlassButton(
+                text = "Copy diagnostic info",
+                onClick = onCopy,
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.SMALL,
+                leadingIcon = Icons.Rounded.ContentCopy,
+            )
+        }
     }
 }
 
@@ -489,18 +543,12 @@ private fun BuildRow(
 private fun AboutLinks(
     links: List<AboutLinkUi>,
     onOpen: (AboutLinkUi) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalSynaColors.current
-    val radii = LocalSynaRadii.current
-    val spacing = LocalSynaSpacing.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md)
-            .clip(RoundedCornerShape(radii.lg))
-            .background(colors.surface),
-    ) {
-        links.forEach { link ->
+    val sizes = LocalSynaSizes.current
+    SynaPanel(modifier = modifier) {
+        links.forEachIndexed { index, link ->
             GlassListRow(
                 title = link.label,
                 subtitle = link.detail,
@@ -510,9 +558,10 @@ private fun AboutLinks(
                         imageVector = Icons.Rounded.Language,
                         contentDescription = null,
                         tint = colors.inkSecondary,
-                        modifier = Modifier.size(LocalSynaSizes.current.listIcon),
+                        modifier = Modifier.size(sizes.listIcon),
                     )
                 },
+                showDivider = index != links.lastIndex,
             )
         }
     }
@@ -521,43 +570,21 @@ private fun AboutLinks(
 @Composable
 private fun LibrariesCard(
     libraries: List<AboutLibraryUi>,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = LocalSynaColors.current
-    val type = LocalSynaTypography.current
-    val radii = LocalSynaRadii.current
-    val spacing = LocalSynaSpacing.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md)
-            .clip(RoundedCornerShape(radii.lg))
-            .background(colors.surface)
-            .padding(spacing.md),
-    ) {
-        libraries.forEach { library ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = library.name,
-                        style = type.label,
-                        color = colors.ink,
+    SynaPanel(modifier = modifier) {
+        libraries.forEachIndexed { index, library ->
+            GlassListRow(
+                title = library.name,
+                subtitle = library.purpose,
+                trailing = {
+                    GlassBadge(
+                        text = library.license,
+                        tone = GlassBadgeTone.NEUTRAL,
                     )
-                    Text(
-                        text = library.purpose,
-                        style = type.caption,
-                        color = colors.inkSecondary,
-                    )
-                }
-                GlassBadge(
-                    text = library.license,
-                    tone = GlassBadgeTone.NEUTRAL,
-                )
-            }
+                },
+                showDivider = index != libraries.lastIndex,
+            )
         }
     }
 }

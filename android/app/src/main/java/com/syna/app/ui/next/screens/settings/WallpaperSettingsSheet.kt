@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -154,27 +156,41 @@ fun WallpaperSettingsSheet(
             style = type.label,
             color = colors.ink,
         )
-        FlowRow(
+        // Same adaptive rule as the canvas swatches: derive the tile width from
+        // the sheet instead of pinning 96dp, which clipped the selected border
+        // and label at 320dp/200%.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            // CUSTOM has no picker or persistence path yet, so it is not offered.
-            // Legacy custom paths still render in WallpaperBackground above.
-            WallpaperStyle.entries
-                .filterNot { it == WallpaperStyle.CUSTOM }
-                .forEach { style ->
-                    WallpaperChoice(
-                        style = style,
-                        selected = wallpaper.style == style,
-                        intensity = wallpaper.intensity,
-                        onClick = {
-                            actions.onWallpaperChange(wallpaper.copy(style = style))
-                        },
-                    )
-                }
+            val fontScale = LocalDensity.current.fontScale
+            val columns = if (fontScale >= 1.45f || maxWidth < 300.dp) 2 else 3
+            val gap = spacing.xs
+            val itemWidth = ((maxWidth - gap * (columns - 1)) / columns)
+                .coerceAtLeast(LocalSynaSizes.current.touchTarget * 1.5f)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalArrangement = Arrangement.spacedBy(gap),
+                maxItemsInEachRow = columns,
+            ) {
+                // CUSTOM has no picker or persistence path yet, so it is not offered.
+                // Legacy custom paths still render in WallpaperBackground above.
+                WallpaperStyle.entries
+                    .filterNot { it == WallpaperStyle.CUSTOM }
+                    .forEach { style ->
+                        WallpaperChoice(
+                            style = style,
+                            selected = wallpaper.style == style,
+                            intensity = wallpaper.intensity,
+                            width = itemWidth,
+                            onClick = {
+                                actions.onWallpaperChange(wallpaper.copy(style = style))
+                            },
+                        )
+                    }
+            }
         }
         Spacer(Modifier.height(spacing.md))
         if (!wallpaper.isNone) {
@@ -212,6 +228,7 @@ private fun WallpaperChoice(
     style: WallpaperStyle,
     selected: Boolean,
     intensity: Float,
+    width: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
 ) {
     val colors = LocalSynaColors.current
@@ -239,7 +256,7 @@ private fun WallpaperChoice(
     )
     Column(
         modifier = Modifier
-            .width(96.dp)
+            .width(width)
             .clip(shape)
             .synaPress(press)
             .onFocusChanged { focused = it.isFocused }
