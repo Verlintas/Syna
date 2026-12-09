@@ -32,6 +32,7 @@ jobs:
         run: |
           ./scripts/check-version-consistency.sh
           ./scripts/check-release-workflows.sh
+          ./scripts/check-compatibility.sh
 
       - name: Check shell script syntax
         run: |

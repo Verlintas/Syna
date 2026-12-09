@@ -196,7 +196,8 @@ Post-v1 / Hardened work is tracked separately:
 
 Current details and known deviations live in
 [M1 implementation status](docs/m1-status.md); the product decisions are in
-[the decision record](docs/00-decisions.md).
+[the decision record](docs/00-decisions.md). Client/relay version pairs and the
+upgrade matrix are in [the compatibility page](docs/compatibility.html).
 
 ## Repository layout
 

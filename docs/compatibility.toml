@@ -1,0 +1,54 @@
+# Syna client/server compatibility — single source of truth.
+#
+# Edit this file, then regenerate docs/compatibility.html:
+#
+#   python3 scripts/generate-compatibility.py
+#
+# CI runs `scripts/check-compatibility.sh`, which fails when the generated HTML
+# is stale. Do not hand-edit the HTML.
+#
+# Versioning rule:
+# - The Android client and the Rust relay are released independently.
+# - A release pair is compatible when both sides speak the same protocol
+#   version. Protocol changes are the only hard compatibility boundary.
+# - The current release keeps client and relay at 0.1.6. When the relay gains
+#   its next change it moves to 0.1.7; the client may move on its own.
+
+schema = 1
+updated = "2026-12-09"
+
+[protocol]
+# The wire protocol version implemented by the current release.
+current = 1
+# Oldest protocol version the current relay still accepts.
+minimum = 1
+
+[[releases]]
+client = "0.1.6"
+server = "0.1.6"
+protocol = 1
+channel = "Community"
+date = "2026-12-09"
+status = "current"
+summary = "Current release. UI detail pass, theme/a11y fixes, and independent relay versioning policy."
+notes = "Protocol and storage formats are unchanged from 0.1.5; existing databases and configs are read in place."
+
+[[releases]]
+client = "0.1.5"
+server = "0.1.5"
+protocol = 1
+channel = "Community"
+date = "2026-12-08"
+status = "supported"
+summary = "Previous release. App-lock, bubble sizing, typing-state, and correctness fixes."
+notes = "Protocol and storage behavior are unchanged from 0.1.4."
+
+[[releases]]
+client = "0.1.4"
+server = "0.1.4"
+protocol = 1
+channel = "Community"
+date = "2026-12-07"
+status = "superseded"
+summary = "Syna Next UI cutover."
+notes = "Superseded by 0.1.5. Same protocol version."

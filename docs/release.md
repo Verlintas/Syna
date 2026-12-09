@@ -106,13 +106,19 @@ environment or Gradle properties, not from `local.properties`.
 
 ## 2. Versioning
 
-`android/gradle.properties` is the single release version source for both the
-Android client and the Server GUI:
+`android/gradle.properties` is the release version source for the Android
+client, and (through the shared file) the Server GUI:
 
 ```properties
 syna.versionCode=5
 syna.versionName=0.1.3
 ```
+
+The client and relay share the `0.1.6` version line today. Compatibility is
+decided by the wire protocol version, not by matching release numbers. When the
+relay next changes it takes `0.1.7`; the client can move on its own schedule.
+The generated [compatibility page](compatibility.html) (source:
+`compatibility.toml`) is the canonical matrix of client/relay pairs.
 
 - `syna.versionCode` is a positive integer. **Increment it for every build you
   distribute**, including rebuilds of the same version after a packaging fix.
