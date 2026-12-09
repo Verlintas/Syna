@@ -29,11 +29,12 @@ OUTPUT = ROOT / "docs" / "compatibility.html"
 
 STATUS_LABELS = {
     "supported": "Compatible",
-    "upgrade": "Upgrade required",
+    "partial": "Partially compatible",
     "withdrawn": "Withdrawn",
 }
-STATUS_ICONS = {"supported": "✓", "upgrade": "↑", "withdrawn": "!"}
-STATUS_ORDER = ("supported", "upgrade", "withdrawn")
+SHORT_LABELS = {"supported": "Compatible", "partial": "Partial", "withdrawn": "Withdrawn"}
+STATUS_ICONS = {"supported": "✓", "partial": "!", "withdrawn": "✕"}
+STATUS_ORDER = ("supported", "partial", "withdrawn")
 RELEASE_LABELS = {
     "current": "Current",
     "supported": "Supported",
@@ -111,6 +112,7 @@ def pair_detail(
                 "status": "withdrawn",
                 "current": False,
                 "reason": "Both releases are withdrawn; the published binaries do not match their tags.",
+                "incompatible": [],
                 "where": (
                     "Replace both releases. The current pair is "
                     f"client {latest_client} ↔ relay {latest_server}."
@@ -125,6 +127,7 @@ def pair_detail(
                 f"The {withdrawn_side} release is withdrawn; the published binaries "
                 "do not match the tag."
             ),
+            "incompatible": [],
             "where": (
                 f"Replace the {withdrawn_side} release. The current pair is "
                 f"client {latest_client} ↔ relay {latest_server}."
@@ -149,26 +152,38 @@ def pair_detail(
         else:
             where = "No action needed."
         generation_label = "legacy prekey/SPK" if legacy else "v0.1.2+ prekey/SPK"
+        if legacy:
+            reason = f"Both sides use the {generation_label} generation (envelope 1)."
+        else:
+            reason = (
+                "Both sides use the v0.1.2+ prekey/SPK generation (envelope 1). "
+                "Core/FFI are identical from 0.1.2 to 0.1.7; 0.1.6 changed "
+                "relay storage/config internals only and keeps the protocol "
+                "and storage formats."
+            )
         return {
             "status": "supported",
             "current": current and not legacy,
-            "reason": (
-                f"Both sides use the {generation_label} generation "
-                f"(envelope 1)."
-            ),
+            "reason": reason,
+            "incompatible": [],
             "where": where,
             "recommended": recommended,
         }
 
     legacy_side = "Android client" if client_generation == "legacy" else "Rust relay"
     return {
-        "status": "upgrade",
+        "status": "partial",
         "current": False,
         "reason": (
             "The two sides use different prekey/SPK generations. OPK sessions remain "
-            "compatible, but SPK-only sessions, prekey/profile refresh, and group "
-            "wakeups may fail."
+            "compatible; the items below do not."
         ),
+        "incompatible": [
+            "SPK-only sessions (responder identity DH5 changed)",
+            "Signed prekey/profile refresh",
+            "Group WebSocket wakeups (type=group)",
+            "Backup manifest compatibility",
+        ],
         "where": (
             f"Upgrade the {legacy_side} (legacy generation) to v0.1.2 or later. "
             f"The current pair is client {latest_client} ↔ relay {latest_server}."
@@ -278,9 +293,9 @@ def matrix_html(payload: dict[str, Any]) -> str:
                 f'<td><button type="button" class="cell" data-client="{esc(client)}" '
                 f'data-server="{esc(server)}" data-status="{status}" '
                 f'aria-label="Client {esc(client)} with relay {esc(server)}: '
-                f'{esc(STATUS_LABELS[status])}">'
+                f'{esc(SHORT_LABELS[status])}">'
                 f'<span class="cell-icon" aria-hidden="true">{STATUS_ICONS[status]}</span>'
-                f'<span class="cell-label">{esc(STATUS_LABELS[status])}</span>'
+                f'<span class="cell-label">{esc(SHORT_LABELS[status])}</span>'
                 f"</button></td>"
             )
         rows.append(
@@ -308,12 +323,20 @@ def result_html(client: str, server: str, pair: dict[str, Any]) -> str:
         else ""
     )
     recommended = pair["recommended"]
+    incompatible = ""
+    if pair.get("incompatible"):
+        items = "".join(f"<li>{esc(item)}</li>" for item in pair["incompatible"])
+        incompatible = (
+            '<div class="incompatible"><strong>Not compatible:</strong>'
+            f"<ul>{items}</ul></div>"
+        )
     return f"""
       <div class="result-icon" aria-hidden="true">{STATUS_ICONS[status]}</div>
       <div class="result-body">
         <p class="result-kicker">Client <strong>{esc(client)}</strong> ↔ Relay <strong>{esc(server)}</strong> {extra}</p>
         <h2 class="result-title">{esc(STATUS_LABELS[status])}</h2>
         <p class="result-reason">{esc(pair["reason"])}</p>
+{incompatible}
         <div class="result-where">
           <strong>Where to act:</strong> {esc(pair["where"])}
         </div>
@@ -480,23 +503,27 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
   border-left: 6px solid var(--line-strong);
 }
 .result[data-status="supported"] { border-left-color: var(--ok); }
-.result[data-status="upgrade"] { border-left-color: var(--warn); }
+.result[data-status="partial"] { border-left-color: var(--warn); }
 .result[data-status="withdrawn"] { border-left-color: var(--bad); }
 .result-icon {
   display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
   font-size: 22px; font-weight: 800; background: var(--surface-2); color: var(--ink-2);
 }
 .result[data-status="supported"] .result-icon { background: var(--ok-bg); color: var(--ok); }
-.result[data-status="upgrade"] .result-icon { background: var(--warn-bg); color: var(--warn); }
+.result[data-status="partial"] .result-icon { background: var(--warn-bg); color: var(--warn); }
 .result[data-status="withdrawn"] .result-icon { background: var(--bad-bg); color: var(--bad); }
 .result-kicker { margin: 0; color: var(--ink-3); font-size: 12px; font-weight: 600; letter-spacing: .03em; }
 .result-title { margin: 3px 0 5px; font-size: 25px; letter-spacing: -.02em; }
 .result[data-status="supported"] .result-title { color: var(--ok); }
-.result[data-status="upgrade"] .result-title { color: var(--warn); }
+.result[data-status="partial"] .result-title { color: var(--warn); }
 .result[data-status="withdrawn"] .result-title { color: var(--bad); }
 .result-reason { margin: 0; color: var(--ink-2); }
 .result-where { margin-top: 12px; padding: 11px 13px; border-radius: 12px; background: var(--surface-2); color: var(--ink); font-size: 13px; }
 .result-actions { margin-top: 12px; }
+.incompatible { margin-top: 10px; padding: 11px 13px; border-radius: 12px; background: var(--bad-bg); color: var(--bad); font-size: 13px; }
+.incompatible strong { display: block; margin-bottom: 4px; }
+.incompatible ul { margin: 0; padding-left: 18px; }
+.incompatible li { margin-top: 2px; }
 .ghost-button {
   border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2);
   border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -522,7 +549,7 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .cell:hover { border-color: var(--line-strong); }
 .cell:focus-visible { outline: 3px solid color-mix(in srgb, var(--client) 45%, transparent); outline-offset: 1px; }
 .cell[data-status="supported"] { background: var(--ok-bg); color: var(--ok); }
-.cell[data-status="upgrade"] { background: var(--warn-bg); color: var(--warn); }
+.cell[data-status="partial"] { background: var(--warn-bg); color: var(--warn); }
 .cell[data-status="withdrawn"] { background: var(--bad-bg); color: var(--bad); }
 .cell-icon { font-size: 12px; font-weight: 800; }
 .cell-label { font-size: 9px; font-weight: 700; letter-spacing: .01em; }
@@ -535,6 +562,7 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .history-item p { margin: 7px 0 0; color: var(--ink-2); font-size: 13px; }
 .history-item .history-note { color: var(--ink-3); font-size: 12px; }
 .pill-ok { background: var(--ok-bg); color: var(--ok); }
+.pill-partial { background: var(--warn-bg); color: var(--warn); }
 .pill-bad { background: var(--bad-bg); color: var(--bad); }
 .pill-neutral { background: var(--surface-2); color: var(--ink-2); }
 
@@ -572,7 +600,7 @@ footer a { color: var(--ink-2); }
   <header class="hero">
     <div class="eyebrow"><span class="spark"></span>Syna Community</div>
     <h1>Compatibility checker</h1>
-    <p>Pick the Android client on the left and the Rust relay on the right. The result says whether the pair is compatible; if it is not, it names the side and the version to upgrade.</p>
+    <p>Pick the Android client on the left and the Rust relay on the right. The result says whether the pair is fully or partially compatible; when it is partial or withdrawn, it lists the exact incompatibilities and the side to upgrade.</p>
     <p class="updated">Last reviewed __UPDATED__ · Source: <code>docs/compatibility.toml</code></p>
   </header>
 
@@ -599,7 +627,7 @@ __INITIAL_RESULT__
     <p class="lede">Click any cell to load that pair in the checker above.</p>
     <ul class="legend">
       <li><span class="swatch ok"></span>Compatible</li>
-      <li><span class="swatch warn"></span>Upgrade required</li>
+      <li><span class="swatch warn"></span>Partially compatible</li>
       <li><span class="swatch bad"></span>Withdrawn</li>
     </ul>
     __MATRIX__
@@ -616,7 +644,7 @@ __INITIAL_RESULT__
     <div class="rules">
       <article><h3>Compatible</h3><p>Both sides use the same prekey/SPK generation. No action needed.</p></article>
       <article><h3>Upgrade recommended</h3><p>Compatible, but one or both releases are superseded. Use the latest pair for fixes.</p></article>
-      <article><h3>Upgrade required</h3><p>Legacy (0.1.0/0.1.1) and v0.1.2+ sides differ. OPK sessions work; SPK-only sessions, prekey/profile refresh, and group wakeups may fail.</p></article>
+      <article><h3>Partially compatible</h3><p>Legacy (0.1.0/0.1.1) with v0.1.2+. OPK sessions work. Not compatible: SPK-only sessions (DH5 change), signed prekey/profile refresh, group WebSocket wakeups, and backup manifest compatibility.</p></article>
       <article><h3>Withdrawn</h3><p>The release provenance is broken (v0.1.1). The result names the release to replace.</p></article>
     </div>
   </section>
@@ -644,10 +672,10 @@ __INITIAL_RESULT__
 
   const STATUS_LABEL = {
     supported: "Compatible",
-    upgrade: "Upgrade required",
+    partial: "Partially compatible",
     withdrawn: "Withdrawn",
   };
-  const STATUS_ICON = { supported: "✓", upgrade: "↑", withdrawn: "!" };
+  const STATUS_ICON = { supported: "✓", partial: "!", withdrawn: "✕" };
   const RELEASE_LABEL = {
     current: "Current",
     supported: "Supported",
@@ -671,9 +699,10 @@ __INITIAL_RESULT__
 
   const pairFor = (client, server) =>
     data.pairs[`${client}|${server}`] || {
-      status: "upgrade",
+      status: "partial",
       current: false,
       reason: "No compatibility data for this pair.",
+      incompatible: [],
       where: "Use the latest pair.",
       recommended: { client: data.latestClient, server: data.latestServer },
     };
@@ -694,6 +723,11 @@ __INITIAL_RESULT__
       pair.status === "supported" && !pair.current
         ? '<span class="pill pill-warn">Upgrade recommended</span>'
         : "";
+    const incompatible = (pair.incompatible || []).length
+      ? `<div class="incompatible"><strong>Not compatible:</strong><ul>${pair.incompatible
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join("")}</ul></div>`
+      : "";
     result.dataset.status = pair.status;
     result.innerHTML = `
       <div class="result-icon" aria-hidden="true">${STATUS_ICON[pair.status]}</div>
@@ -701,6 +735,7 @@ __INITIAL_RESULT__
         <p class="result-kicker">Client <strong>${escapeHtml(client)}</strong> ↔ Relay <strong>${escapeHtml(server)}</strong> ${extra}</p>
         <h2 class="result-title">${STATUS_LABEL[pair.status]}</h2>
         <p class="result-reason">${escapeHtml(pair.reason)}</p>
+        ${incompatible}
         <div class="result-where"><strong>Where to act:</strong> ${escapeHtml(pair.where)}</div>
         <div class="result-actions">
           <button type="button" class="ghost-button" id="use-latest">
