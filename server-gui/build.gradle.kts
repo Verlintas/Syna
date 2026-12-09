@@ -36,23 +36,23 @@ plugins {
 
 group = "dev.syna"
 
-// android/gradle.properties is the single release version source for both the
-// Android client and the Server GUI. A release tag is v<versionName>; CI
-// verifies the tag, versionName, and versionCode together.
-val synaVersionPropertiesFile = file("../android/gradle.properties")
+// server/version.properties is the release version source for the Server GUI.
+// It is independent of the Android client so a client-only release never
+// rebuilds the relay packages. A server release tag is server-v<versionName>.
+val synaVersionPropertiesFile = file("../server/version.properties")
 require(synaVersionPropertiesFile.isFile) {
-    "Missing ${synaVersionPropertiesFile.absolutePath}; it is the single release version source."
+    "Missing ${synaVersionPropertiesFile.absolutePath}; it is the server release version source."
 }
 val synaVersionProperties = Properties().apply {
     synaVersionPropertiesFile.inputStream().use { load(it) }
 }
-val synaVersionName = synaVersionProperties.getProperty("syna.versionName")?.trim().orEmpty()
+val synaVersionName = synaVersionProperties.getProperty("syna.server.versionName")?.trim().orEmpty()
 require(synaVersionName.matches(Regex("""[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z0-9.-]+)?"""))) {
-    "syna.versionName in android/gradle.properties is not a release version: '$synaVersionName'"
+    "syna.server.versionName in server/version.properties is not a release version: '$synaVersionName'"
 }
-val synaVersionCode = synaVersionProperties.getProperty("syna.versionCode")?.trim()?.toIntOrNull()
+val synaVersionCode = synaVersionProperties.getProperty("syna.server.versionCode")?.trim()?.toIntOrNull()
 require(synaVersionCode != null && synaVersionCode > 0) {
-    "syna.versionCode in android/gradle.properties must be a positive integer."
+    "syna.server.versionCode in server/version.properties must be a positive integer."
 }
 val synaPackageVersion = synaVersionName.substringBefore('-')
 version = synaVersionName

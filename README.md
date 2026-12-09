@@ -165,13 +165,13 @@ cd ../server-gui
 
 ## Status
 
-Syna **v1 Community 0.1.6** is the current release on
-[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.6):
+Syna **v1 Community 0.1.7** is the current client release on
+[GitHub Releases](https://github.com/Verlintas/Syna/releases/tag/v0.1.7):
 self-hosted, single-device, end-to-end encrypted, and distributed outside the
-app stores. v0.1.6 adds one data root for the relay, hardware-aware SQLite read
-pool and cache sizing, safe migration of existing server data, the restored
-Interface scale, and the client motion and light pass. The source is semi-open:
-the server/protocol/documentation are open,
+app stores. v0.1.7 is a client-only release: the UI detail pass covers composer
+layout, interaction feedback, theme/contrast and accessibility foundations, and
+the relay stays on v0.1.6. The source is semi-open: the
+server/protocol/documentation are open,
 while the Android client and Rust core are source-available under their
 respective licenses. The Android APK is self-signed; the desktop packages are
 unsigned. v1 Community is **not externally audited** and is **not notarized by

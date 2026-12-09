@@ -3,7 +3,7 @@ name: Server GUI release
 on:
   push:
     tags:
-      - "v*"
+      - "server-v*"
   workflow_dispatch:
 
 permissions:
@@ -44,14 +44,15 @@ jobs:
         id: release
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
-            echo "::error::Release workflows must run from a v* tag ref. Selected ref: ${GITHUB_REF}."
+          if [[ "${GITHUB_REF}" != refs/tags/server-v* ]]; then
+            echo "::error::Server GUI releases must run from a server-v* tag ref. Selected ref: ${GITHUB_REF}."
+            echo "Client tags (v*) do not rebuild the relay or its desktop console."
             exit 1
           fi
           TAG="${GITHUB_REF_NAME}"
           ./scripts/verify-release-tag.sh "$TAG" \
             --require-head --require-version --require-clean --require-notes
-          VERSION="${TAG#v}"
+          VERSION="${TAG#server-v}"
           BASE="${VERSION%%-*}"
           IFS=. read -r MAJOR MINOR PATCH <<< "$BASE"
           MAC_PACKAGE_VERSION="$((MAJOR + 1)).$MINOR.$PATCH"

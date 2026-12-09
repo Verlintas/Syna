@@ -44,8 +44,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$TAG" ] || release_fail "usage: $0 <tag> [options]"
-printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z0-9.-]+)?$' \
-    || release_fail "invalid release tag '$TAG'; expected v<major>.<minor>.<patch>[-prerelease]"
+printf '%s' "$TAG" | grep -Eq '^(server-)?v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z0-9.-]+)?$' \
+    || release_fail "invalid release tag '$TAG'; expected v<client> or server-v<server>"
 
 git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1 \
     || release_fail "tag '$TAG' does not exist locally"
@@ -76,9 +76,18 @@ if [ "$REQUIRE_VERSION" -eq 1 ]; then
 fi
 
 if [ "$REQUIRE_NOTES" -eq 1 ]; then
-    VERSION="${TAG#v}"
-    [ -s "$ROOT/docs/release-notes/v$VERSION.md" ] \
-        || release_fail "release notes are missing or empty: docs/release-notes/v$VERSION.md"
+    case "$TAG" in
+        server-v*)
+            VERSION="${TAG#server-v}"
+            NOTES="$ROOT/docs/release-notes/server-v$VERSION.md"
+            ;;
+        *)
+            VERSION="${TAG#v}"
+            NOTES="$ROOT/docs/release-notes/v$VERSION.md"
+            ;;
+    esac
+    [ -s "$NOTES" ] \
+        || release_fail "release notes are missing or empty: ${NOTES#"$ROOT/"}"
 fi
 
 if command -v git >/dev/null 2>&1; then
@@ -89,4 +98,4 @@ if command -v git >/dev/null 2>&1; then
     fi
 fi
 
-printf 'release-tag OK: tag=%s version=%s commit=%s\n' "$TAG" "${TAG#v}" "$TAG_COMMIT"
+printf 'release-tag OK: tag=%s commit=%s\n' "$TAG" "$TAG_COMMIT"

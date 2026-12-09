@@ -37,11 +37,13 @@ publication gate for a community build.
 
 ## 1. Prepare the version
 
-1. Set the release version in `android/gradle.properties`:
+1. Set the client release version in `android/gradle.properties`:
    `syna.versionCode` (integer, increment for every distributed build) and
-   `syna.versionName` (for example `0.1.2`). This file is the single version
-   source for the Android client and the Server GUI; the release tag must be
-   `v<versionName>`. The prepared v0.1.2 metadata is `versionName=0.1.2`,
+   `syna.versionName` (for example `0.1.2`). Set the relay version separately in
+   `server/version.properties` (`syna.server.versionCode`,
+   `syna.server.versionName`). The client tag is `v<versionName>`; the server
+   tag is `server-v<serverVersion>`. A client-only release does not rebuild the
+   Server GUI. The prepared v0.1.2 metadata is `versionName=0.1.2`,
    `versionCode=4`.
 2. Make sure the Rust native libraries match the current `ffi/` and `core/`
    sources. From the repository root:
@@ -175,8 +177,9 @@ development only; `verifyReleaseArtifacts` inspects the Release app image.
 
 jpackage rejects macOS package versions with major zero, so the macOS short
 version maps `0.MINOR.PATCH` to `(MAJOR+1).MINOR.PATCH` (`0.1.2` -> `1.1.2`,
-`1.0.0` -> `2.0.0`). `dmgPackageBuildVersion` uses `syna.versionCode`, so
-rebuilds still increase. Windows and Linux keep the numeric project version
+`1.0.0` -> `2.0.0`). `dmgPackageBuildVersion` uses
+`syna.server.versionCode`, so rebuilds still increase. Windows and Linux keep
+the numeric project version
 (`0.1.2`). The attach workflow renames the published asset to
 `syna-server-macos-0.1.2.dmg`.
 

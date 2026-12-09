@@ -12,8 +12,9 @@ on:
         required: true
         type: string
       desktop_run_id:
-        description: "Successful Server GUI release workflow run ID for this tag"
-        required: true
+        description: "Optional Server GUI release workflow run ID (omit for a client-only release; reuse the last server run to attach existing server assets)"
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -52,8 +53,8 @@ jobs:
             || fail "invalid tag '$TAG'; expected v<major>.<minor>.<patch>[-prerelease]"
           printf '%s' "$ANDROID_RUN_ID" | grep -Eq '^[0-9]+$' \
             || fail "invalid Android run ID '$ANDROID_RUN_ID'"
-          printf '%s' "$DESKTOP_RUN_ID" | grep -Eq '^[0-9]+$' \
-            || fail "invalid desktop run ID '$DESKTOP_RUN_ID'"
+          printf '%s' "$DESKTOP_RUN_ID" | grep -Eq '^$|^[0-9]+$' \
+            || fail "invalid desktop run ID '$DESKTOP_RUN_ID' (leave it empty for a client-only release)"
           [ "${GITHUB_REF}" = "refs/tags/$TAG" ] \
             || fail "dispatch this workflow from refs/tags/$TAG (selected ${GITHUB_REF})"
 
@@ -61,8 +62,12 @@ jobs:
           ./scripts/verify-release-tag.sh "$TAG" \
             --require-head --require-version --require-clean --require-notes
           TAG_COMMIT="$(git rev-parse "$TAG^{commit}")"
+          SERVER_VERSION="$(sed -n 's/^syna\.server\.versionName[[:space:]]*=[[:space:]]*//p' \
+            server/version.properties | tail -n 1 | tr -d '\r' | xargs)"
+          [ -n "$SERVER_VERSION" ] || fail "server/version.properties has no syna.server.versionName"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "server_version=$SERVER_VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Require successful expected workflow runs at the tag commit
@@ -95,7 +100,11 @@ jobs:
           }
 
           verify_run "$ANDROID_RUN_ID" ".github/workflows/android-release.yml" "Android release"
-          verify_run "$DESKTOP_RUN_ID" ".github/workflows/server-gui-release.yml" "Server GUI release"
+          if [ -n "$DESKTOP_RUN_ID" ]; then
+            verify_run "$DESKTOP_RUN_ID" ".github/workflows/server-gui-release.yml" "Server GUI release"
+          else
+            echo "No desktop run supplied; attaching a client-only release."
+          fi
 
       - name: Download artifacts from those runs
         env:
@@ -107,23 +116,47 @@ jobs:
             release-assets/windows release-assets/linux
           gh run download "$ANDROID_RUN_ID" -R "$GITHUB_REPOSITORY" \
             -n syna-signed-release -D release-assets/android
-          gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
-            -n syna-server-macos -D release-assets/macos
-          gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
-            -n syna-server-windows -D release-assets/windows
-          gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
-            -n syna-server-linux -D release-assets/linux
+          if [ -n "$DESKTOP_RUN_ID" ]; then
+            gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              -n syna-server-macos -D release-assets/macos
+            gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              -n syna-server-windows -D release-assets/windows
+            gh run download "$DESKTOP_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              -n syna-server-linux -D release-assets/linux
+          fi
 
       - name: Verify downloaded checksums, build info, and APK
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          SERVER_VERSION: ${{ steps.release.outputs.server_version }}
           TAG_COMMIT: ${{ steps.release.outputs.commit }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
 
-          for directory in android macos windows linux; do
+          directories=(android)
+          expected_tags=("$RELEASE_TAG")
+          expected_versions=("$RELEASE_VERSION")
+          expected_commits=("$TAG_COMMIT")
+          expected_locks=("$(sha256sum Cargo.lock | awk '{print $1}')")
+
+          if [ -n "$DESKTOP_RUN_ID" ]; then
+            SERVER_TAG="v$SERVER_VERSION"
+            SERVER_COMMIT="$(git rev-parse "$SERVER_TAG^{commit}")" \
+              || fail "server build-info expects tag $SERVER_TAG, but it does not exist locally"
+            SERVER_LOCK="$(git show "$SERVER_TAG:Cargo.lock" | sha256sum | awk '{print $1}')"
+            for directory in macos windows linux; do
+              directories+=("$directory")
+              expected_tags+=("$SERVER_TAG")
+              expected_versions+=("$SERVER_VERSION")
+              expected_commits+=("$SERVER_COMMIT")
+              expected_locks+=("$SERVER_LOCK")
+            done
+          fi
+
+          for directory in "${directories[@]}"; do
             [ -f "release-assets/$directory/SHA256SUMS" ] \
               || fail "release-assets/$directory is missing SHA256SUMS"
             ( cd "release-assets/$directory" && sha256sum -c SHA256SUMS )
@@ -131,13 +164,16 @@ jobs:
               || fail "release-assets/$directory is missing build-info.json"
           done
 
-          ./scripts/scan-forbidden-files.sh \
-            release-assets/android release-assets/macos \
-            release-assets/windows release-assets/linux
+          scan_args=()
+          for directory in "${directories[@]}"; do
+            scan_args+=("release-assets/$directory")
+          done
+          ./scripts/scan-forbidden-files.sh "${scan_args[@]}"
 
-          LOCK_SHA="$(sha256sum Cargo.lock | awk '{print $1}')"
-          for directory in android macos windows linux; do
-            python3 - "$RELEASE_TAG" "$RELEASE_VERSION" "$TAG_COMMIT" "$LOCK_SHA" \
+          for index in "${!directories[@]}"; do
+            directory="${directories[$index]}"
+            python3 - "${expected_tags[$index]}" "${expected_versions[$index]}" \
+              "${expected_commits[$index]}" "${expected_locks[$index]}" \
               "release-assets/$directory/build-info.json" <<'PY'
           import json
           import sys
@@ -155,7 +191,7 @@ jobs:
           if info.get("tagPresent") is not True:
               problems.append("build-info was produced before the release tag existed")
           if info.get("cargoLockSha256") != lock_sha:
-              problems.append("Cargo.lock SHA-256 does not match the tag")
+              problems.append("Cargo.lock SHA-256 does not match the build tag")
           if problems:
               raise SystemExit(f"{path}: " + "; ".join(problems))
           print(f"build-info OK: {path}")
@@ -169,6 +205,8 @@ jobs:
       - name: Stage release assets with tag-derived names
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          SERVER_VERSION: ${{ steps.release.outputs.server_version }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
@@ -185,19 +223,22 @@ jobs:
           cp release-assets/android/apksigner-verify.txt "$STAGE/"
           cp release-assets/android/aapt-badging.txt "$STAGE/"
           cp release-assets/android/build-info.json "$STAGE/build-info-android.json"
-          cp release-assets/macos/build-info.json "$STAGE/build-info-macos.json"
-          cp release-assets/windows/build-info.json "$STAGE/build-info-windows.json"
-          cp release-assets/linux/build-info.json "$STAGE/build-info-linux.json"
 
-          DMG="$(find release-assets/macos -maxdepth 1 -type f -name '*.dmg' -print -quit)"
-          MSI="$(find release-assets/windows -maxdepth 1 -type f -name '*.msi' -print -quit)"
-          DEB="$(find release-assets/linux -maxdepth 1 -type f -name '*.deb' -print -quit)"
-          [ -n "$DMG" ] || fail "the desktop run has no macOS DMG artifact"
-          [ -n "$MSI" ] || fail "the desktop run has no Windows MSI artifact"
-          [ -n "$DEB" ] || fail "the desktop run has no Linux DEB artifact"
-          cp "$DMG" "$STAGE/syna-server-macos-$RELEASE_VERSION.dmg"
-          cp "$MSI" "$STAGE/syna-server-windows-$RELEASE_VERSION.msi"
-          cp "$DEB" "$STAGE/syna-server-linux-$RELEASE_VERSION.deb"
+          if [ -n "$DESKTOP_RUN_ID" ]; then
+            cp release-assets/macos/build-info.json "$STAGE/build-info-macos.json"
+            cp release-assets/windows/build-info.json "$STAGE/build-info-windows.json"
+            cp release-assets/linux/build-info.json "$STAGE/build-info-linux.json"
+
+            DMG="$(find release-assets/macos -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+            MSI="$(find release-assets/windows -maxdepth 1 -type f -name '*.msi' -print -quit)"
+            DEB="$(find release-assets/linux -maxdepth 1 -type f -name '*.deb' -print -quit)"
+            [ -n "$DMG" ] || fail "the desktop run has no macOS DMG artifact"
+            [ -n "$MSI" ] || fail "the desktop run has no Windows MSI artifact"
+            [ -n "$DEB" ] || fail "the desktop run has no Linux DEB artifact"
+            cp "$DMG" "$STAGE/syna-server-macos-$SERVER_VERSION.dmg"
+            cp "$MSI" "$STAGE/syna-server-windows-$SERVER_VERSION.msi"
+            cp "$DEB" "$STAGE/syna-server-linux-$SERVER_VERSION.deb"
+          fi
 
           cp LICENSE.md COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md server/LICENSE "$STAGE/"
 

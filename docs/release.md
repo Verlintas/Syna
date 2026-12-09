@@ -34,9 +34,11 @@ A release tag is `v<versionName>`, and every release artifact must be built from
 the commit that tag peels to. CI enforces all of the following before signing or
 packaging:
 
-- the workflow ref is `refs/tags/v<versionName>`; branch dispatch fails;
+- the workflow ref is `refs/tags/v<clientVersion>` or
+  `refs/tags/server-v<serverVersion>`; branch dispatch fails;
 - `HEAD` equals `git rev-parse <tag>^{commit}`;
-- `syna.versionName` in `android/gradle.properties` equals `<versionName>`;
+- the matching version source (`android/gradle.properties` for client tags,
+  `server/version.properties` for server tags) equals `<version>`;
 - the tag is annotated and the release notes file exists;
 - the attached artifact run has `head_sha` equal to the tag commit.
 
@@ -106,46 +108,53 @@ environment or Gradle properties, not from `local.properties`.
 
 ## 2. Versioning
 
-`android/gradle.properties` is the release version source for the Android
-client, and (through the shared file) the Server GUI:
+There are two independent version sources:
 
 ```properties
-syna.versionCode=5
-syna.versionName=0.1.3
+# android/gradle.properties — Android client
+syna.versionCode=9
+syna.versionName=0.1.7
+
+# server/version.properties — Rust relay and desktop console
+syna.server.versionCode=8
+syna.server.versionName=0.1.6
 ```
 
-The client and relay share the `0.1.6` version line today. Compatibility is
-decided by the wire protocol version, not by matching release numbers. When the
-relay next changes it takes `0.1.7`; the client can move on its own schedule.
-The generated [compatibility page](compatibility.html) (source:
-`compatibility.toml`) is the canonical matrix of client/relay pairs.
-
-- `syna.versionCode` is a positive integer. **Increment it for every build you
-  distribute**, including rebuilds of the same version after a packaging fix.
-  Android refuses to install a lower `versionCode` over an existing install.
-- `syna.versionName` is the user-visible version. The release tag must be
-  `v<versionName>`; for the 0.1.3 release that is `v0.1.3`.
-- Both are read by `android/app/build.gradle.kts`. The Server GUI reads the same
-  file from `server-gui/build.gradle.kts`; a hardcoded Server GUI version is a
-  policy error. CI enforces the tag/version equality.
+- The client release tag is `v<clientVersion>` (for example `v0.1.7`).
+- The server release tag is `server-v<serverVersion>` (for example
+  `server-v0.1.6`). A client tag never rebuilds the relay packages.
+- Compatibility is decided by the wire protocol version, not by matching
+  release numbers. The generated [compatibility page](compatibility.html)
+  (source: `compatibility.toml`) is the canonical client/relay matrix.
+- `syna.versionCode` and `syna.server.versionCode` are positive integers.
+  **Increment the relevant one for every distributed build**, including
+  rebuilds of the same version after a packaging fix. Android refuses to
+  install a lower `versionCode` over an existing install.
+- The Server GUI reads `server/version.properties`; a hardcoded version is a
+  policy error. CI enforces tag/version equality for both tags.
 - A deliberate local override is possible with
-  `./gradlew -Psyna.versionCode=6 -Psyna.versionName=0.1.4 ...`, but a release
+  `./gradlew -Psyna.versionCode=10 -Psyna.versionName=0.1.8 ...`, but a release
   must be built from the committed values.
 - Changing the application ID (`com.syna.app`) creates a different app. Existing
   users cannot upgrade to it, and their local state is not migrated.
 
-Recommended tag/release flow:
+Recommended client release flow:
 
 1. Update `syna.versionName`; increment `syna.versionCode`.
 2. Update release notes (`docs/release-notes/v<version>.md`) and regenerate native
    libraries if Rust changed.
 3. Build and verify the APK.
 4. Commit the version change. Create an annotated tag and sign it:
-   `git tag -a v0.1.3 -m 'Syna v0.1.3 Community'` (prefer `-s`).
-5. Workflow-dispatch the release workflows **from the tag ref**, review the
-   draft, and publish only after the release gate is cleared.
+   `git tag -a v0.1.7 -m 'Syna v0.1.7 Community'` (prefer `-s`).
+5. Workflow-dispatch the Android release workflow **from the tag ref**, review
+   the draft, and publish only after the release gate is cleared. Leave the
+   desktop run ID empty for a client-only release, or supply the last server
+   run ID to attach the existing server assets.
 6. If the build is bad, do not reuse the version code; publish a new build with
    a higher one.
+
+Server releases follow the same steps with `server/version.properties`,
+`docs/release-notes/server-v<version>.md`, and a `server-v<version>` tag.
 
 ## 3. Signing
 
@@ -769,14 +778,14 @@ a detached signature; verify it independently of the download transport.
 
 ## 12. Server GUI release version and installers
 
-The Server GUI reads `syna.versionName` from `android/gradle.properties`; there
-is no second version constant. The numeric package version is the version
-without a prerelease suffix. jpackage rejects macOS package versions with major
-zero, so the macOS short version is mapped monotonically:
+The Server GUI reads `syna.server.versionName` from `server/version.properties`;
+there is no second server version constant. The numeric package version is the
+version without a prerelease suffix. jpackage rejects macOS package versions
+with major zero, so the macOS short version is mapped monotonically:
 
-| Project version | macOS package version | DMG build version |
+| Server version | macOS package version | DMG build version |
 | --- | --- | --- |
-| `0.1.6` | `1.1.6` | `8` (`syna.versionCode`) |
+| `0.1.6` | `1.1.6` | `8` (`syna.server.versionCode`) |
 | `0.1.5` | `1.1.5` | `7` |
 | `0.1.4` | `1.1.4` | `6` |
 | `0.1.3` | `1.1.3` | `5` |
@@ -784,9 +793,9 @@ zero, so the macOS short version is mapped monotonically:
 | `1.0.0` | `2.0.0` | versionCode |
 
 Artifacts are renamed by the attach workflow to
-`syna-server-macos-<version>.dmg`, `syna-server-windows-<version>.msi`, and
-`syna-server-linux-<version>.deb`, so the original jpackage filename is not the
-published name.
+`syna-server-macos-<serverVersion>.dmg`, `syna-server-windows-<serverVersion>.msi`,
+and `syna-server-linux-<serverVersion>.deb`, so the original jpackage filename
+is not the published name.
 
 Build and verify the **Release** installers from `server-gui/`:
 

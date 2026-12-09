@@ -624,9 +624,10 @@ The debug tasks `packageDmg`, `packageMsi`, and `packageDeb` write under
 must be produced with `packageReleaseDmg`, `packageReleaseMsi`, or
 `packageReleaseDeb`.
 
-`project.version` supplies the version. jpackage rejects macOS app/DMG versions with major
-zero, so the macOS short version maps `0.1.2` to `1.1.2` (the DMG build version is
-`syna.versionCode`); Windows and Linux keep `0.1.2`.
+`project.version` supplies the version from `server/version.properties`. jpackage
+rejects macOS app/DMG versions with major
+zero, so the macOS short version maps `0.1.2` to `1.1.2` (the DMG build version
+is `syna.server.versionCode`); Windows and Linux keep `0.1.2`.
 
 `verifyReleaseArtifacts` depends on `createReleaseDistributable` and
 `ensureBundledServerExecutable` and inspects the Release app image under

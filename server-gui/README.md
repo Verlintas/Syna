@@ -101,9 +101,10 @@ The debug tasks `packageDmg`, `packageMsi`, and `packageDeb` write under
 `build/compose/binaries/main/` and are for development only. Release artifacts
 must use `packageReleaseDmg`, `packageReleaseMsi`, or `packageReleaseDeb`.
 
-The installer version comes from `project.version`. jpackage rejects a macOS
+The installer version comes from `project.version`, which reads
+`server/version.properties`. jpackage rejects a macOS
 app/DMG version with major zero, so a `0.1.2` project maps to macOS `1.1.2` (the
-DMG build version is `syna.versionCode`); Windows and Linux keep `0.1.2`.
+DMG build version is `syna.server.versionCode`); Windows and Linux keep `0.1.2`.
 `verifyReleaseArtifacts` inspects the Release app image under
 `build/compose/binaries/main-release/app` for the GUI jar, the bundled relay,
 the configured JRE modules, and the absence of databases, TLS keys, GUI config,

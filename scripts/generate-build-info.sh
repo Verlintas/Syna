@@ -67,18 +67,26 @@ def sha256(path):
 
 
 properties = {}
-for line in (root / "android" / "gradle.properties").read_text(encoding="utf-8").splitlines():
+if tag.startswith("server-v"):
+    properties_path = root / "server" / "version.properties"
+    version_key = "syna.server.versionName"
+    code_key = "syna.server.versionCode"
+else:
+    properties_path = root / "android" / "gradle.properties"
+    version_key = "syna.versionName"
+    code_key = "syna.versionCode"
+for line in properties_path.read_text(encoding="utf-8").splitlines():
     line = line.strip()
     if not line or line.startswith("#") or "=" not in line:
         continue
     key, value = line.split("=", 1)
     properties[key.strip()] = value.strip()
 
-version_name = properties.get("syna.versionName", "")
-version_code = properties.get("syna.versionCode", "")
+version_name = properties.get(version_key, "")
+version_code = properties.get(code_key, "")
 if version_name != version:
     raise SystemExit(
-        f"android/gradle.properties versionName {version_name!r} does not match {version!r}"
+        f"{properties_path.relative_to(root)} versionName {version_name!r} does not match {version!r}"
     )
 
 tag_commit = run("git", "rev-parse", f"{tag}^{{commit}}")

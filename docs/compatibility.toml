@@ -11,8 +11,8 @@
 # - The Android client and the Rust relay are released independently.
 # - A release pair is compatible when both sides speak the same protocol
 #   version. Protocol changes are the only hard compatibility boundary.
-# - The current release keeps client and relay at 0.1.6. When the relay gains
-#   its next change it moves to 0.1.7; the client may move on its own.
+# - The 0.1.7 release is client-only: the relay stays at 0.1.6. When the relay
+#   next changes it takes its own next version; the client can move separately.
 
 schema = 1
 updated = "2026-12-09"
@@ -24,13 +24,23 @@ current = 1
 minimum = 1
 
 [[releases]]
-client = "0.1.6"
+client = "0.1.7"
 server = "0.1.6"
 protocol = 1
 channel = "Community"
 date = "2026-12-09"
 status = "current"
-summary = "Current release. UI detail pass, theme/a11y fixes, and independent relay versioning policy."
+summary = "Client-only release: UI detail pass, theme/a11y fixes, and the generated compatibility page."
+notes = "The relay is unchanged from 0.1.6, so no server packages are rebuilt for this release. Existing 0.1.6 server artifacts remain valid."
+
+[[releases]]
+client = "0.1.6"
+server = "0.1.6"
+protocol = 1
+channel = "Community"
+date = "2026-12-09"
+status = "supported"
+summary = "UI detail pass, theme/a11y fixes, and independent relay versioning policy."
 notes = "Protocol and storage formats are unchanged from 0.1.5; existing databases and configs are read in place."
 
 [[releases]]

@@ -40,6 +40,31 @@ release_version_code() {
     printf '%s\n' "$value"
 }
 
+release_server_properties_file() {
+    printf '%s/server/version.properties\n' "${1:-$(release_root)}"
+}
+
+release_server_version_name() {
+    local root="${1:-$(release_root)}"
+    local value
+    value="$(sed -n 's/^syna\.server\.versionName[[:space:]]*=[[:space:]]*//p' \
+        "$(release_server_properties_file "$root")" | tail -n 1 | tr -d '\r' | xargs)"
+    [ -n "$value" ] || release_fail "syna.server.versionName is missing from server/version.properties"
+    printf '%s\n' "$value"
+}
+
+release_server_version_code() {
+    local root="${1:-$(release_root)}"
+    local value
+    value="$(sed -n 's/^syna\.server\.versionCode[[:space:]]*=[[:space:]]*//p' \
+        "$(release_server_properties_file "$root")" | tail -n 1 | tr -d '\r' | xargs)"
+    case "$value" in
+        ''|*[!0-9]*) release_fail "syna.server.versionCode must be a positive integer in server/version.properties" ;;
+    esac
+    [ "$value" -gt 0 ] || release_fail "syna.server.versionCode must be greater than zero"
+    printf '%s\n' "$value"
+}
+
 release_sha256_file() {
     if command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" | awk '{print $1}'
