@@ -9,13 +9,16 @@
 #
 # Versioning rule:
 # - The Android client and the Rust relay are released independently.
-# - A release pair is compatible when both sides speak the same protocol
-#   version. Protocol changes are the only hard compatibility boundary.
-# - The 0.1.7 release is client-only: the relay stays at 0.1.6. When the relay
-#   next changes it takes its own next version; the client can move separately.
+# - The wire protocol is the compatibility boundary. Protocol 0 marks releases
+#   before the v0.1.2 signed-prekey/profile and SPK-session changes; protocol 1
+#   is the current line.
+# - v0.1.1 is withdrawn because the published binaries do not match tag
+#   v0.1.1. v0.1.0 was the first Community build and predates the v0.1.2
+#   protocol changes. Both are listed so the history is complete.
+# - The 0.1.7 release is client-only: the relay stays at 0.1.6.
 
 schema = 1
-updated = "2026-12-09"
+updated = "2026-12-10"
 
 [protocol]
 # The wire protocol version implemented by the current release.
@@ -30,7 +33,7 @@ protocol = 1
 channel = "Community"
 date = "2026-12-09"
 status = "current"
-summary = "Client-only release: UI detail pass, theme/a11y fixes, and the generated compatibility page."
+summary = "Client-only release: UI detail pass, theme/a11y fixes, and the generated compatibility timeline."
 notes = "The relay is unchanged from 0.1.6, so no server packages are rebuilt for this release. Existing 0.1.6 server artifacts remain valid."
 
 [[releases]]
@@ -38,10 +41,10 @@ client = "0.1.6"
 server = "0.1.6"
 protocol = 1
 channel = "Community"
-date = "2026-12-09"
-status = "supported"
-summary = "UI detail pass, theme/a11y fixes, and independent relay versioning policy."
-notes = "Protocol and storage formats are unchanged from 0.1.5; existing databases and configs are read in place."
+date = "2026-12-08"
+status = "superseded"
+summary = "Data root, hardware-aware SQLite sizing, Interface scale, and the client motion/light pass."
+notes = "Superseded by 0.1.7. Protocol and storage formats are unchanged from 0.1.5."
 
 [[releases]]
 client = "0.1.5"
@@ -49,9 +52,9 @@ server = "0.1.5"
 protocol = 1
 channel = "Community"
 date = "2026-12-08"
-status = "supported"
-summary = "Previous release. App-lock, bubble sizing, typing-state, and correctness fixes."
-notes = "Protocol and storage behavior are unchanged from 0.1.4."
+status = "superseded"
+summary = "App-lock, bubble sizing, typing-state, and correctness fixes."
+notes = "Superseded by 0.1.6. Protocol and storage behavior are unchanged from 0.1.4."
 
 [[releases]]
 client = "0.1.4"
@@ -62,3 +65,43 @@ date = "2026-12-07"
 status = "superseded"
 summary = "Syna Next UI cutover."
 notes = "Superseded by 0.1.5. Same protocol version."
+
+[[releases]]
+client = "0.1.3"
+server = "0.1.3"
+protocol = 1
+channel = "Community"
+date = "2026-12-05"
+status = "superseded"
+summary = "Layout regression fixes for the v0.1.2 UI."
+notes = "Superseded by 0.1.4. Same protocol version."
+
+[[releases]]
+client = "0.1.2"
+server = "0.1.2"
+protocol = 1
+channel = "Community"
+date = "2026-12-04"
+status = "superseded"
+summary = "Address change, queued-message cancel, group-ended history, and the signed-prekey/profile protocol boundary."
+notes = "Clients and relays before 0.1.2 cannot complete the updated prekey/profile and SPK-only session flow; upgrade both sides."
+
+[[releases]]
+client = "0.1.1"
+server = "0.1.1"
+protocol = 0
+channel = "Community"
+date = "2026-12-02"
+status = "withdrawn"
+summary = "Withdrawn: the published v0.1.1 binaries do not match tag v0.1.1."
+notes = "Do not use v0.1.1 for security-sensitive groups. Upgrade to 0.1.7."
+
+[[releases]]
+client = "0.1.0"
+server = "0.1.0"
+protocol = 0
+channel = "Community"
+date = "2026-12-02"
+status = "superseded"
+summary = "First Community build. Predates the v0.1.2 prekey/profile and SPK-session changes."
+notes = "Superseded by v0.1.2 and later. Upgrade both sides."
