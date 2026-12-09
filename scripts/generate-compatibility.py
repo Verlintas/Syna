@@ -30,10 +30,10 @@ OUTPUT = ROOT / "docs" / "compatibility.html"
 STATUS_LABELS = {
     "supported": "Compatible",
     "upgrade": "Upgrade required",
-    "unsupported": "Not compatible",
+    "withdrawn": "Withdrawn",
 }
-STATUS_ICONS = {"supported": "✓", "upgrade": "↑", "unsupported": "✕"}
-STATUS_ORDER = ("supported", "upgrade", "unsupported")
+STATUS_ICONS = {"supported": "✓", "upgrade": "↑", "withdrawn": "!"}
+STATUS_ORDER = ("supported", "upgrade", "withdrawn")
 RELEASE_LABELS = {
     "current": "Current",
     "supported": "Supported",
@@ -63,7 +63,7 @@ def load() -> dict[str, Any]:
     if not releases:
         raise SystemExit("error: compatibility.toml must declare at least one [[releases]] entry")
     for index, release in enumerate(releases):
-        for key in ("client", "server", "protocol", "summary"):
+        for key in ("client", "server", "generation", "summary"):
             if key not in release:
                 raise SystemExit(f"error: releases[{index}] is missing '{key}'")
     data["releases"] = sorted(
@@ -93,14 +93,13 @@ def pair_detail(
     client: str,
     server: str,
     releases: list[dict[str, Any]],
-    minimum: int,
     latest_client: str,
     latest_server: str,
 ) -> dict[str, Any]:
     client_release = latest_release(releases, "client", client)
     server_release = latest_release(releases, "server", server)
-    client_protocol = int(client_release["protocol"])
-    server_protocol = int(server_release["protocol"])
+    client_generation = str(client_release.get("generation", "legacy"))
+    server_generation = str(server_release.get("generation", "legacy"))
     client_status = str(client_release.get("status", "supported"))
     server_status = str(server_release.get("status", "supported"))
     recommended = {"client": latest_client, "server": latest_server}
@@ -109,9 +108,9 @@ def pair_detail(
         both_withdrawn = client_status == "withdrawn" and server_status == "withdrawn"
         if both_withdrawn:
             return {
-                "status": "unsupported",
+                "status": "withdrawn",
                 "current": False,
-                "reason": "Both releases are withdrawn and must not be used.",
+                "reason": "Both releases are withdrawn; the published binaries do not match their tags.",
                 "where": (
                     "Replace both releases. The current pair is "
                     f"client {latest_client} ↔ relay {latest_server}."
@@ -120,9 +119,12 @@ def pair_detail(
             }
         withdrawn_side = "Android client" if client_status == "withdrawn" else "Rust relay"
         return {
-            "status": "unsupported",
+            "status": "withdrawn",
             "current": False,
-            "reason": f"The {withdrawn_side} release is withdrawn and must not be used.",
+            "reason": (
+                f"The {withdrawn_side} release is withdrawn; the published binaries "
+                "do not match the tag."
+            ),
             "where": (
                 f"Replace the {withdrawn_side} release. The current pair is "
                 f"client {latest_client} ↔ relay {latest_server}."
@@ -130,13 +132,13 @@ def pair_detail(
             "recommended": recommended,
         }
 
-    if client_protocol == server_protocol:
-        legacy = client_protocol < minimum
-        current = client_status == "current" and server_status == "current" and not legacy
+    if client_generation == server_generation:
+        legacy = client_generation == "legacy"
+        current = client_status == "current" and server_status == "current"
         if legacy:
             where = (
-                "Compatible as a historical pair, but current relays require "
-                f"protocol {minimum} (v0.1.2+). Upgrade both sides to "
+                "Compatible as a historical pair, but v0.1.2+ relays use the newer "
+                "prekey/SPK generation. Upgrade both sides to "
                 f"client {latest_client} ↔ relay {latest_server}."
             )
         elif "superseded" in (client_status, server_status):
@@ -146,27 +148,31 @@ def pair_detail(
             )
         else:
             where = "No action needed."
+        generation_label = "legacy prekey/SPK" if legacy else "v0.1.2+ prekey/SPK"
         return {
             "status": "supported",
-            "current": current,
+            "current": current and not legacy,
             "reason": (
-                f"Both sides speak {'legacy ' if legacy else ''}protocol {client_protocol}."
+                f"Both sides use the {generation_label} generation "
+                f"(envelope 1)."
             ),
             "where": where,
             "recommended": recommended,
         }
 
-    older = "Rust relay" if client_protocol > server_protocol else "Android client"
-    newer = "Android client" if older == "Rust relay" else "Rust relay"
-    target = latest_server if older == "Rust relay" else latest_client
+    legacy_side = "Android client" if client_generation == "legacy" else "Rust relay"
     return {
         "status": "upgrade",
         "current": False,
         "reason": (
-            f"The two sides speak different protocol versions "
-            f"(client {client_protocol}, relay {server_protocol})."
+            "The two sides use different prekey/SPK generations. OPK sessions remain "
+            "compatible, but SPK-only sessions, prekey/profile refresh, and group "
+            "wakeups may fail."
         ),
-        "where": f"Upgrade the {older} to {target}; the {newer} is already on the newer protocol.",
+        "where": (
+            f"Upgrade the {legacy_side} (legacy generation) to v0.1.2 or later. "
+            f"The current pair is client {latest_client} ↔ relay {latest_server}."
+        ),
         "recommended": recommended,
     }
 
@@ -174,8 +180,9 @@ def pair_detail(
 def build_payload(data: dict[str, Any]) -> dict[str, Any]:
     releases = data["releases"]
     protocol = data.get("protocol", {})
-    current = int(protocol.get("current", 1))
-    minimum = int(protocol.get("minimum", 1))
+    envelope = int(protocol.get("envelope", 1))
+    current_generation = str(protocol.get("current_generation", "v0.1.2"))
+    legacy_generation = str(protocol.get("legacy_generation", "legacy"))
     clients = unique_versions(releases, "client")
     servers = unique_versions(releases, "server")
     latest_client = clients[0]
@@ -185,7 +192,7 @@ def build_payload(data: dict[str, Any]) -> dict[str, Any]:
     for client in clients:
         for server in servers:
             pairs[f"{client}|{server}"] = pair_detail(
-                client, server, releases, minimum, latest_client, latest_server
+                client, server, releases, latest_client, latest_server
             )
 
     release_rows = [
@@ -193,7 +200,7 @@ def build_payload(data: dict[str, Any]) -> dict[str, Any]:
             "index": index,
             "client": str(release["client"]),
             "server": str(release["server"]),
-            "protocol": int(release["protocol"]),
+            "generation": str(release["generation"]),
             "channel": str(release.get("channel", "Community")),
             "date": str(release.get("date", "")),
             "status": str(release.get("status", "supported")),
@@ -204,7 +211,11 @@ def build_payload(data: dict[str, Any]) -> dict[str, Any]:
     ]
 
     return {
-        "protocol": {"current": current, "minimum": minimum},
+        "protocol": {
+            "envelope": envelope,
+            "currentGeneration": current_generation,
+            "legacyGeneration": legacy_generation,
+        },
         "updated": str(data.get("updated", "")),
         "releases": release_rows,
         "clientVersions": clients,
@@ -470,19 +481,19 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 }
 .result[data-status="supported"] { border-left-color: var(--ok); }
 .result[data-status="upgrade"] { border-left-color: var(--warn); }
-.result[data-status="unsupported"] { border-left-color: var(--bad); }
+.result[data-status="withdrawn"] { border-left-color: var(--bad); }
 .result-icon {
   display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
   font-size: 22px; font-weight: 800; background: var(--surface-2); color: var(--ink-2);
 }
 .result[data-status="supported"] .result-icon { background: var(--ok-bg); color: var(--ok); }
 .result[data-status="upgrade"] .result-icon { background: var(--warn-bg); color: var(--warn); }
-.result[data-status="unsupported"] .result-icon { background: var(--bad-bg); color: var(--bad); }
+.result[data-status="withdrawn"] .result-icon { background: var(--bad-bg); color: var(--bad); }
 .result-kicker { margin: 0; color: var(--ink-3); font-size: 12px; font-weight: 600; letter-spacing: .03em; }
 .result-title { margin: 3px 0 5px; font-size: 25px; letter-spacing: -.02em; }
 .result[data-status="supported"] .result-title { color: var(--ok); }
 .result[data-status="upgrade"] .result-title { color: var(--warn); }
-.result[data-status="unsupported"] .result-title { color: var(--bad); }
+.result[data-status="withdrawn"] .result-title { color: var(--bad); }
 .result-reason { margin: 0; color: var(--ink-2); }
 .result-where { margin-top: 12px; padding: 11px 13px; border-radius: 12px; background: var(--surface-2); color: var(--ink); font-size: 13px; }
 .result-actions { margin-top: 12px; }
@@ -512,7 +523,7 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .cell:focus-visible { outline: 3px solid color-mix(in srgb, var(--client) 45%, transparent); outline-offset: 1px; }
 .cell[data-status="supported"] { background: var(--ok-bg); color: var(--ok); }
 .cell[data-status="upgrade"] { background: var(--warn-bg); color: var(--warn); }
-.cell[data-status="unsupported"] { background: var(--bad-bg); color: var(--bad); }
+.cell[data-status="withdrawn"] { background: var(--bad-bg); color: var(--bad); }
 .cell-icon { font-size: 12px; font-weight: 800; }
 .cell-label { font-size: 9px; font-weight: 700; letter-spacing: .01em; }
 
@@ -568,13 +579,13 @@ footer a { color: var(--ink-2); }
   <div class="cards">
     <div class="card client"><div class="label">Latest client</div><div class="value">__CLIENT_VERSION__</div><div class="hint">Android</div></div>
     <div class="card server"><div class="label">Latest relay</div><div class="value">__SERVER_VERSION__</div><div class="hint">syna-server</div></div>
-    <div class="card"><div class="label">Protocol</div><div class="value">__PROTOCOL_CURRENT__</div><div class="hint">Minimum supported: __PROTOCOL_MIN__</div></div>
-    <div class="card"><div class="label">Releases</div><div class="value">__RELEASE_COUNT__</div><div class="hint">From 0.1.0</div></div>
+    <div class="card"><div class="label">Envelope</div><div class="value">__ENVELOPE__</div><div class="hint">All releases</div></div>
+    <div class="card"><div class="label">Compatibility break</div><div class="value">__CURRENT_GENERATION__</div><div class="hint">Prekey/SPK generation</div></div>
   </div>
 
   <section aria-labelledby="checker-heading">
     <h2 id="checker-heading">Check a pair</h2>
-    <p class="lede">All releases from 0.1.0 are listed. 0.1.0 and 0.1.1 use legacy protocol 0; same-protocol legacy pairs are compatible but are not accepted by current relays. v0.1.1 is withdrawn and always not compatible.</p>
+    <p class="lede">All releases use envelope version 1. v0.1.2 changed the prekey/SPK generation; 0.1.0/0.1.1 are legacy and only OPK sessions remain compatible. v0.1.1 is withdrawn and must not be used. Every release from 0.1.0 is listed.</p>
     <div class="checker">
 __SELECTORS__
     </div>
@@ -589,24 +600,24 @@ __INITIAL_RESULT__
     <ul class="legend">
       <li><span class="swatch ok"></span>Compatible</li>
       <li><span class="swatch warn"></span>Upgrade required</li>
-      <li><span class="swatch bad"></span>Not compatible</li>
+      <li><span class="swatch bad"></span>Withdrawn</li>
     </ul>
     __MATRIX__
   </section>
 
   <section aria-labelledby="history-heading">
     <h2 id="history-heading">Release history</h2>
-    <p class="lede">Checked against the release notes for each tag. Protocol and storage changes are called out explicitly; a release that only changed the UI or packaging keeps the previous protocol.</p>
+    <p class="lede">Checked against the release notes and the core/server diffs for each tag. Envelope version stayed at 1; v0.1.2 changed prekey/SPK semantics. UI-only and packaging releases keep the previous compatibility generation. v0.1.0 has no local notes file, so its row uses the GitHub release body and the v0.1.0..v0.1.1 tree diff.</p>
     <ol class="history">__HISTORY__</ol>
   </section>
 
   <section aria-labelledby="rules-heading">
     <h2 id="rules-heading">How to read the result</h2>
     <div class="rules">
-      <article><h3>Compatible</h3><p>Both sides speak the same protocol. No action needed.</p></article>
+      <article><h3>Compatible</h3><p>Both sides use the same prekey/SPK generation. No action needed.</p></article>
       <article><h3>Upgrade recommended</h3><p>Compatible, but one or both releases are superseded. Use the latest pair for fixes.</p></article>
-      <article><h3>Upgrade required</h3><p>The two sides speak different protocol versions. The result names the older side.</p></article>
-      <article><h3>Not compatible</h3><p>Below the minimum protocol, or a withdrawn release. The result names the side and target version.</p></article>
+      <article><h3>Upgrade required</h3><p>Legacy (0.1.0/0.1.1) and v0.1.2+ sides differ. OPK sessions work; SPK-only sessions, prekey/profile refresh, and group wakeups may fail.</p></article>
+      <article><h3>Withdrawn</h3><p>The release provenance is broken (v0.1.1). The result names the release to replace.</p></article>
     </div>
   </section>
 
@@ -634,9 +645,9 @@ __INITIAL_RESULT__
   const STATUS_LABEL = {
     supported: "Compatible",
     upgrade: "Upgrade required",
-    unsupported: "Not compatible",
+    withdrawn: "Withdrawn",
   };
-  const STATUS_ICON = { supported: "✓", upgrade: "↑", unsupported: "✕" };
+  const STATUS_ICON = { supported: "✓", upgrade: "↑", withdrawn: "!" };
   const RELEASE_LABEL = {
     current: "Current",
     supported: "Supported",
@@ -660,7 +671,7 @@ __INITIAL_RESULT__
 
   const pairFor = (client, server) =>
     data.pairs[`${client}|${server}`] || {
-      status: "unsupported",
+      status: "upgrade",
       current: false,
       reason: "No compatibility data for this pair.",
       where: "Use the latest pair.",
@@ -673,7 +684,8 @@ __INITIAL_RESULT__
       target.textContent = "";
       return;
     }
-    target.textContent = `Protocol ${release.protocol} · ${release.date} · ${RELEASE_LABEL[release.status] || release.status}`;
+    const generation = release.generation === "legacy" ? "Legacy prekey/SPK" : "v0.1.2+ prekey/SPK";
+    target.textContent = `Envelope ${data.protocol.envelope} · ${generation} · ${release.date} · ${RELEASE_LABEL[release.status] || release.status}`;
   }
 
   function renderResult(client, server) {
@@ -759,9 +771,8 @@ def render(data: dict[str, Any]) -> str:
         TEMPLATE.replace("__UPDATED__", esc(payload["updated"]))
         .replace("__CLIENT_VERSION__", esc(payload["latestClient"]))
         .replace("__SERVER_VERSION__", esc(payload["latestServer"]))
-        .replace("__PROTOCOL_CURRENT__", esc(payload["protocol"]["current"]))
-        .replace("__PROTOCOL_MIN__", esc(payload["protocol"]["minimum"]))
-        .replace("__RELEASE_COUNT__", str(len(payload["releases"])))
+        .replace("__ENVELOPE__", esc(payload["protocol"]["envelope"]))
+        .replace("__CURRENT_GENERATION__", esc(payload["protocol"]["currentGeneration"]))
         .replace("__SELECTORS__", selectors_html(payload, releases))
         .replace("__INITIAL_RESULT__", initial_result_html(payload))
         .replace("__MATRIX__", matrix_html(payload))

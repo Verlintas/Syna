@@ -7,101 +7,111 @@
 # CI runs `scripts/check-compatibility.sh`, which fails when the generated HTML
 # is stale. Do not hand-edit the HTML.
 #
-# Versioning rule:
-# - The Android client and the Rust relay are released independently.
-# - The wire protocol is the compatibility boundary. Protocol 0 marks releases
-#   before the v0.1.2 signed-prekey/profile and SPK-session changes; protocol 1
-#   is the current line.
+# Technical model, verified against the tags and release notes:
+# - Every release from v0.1.0 uses envelope version 1 (`ENVELOPE_VERSION = 1`
+#   in core/src/envelope.rs) and ciphersuite 1.
+# - v0.1.2 is a prekey/SPK compatibility break, not an envelope bump:
+#   * v0.1.2+ relays require signed prekey/profile updates; 0.1.0/0.1.1
+#     clients fail to refresh prekeys or profile data.
+#   * SPK-only sessions use responder identity DH5; old and new endpoints
+#     cannot complete SPK-only sessions. OPK sessions are unchanged.
+#   * Group WebSocket events use `type=group`; older clients may miss wakeups.
+#   * Backup manifests changed.
+# - v0.1.0..v0.1.1 core/server/ffi are identical, so those two releases are
+#   wire-compatible with each other.
+# - v0.1.2..v0.1.3 core/server/ffi are identical; v0.1.4/v0.1.5 note that
+#   protocol/storage/compatibility behavior is unchanged; v0.1.6 changes relay
+#   storage paths/config but explicitly keeps protocol and storage formats.
 # - v0.1.1 is withdrawn because the published binaries do not match tag
-#   v0.1.1. v0.1.0 was the first Community build and predates the v0.1.2
-#   protocol changes. Both are listed so the history is complete.
-# - The 0.1.7 release is client-only: the relay stays at 0.1.6.
+#   v0.1.1. v0.1.7 is client-only; the relay stays at 0.1.6.
 
 schema = 1
 updated = "2026-12-10"
 
 [protocol]
-# The wire protocol version implemented by the current release.
-current = 1
-# Oldest protocol version the current relay still accepts.
-minimum = 1
+# Wire envelope version used by every listed release.
+envelope = 1
+# The generation after the v0.1.2 prekey/SPK change.
+current_generation = "v0.1.2"
+# The generation before it. Partially compatible: OPK sessions only.
+legacy_generation = "legacy"
 
 [[releases]]
 client = "0.1.7"
 server = "0.1.6"
-protocol = 1
+generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-09"
 status = "current"
-summary = "Client-only release: UI detail pass, theme/a11y fixes, and the generated compatibility timeline."
+summary = "Client-only release: UI detail pass, theme/a11y fixes, and the generated compatibility checker."
 notes = "The relay is unchanged from 0.1.6, so no server packages are rebuilt for this release. Existing 0.1.6 server artifacts remain valid."
 
 [[releases]]
 client = "0.1.6"
 server = "0.1.6"
-protocol = 1
+generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-08"
 status = "superseded"
 summary = "Data root, hardware-aware SQLite sizing, Interface scale, and the client motion/light pass."
-notes = "Superseded by 0.1.7. Protocol and storage formats are unchanged from 0.1.5."
+notes = "Protocol and storage formats are unchanged from 0.1.5."
 
 [[releases]]
 client = "0.1.5"
 server = "0.1.5"
-protocol = 1
+generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-08"
 status = "superseded"
 summary = "App-lock, bubble sizing, typing-state, and correctness fixes."
-notes = "Superseded by 0.1.6. Protocol and storage behavior are unchanged from 0.1.4."
+notes = "Protocol and storage behavior are unchanged from 0.1.4."
 
 [[releases]]
 client = "0.1.4"
 server = "0.1.4"
-protocol = 1
+generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-07"
 status = "superseded"
 summary = "Syna Next UI cutover."
-notes = "Superseded by 0.1.5. Same protocol version."
+notes = "Protocol, storage, and compatibility behavior are unchanged from 0.1.3."
 
 [[releases]]
 client = "0.1.3"
 server = "0.1.3"
-protocol = 1
+generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-05"
 status = "superseded"
 summary = "Layout regression fixes for the v0.1.2 UI."
-notes = "Superseded by 0.1.4. Same protocol version."
+notes = "UI-only patch release; protocol, storage, and compatibility behavior are unchanged from 0.1.2."
 
 [[releases]]
 client = "0.1.2"
 server = "0.1.2"
-protocol = 1
+generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-04"
 status = "superseded"
 summary = "Address change, queued-message cancel, group-ended history, and the signed-prekey/profile protocol boundary."
-notes = "Clients and relays before 0.1.2 cannot complete the updated prekey/profile and SPK-only session flow; upgrade both sides."
+notes = "v0.1.2 relays require signed prekey/profile updates, and SPK-only sessions now use responder identity DH5. OPK sessions are unchanged."
 
 [[releases]]
 client = "0.1.1"
 server = "0.1.1"
-protocol = 0
+generation = "legacy"
 channel = "Community"
 date = "2026-12-02"
 status = "withdrawn"
 summary = "Withdrawn: the published v0.1.1 binaries do not match tag v0.1.1."
-notes = "Do not use v0.1.1 for security-sensitive groups. Upgrade to 0.1.7."
+notes = "Do not use v0.1.1 for security-sensitive groups. Core/server/ffi are identical to v0.1.0, so the wire format is legacy-compatible; the release provenance is not."
 
 [[releases]]
 client = "0.1.0"
 server = "0.1.0"
-protocol = 0
+generation = "legacy"
 channel = "Community"
 date = "2026-12-02"
 status = "superseded"
-summary = "First Community build. Predates the v0.1.2 prekey/profile and SPK-session changes."
-notes = "Superseded by v0.1.2 and later. Upgrade both sides."
+summary = "First Community build. Predates the v0.1.2 prekey/SPK changes."
+notes = "Wire-compatible with v0.1.1, but not with v0.1.2+ for SPK-only sessions, prekey/profile refresh, or group wakeups. Upgrade both sides."
