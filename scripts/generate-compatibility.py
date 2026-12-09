@@ -117,6 +117,14 @@ def pair_detail(
                     "Replace both releases. The current pair is "
                     f"client {latest_client} ↔ relay {latest_server}."
                 ),
+                "runbook": [
+                    "Do not install or run v0.1.1; delete any cached v0.1.1 APK/DMG/MSI/DEB.",
+                    f"Download the current pair: client {latest_client}, relay {latest_server}.",
+                    "Verify SHA256SUMS and the Sigstore bundle; check the APK signer certificate.",
+                    "If v0.1.1 was already installed, take a backup before replacing it.",
+                    "Upgrade both sides; check /healthz, server ID, and TLS fingerprint.",
+                    "Smoke-test one send/receive and one attachment.",
+                ],
                 "recommended": recommended,
             }
         withdrawn_side = "Android client" if client_status == "withdrawn" else "Rust relay"
@@ -132,6 +140,14 @@ def pair_detail(
                 f"Replace the {withdrawn_side} release. The current pair is "
                 f"client {latest_client} ↔ relay {latest_server}."
             ),
+            "runbook": [
+                "Do not install or run v0.1.1; delete any cached v0.1.1 APK/DMG/MSI/DEB.",
+                f"Download the current pair: client {latest_client}, relay {latest_server}.",
+                "Verify SHA256SUMS and the Sigstore bundle; check the APK signer certificate.",
+                "If v0.1.1 was already installed, take a backup before replacing it.",
+                "Upgrade both sides; check /healthz, server ID, and TLS fingerprint.",
+                "Smoke-test one send/receive and one attachment.",
+            ],
             "recommended": recommended,
         }
 
@@ -167,6 +183,18 @@ def pair_detail(
             "reason": reason,
             "incompatible": [],
             "where": where,
+            "runbook": (
+                ["No action needed. Keep both sides on a supported release for security fixes."]
+                if current and not legacy
+                else [
+                    "Take a fresh hot backup; keep the previous binary/package and backup.",
+                    "Stop the relay.",
+                    f"Install the current pair: client {latest_client}, relay {latest_server}. v0.1.7 is client-only; the relay stays on 0.1.6.",
+                    "If you use the Server GUI data root, stop the relay before changing storage paths; existing server-gui.json keeps explicit paths.",
+                    "Start the relay; SQLite migrations run on open. Check /healthz, server ID, and TLS fingerprint.",
+                    "Smoke-test one send/receive and one attachment before reopening.",
+                ]
+            ),
             "recommended": recommended,
         }
 
@@ -182,12 +210,22 @@ def pair_detail(
             "SPK-only sessions (responder identity DH5 changed)",
             "Signed prekey/profile refresh",
             "Group WebSocket wakeups (type=group)",
+            "Aggregate storage 429/507 handling",
+            "Ownership-transfer consent flow",
             "Backup manifest compatibility",
+            "Prekey-update signature domain",
         ],
         "where": (
             f"Upgrade the {legacy_side} (legacy generation) to v0.1.2 or later. "
             f"The current pair is client {latest_client} ↔ relay {latest_server}."
         ),
+        "runbook": [
+            "Take a fresh hot backup with the legacy relay before changing anything.",
+            "Stop the relay.",
+            f"Upgrade both sides together: client {latest_client}, relay {latest_server}. Do not keep a legacy/v0.1.2+ mix if you rely on SPK-only sessions, prekey/profile refresh, group wakeups, or v0.1.2+ backups.",
+            "Start the relay; existing database and config are read in place. Check /healthz, server ID, and TLS fingerprint.",
+            "Smoke-test an OPK session, prekey/profile refresh, group wakeup, and a backup/restore.",
+        ],
         "recommended": recommended,
     }
 
@@ -323,6 +361,10 @@ def result_html(client: str, server: str, pair: dict[str, Any]) -> str:
         else ""
     )
     recommended = pair["recommended"]
+    runbook = ""
+    if pair.get("runbook"):
+        steps = "".join(f"<li>{esc(step)}</li>" for step in pair["runbook"])
+        runbook = f'<div class="runbook"><strong>Operational checklist:</strong><ol>{steps}</ol></div>'
     incompatible = ""
     if pair.get("incompatible"):
         items = "".join(f"<li>{esc(item)}</li>" for item in pair["incompatible"])
@@ -337,6 +379,8 @@ def result_html(client: str, server: str, pair: dict[str, Any]) -> str:
         <h2 class="result-title">{esc(STATUS_LABELS[status])}</h2>
         <p class="result-reason">{esc(pair["reason"])}</p>
 {incompatible}
+        {runbook}
+        <p class="docs">Upgrade docs: <a href="self-hosting.md#7-upgrades">self-hosting upgrades</a> · <a href="backup.md">backup and restore</a> · <a href="release.md">release process</a></p>
         <div class="result-where">
           <strong>Where to act:</strong> {esc(pair["where"])}
         </div>
@@ -347,6 +391,52 @@ def result_html(client: str, server: str, pair: dict[str, Any]) -> str:
         </div>
       </div>
 """
+
+
+BEHAVIOR_ROWS = [
+    ("Typing signal cadence", "0.1.5", "No wire change: same encrypted TYPING envelope. v0.1.5 sends one state-driven signal instead of one per keystroke.", "No server action. Older clients still work; cadence differs."),
+    ("Duplicate send suppression", "0.1.5", "Client-side; same message envelope.", "No server action."),
+    ("App lock", "0.1.5", "Client-side; device credential check.", "Device screen lock required."),
+    ("Background send", "0.1.5", "Client-side threading; same wire messages.", "No server action."),
+    ("Data root / storage paths", "0.1.6", "No protocol change. Config schema 5; older server-gui.json files load without migration.", "Stop relay before changing paths; set Data root; migrate; keep old folder; safety copy in migration-safety/."),
+    ("SQLite read pool / hardware sizing", "0.1.6", "Internal server change; no wire or storage-format change.", "None; startup log prints the hardware profile."),
+    ("Client-only release", "0.1.7", "No relay change; relay stays 0.1.6.", "Do not rebuild server packages for 0.1.7."),
+    ("Group WebSocket events", "0.1.2", "Older clients may miss group wakeups until their next poll.", "Upgrade the client."),
+    ("SPK-only sessions", "0.1.2", "Responder identity DH5 changed; old and new endpoints cannot complete SPK-only sessions. OPK sessions are unchanged.", "Upgrade both sides, or ensure an OPK is available."),
+    ("Signed prekey/profile refresh", "0.1.2", "Older clients fail to refresh prekeys or profile data.", "Upgrade both sides."),
+    ("Aggregate storage budgets", "0.1.2", "Relay may return 429 with Retry-After or 507; older clients may not handle it.", "Upgrade the client."),
+    ("Ownership transfer", "0.1.2", "Target must accept in Group Info; older clients do not expose the consent flow.", "Use a 0.1.2+ client."),
+    ("Backup manifests", "0.1.2", "Manifest gained schema, complete, server_id, and per-file hashes.", "Use the matching v0.1.2+ Server GUI."),
+    ("Prekey-update signature domain", "0.1.2", 'Out-of-tree clients must use DS("Syna/v0.1/prekey-update").', "Use the current domain."),
+    ("Server hello challenge", "0.1.2", "Challenge is optional; the no-challenge path remains legacy-compatible.", "No action for older clients."),
+    ("Admin-signed group caches", "0.1.2", "Old admin-signed caches are not a trust anchor.", "Use a full invite link if owner trust cannot be established."),
+]
+
+EVIDENCE_ROWS = [
+    "ENVELOPE_VERSION = 1 at v0.1.0 and v0.1.2 (core/src/envelope.rs).",
+    "core/ and ffi/ diff is empty from v0.1.2 through v0.1.7.",
+    "v0.1.4..v0.1.5 core/server/ffi diff is empty; the typing change is Android-only.",
+    "v0.1.5..v0.1.6 core/ffi diff is empty; server changes are data root/DB pool/hardware sizing.",
+    "v0.1.6..v0.1.7 changes only server/version.properties.",
+    "v0.1.0..v0.1.1 core/server/ffi diff is empty; v0.1.1 is withdrawn for provenance, not wire incompatibility.",
+]
+
+
+def behavior_html() -> str:
+    rows = "".join(
+        f"<tr><td><strong>{esc(area)}</strong></td><td>{esc(introduced)}</td><td>{esc(compat)}</td><td>{esc(action)}</td></tr>"
+        for area, introduced, compat, action in BEHAVIOR_ROWS
+    )
+    return (
+        '<div class="matrix-wrap behavior"><table class="matrix">'
+        '<thead><tr><th scope="col">Area</th><th scope="col">Introduced</th>'
+        '<th scope="col">Wire impact</th><th scope="col">Operational action</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table></div>"
+    )
+
+
+def evidence_html() -> str:
+    return "".join(f"<li>{esc(item)}</li>" for item in EVIDENCE_ROWS)
 
 
 def history_html(payload: dict[str, Any]) -> str:
@@ -524,6 +614,18 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .incompatible strong { display: block; margin-bottom: 4px; }
 .incompatible ul { margin: 0; padding-left: 18px; }
 .incompatible li { margin-top: 2px; }
+.runbook { margin-top: 10px; padding: 11px 13px; border-radius: 12px; background: var(--surface-2); color: var(--ink); font-size: 13px; }
+.runbook strong { display: block; margin-bottom: 4px; }
+.runbook ol { margin: 0; padding-left: 18px; }
+.runbook li { margin-top: 3px; }
+.docs { margin: 10px 0 0; color: var(--ink-3); font-size: 12px; }
+.docs a { color: var(--ink-2); }
+.behavior { margin-top: 4px; }
+.behavior td { vertical-align: top; font-size: 12px; }
+.behavior td:first-child { white-space: nowrap; }
+.evidence-title { margin-top: 20px; font-size: 15px; }
+.evidence { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 13px; }
+.evidence li { margin-top: 4px; }
 .ghost-button {
   border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2);
   border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -600,7 +702,7 @@ footer a { color: var(--ink-2); }
   <header class="hero">
     <div class="eyebrow"><span class="spark"></span>Syna Community</div>
     <h1>Compatibility checker</h1>
-    <p>Pick the Android client on the left and the Rust relay on the right. The result says whether the pair is fully or partially compatible; when it is partial or withdrawn, it lists the exact incompatibilities and the side to upgrade.</p>
+    <p>Pick the Android client on the left and the Rust relay on the right. The result says whether the pair is fully or partially compatible; when it is partial or withdrawn, it lists the exact incompatibilities, the side to upgrade, and an operational checklist covering backup, stop, replace, migration, verification, and rollback.</p>
     <p class="updated">Last reviewed __UPDATED__ · Source: <code>docs/compatibility.toml</code></p>
   </header>
 
@@ -637,6 +739,14 @@ __INITIAL_RESULT__
     <h2 id="history-heading">Release history</h2>
     <p class="lede">Checked against the release notes and the core/server diffs for each tag. Envelope version stayed at 1; v0.1.2 changed prekey/SPK semantics. UI-only and packaging releases keep the previous compatibility generation. v0.1.0 has no local notes file, so its row uses the GitHub release body and the v0.1.0..v0.1.1 tree diff.</p>
     <ol class="history">__HISTORY__</ol>
+  </section>
+
+  <section aria-labelledby="behavior-heading">
+    <h2 id="behavior-heading">Behavioral compatibility</h2>
+    <p class="lede">Wire compatibility is not the whole story. These changes affect operations or UX without changing the envelope version; each row says whether a server upgrade is required.</p>
+    __BEHAVIOR__
+    <h3 class="evidence-title">Verification evidence</h3>
+    <ul class="evidence">__EVIDENCE__</ul>
   </section>
 
   <section aria-labelledby="rules-heading">
@@ -704,6 +814,7 @@ __INITIAL_RESULT__
       reason: "No compatibility data for this pair.",
       incompatible: [],
       where: "Use the latest pair.",
+      runbook: [],
       recommended: { client: data.latestClient, server: data.latestServer },
     };
 
@@ -728,6 +839,11 @@ __INITIAL_RESULT__
           .map((item) => `<li>${escapeHtml(item)}</li>`)
           .join("")}</ul></div>`
       : "";
+    const runbook = (pair.runbook || []).length
+      ? `<div class="runbook"><strong>Operational checklist:</strong><ol>${pair.runbook
+          .map((step) => `<li>${escapeHtml(step)}</li>`)
+          .join("")}</ol></div>`
+      : "";
     result.dataset.status = pair.status;
     result.innerHTML = `
       <div class="result-icon" aria-hidden="true">${STATUS_ICON[pair.status]}</div>
@@ -736,6 +852,8 @@ __INITIAL_RESULT__
         <h2 class="result-title">${STATUS_LABEL[pair.status]}</h2>
         <p class="result-reason">${escapeHtml(pair.reason)}</p>
         ${incompatible}
+        ${runbook}
+        <p class="docs">Upgrade docs: <a href="self-hosting.md#7-upgrades">self-hosting upgrades</a> · <a href="backup.md">backup and restore</a> · <a href="release.md">release process</a></p>
         <div class="result-where"><strong>Where to act:</strong> ${escapeHtml(pair.where)}</div>
         <div class="result-actions">
           <button type="button" class="ghost-button" id="use-latest">
@@ -812,6 +930,8 @@ def render(data: dict[str, Any]) -> str:
         .replace("__INITIAL_RESULT__", initial_result_html(payload))
         .replace("__MATRIX__", matrix_html(payload))
         .replace("__HISTORY__", history_html(payload))
+        .replace("__BEHAVIOR__", behavior_html())
+        .replace("__EVIDENCE__", evidence_html())
         .replace(
             "__DATA_JSON__",
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/"),
