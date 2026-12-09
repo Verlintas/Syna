@@ -74,6 +74,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           TAG_COMMIT: ${{ steps.release.outputs.commit }}
+          SERVER_VERSION: ${{ steps.release.outputs.server_version }}
           ANDROID_RUN_ID: ${{ inputs.android_run_id }}
           DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
         run: |
@@ -81,12 +82,13 @@ jobs:
           fail() { echo "::error::$*"; exit 1; }
 
           verify_run() {
-            local run_id="$1" expected_path="$2" label="$3" payload
+            local run_id="$1" expected_path="$2" label="$3"
+            local expected_branch="$4" expected_sha="$5" payload
             payload="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
             printf '%s\n' "$payload" | jq -e \
-              --arg sha "$TAG_COMMIT" \
+              --arg sha "$expected_sha" \
               --arg path "$expected_path" \
-              --arg branch "$RELEASE_TAG" \
+              --arg branch "$expected_branch" \
               --arg repo "$GITHUB_REPOSITORY" '
                 .head_sha == $sha
                 and .status == "completed"
@@ -95,13 +97,21 @@ jobs:
                 and .head_branch == $branch
                 and (.event == "push" or .event == "workflow_dispatch")
                 and .head_repository.full_name == $repo
-              ' >/dev/null || fail "$label run $run_id is not a successful $expected_path run at $TAG_COMMIT"
-            echo "$label run $run_id verified at $TAG_COMMIT"
+              ' >/dev/null || fail "$label run $run_id is not a successful $expected_path run at $expected_sha"
+            echo "$label run $run_id verified at $expected_sha"
           }
 
-          verify_run "$ANDROID_RUN_ID" ".github/workflows/android-release.yml" "Android release"
+          verify_run "$ANDROID_RUN_ID" ".github/workflows/android-release.yml" \
+            "Android release" "$RELEASE_TAG" "$TAG_COMMIT"
           if [ -n "$DESKTOP_RUN_ID" ]; then
-            verify_run "$DESKTOP_RUN_ID" ".github/workflows/server-gui-release.yml" "Server GUI release"
+            if git rev-parse -q --verify "refs/tags/server-v$SERVER_VERSION" >/dev/null; then
+              SERVER_TAG="server-v$SERVER_VERSION"
+            else
+              SERVER_TAG="v$SERVER_VERSION"
+            fi
+            SERVER_RUN_COMMIT="$(git rev-parse "$SERVER_TAG^{commit}")"
+            verify_run "$DESKTOP_RUN_ID" ".github/workflows/server-gui-release.yml" \
+              "Server GUI release" "$SERVER_TAG" "$SERVER_RUN_COMMIT"
           else
             echo "No desktop run supplied; attaching a client-only release."
           fi
@@ -143,7 +153,11 @@ jobs:
           expected_locks=("$(sha256sum Cargo.lock | awk '{print $1}')")
 
           if [ -n "$DESKTOP_RUN_ID" ]; then
-            SERVER_TAG="v$SERVER_VERSION"
+            if git rev-parse -q --verify "refs/tags/server-v$SERVER_VERSION" >/dev/null; then
+              SERVER_TAG="server-v$SERVER_VERSION"
+            else
+              SERVER_TAG="v$SERVER_VERSION"
+            fi
             SERVER_COMMIT="$(git rev-parse "$SERVER_TAG^{commit}")" \
               || fail "server build-info expects tag $SERVER_TAG, but it does not exist locally"
             SERVER_LOCK="$(git show "$SERVER_TAG:Cargo.lock" | sha256sum | awk '{print $1}')"
