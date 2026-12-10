@@ -107,10 +107,60 @@ grep -q -- '--draft' "$ATTACH" \
     || fail "attach-release-assets.yml must create drafts only"
 grep -q 'cosign' "$ATTACH" \
     || fail "attach-release-assets.yml must publish a Sigstore signature over SHA256SUMS"
+grep -q 'actions/attest-build-provenance@' "$ATTACH" \
+    || fail "attach-release-assets.yml must publish build provenance attestations (SUP-12)"
+grep -q 'gh attestation verify' "$ATTACH" \
+    || fail "attach-release-assets.yml must verify its own build provenance attestation"
+grep -q 'attestations: write' "$ATTACH" \
+    || fail "attach-release-assets.yml must grant attestations: write for provenance"
+grep -q 'generate-sbom.py' "$ATTACH" \
+    || fail "attach-release-assets.yml must verify the release SBOM against the tag lockfile"
 grep -Eq 'environment: release|name: release' "$ATTACH" \
     || fail "attach-release-assets.yml must run behind the protected release environment"
 grep -q 'id-token: write' "$ATTACH" \
     || fail "attach-release-assets.yml must request an OIDC token for Sigstore"
+
+# SUP-01/SUP-08/SUP-02: dependency audit and SBOM are required CI jobs.
+grep -q 'name: Supply chain audit' "$CI" \
+    || fail "ci.yml must expose a required supply-chain audit job"
+grep -q 'scripts/supply-chain-audit.sh' "$CI" \
+    || fail "the supply-chain job must run scripts/supply-chain-audit.sh"
+grep -q 'cargo install cargo-audit --locked' "$CI" \
+    || fail "the supply-chain job must install cargo-audit"
+grep -q 'cargo install cargo-deny --locked' "$CI" \
+    || fail "the supply-chain job must install cargo-deny"
+[ -f "$ROOT/deny.toml" ] \
+    || fail "deny.toml is missing; cargo-deny has no policy"
+grep -q 'generate-sbom.py' "$CI" \
+    || fail "ci.yml must regenerate the SBOM and check it is reproducible"
+grep -q 'generate-sbom.py' "$ANDROID" \
+    || fail "android-release.yml must attach the Rust SBOM to the signed stage"
+grep -q 'generate-sbom.py' "$DESKTOP" \
+    || fail "server-gui-release.yml must attach the Rust SBOM to the installer stage"
+
+# SUP-09: fuzz smoke workflow with pinned action SHAs and bounded runs.
+FUZZ="$ROOT/.github/workflows/fuzz.yml"
+[ -f "$FUZZ" ] || fail "fuzz.yml smoke workflow is missing"
+grep -q 'cargo fuzz run' "$FUZZ" \
+    || fail "fuzz.yml must actually run cargo fuzz"
+grep -q 'max_total_time' "$FUZZ" \
+    || fail "fuzz.yml must bound each target's run time"
+grep -Eq 'fuzz/corpus|fuzz-artifacts' "$FUZZ" \
+    || fail "fuzz.yml must upload corpus/crash artifacts"
+
+# SUP-10: update automation must keep crypto crates in their own group.
+DEPENDABOT="$ROOT/.github/dependabot.yml"
+[ -f "$DEPENDABOT" ] || fail "dependabot.yml is missing"
+grep -q 'crypto:' "$DEPENDABOT" \
+    || fail "dependabot.yml must group crypto crates separately (no silent crypto upgrade)"
+grep -q 'manual-review' "$DEPENDABOT" \
+    || fail "dependabot.yml must label crypto updates for manual review"
+
+# SUP-03/SUP-07: reproducibility helper and the release verifier must exist.
+[ -x "$ROOT/scripts/reproducible-build.sh" ] \
+    || fail "scripts/reproducible-build.sh is missing or not executable"
+[ -x "$ROOT/scripts/verify-release-assets.sh" ] \
+    || fail "scripts/verify-release-assets.sh is missing or not executable"
 
 grep -q 'cargo test --locked' "$DESKTOP" \
     || fail "server-gui-release.yml must run cargo tests with --locked"
