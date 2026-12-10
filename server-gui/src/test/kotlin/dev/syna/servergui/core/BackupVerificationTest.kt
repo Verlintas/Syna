@@ -348,7 +348,7 @@ $files
             directory.resolve("future"),
             manifestOverride =
                 """
-                {"schema": 2, "complete": true, "database": "syna.db",
+                {"schema": 3, "complete": true, "database": "syna.db",
                  "database_sha256": "${sha256Hex(testDatabaseBytes())}",
                  "blobs": 1, "avatars": 1, "tls": true}
                 """.trimIndent(),
@@ -356,7 +356,7 @@ $files
         val futureInspection = BackupInspector.inspect(future)
         assertFalse(futureInspection.verified)
         assertTrue(
-            futureInspection.problems.any { it.contains("schema 2") },
+            futureInspection.problems.any { it.contains("schema 3") },
             futureInspection.problems.joinToString(),
         )
     }

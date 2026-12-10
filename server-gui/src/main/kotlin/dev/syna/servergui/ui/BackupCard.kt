@@ -90,6 +90,26 @@ object BackupDirectoryChooser {
     }
 }
 
+/** Native file chooser for the backup passphrase file. */
+object BackupPassphraseChooser {
+    fun choose(initialDirectory: Path?, title: String, approveText: String): Path? {
+        val chooser = JFileChooser()
+        chooser.dialogTitle = title
+        chooser.fileSelectionMode = JFileChooser.FILES_ONLY
+        chooser.isAcceptAllFileFilterUsed = true
+        chooser.approveButtonText = approveText
+        if (initialDirectory != null && Files.isDirectory(initialDirectory)) {
+            chooser.currentDirectory = initialDirectory.toFile()
+        }
+        val option = chooser.showDialog(null, approveText)
+        return if (option == JFileChooser.APPROVE_OPTION) {
+            chooser.selectedFile?.toPath()?.toAbsolutePath()?.normalize()
+        } else {
+            null
+        }
+    }
+}
+
 /** Native folder chooser used by the Overview restore action. */
 object RestoreDirectoryChooser {
     fun chooseBackup(
@@ -163,6 +183,12 @@ fun BackupCard(
         Text(
             strings[StringKey.BACKUP_WARNING],
             color = SynaColors.Gold,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            strings[StringKey.BACKUP_ENCRYPTED_NOTE],
+            color = SynaColors.Muted,
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.height(14.dp))
@@ -296,6 +322,7 @@ private data class AutoBackupDraft(
     val destination: String,
     val intervalHours: Int,
     val retention: Int,
+    val passphraseFile: String,
 ) {
     companion object {
         fun from(config: AppConfig): AutoBackupDraft = AutoBackupDraft(
@@ -303,6 +330,7 @@ private data class AutoBackupDraft(
             destination = config.autoBackupDestination,
             intervalHours = config.autoBackupIntervalHours,
             retention = config.autoBackupRetention,
+            passphraseFile = config.backupPassphraseFile,
         )
     }
 }
@@ -324,6 +352,7 @@ private fun AutomaticBackupSection(
         config.autoBackupDestination,
         config.autoBackupIntervalHours,
         config.autoBackupRetention,
+        config.backupPassphraseFile,
     ) {
         mutableStateOf(AutoBackupDraft.from(config))
     }
@@ -335,6 +364,7 @@ private fun AutomaticBackupSection(
         autoBackupDestination = draft.destination,
         autoBackupIntervalHours = draft.intervalHours,
         autoBackupRetention = draft.retention,
+        backupPassphraseFile = draft.passphraseFile,
     )
     val validation = if (draft.enabled) candidate.validateAutoBackup() else null
     val dirty = draft != AutoBackupDraft.from(config)
@@ -465,6 +495,39 @@ private fun AutomaticBackupSection(
             )
         }
     }
+
+    Spacer(Modifier.height(12.dp))
+    SynaTextField(
+        value = draft.passphraseFile,
+        onValueChange = {
+            draft = draft.copy(passphraseFile = it)
+            saveMessage = null
+        },
+        label = strings[StringKey.BACKUP_PASSPHRASE_LABEL],
+        mono = true,
+        supportingText = strings[StringKey.BACKUP_PASSPHRASE_SUPPORT],
+        isError = draft.enabled && validation?.contains("passphrase") == true,
+    )
+    Spacer(Modifier.height(8.dp))
+    SecondaryButton(
+        text = strings[StringKey.BUTTON_CHOOSE_FILE],
+        modifier = Modifier.semantics {
+            contentDescription = strings[StringKey.ACTION_CHOOSE_PASSPHRASE_DESC]
+        },
+        onClick = {
+            val chosen = BackupPassphraseChooser.choose(
+                initialDirectory = runCatching {
+                    PlatformPaths.resolveUserPath(config.databasePath).parent
+                }.getOrNull(),
+                title = strings[StringKey.BACKUP_PASSPHRASE_LABEL],
+                approveText = strings[StringKey.BUTTON_CHOOSE_FILE_NATIVE],
+            )
+            if (chosen != null) {
+                draft = draft.copy(passphraseFile = chosen.toString())
+                saveMessage = null
+            }
+        },
+    )
 
     Spacer(Modifier.height(14.dp))
     Text(

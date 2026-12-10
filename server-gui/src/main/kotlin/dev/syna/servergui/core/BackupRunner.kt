@@ -101,6 +101,10 @@ object BackupPlanner {
      * `SYNA_*` mode override, plus the same path variables the supervised
      * server receives and the backup destination. `SYNA_TLS_DIR` is only
      * passed while TLS is enabled.
+     *
+     * The backup passphrase file **path** is passed when configured; the
+     * passphrase value never is. The relay reads the owner-only file and seals
+     * the archive itself, so the GUI never holds the secret.
      */
     fun environment(
         config: AppConfig,
@@ -117,6 +121,15 @@ object BackupPlanner {
         }
         overrides["SYNA_BLOBS"] = resolvePath(normalized.blobDirectory, "blob").toString()
         overrides["SYNA_AVATARS"] = resolvePath(normalized.avatarDirectory, "avatar").toString()
+        // Only the path travels to the child; the relay reads the file itself.
+        // The passphrase is never put in the environment, a command line, or a
+        // log line.
+        if (normalized.backupPassphraseFile.isNotBlank()) {
+            overrides["SYNA_BACKUP_PASSPHRASE_FILE"] = resolvePath(
+                normalized.backupPassphraseFile,
+                "backup passphrase file",
+            ).toString()
+        }
         return ChildEnvironment.sanitize(baseEnvironment, overrides)
     }
 
@@ -260,7 +273,7 @@ class BackupRunner(
             try {
                 process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                     for (raw in lines) {
-                        val clean = SecretRedaction.redactPairingCodes(raw).trimEnd()
+                        val clean = SecretRedaction.redact(raw).trimEnd()
                         if (clean.isBlank()) continue
                         synchronized(outputLock) {
                             if (output.length < MAX_OUTPUT_CHARS) {

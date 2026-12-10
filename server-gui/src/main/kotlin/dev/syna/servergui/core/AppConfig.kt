@@ -51,6 +51,15 @@ data class AppConfig(
     val autoBackupNextRunEpochMs: Long = 0L,
     val autoBackupLastSucceeded: Boolean = false,
     val autoBackupLastResult: String = "",
+    /**
+     * Path to the owner-only file whose first line is the backup passphrase.
+     *
+     * Only the **path** is stored here. The passphrase itself never enters this
+     * config, a log line, or the GUI process: the relay reads the file and
+     * seals the archive itself. Empty means a backup will fail closed, and the
+     * Backup card says so.
+     */
+    val backupPassphraseFile: String = "",
 ) {
     fun normalized(): AppConfig {
         val root = normalizePathField(storageRoot)
@@ -71,6 +80,7 @@ data class AppConfig(
             advertisedUrl = advertisedUrl.trim().trimEnd('/'),
             serverBinaryPath = normalizePathField(serverBinaryPath),
             autoBackupDestination = normalizePathField(autoBackupDestination),
+            backupPassphraseFile = normalizePathField(backupPassphraseFile),
             autoBackupIntervalHours = BackupSchedule.clampIntervalHours(autoBackupIntervalHours),
             autoBackupRetention = BackupSchedule.clampRetention(autoBackupRetention),
             autoBackupLastRunEpochMs = autoBackupLastRunEpochMs.coerceAtLeast(0L),
@@ -119,6 +129,12 @@ data class AppConfig(
             return "Keep between ${BackupSchedule.MIN_RETENTION} and " +
                 "${BackupSchedule.MAX_RETENTION} automatic backups."
         }
+        if (autoBackupEnabled) {
+            // Only the path is checked, and only when one is set: a missing
+            // path makes the relay fail closed at run time with its own error,
+            // which the Backup card shows.
+            backupPassphraseProblem()?.let { return it }
+        }
         if (!autoBackupEnabled) return null
 
         if (autoBackupDestination.isBlank()) {
@@ -132,6 +148,23 @@ data class AppConfig(
         }
         if (Files.exists(destination) && !Files.isDirectory(destination)) {
             return "The automatic backup destination is not a directory."
+        }
+        return null
+    }
+
+    /**
+     * Checks the backup passphrase file *path*: when set, it must name a real
+     * regular file (not a symlink). The GUI never opens or reads it.
+     */
+    fun backupPassphraseProblem(): String? {
+        if (backupPassphraseFile.isBlank()) return null
+        val path = runCatching { PlatformPaths.resolveUserPath(backupPassphraseFile) }.getOrElse {
+            return "The backup passphrase file path is not valid: ${it.message ?: "invalid path"}"
+        }
+        if (Files.isSymbolicLink(path) ||
+            !Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        ) {
+            return "The backup passphrase file is not a regular file: $path"
         }
         return null
     }
@@ -274,6 +307,7 @@ data class AppConfig(
         autoBackupDestination = draft.autoBackupDestination,
         autoBackupIntervalHours = draft.autoBackupIntervalHours,
         autoBackupRetention = draft.autoBackupRetention,
+        backupPassphraseFile = draft.backupPassphraseFile,
     )
 
     /** True when only runtime status differs; useful for UI dirty checks. */
@@ -292,7 +326,8 @@ data class AppConfig(
             autoBackupEnabled == other.autoBackupEnabled &&
             autoBackupDestination == other.autoBackupDestination &&
             autoBackupIntervalHours == other.autoBackupIntervalHours &&
-            autoBackupRetention == other.autoBackupRetention
+            autoBackupRetention == other.autoBackupRetention &&
+            backupPassphraseFile == other.backupPassphraseFile
 
     companion object {
         const val SCHEMA_VERSION: Int = 5

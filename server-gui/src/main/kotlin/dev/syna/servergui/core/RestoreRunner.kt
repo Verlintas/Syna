@@ -83,6 +83,17 @@ object RestorePlanner {
                     inspection.problems.joinToString("\n") { "• $it" },
             )
         }
+        if (inspection.manifest?.sealed == true) {
+            // The GUI has no passphrase and must never hold one. A sealed
+            // archive is restored by the relay, which owns the KDF, the
+            // manifest MAC, and the authenticated frame format.
+            throw RestoreException(
+                "This backup is a sealed archive. The Server GUI never holds the backup " +
+                    "passphrase, so it cannot decrypt it. Stop the relay and restore it with " +
+                    "`syna-server --restore --from <archive> --dir <new-directory>` using " +
+                    "SYNA_BACKUP_PASSPHRASE_FILE, then point the GUI at the restored directory.",
+            )
+        }
 
         val normalized = config.normalized()
         val live = resolveLiveLayout(normalized)
