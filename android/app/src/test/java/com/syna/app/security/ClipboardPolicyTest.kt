@@ -38,4 +38,26 @@ class ClipboardPolicyTest {
     fun extraKeyMatchesThePlatformConstant() {
         assertEquals("android.content.extra.IS_SENSITIVE", ClipboardPolicy.EXTRA_IS_SENSITIVE)
     }
+
+    @Test
+    fun remoteClipboardExclusionStartsAtAndroid14AndOnlyForSensitiveKinds() {
+        assertEquals(34, ClipboardPolicy.REMOTE_EXCLUSION_MIN_API)
+        assertFalse(ClipboardPolicy.shouldExcludeFromRemoteClipboard(ClipContentKind.MESSAGE, 33))
+        assertTrue(ClipboardPolicy.shouldExcludeFromRemoteClipboard(ClipContentKind.MESSAGE, 34))
+        assertTrue(ClipboardPolicy.shouldExcludeFromRemoteClipboard(ClipContentKind.TLS_FINGERPRINT, 36))
+        assertFalse(ClipboardPolicy.shouldExcludeFromRemoteClipboard(ClipContentKind.DIAGNOSTICS, 36))
+        for (kind in ClipContentKind.entries) {
+            assertFalse(ClipboardPolicy.shouldExcludeFromRemoteClipboard(kind, 32))
+        }
+    }
+
+    @Test
+    fun sensitiveExtraAndRemoteExclusionAgreeOnSensitiveKinds() {
+        for (kind in ClipContentKind.entries) {
+            // Remote exclusion is never broader than the sensitive flag itself.
+            if (ClipboardPolicy.shouldExcludeFromRemoteClipboard(kind, 34)) {
+                assertTrue(ClipboardPolicy.shouldMarkSensitive(kind, 34))
+            }
+        }
+    }
 }

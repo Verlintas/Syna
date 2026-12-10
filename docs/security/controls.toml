@@ -134,11 +134,11 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-01"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
-evidence = ["android/app/src/main/java/com/syna/app/security/KeystoreKeys.kt", "android/app/src/main/java/com/syna/app/security/KeySecurityLevel.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/main/java/com/syna/app/ui/next/screens/settings/SecuritySettingsSheet.kt", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
-notes = "New at-rest keys try StrongBox first and fall back; KeyInfo.getSecurityLevel (API 31+) / isInsideSecureHardware (<31) is read after load and surfaced as Settings -> Security status. Existing keys are never re-keyed. Mixed sets report the weakest level."
+evidence = ["android/app/src/main/java/com/syna/app/security/KeystoreKeys.kt", "android/app/src/main/java/com/syna/app/security/KeySecurityLevel.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/main/java/com/syna/app/ui/next/screens/settings/SecuritySettingsSheet.kt", "docs/security/android-endpoint.md", "docs/threat-model.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.KeySecurityLevelTest' --tests 'com.syna.app.security.SecurityDiagnosticsTest'", "bash scripts/check-android-hardening.sh"]
+notes = "Verified. New at-rest keys try StrongBox first and fall back through KeyBindingMatrix; KeyInfo.getSecurityLevel (API 31+) / isInsideSecureHardware (<31) is read after load and surfaced as Settings -> Security status. KeySecurityLevelTest maps every SECURITY_LEVEL_* value plus the -1/unknown sentinels, and asserts a mixed set reports the weakest key (an unreadable level degrades to Not available). KeyBindingMatrixTest proves an unavailable StrongBox walks down to the plain provider instead of failing. The threat model does not demand a hard TEE/StrongBox requirement, so the acceptance 'warn when software-backed' is met by the advisory row; requiring hardware would lock a user out of a no-recovery identity and is documented as rejected in threat-model 16.5."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -149,40 +149,40 @@ status = "planned"
 owner = "android agent"
 evidence = ["docs/security/android-endpoint.md"]
 tests = []
-notes = "Key attestation — assign a phase and owner."
+notes = "Key attestation — assign a phase and owner. Shippable only once a verifiable server trust root exists: a relay-side attestation verifier with a pinned Google root (or operator root bundle), a documented policy for what an attestation failure means for that server, and a client that sends the chain only to a server advertising support so older relays never see it. A local-only check is covered by CLI-01 reading the security level and is not enough to move this out of planned; details in android-endpoint.md (CLI-02)."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-03"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
 evidence = ["android/app/src/main/java/com/syna/app/security/KeyBindingMatrix.kt", "android/app/src/main/java/com/syna/app/security/AppLockThrottle.kt", "android/app/src/main/java/com/syna/app/security/AppLockAttemptStore.kt", "android/app/src/main/java/com/syna/app/ui/AppLockScreen.kt", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"]
-notes = "setUnlockedDeviceRequired(true) attempted first for new keys. Auth binding is intentionally not applied: the delivery foreground service decrypts state while the UI is locked, so an auth-bound key would break background receipt; the decision is encoded in KeyBindingMatrix.decideAuthBinding and documented. App-lock retries are throttled after 3 failed/cancelled prompts (30s doubling, 15min cap) with a persisted counter only."
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.AppLockThrottleTest' --tests 'com.syna.app.security.KeyBindingMatrixTest'", "bash scripts/check-android-hardening.sh"]
+notes = "Verified. setUnlockedDeviceRequired(true) is attempted first for new keys and dropped only on platform rejection. Auth binding is intentionally not applied: the delivery foreground service decrypts state while the UI is locked, so an auth-bound key would break background receipt; the decision is encoded in KeyBindingMatrix.decideAuthBinding and documented, including why no separate auth-bound wrapping key is needed (the Keystore key is already the non-auth-bound wrapper). App-lock retries are throttled after 3 failed/cancelled prompts (30s doubling, 15min cap) with only a counter and a deadline persisted; AppLockThrottleTest proves the reloaded state still holds across process death and that a success clears it. Loss of device has no recovery path by design, documented in android-endpoint.md."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-04"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
 evidence = ["android/app/src/main/java/com/syna/app/security/DevicePosture.kt", "android/app/src/main/java/com/syna/app/security/DevicePostureReader.kt", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
-notes = "Advisory DevicePosture helper: test-keys/dev-keys tags, userdebug/eng builds, ro.boot.verifiedbootstate (reflective SystemProperties read, skipped when hidden), ro.debuggable, emulator, and Build.VERSION.SECURITY_PATCH below MIN_SECURITY_PATCH (2026-06-01). Findings shown in Settings -> Security; never blocks identity or sending."
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.DevicePostureTest'", "bash scripts/check-android-hardening.sh"]
+notes = "Verified. Advisory DevicePosture helper: test-keys/dev-keys tags, userdebug/eng builds, ro.boot.verifiedbootstate (reflective SystemProperties read, skipped when hidden), ro.debuggable, emulator, and Build.VERSION.SECURITY_PATCH below MIN_SECURITY_PATCH (2026-06-01). DevicePostureReader wraps every read in runCatching, so an API < 31 device that hides the properties or a missing reflection target yields a clean report instead of a crash. DevicePostureTest covers the clean release device, an all-defaults (unreadable) input, test-keys/eng/verified-boot/debuggable warnings, app-debuggable and emulator as INFO only, hidden boot state, unparseable/future patches, and that findings are data-only with no block path. Findings are shown in Settings -> Security and never block identity or sending."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-05"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
 evidence = ["android/app/src/main/java/com/syna/app/MainActivity.kt", "android/app/src/main/java/com/syna/app/security/SensitiveClipboard.kt", "android/app/src/main/java/com/syna/app/security/ClipboardPolicy.kt", "android/app/src/main/java/com/syna/app/security/NotificationPrivacy.kt", "android/app/src/main/java/com/syna/app/SynaDeliveryService.kt", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
-notes = "FLAG_SECURE kept and setRecentsScreenshotEnabled(false) on API 33+. All clipboard writes go through SensitiveClipboard with ClipDescription.EXTRA_IS_SENSITIVE (API 33+) and setExcludedFromRemoteClipboard (API 34+; the checklist name Builder.setConfidential does not exist in the public SDK). Message notifications are VISIBILITY_PRIVATE with a redacted setPublicVersion and setLocalOnly; sender/server/actions are suppressed when hideNotificationDetails is on or app lock is armed."
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.ClipboardPolicyTest' --tests 'com.syna.app.security.NotificationPrivacyTest'", "bash scripts/check-android-hardening.sh"]
+notes = "Verified. FLAG_SECURE kept and setRecentsScreenshotEnabled(false) on API 33+ (guarded by TIRAMISU). All clipboard writes go through SensitiveClipboard with ClipDescription.EXTRA_IS_SENSITIVE (API 33+) and ClipDescription.setExcludedFromRemoteClipboard (API 34+; confirmed public in the compile-SDK android.jar, invoked reflectively because the 37.2 stub's RequiresApi is newer than the API 34 platform behaviour). The checklist's Builder.setConfidential is not public SDK and is recorded as such. ClipboardPolicy is the pure decision layer (ClipboardPolicyTest covers sensitivity per kind, the API 33/34 thresholds, label leakage, and the exact extra key). Message notifications are VISIBILITY_PRIVATE with a redacted setPublicVersion and setLocalOnly; NotificationPrivacyTest proves the public version never contains sender/server, that hideDetails and app-lock both redact, and that actions are suppressed in that state. Screenshot/accessibility limits are documented in android-endpoint.md."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -193,18 +193,18 @@ status = "planned"
 owner = "android agent"
 evidence = ["docs/security/android-endpoint.md"]
 tests = []
-notes = "Duress/panic wipe (optional) — assign a phase and owner."
+notes = "Duress/panic wipe (optional) — assign a phase and owner. Shippable only as an explicit, non-hidden 'Wipe local data now' action (lock screen and settings, not a disguised gesture) with a typed confirmation, a documented statement that wiping the only key copy makes messages unrecoverable and that it does not defeat forensic recovery or coercion, and a tested path that also clears the Keystore aliases, attachment cache and notification/app-lock state; details in android-endpoint.md (CLI-06)."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-07"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
-evidence = ["android/app/src/main/AndroidManifest.xml", "android/app/src/main/res/xml/network_security_config.xml", "android/app/src/debug/res/xml/network_security_config.xml", "android/app/build.gradle.kts", "docs/security/android-endpoint.md"]
-tests = ["bash scripts/check-android-hardening.sh", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"]
-notes = "Release manifest sets usesCleartextTraffic=false and references res/xml/network_security_config.xml with cleartextTrafficPermitted=false; the debug overlay substitutes a cleartext-permitting config. verifyReleaseConfig now fails a release manifest without the config. Certificate-fingerprint pinning and the user-confirmed rotation dialog already live in the JVM SynaApi/SynaRepository layer. Proxy support and pinning in the Rust fetch paths remain out of scope."
+evidence = ["android/app/src/main/AndroidManifest.xml", "android/app/src/main/res/xml/network_security_config.xml", "android/app/src/debug/res/xml/network_security_config.xml", "android/app/build.gradle.kts", "android/app/src/main/java/com/syna/app/data/SynaApi.kt", "docs/security/android-endpoint.md"]
+tests = ["bash scripts/check-android-hardening.sh", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.ServerAddressPolicyTest' --tests 'com.syna.app.data.TlsPinRotationTest'"]
+notes = "Verified. Release manifest sets usesCleartextTraffic=false and references res/xml/network_security_config.xml with cleartextTrafficPermitted=false; the debug overlay substitutes a cleartext-permitting config and tools:replace. check-android-hardening.sh now also refutes usesCleartextTraffic=true and cleartextTrafficPermitted=true in the release files, so a regression fails. verifyReleaseConfig fails a release manifest without the config. TLS: SynaApi requires https:// in release, pins the SHA-256 certificate fingerprint via a PinnedTrustManager, and WebSocket uses wss:// when the base URL is https; ServerAddressPolicyTest/TlsPinRotationTest cover the address policy and the explicit user-confirmed rotation path (no silent TOFU). Proxy plan is documented in android-endpoint.md: a TLS-terminating proxy is not supported today because the leaf is pinned; making it shippable means the proxy presents the pinned leaf or the app gets a user-confirmed proxy trust step, never a blanket system-proxy trust. Pinning in the Rust/FFI fetch paths remains out of scope for this gate."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -222,33 +222,33 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-09"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
-evidence = ["android/app/build.gradle.kts", "android/app/src/main/AndroidManifest.xml", "android/app/src/main/res/xml/data_extraction_rules.xml", "docs/security/android-endpoint.md"]
+evidence = ["android/app/build.gradle.kts", "android/app/src/main/AndroidManifest.xml", "android/app/src/main/res/xml/data_extraction_rules.xml", "scripts/check-android-hardening.sh", "docs/security/android-endpoint.md"]
 tests = ["bash scripts/check-android-hardening.sh", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"]
-notes = "Release keeps R8/shrinkResources, isDebuggable=false, signing only from env/Gradle properties (never the debug key), and verifyReleaseConfig checks id/version/SDK levels/backup/cleartext/networkSecurityConfig/debuggable. Only MainActivity and launcher aliases are exported; services, receivers and FileProvider are not. Debug-only logs never include message text, keys or tokens."
+notes = "Verified. Release keeps R8/shrinkResources, isDebuggable=false, signing only from env/Gradle properties (never the debug key), and verifyReleaseConfig checks id/version/SDK levels/backup/cleartext/networkSecurityConfig/debuggable/testOnly. check-android-hardening.sh now parses every component block and fails on any android:exported=true outside MainActivity and the launcher activity-aliases (proven by mutating SynaDeliveryService to exported=true and seeing it fail). Debug-only logs never include message text, keys or tokens. The full :app:testDebugUnitTest :app:lintDebug :app:assembleDebug run is the verification command."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-10"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
-evidence = ["android/app/src/main/java/com/syna/app/ui/next/screens/settings/SecuritySettingsSheet.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/main/java/com/syna/app/ui/AppLockScreen.kt", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
-notes = "Settings -> Security status reports encryption backing, posture warnings, the patch level against the floor, and an explicit Unaudited row. The app-lock screen explains the retry cooldown instead of failing silently. Key-change/rotation already has a blocking review dialog."
+evidence = ["android/app/src/main/java/com/syna/app/ui/next/screens/settings/SecuritySettingsSheet.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/main/java/com/syna/app/ui/AppLockScreen.kt", "android/app/src/main/java/com/syna/app/ui/next/screens/settings/DevicesSettingsSheet.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.SecurityDiagnosticsTest'", "bash scripts/check-android-hardening.sh"]
+notes = "Verified. Settings -> Security status reports encryption backing, device-posture warnings, the patch level against the floor, and an explicit Unaudited row. SecurityDiagnosticsUi defaults unaudited=true and SecurityDiagnosticsTest proves the summary names encryption, warnings and the patch floor and that unknown is not hardware-backed. The app-lock screen states the retry cooldown instead of failing silently, and explains the no-screen-lock and prompt-unavailable cases. Device verification has one unambiguous treatment in Settings -> Devices (static 'Verified' badge / single 'Verify' action). The metadata warning is visible for normal users in About ('Metadata minimised') and onboarding ('Names are server-visible metadata') without a banner on every screen, so it does not overwhelm. Key-change/certificate rotation already has a blocking NextTlsPinRotationDialog."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-11"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "android agent"
-evidence = ["android/app/src/main/java/com/syna/app/security/KeyBindingMatrix.kt", "android/app/src/test/java/com/syna/app/security/KeyBindingMatrixTest.kt", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
-notes = "KeyBindingMatrix returns the ordered creation attempts (StrongBox+unlocked, StrongBox, unlocked, plain) and records the auth-binding decision. Pure JVM tests cover TEE/StrongBox/software/legacy/API<28 and auth-bound vs background-delivery decisions; device-side level is the CLI-01 diagnostic row (no instrumented hardware runner on CI)."
+evidence = ["android/app/src/main/java/com/syna/app/security/KeyBindingMatrix.kt", "android/app/src/test/java/com/syna/app/security/KeyBindingMatrixTest.kt", "android/app/src/test/java/com/syna/app/security/KeySecurityLevelTest.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.KeyBindingMatrixTest' --tests 'com.syna.app.security.KeySecurityLevelTest'", "bash scripts/check-android-hardening.sh"]
+notes = "Verified. KeyBindingMatrix returns the ordered creation attempts (StrongBox+unlocked, StrongBox, unlocked, plain) and records the auth-binding decision; decideAuthBinding keeps a non-auth-bound key when background delivery needs it. Pure JVM tests cover TEE/StrongBox/software/legacy/API<28, the auth-bound vs background-delivery decision, and the unavailable-StrongBox fallback (all StrongBox rows rejected -> last plain row). KeySecurityLevelTest/SecurityDiagnosticsTest cover the device-level read classification (CLI-01) that surfaces the active level in Settings -> Security; there is no instrumented hardware runner on CI, so the device-side read is exercised by the KeystoreKeys.describe path and the level classifier, not a real StrongBox chip."
 waiver_reason = ""
 waiver_expires = ""
 

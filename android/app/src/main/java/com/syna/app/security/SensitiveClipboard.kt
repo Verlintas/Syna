@@ -38,8 +38,8 @@ object SensitiveClipboard {
         clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipboardPolicy.EXTRA_IS_SENSITIVE, true)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            markExcludedFromRemoteClipboard(clip)
+        if (ClipboardPolicy.shouldExcludeFromRemoteClipboard(kind, Build.VERSION.SDK_INT)) {
+            excludeFromRemoteClipboard(clip)
         }
         return clip
     }
@@ -49,15 +49,17 @@ object SensitiveClipboard {
      *
      * The checklist names `ClipDescription.Builder.setConfidential(false)`, which
      * is not part of the public SDK. The real API is
-     * `ClipDescription.setExcludedFromRemoteClipboard(true)`. Some compile-SDK
-     * stubs annotate it for a newer level than the platform behaviour, so it is
-     * called reflectively behind the API-34 guard and a failure only loses the
-     * remote-copy hint.
+     * `ClipDescription.setExcludedFromRemoteClipboard(true)`, public since API 34.
+     * It is invoked reflectively because the compile-SDK (37.2) stub annotates it
+     * with a newer `@RequiresApi` than the platform behaviour, so a direct call
+     * fails lint for a method that exists on API 34 devices. The API-34 gate is
+     * [ClipboardPolicy.shouldExcludeFromRemoteClipboard]; a failure only loses
+     * the remote-copy hint.
      */
-    private fun markExcludedFromRemoteClipboard(clip: ClipData) {
+    private fun excludeFromRemoteClipboard(clip: ClipData) {
         runCatching {
             android.content.ClipDescription::class.java
-                .getMethod("setExcludedFromRemoteClipboard", Boolean::class.javaPrimitiveType)
+                .getMethod(REMOTE_EXCLUSION_METHOD, Boolean::class.javaPrimitiveType)
                 .invoke(clip.description, true)
         }.onFailure {
             android.util.Log.d(
@@ -66,4 +68,7 @@ object SensitiveClipboard {
             )
         }
     }
+
+    /** Public `ClipDescription` method that opts a clip out of remote copy. */
+    private const val REMOTE_EXCLUSION_METHOD = "setExcludedFromRemoteClipboard"
 }

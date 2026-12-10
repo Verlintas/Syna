@@ -99,4 +99,39 @@ class DevicePostureTest {
         )
         assertTrue(posture.findings.none { it.id == "verified-boot" })
     }
+
+    @Test
+    fun everyInputMissingStillProducesAnAdvisoryReport() {
+        // Defaults model an unreadable device (API < 31 hides verified boot and
+        // ro.debuggable); decide, do not throw.
+        val posture = DevicePosture.evaluate(DevicePostureInput())
+        assertFalse(posture.hasWarning)
+        assertEquals("No known posture issues", posture.summary())
+    }
+
+    @Test
+    fun warningsNeverEscalateIntoABlockWithReason() {
+        // The report is data only: findings carry severity and detail but no
+        // "block" field, so nothing in the posture path can gate identity or send.
+        val posture = DevicePosture.evaluate(
+            DevicePostureInput(
+                buildTags = "test-keys",
+                buildType = "eng",
+                fingerprint = "a/eng/b:1:eng/x:eng/test-keys",
+                verifiedBootState = "orange",
+                debuggableProperty = true,
+                securityPatch = "2024-01-01",
+            ),
+        )
+        assertTrue(posture.hasWarning)
+        assertTrue(posture.findings.all { it.severity == PostureFinding.Severity.WARNING })
+        assertTrue(posture.findings.all { it.title.isNotBlank() && it.detail.isNotBlank() })
+    }
+
+    @Test
+    fun unparseableOrFuturePatchDoesNotWarn() {
+        assertFalse(DevicePosture.isBelowFloor("unknown"))
+        assertFalse(DevicePosture.isBelowFloor("2027-01-01"))
+        assertEquals(null, DevicePosture.patchLevel(null))
+    }
 }

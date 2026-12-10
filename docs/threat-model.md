@@ -462,15 +462,26 @@ tests.
 
 ### 16.5 Keystore security level and StrongBox limits
 
-At-rest keys are Keystore AES-GCM keys, but Syna does not require a hardware
-security level, does not attempt StrongBox, does not bind keys to user
-authentication (`setUserAuthenticationRequired`/`setUnlockedDeviceRequired` are
-absent), and does not verify key attestation. A device may therefore use a
-software-backed Keystore without the user knowing (`CLI-01`, `CLI-02`,
-`CLI-03`, `CLI-11`). The app trusts the locked, unrooted OS; a compromised OS can
-use keys even when it cannot extract them. A non-auth-bound wrapping key is
-retained deliberately so background sync still works. No "hardware-backed"
-claim is made for a specific device.
+At-rest keys are non-exportable Keystore AES-GCM/HMAC keys. New keys try
+StrongBox first and fall back to the normal provider, request
+`setUnlockedDeviceRequired(true)` when the platform can satisfy it, and are
+**not** bound to user authentication: the delivery service decrypts state while
+the UI lock overlay is up, so an auth-bound key would stop background receipt.
+That decision is recorded in `KeyBindingMatrix.decideAuthBinding` (`CLI-03`,
+`CLI-11`).
+
+The protection level is read back (`KeyInfo.getSecurityLevel()` on API 31+,
+`isInsideSecureHardware()` below) and surfaced in Settings → Security, with a
+mixed key set reporting the weakest key (`CLI-01`). The level is **advisory**:
+Syna does not refuse to run on a software-backed Keystore, because the key is
+still non-exportable and app-sandboxed, and refusing would lock a user out of an
+identity that has no recovery path. A device may therefore run with a
+software-backed key; the user is warned rather than silently protected.
+
+Key attestation is not implemented (`CLI-02`, `planned`), so nothing here is
+proof of the hardware to a remote peer. The app trusts the locked, unrooted OS;
+a compromised OS can use keys even when it cannot extract them. No
+"hardware-backed" claim is made for a specific device.
 
 ### 16.6 What this programme does not cover
 

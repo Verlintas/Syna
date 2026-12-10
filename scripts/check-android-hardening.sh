@@ -46,12 +46,46 @@ debug="android/app/src/debug/AndroidManifest.xml"
 
 # CLI-07 network posture.
 check "release cleartext disabled" "$main" 'android:usesCleartextTraffic="false"'
+refute "release manifest never enables cleartext" "$main" 'android:usesCleartextTraffic="true"'
 check "release network config wired" "$main" 'android:networkSecurityConfig="@xml/network_security_config"'
 check "release config forbids cleartext" \
     "android/app/src/main/res/xml/network_security_config.xml" 'cleartextTrafficPermitted="false"'
+refute "release config never permits cleartext" \
+    "android/app/src/main/res/xml/network_security_config.xml" 'cleartextTrafficPermitted="true"'
 check "debug config permits cleartext" \
     "android/app/src/debug/res/xml/network_security_config.xml" 'cleartextTrafficPermitted="true"'
 check "debug overlay replaces cleartext flag" "$debug" 'tools:replace="android:usesCleartextTraffic"'
+
+# CLI-09 exported components. Only the launcher entry points may be exported:
+# MainActivity (share targets) and the launcher activity-aliases. Any other
+# exported="true" component is a leak and fails the check.
+exported_leaks=$(awk '
+    function emit() {
+        if (block == "") return
+        if (block !~ /android:exported="true"/) { block = ""; return }
+        if (block ~ /<activity-alias/ && block ~ /android.intent.category.LAUNCHER/) { block = ""; return }
+        if (block ~ /<activity[ >]/ && block ~ /android:name="\.MainActivity"/) { block = ""; return }
+        gsub(/[[:space:]]+/, " ", block)
+        print block
+        block = ""
+    }
+    {
+        if (block == "") {
+            if ($0 !~ /<(activity|activity-alias|service|receiver|provider)([ >]|$)/) next
+            block = $0
+            if ($0 ~ /\/>[[:space:]]*$/) emit()
+            next
+        }
+        if ($0 ~ /<\/(activity|activity-alias|service|receiver|provider)>/) emit()
+    }
+    END { emit() }
+' "$main")
+if [[ -n "$exported_leaks" ]]; then
+    printf 'FAIL non-launcher component is exported: %s\n' "$exported_leaks"
+    fail=1
+else
+    printf 'ok   only launcher entry points are exported\n'
+fi
 
 # CLI-08 / CLI-09 backup and component hygiene.
 check "backups disabled" "$main" 'android:allowBackup="false"'
@@ -74,6 +108,8 @@ check "auth binding is a recorded decision" \
     "android/app/src/main/java/com/syna/app/security/KeyBindingMatrix.kt" 'decideAuthBinding'
 check "app-lock throttle exists" \
     "android/app/src/main/java/com/syna/app/security/AppLockThrottle.kt" 'FREE_ATTEMPTS'
+check "app-lock throttle is persisted" \
+    "android/app/src/main/java/com/syna/app/security/AppLockAttemptStore.kt" 'getSharedPreferences'
 
 # CLI-04 posture.
 check "posture helper exists" \
