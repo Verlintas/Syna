@@ -24,8 +24,12 @@ relay if it was running. Staged files and directories are fsynced; the restore j
 per-data-directory lock for its lifetime and refuses to start or restore when another
 GUI, a recorded relay PID, or a listening endpoint still owns the data. Journals are
 versioned and must name only configured live paths and direct `.syna-restore-*` siblings;
-orphan copies without a journal are reported, never adopted. The backup folder contains
-private server keys and is never uploaded or encrypted by Syna. Member invites are created
+orphan copies without a journal are reported, never adopted. Backups are sealed by the relay: the destination holds one
+`backup.syna-backup` archive (Argon2id + AES-256-GCM, authenticated) plus the
+clear `backup.json`. The GUI never holds the passphrase — it stores only the
+path to a mode-0600 passphrase file, passes that path to the child, and redacts
+passphrase-, token-, bearer-, and private-key-shaped text from every log line
+and backup/restore message. Nothing is ever uploaded. Member invites are created
 from the owner client after claim; the GUI does not hold owner credentials. It has no admin API, ACME client,
 remote administration, or signed server-profile/avatar/badge editor yet. Its reachability
 card documents loopback/public-bind, scheme, and NAT limitations. Later sections describe

@@ -73,14 +73,24 @@ handshake nonces issued before a restart cannot be replayed, and owner-transfer 
 are persisted in SQLite until their signed timestamp window expires.
 
 **Backup and restore.** A backup writes the SQLite snapshot, blobs, avatars, TLS
-identity when enabled, and `backup.json`. It fails closed when the database says TLS was
-enabled but no TLS directory is supplied, when referenced blob/avatar trees are missing,
-or when a copied tree has fewer files than the database references. A failed run removes
-the partial destination (or restores a caller-provided empty directory to empty). The
-manifest records `schema`, `complete`, the server ID, the database hash, per-file
-SHA-256/size entries, counts, TLS inclusion, and a timestamp. Treat the backup as
-equivalent to the live directory: it contains the server identity seed, TLS private key,
-bearer-token digests, and ciphertext. Restore only into an offline relay data directory;
+identity when enabled, and `backup.json`, then seals them into one archive
+(`backup.syna-backup`) with Argon2id (64 MiB, t=3, p=1) → HKDF-SHA256 →
+AES-256-GCM. The passphrase comes only from an owner-only file named by
+`SYNA_BACKUP_PASSPHRASE_FILE`; without it the backup fails closed, and the single
+opt-out (`SYNA_BACKUP_UNENCRYPTED=1`) prints a plaintext warning. The plaintext
+staging tree is fsynced, sealed, then deleted. It fails closed when the database says
+TLS was enabled but no TLS directory is supplied, when the TLS key does not match the
+certificate, when referenced blob/avatar trees are missing, or when a copied tree has
+fewer files than the database references. A failed run removes the partial
+destination (or restores a caller-provided empty directory to empty). The manifest
+records `schema`, `complete`, the server ID, the database hash, per-file SHA-256/size
+entries, counts, TLS inclusion, layout and schema generations, and a timestamp, and is
+authenticated by a separate HMAC key carried inside the encrypted end frame. Treat
+the backup as equivalent to the live directory: it contains the server identity seed,
+TLS private key, bearer-token digests, and ciphertext. `--verify` and `--restore`
+check the manifest MAC, every file hash and count, TLS key/cert pairing, the server
+ID, and refuse a database older than its manifest. Restore only into an offline relay
+data directory;
 after restore, all bearer tokens remain valid until their stored expiry unless the
 operator revokes them, setup codes do not survive (a fresh one is generated if the server
 is unclaimed), and nonces issued by the pre-restore process are invalid because the boot

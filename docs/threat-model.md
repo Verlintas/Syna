@@ -39,8 +39,8 @@ future features MUST NOT inherit these claims without review.
 - **B4 server/admin/disk.** Administrators operate the service but must not read
   message content; the admin API is a separate boundary. Database and blobs hold
   ciphertext plus metadata; server backups contain the same data plus the server
-  identity and TLS private key, with owner-only permissions but no built-in
-  encryption layer.
+  identity and TLS private key, sealed by default with Argon2id + AES-256-GCM
+  (BKP-01) and protected by a passphrase kept in a separate file.
 - **B5 build/release.** APK, server binary, dependencies, and release channel are in the
   integrity trusted base, outside the E2EE claim.
 
@@ -217,7 +217,7 @@ group metadata described in section 7.
 | At-rest database key | Random 32 bytes wrapped by Android Keystore; rotate only on reinstall; never export; destroy on wipe. |
 | Server identity and admin keys | Server Ed25519 generated at setup, 0600, included in backup; rotation is an explicit signed old-to-new proof and requires client confirmation. Admin Ed25519 keys are registered at setup or by the owner; local GUI token is random and 0600. Revoke by removing the key; rotate on suspicion; audit. |
 | Server profile and badge issuer keys | The server key signs its profile (name, avatar, description, admins, version). Developer/verification badge issuers are pinned keys shipped in the app; a badge is accepted only if the attestation signature verifies. Issuer key rotation requires an app update or signed key-rotation chain. A server cannot self-issue a badge. |
-| Backup/setup/invite material | Server backups are plaintext file trees with owner-only permissions and include the server identity/TLS keys; there is no built-in backup passphrase or Argon2id archive in v1, so operators must encrypt them before off-host storage. Setup/invite tokens are random and hashed; setup has a 15-minute TTL with global and per-source-IP rate buckets (malformed input cannot permanently lock claiming), invites default to 7 days and are revocable. Live bearer/session/setup tokens should be revoked on restore. |
+| Backup/setup/invite material | Server backups are sealed by default into a single Argon2id + AES-256-GCM archive (BKP-01) that includes the server identity/TLS keys; the passphrase is read from an owner-only file and never stored with the archive. A warned `SYNA_BACKUP_UNENCRYPTED=1` opt-out still writes a plaintext tree with owner-only permissions, so operators must not treat it as off-host-safe. Setup/invite tokens are random and hashed; setup has a 15-minute TTL with global and per-source-IP rate buckets (malformed input cannot permanently lock claiming), invites default to 7 days and are revocable. Live bearer/session/setup tokens should be revoked on restore. |
 
 ## 9. Recovery and loss model
 
@@ -283,12 +283,19 @@ to the server and are stored encrypted at rest. Keystore keys are non-exportable
 supported, but root can copy the encrypted database and attack it offline. Server backups
 are plaintext file trees (database, blobs, avatars, TLS key/certificate) with owner-only
 permissions; they contain the server identity seed, TLS private key, admin
-configuration, and audit log. The backup process fails closed when the database says
+configuration, and audit log. Since BKP-01 the relay seals the whole tree into one
+authenticated archive before it leaves the hot-backup staging directory: Argon2id
+(64 MiB, t=3, p=1) derives keys through HKDF-SHA256, the payload is AES-256-GCM in
+~1 MiB frames with the frame index and count bound as AAD, and `backup.json` is
+authenticated by a separate HMAC-SHA256 key carried inside the encrypted end frame.
+The backup process fails closed without a passphrase (only an explicit, warned
+`SYNA_BACKUP_UNENCRYPTED=1` opt-out writes a plaintext tree), when the database says
 TLS was enabled but TLS material is omitted, when referenced blob/avatar trees are
 missing, or when a partial destination would otherwise look complete; `backup.json`
-records the schema, server ID, database hash, and per-file SHA-256/size. Operators MUST
-encrypt the backup directory before moving it off the host; the relay itself does not add
-an Argon2id/AEAD archive layer in this version. Restoring reuses bearer-token digests
+records the schema, server ID, database hash, schema/layout generations, and per-file
+SHA-256/size. Restore verifies the manifest MAC, every file hash and count, TLS
+key/cert pairing, the server ID, and rejects a database older than its manifest.
+Restoring reuses bearer-token digests
 until their stored expiry, so revoke all live bearer/session tokens after restore; setup
 codes do not survive (a fresh code is generated only for an unclaimed server), and
 nonces issued before restore are invalid because the nonce key is bound to a per-process

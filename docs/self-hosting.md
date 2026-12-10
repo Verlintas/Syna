@@ -142,36 +142,49 @@ existing pins; review the client's certificate-rotation flow before changing it.
 
 ## 6. Backups and restore
 
-Use the relay's hot-backup mode rather than copying a live SQLite file:
+Use the relay's hot-backup mode rather than copying a live SQLite file. Backups
+are encrypted by default and need a passphrase file:
 
 ```sh
+# Once: a passphrase file the relay user can read, and nobody else.
+sudo install -d -m 700 -o syna -g syna /var/lib/syna/secrets
+sudo -u syna sh -c 'umask 077; openssl rand -base64 32 > /var/lib/syna/secrets/backup.passphrase'
+
+# Every backup: the relay writes backup.syna-backup, a sealed archive.
 sudo -u syna env \
   SYNA_BACKUP_DIR=/var/backups/syna/$(date +%Y%m%d-%H%M%S) \
-  SYNA_DB=/var/lib/syna/syna.db \
-  SYNA_TLS=1 SYNA_TLS_DIR=/var/lib/syna/tls \
-  SYNA_BLOBS=/var/lib/syna/blobs \
-  SYNA_AVATARS=/var/lib/syna/avatars \
+  SYNA_DATA_ROOT=/var/lib/syna \
+  SYNA_TLS=1 \
+  SYNA_BACKUP_PASSPHRASE_FILE=/var/lib/syna/secrets/backup.passphrase \
   /usr/local/bin/syna-server
 ```
 
-The backup contains the database, blobs, avatars, TLS key/certificate, and
-`backup.json`. It is a **plaintext directory tree** with owner-only permissions;
-encrypt it before moving it off the host. Treat it exactly like the live server
-directory.
+The destination holds `backup.syna-backup` (Argon2id + AES-256-GCM, authenticated,
+with a per-file manifest hash) and a clear `backup.json` for retention and
+pre-restore checks. The archive contains the database, blobs, avatars, and TLS
+key/certificate, so it is still sensitive — but it is not readable without the
+passphrase. **Keep the passphrase file off the backup host.** A backup without a
+passphrase fails closed; there is no silent plaintext off-host backup.
 
 Restore is file-level and needs a maintenance window:
 
 1. Stop the relay.
 2. Keep the current directory as a rollback copy.
-3. Verify `backup.json`'s `database_sha256` against `syna.db`.
+3. Verify and unpack:
+   `SYNA_BACKUP_PASSPHRASE_FILE=… syna-server --restore --from <archive> --dir <new-dir>`.
+   It checks the manifest MAC, every file hash, the TLS key/cert pairing, the
+   server ID, and the layout/schema generations before writing anything.
 4. Replace the database, TLS, blobs, and avatars together.
 5. Revoke pre-backup sessions (`DELETE FROM tokens;`) and review the restored ban
    list and owner row.
 6. Start the relay and check `/healthz`; verify the server ID and TLS fingerprint
    match what clients expect before announcing the restore.
 
-See [backup and restore](backup.md) for the full caveats, including owner/token
-rollback.
+`./scripts/restore-drill.sh` exercises steps 3–6 end to end on a scratch
+directory. See [backup and restore](backup.md) for the format, the fail-closed
+rules, the plaintext migration path, and the owner/token rollback caveats, and
+[key compromise runbook](security/key-compromise-runbook.md) for a lost or
+leaked passphrase.
 
 ## 7. Upgrades
 
@@ -193,7 +206,8 @@ reading the backup/restore notes; schema downgrades are rejected.
 - [ ] Invite/join and a member send/receive verified from a second device.
 - [ ] Attachment upload/download works and the relay storage quota is understood.
 - [ ] `/healthz` responds; logs contain no tokens, plaintext, or endpoint URLs.
-- [ ] Backup created, manifest hash checked, and restore tested on a spare host.
+- [ ] Encrypted backup created, verified with `--verify`, and restored with
+      `./scripts/restore-drill.sh` (or on a spare host).
 - [ ] Owner transfer/rollback, ban/unban, and group admin behavior understood.
 - [ ] Disk, memory, and backup retention monitored; the host is patched.
 - [ ] Users know Syna is unaudited and single-device; losing the phone loses the
