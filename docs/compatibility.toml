@@ -35,6 +35,11 @@ envelope = 1
 current_generation = "v0.1.2"
 # The generation before it. Partially compatible: OPK sessions only.
 legacy_generation = "legacy"
+# The envelope-vs-generation model and the upgrade/rollback order are explained
+# in docs/protocol.md §1.1 and docs/security/upgrade-runbooking.md. This file stays
+# the source of truth for the pairs; the HTML is generated from it.
+#   python3 scripts/generate-compatibility.py
+#   ./scripts/check-compatibility.sh
 
 [[releases]]
 client = "0.1.7"

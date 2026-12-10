@@ -46,6 +46,40 @@ duplicate-key, trailing-byte, and non-canonical checks are enforced in `core/src
 Suite `0x0002` is reserved for future XChaCha20-Poly1305 (not implemented in v1).
 No other suite is valid. A receiver MUST reject unoffered suites.
 
+### 1.1 Envelope version and protocol generation
+
+Three different numbers are easy to confuse. They are separate on purpose, and
+the compatibility page (`docs/compatibility.toml`) is the release-facing summary
+of the same facts.
+
+| Concept | Value | What it means | Where it lives |
+| --- | --- | --- | --- |
+| Envelope version | `1` | The outer `Header.v` / `Envelope` wire layout. It has been `1` since v0.1.0 and did not change at v0.1.2. | `ENVELOPE_VERSION` in `core/src/envelope.rs` |
+| Classic ciphersuite | `1` (`SYNA_CLASSIC_1`, `0x0001`) | The only suite a v1 receiver accepts: X25519, Ed25519, HKDF-SHA256, AES-256-GCM, SHA-256. | `SUITE_CLASSIC` in `core/src/envelope.rs` |
+| Protocol generation | `v0.1.2` | A prekey/SPK behaviour boundary, not a new envelope. | `current_generation` in `docs/compatibility.toml` |
+
+The **v0.1.2 generation boundary** changed prekey semantics without changing the
+envelope: relays began requiring signed prekey/profile updates, SPK-only
+sessions gained the responder identity DH5 term, group wakeups moved to
+`type=group`, and the backup manifest gained hashes. Envelope version `1` and
+suite `1` are unchanged across every listed release. v0.1.0/v0.1.1 are the
+`legacy` generation: wire-compatible with each other, only OPK sessions
+compatible with v0.1.2+, and v0.1.1 is withdrawn for provenance reasons.
+
+Do not describe the generation boundary as an envelope version bump, and do not
+invent a second envelope version for a new feature. A future suite is a new
+`suite` value under envelope `1`; a future incompatible wire layout is the only
+thing that may bump `ENVELOPE_VERSION`, and that requires a new generation row
+in `docs/compatibility.toml`. The machine-readable block below is checked
+against the source by `scripts/check-protocol-docs.py`:
+
+<!-- BEGIN PROTOCOL-VERSIONS -->
+envelope = 1
+suite_classic = 1
+generation = "v0.1.2"
+<!-- END PROTOCOL-VERSIONS -->
+
+
 ## 2. Identity
 
 An identity is an Ed25519 signing key plus a signed X25519 DH key. The separation avoids
