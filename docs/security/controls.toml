@@ -453,77 +453,77 @@ waiver_expires = ""
 [[controls]]
 id = "OPS-02"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Incident response runbook — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/security/key-compromise-runbook.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "Incident-response runbook covering key theft, host compromise, lost device, backup theft, and supply chain, with detection/containment/rotation/notification/rollback per case and an explicit cannot-guarantee section. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "OPS-03"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Monitoring/alerting — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/self-hosting.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "Loopback-only metrics (SYNA_OPS_METRICS) documented with a sample Prometheus alert set carrying thresholds and severity, and the server doc names every counter. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "OPS-04"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Backup retention/offsite — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/backup.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "Sealed archive is safe to copy off-host; retention is the GUI's pass, the passphrase is custodied separately, and the restore drill verifies a copy. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "OPS-05"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Self-hosting hardening guide — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/self-hosting.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "Hardened systemd unit, LUKS2/ZFS requirement, firewall, dedicated service account, 0700 data root, and 0600 TLS keys. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "OPS-06"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Disclosure process — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["SECURITY.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "Private vulnerability reporting, scope, disclosure expectations, and release/artifact integrity guidance. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "OPS-07"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "User guidance — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/security-status.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "One-page 'what is protected / what is not' including the unaudited status and the metadata the relay still sees. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "OPS-08"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Rollback plan — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/release.md", "scripts/check-ops-runbooks.sh"]
+tests = ["./scripts/check-ops-runbooks.sh"]
+notes = "Rollback for app, relay, and backup, with versionCode rules and the compatibility matrix. The checker fails if a required section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
