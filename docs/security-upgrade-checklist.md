@@ -511,12 +511,12 @@ appears in exactly one phase below.
 | G1 — Supply chain and release integrity | `SUP-01`, `SUP-02`, `SUP-08`, `SUP-11`, `SUP-13` |
 | G2 — Data protection at rest: backup, keys, restore | `BKP-01`, `BKP-02` |
 | G3 — Transport and server identity | `SRV-02`, `SRV-03`, `SRV-04`, `SRV-05`, `SRV-10`, `SRV-11` |
-| G4 — Android endpoint hardening | `CLI-01`, `CLI-04`, `CLI-05`, `CLI-07`, `CLI-09`, `CLI-10`, `CLI-11` |
+| G4 — Android endpoint hardening | `CLI-01`, `CLI-03`, `CLI-04`, `CLI-05`, `CLI-07`, `CLI-09`, `CLI-10`, `CLI-11` |
 | G5 — Metadata and traffic-analysis privacy | `MET-04`, `MET-06` |
 | G6 — Protocol and key lifecycle | `PQ-08`, `PRO-09` |
 | G7 — Assurance, testing, and operations | `OPS-09`, `OPS-10`, `TST-01` |
 
-0/31 done in this phase.
+0/32 done in this phase.
 
 ### Phase 1 — 1–3 months, contained design work
 
@@ -538,12 +538,12 @@ appears in exactly one phase below.
 | Gate | Controls |
 | --- | --- |
 | G2 — Data protection at rest: backup, keys, restore | `BKP-07` |
-| G4 — Android endpoint hardening | `CLI-02`, `CLI-03`, `CLI-06` |
+| G4 — Android endpoint hardening | `CLI-02`, `CLI-06` |
 | G5 — Metadata and traffic-analysis privacy | `MET-07`, `MET-09` |
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-0/20 done in this phase.
+0/19 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

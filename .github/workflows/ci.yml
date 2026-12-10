@@ -33,6 +33,8 @@ jobs:
           ./scripts/check-version-consistency.sh
           ./scripts/check-release-workflows.sh
           ./scripts/check-compatibility.sh
+          ./scripts/check-android-hardening.sh
+          python3 scripts/security-program.py --check
 
       - name: Check shell script syntax
         run: |
