@@ -36,6 +36,7 @@ jobs:
           python3 scripts/security-program.py --check
           ./scripts/check-systemd-hardening.sh
           ./scripts/check-android-hardening.sh
+          ./scripts/check-security-release-gate.sh G0
 
       - name: Check supply-chain policy and SBOM reproducibility
         run: |

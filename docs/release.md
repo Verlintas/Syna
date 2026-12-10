@@ -709,6 +709,11 @@ keystore. The CI workflow is the release path that produces Sigstore provenance.
       forbidden files.
 - [ ] Mapping file archived privately; no public mapping artifact.
 - [ ] Previous APK/mapping retained for rollback.
+- [ ] Security gate: run `./scripts/check-security-release-gate.sh`. If the
+      release claims a gate (for example "G2 closed"), it must report that gate
+      ready; otherwise either close the control with evidence and a test, add an
+      expiring waiver, or drop the claim. Never mark a control `verified` to make
+      the release pass.
 - [ ] Release attached to a draft and reviewed; published only after approval.
 
 ## 11. SBOM, provenance, and reproducible builds

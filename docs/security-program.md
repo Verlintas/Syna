@@ -124,7 +124,9 @@ visible in a diff. Phase moves are reviewable decisions, never silent drift.
 - a stale generated phased plan.
 
 `--gate G2` is the release-facing form: a release script can refuse to publish
-while the gate it claims to satisfy is open.
+while the gate it claims to satisfy is open. `scripts/check-security-release-gate.sh`
+wraps it for the release checklist (default `G0 G1 G2 G3 G4 G5`, overridable
+with arguments or `SYNA_SECURITY_GATES`); see [release.md](release.md) §10.
 
 ## What this programme does not do
 
