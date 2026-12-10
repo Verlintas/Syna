@@ -26,7 +26,11 @@ The result is surfaced as a Settings → Security row:
 
 A mixed set reports the **weakest** key (a software-backed HMAC key is enough to
 weaken the row). The row is advisory: onboarding, identity creation and sending
-never depend on it.
+never depend on it. Syna does **not** hard-require TEE/StrongBox even though the
+threat model prefers it: a software-backed Keystore key is still non-exportable
+and app-sandboxed, and refusing to run on such a device would lock out users who
+cannot recover an identity. The warning is the requirement, and the diagnostic
+row is the only place it is asserted.
 
 New keys try `setIsStrongBoxBacked(true)` **first** and fall back on
 `StrongBoxUnavailableException`, `InvalidAlgorithmParameterException` or any
@@ -51,7 +55,18 @@ software-backed keys keeps them and only the diagnostic row changes.
   *cancelled* prompt can be retried as fast as the user can tap. `AppLockThrottle`
   adds a persistent cooldown after three failed/cancelled attempts (30 s,
   doubling, capped at 15 min) stored in `syna-app-lock-attempts` preferences.
-  Only a counter and a deadline are stored.
+  Only a counter and a deadline are stored, and `AppLockAttemptStore` reloads
+  and re-evaluates them on every read, so a killed process does not reset the
+  budget.
+- **Why no separate auth-bound wrapping key.** The checklist allows a
+  non-auth-bound wrapping key for background sync. Syna does not need one: the
+  Keystore AES-GCM key is itself the non-auth-bound key that wraps state and
+  attachments, and it is the key the delivery service uses while the UI lock is
+  up. Adding an auth-bound outer key around it would either be unusable in the
+  background (the same failure the decision avoids) or add a second gate that
+  buys nothing because the inner key is already non-exportable and
+  unlocked-device-required. `KeyBindingMatrix.decideAuthBinding` records the
+  decision and is unit tested for the requested/background/API-level cases.
 - **Loss of device.** There is no recovery path by design: losing the Keystore
   key loses the identity, the same as reinstalling. Wiping local data also
   deletes the keys.
@@ -67,6 +82,12 @@ nothing to a remote peer. The downgrade-to-software case is covered by CLI-01
 reading the security level, which is the part that is genuinely testable on the
 device. Status stays `planned`; revisit only if a verifiable server trust root
 exists.
+
+What would make this shippable: a relay-side attestation verifier with a pinned
+Google root (or an operator-supplied root bundle) and a documented policy for
+what an attestation failure means for that server — plus a client that sends the
+chain only to a server that advertises support, so older relays never see it. A
+local-only check is not enough to move this out of `planned`.
 
 ## CLI-04 Device posture
 
@@ -94,8 +115,13 @@ keys are not gated on posture.
   marked `setExcludedFromRemoteClipboard(true)`.
   The checklist names `ClipDescription.Builder.setConfidential(false)`, which is
   **not** a public SDK method; the real API is the remote-clipboard exclusion
-  used here. `ClipboardPolicy` holds the pure decisions (`shouldMarkSensitive`,
-  labels, the exact extra key) and is unit tested.
+  used here. It is invoked reflectively because the compile-SDK (37.2) stub
+  annotates it with a newer `@RequiresApi` than the API 34 platform behaviour, so
+  a direct call fails lint on a method that exists on API 34 devices; the
+  runtime gate is `ClipboardPolicy.shouldExcludeFromRemoteClipboard`.
+  `ClipboardPolicy` holds the pure decisions (`shouldMarkSensitive`,
+  `shouldExcludeFromRemoteClipboard`, labels, the exact extra key) and is unit
+  tested.
 - Message notifications are always `VISIBILITY_PRIVATE` with a redacted
   `setPublicVersion` ("Syna" / "New message(s)") and `setLocalOnly(true)`.
   `NotificationPrivacy.plan` redacts sender, server and avatar when
@@ -103,6 +129,17 @@ keys are not gated on posture.
   reply/mark-read/archive actions in that state. Summaries follow the same rule.
 - The connection/service notification is `VISIBILITY_SECRET` only when the user
   hides details; it carries no message content either way.
+- **What these controls do not stop.** Screenshots are blocked by `FLAG_SECURE`
+  and the recents snapshot by `setRecentsScreenshotEnabled(false)`, but a
+  camera pointed at the screen, a rooted device, or a screen recorder that
+  captures the compositor before the secure flag applies can still see content.
+  Accessibility services are the larger gap: an enabled service can read the
+  accessibility tree (message text included) and perform actions, and Android
+  gives the app no reliable way to detect or block a hostile service. Syna does
+  not claim protection against a malicious accessibility service, a compromised
+  OS, or a hardware camera; the Settings → Security note says the indicators are
+  advisory. Clipboard metadata is likewise a hint: any app holding the clip,
+  clipboard managers and older Android versions can still read it.
 
 ## CLI-06 Duress / panic wipe — decided not to ship
 
@@ -112,6 +149,13 @@ the only copy of an identity that has no recovery path. The existing
 "Reset local data" action is explicit and confirmed. Status stays `planned`; if
 this is revisited it needs a documented threat model and a reversible confirm,
 not a silent gesture.
+
+What would make this shippable: an explicit, non-hidden "Wipe local data now"
+action in the lock screen and settings (not a disguised gesture) with a typed
+confirmation, a documented statement that wiping the only key copy makes
+messages unrecoverable and that it does not defeat forensic recovery or
+coercion, and a tested path that also clears the Keystore aliases, the
+attachment cache and the notification/app-lock state.
 
 ## CLI-07 Network posture
 
@@ -126,7 +170,15 @@ not a silent gesture.
   layer (pinned fingerprint plus explicit user-confirmed rotation). Pinning is
   per-server TOFU-then-pin; there is no silent re-pin.
 - Proxy support and pinning inside the Rust/FFI fetch paths are out of scope for
-  this gate.
+  this gate. Proxy plan: the client pins the Syna leaf certificate, so a
+  TLS-terminating proxy is **not** supported today (documented in
+  `docs/self-hosting.md`). Making it shippable means either (a) the proxy
+  presents the pinned Syna leaf and the app keeps pinning the leaf, or (b) the
+  app grows an explicit, user-confirmed "trust this proxy's certificate" step
+  that is reviewed like a pin rotation. A blanket system-proxy trust is rejected
+  because it would silently defeat pinning. The OkHttp client already honours
+  the platform proxy selector; the missing piece is the trust decision, not
+  routing.
 
 ## CLI-08 Attachment cache lifecycle
 
@@ -159,6 +211,12 @@ not a silent gesture.
 
 - Settings → Security status shows encryption backing, device-posture findings,
   the patch level versus the floor, and an explicit **Unaudited** row.
+- Device verification has exactly one treatment in Settings → Devices: a
+  verified device shows a static "Verified" badge and an unverified one shows a
+  single "Verify" action, so the state is never ambiguous.
+- The metadata warning is visible twice for normal users: About → "Metadata
+  minimised" (what is not uploaded) and the onboarding copy ("Names are
+  server-visible metadata"), without a banner on every screen.
 - Key-change / certificate rotation already has a blocking review dialog
   (`NextTlsPinRotationDialog`); this gate did not change that flow.
 - The app-lock screen now states the retry cooldown instead of silently failing.

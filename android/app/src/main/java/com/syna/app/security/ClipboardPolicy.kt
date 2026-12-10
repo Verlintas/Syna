@@ -31,6 +31,13 @@ object ClipboardPolicy {
     /** The exact extra key Android defines as `ClipDescription.EXTRA_IS_SENSITIVE`. */
     const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 
+    /**
+     * Remote-clipboard exclusion (`ClipDescription.setExcludedFromRemoteClipboard`)
+     * is available from Android 14 (API 34). The checklist's
+     * `setConfidential` is not a public SDK method; this is the real API.
+     */
+    const val REMOTE_EXCLUSION_MIN_API = 34
+
     fun labelFor(kind: ClipContentKind): String = kind.label
 
     fun isSensitive(kind: ClipContentKind): Boolean = kind.sensitive
@@ -42,4 +49,12 @@ object ClipboardPolicy {
      */
     fun shouldMarkSensitive(kind: ClipContentKind, apiLevel: Int): Boolean =
         kind.sensitive && apiLevel >= SENSITIVE_CLIP_MIN_API
+
+    /**
+     * Whether a clip of [kind] should be excluded from the system remote /
+     * cross-device clipboard on [apiLevel]. Only sensitive clips are excluded,
+     * and only where the platform API exists.
+     */
+    fun shouldExcludeFromRemoteClipboard(kind: ClipContentKind, apiLevel: Int): Boolean =
+        kind.sensitive && apiLevel >= REMOTE_EXCLUSION_MIN_API
 }

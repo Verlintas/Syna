@@ -63,6 +63,54 @@ class KeySecurityLevelTest {
     }
 
     @Test
+    fun everyPlatformSecurityLevelMapsToTheRightClass() {
+        // KeyProperties.SECURITY_LEVEL_* (API 31+) and the "none" sentinel.
+        val expected = mapOf(
+            KeySecurityLevel.LEVEL_STRONGBOX to KeySecurityLevel.STRONGBOX,
+            KeySecurityLevel.LEVEL_TRUSTED_ENVIRONMENT to KeySecurityLevel.TEE,
+            KeySecurityLevel.LEVEL_SOFTWARE to KeySecurityLevel.SOFTWARE,
+            KeySecurityLevel.LEVEL_NONE to KeySecurityLevel.UNKNOWN,
+        )
+        for ((raw, level) in expected) {
+            assertEquals("level $raw", level, KeySecurityLevel.fromSecurityLevel(raw))
+        }
+        assertEquals(KeySecurityLevel.UNKNOWN, KeySecurityLevel.fromSecurityLevel(-2))
+        assertEquals(KeySecurityLevel.UNKNOWN, KeySecurityLevel.fromSecurityLevel(3))
+    }
+
+    @Test
+    fun unknownInAMixedSetIsTheWeakestReport() {
+        // An unreadable level is treated as the weakest possible report: Syna
+        // never claims hardware backing it could not confirm.
+        assertEquals(
+            "Not available",
+            summarizeKeyLevels(
+                listOf(KeySecurityLevel.STRONGBOX, KeySecurityLevel.UNKNOWN),
+            ),
+        )
+        assertEquals(
+            "Not available",
+            summarizeKeyLevels(
+                listOf(KeySecurityLevel.SOFTWARE, KeySecurityLevel.UNKNOWN),
+            ),
+        )
+        assertEquals(
+            "Software-backed",
+            summarizeKeyLevels(
+                listOf(KeySecurityLevel.STRONGBOX, KeySecurityLevel.SOFTWARE),
+            ),
+        )
+    }
+
+    @Test
+    fun hardwareBackedOnlyForTeeAndStrongBox() {
+        assertTrue(KeySecurityLevel.STRONGBOX.hardwareBacked)
+        assertTrue(KeySecurityLevel.TEE.hardwareBacked)
+        assertFalse(KeySecurityLevel.SOFTWARE.hardwareBacked)
+        assertFalse(KeySecurityLevel.UNKNOWN.hardwareBacked)
+    }
+
+    @Test
     fun encryptionSummaryNamesTheBackingExplicitly() {
         assertTrue(KeySecurityLevel.STRONGBOX.encryptionSummary.contains("StrongBox"))
         assertTrue(KeySecurityLevel.TEE.encryptionSummary.contains("TEE"))

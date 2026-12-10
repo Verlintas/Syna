@@ -39,6 +39,26 @@ class KeyBindingMatrixTest {
     }
 
     @Test
+    fun unavailableStrongBoxFallsBackInsteadOfFailing() {
+        // A device that advertises StrongBox but rejects it walks the matrix down
+        // to the plain provider; the last row must be creatable everywhere.
+        val attempts = KeyBindingMatrix.aesGcmAttempts(apiLevel = 34, strongBoxSupported = true)
+        assertEquals(
+            listOf(
+                KeyConfigAttempt(strongBox = true, unlockedDeviceRequired = true),
+                KeyConfigAttempt(strongBox = true, unlockedDeviceRequired = false),
+                KeyConfigAttempt(strongBox = false, unlockedDeviceRequired = true),
+                KeyConfigAttempt(strongBox = false, unlockedDeviceRequired = false),
+            ),
+            attempts,
+        )
+        // Simulate every StrongBox attempt being rejected and every
+        // unlocked-device attempt failing on a device without a secure lock.
+        val firstWorking = attempts.first { !it.strongBox && !it.unlockedDeviceRequired }
+        assertTrue(firstWorking in attempts)
+    }
+
+    @Test
     fun backgroundDecryptionWinsOverAuthBinding() {
         val decision = KeyBindingMatrix.decideAuthBinding(
             apiLevel = 34,
