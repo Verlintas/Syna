@@ -11,11 +11,14 @@
 #![deny(missing_docs)]
 
 mod db;
+mod fsutil;
 mod store;
 
 pub mod api;
 pub mod backup;
 pub mod data_root;
 pub mod hardware;
+pub mod restore;
+pub mod seal;
 pub mod setup_link;
 pub mod tls;

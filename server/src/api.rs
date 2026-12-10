@@ -487,6 +487,12 @@ impl AppState {
         let mut connection = store::open(database_path)?;
         crate::backup::record_tls_enabled(&connection, tls_fingerprint.is_some())
             .map_err(StoreError::Db)?;
+        // The layout generation lets restore refuse a snapshot taken from a
+        // different on-disk layout (BKP-02). Opening the store above migrated
+        // the database to the current schema, which is the safe point to
+        // record the generation this binary understands.
+        crate::backup::record_layout_generation(&connection, crate::backup::LAYOUT_GENERATION)
+            .map_err(StoreError::Db)?;
         store::harden_database_permissions(std::path::Path::new(database_path));
         store::configure_identity_storage_limit(&connection, limits.identity_bytes)?;
         let swept =

@@ -10,14 +10,21 @@ use syna_server::api::{AppState, app};
 use syna_server::backup;
 use syna_server::data_root::DataPaths;
 use syna_server::hardware;
+use syna_server::restore;
 use syna_server::setup_link::build_setup_link;
 use syna_server::tls;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     init_tracing();
-    if let Some(destination) = env_path("SYNA_BACKUP_DIR") {
-        return run_backup(&destination);
+    match Command::from_args()? {
+        Command::Backup { destination } => return run_backup(&destination),
+        Command::Restore {
+            source,
+            destination,
+        } => return run_restore(&source, destination.as_deref()),
+        Command::Verify { source } => return run_verify(&source),
+        Command::Serve => {}
     }
 
     // The runtime size is derived from the host, not fixed. SQLite is still a
@@ -31,6 +38,137 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     runtime.block_on(run_server())
 }
 
+/// What this invocation of `syna-server` should do.
+enum Command {
+    /// Take a hot backup.
+    Backup {
+        /// Directory the sealed archive is written to.
+        destination: PathBuf,
+    },
+    /// Verify and unseal a backup, optionally writing the plaintext tree.
+    Restore {
+        /// Sealed archive or plaintext backup directory.
+        source: PathBuf,
+        /// Where the plaintext tree is written; `None` verifies only.
+        destination: Option<PathBuf>,
+    },
+    /// Verify a backup without writing anything.
+    Verify {
+        /// Sealed archive or plaintext backup directory.
+        source: PathBuf,
+    },
+    /// Start the relay (the default).
+    Serve,
+}
+
+impl Command {
+    /// Parses arguments, falling back to the historical environment variables
+    /// (`SYNA_BACKUP_DIR`, `SYNA_RESTORE_FROM`, `SYNA_RESTORE_DIR`).
+    ///
+    /// Both forms exist because the Server GUI launches the backup process with
+    /// environment variables only, while an operator restoring by hand types
+    /// flags. Flags win over the environment.
+    fn from_args() -> Result<Self, Box<dyn Error + Send + Sync>> {
+        let mut arguments = std::env::args().skip(1);
+        let mut mode: Option<&'static str> = None;
+        let mut source: Option<PathBuf> = None;
+        let mut destination: Option<PathBuf> = None;
+        while let Some(argument) = arguments.next() {
+            match argument.as_str() {
+                "--backup" => mode = Some("backup"),
+                "--restore" => mode = Some("restore"),
+                "--verify" => mode = Some("verify"),
+                "--from" | "--source" => {
+                    source = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
+                }
+                "--dir" | "--to" => {
+                    destination = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
+                }
+                "--help" | "-h" => {
+                    print_usage();
+                    std::process::exit(0);
+                }
+                other => {
+                    return Err(
+                        format!("unknown argument {other:?}; run `syna-server --help`").into(),
+                    );
+                }
+            }
+        }
+        let mode = match mode {
+            Some(mode) => mode,
+            None => {
+                if env_path("SYNA_BACKUP_DIR").is_some() {
+                    "backup"
+                } else if env_path("SYNA_RESTORE_FROM").is_some() {
+                    "restore"
+                } else {
+                    return Ok(Self::Serve);
+                }
+            }
+        };
+        match mode {
+            "backup" => {
+                let destination = destination
+                    .or_else(|| env_path("SYNA_BACKUP_DIR"))
+                    .ok_or("backup mode needs --dir or SYNA_BACKUP_DIR")?;
+                Ok(Self::Backup { destination })
+            }
+            "restore" | "verify" => {
+                let source = source
+                    .or_else(|| env_path("SYNA_RESTORE_FROM"))
+                    .ok_or("restore mode needs --from or SYNA_RESTORE_FROM")?;
+                let destination = destination.or_else(|| env_path("SYNA_RESTORE_DIR"));
+                if mode == "verify" && destination.is_none() {
+                    Ok(Self::Verify { source })
+                } else {
+                    Ok(Self::Restore {
+                        source,
+                        destination,
+                    })
+                }
+            }
+            _ => Ok(Self::Serve),
+        }
+    }
+}
+
+fn next_value(
+    arguments: &mut impl Iterator<Item = String>,
+    flag: &str,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
+    arguments
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{flag} needs a value").into())
+}
+
+fn print_usage() {
+    println!(
+        "syna-server — Syna self-hosted relay\n\
+         \n\
+         Usage:\n\
+         \x20 syna-server                     start the relay\n\
+         \x20 syna-server --backup --dir DIR   write a sealed hot backup to DIR\n\
+         \x20 syna-server --restore --from SRC [--dir DIR]\n\
+         \x20                                verify and unseal SRC into DIR\n\
+         \x20 syna-server --verify --from SRC verify a backup without writing\n\
+         \n\
+         Backup environment:\n\
+         \x20 SYNA_BACKUP_DIR                 destination (same as --dir)\n\
+         \x20 SYNA_BACKUP_PASSPHRASE_FILE     passphrase file, first line, mode 0600\n\
+         \x20 SYNA_BACKUP_UNENCRYPTED=1       keep a plaintext tree (loud warning)\n\
+         \n\
+         Restore environment:\n\
+         \x20 SYNA_RESTORE_FROM               sealed archive or backup directory\n\
+         \x20 SYNA_RESTORE_DIR                where the plaintext tree is written\n\
+         \x20 SYNA_RESTORE_UNENCRYPTED=1      allow restoring a plaintext backup\n\
+         \n\
+         Backups are encrypted by default. A backup without a passphrase fails\n\
+         closed; there is no silent plaintext off-host backup."
+    );
+}
+
 fn init_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -40,10 +178,41 @@ fn init_tracing() {
 }
 
 /// Backup mode used by the Server GUI and by operators. It does not start the
-/// HTTP server or open SQLite.
+/// HTTP server or open SQLite for writing.
+///
+/// Encryption is the default and the passphrase comes from
+/// `SYNA_BACKUP_PASSPHRASE_FILE`. A plaintext backup requires
+/// `SYNA_BACKUP_UNENCRYPTED=1` and prints a warning that names the risk.
 fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
     let paths = DataPaths::resolve();
     let tls_enabled = tls_enabled();
+    let unencrypted = matches!(
+        std::env::var("SYNA_BACKUP_UNENCRYPTED").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    );
+    let passphrase_file = env_path("SYNA_BACKUP_PASSPHRASE_FILE");
+    let passphrase = match passphrase_file.as_deref() {
+        Some(path) => Some(backup::BackupPassphrase::from_file(path)?),
+        None => None,
+    };
+    let (mode, passphrase) = if unencrypted {
+        println!(
+            "WARNING: SYNA_BACKUP_UNENCRYPTED=1 — this backup is PLAINTEXT. It contains the\n\
+             server identity seed and the TLS private key. Never move it off this host or\n\
+             store it on shared media. Delete it after use."
+        );
+        if passphrase.is_some() {
+            println!("WARNING: a passphrase file was given but is ignored in plaintext mode.");
+        }
+        (backup::BackupMode::Unencrypted, None)
+    } else {
+        let passphrase = passphrase.ok_or(
+            "refusing to write an unencrypted backup: set SYNA_BACKUP_PASSPHRASE_FILE to a \
+             mode-0600 file whose first line is the backup passphrase, or acknowledge plaintext \
+             with SYNA_BACKUP_UNENCRYPTED=1",
+        )?;
+        (backup::BackupMode::Sealed, Some(passphrase))
+    };
     let report = backup::create_backup(
         destination,
         &paths.database,
@@ -54,13 +223,109 @@ fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
         },
         &paths.blobs,
         &paths.avatars,
+        mode,
+        passphrase.as_ref(),
     )?;
     println!("Backup written to {}", report.destination.display());
     println!(
         "Copied {} blob files and {} avatar files; TLS included: {}.",
         report.blobs, report.avatars, report.included_tls
     );
+    match report.sealed_archive.as_deref() {
+        Some(archive) => println!(
+            "Sealed archive: {} ({} bytes, AES-256-GCM, Argon2id 64 MiB/t=3/p=1).\n\
+             The passphrase is required to restore it; store it separately from the archive.",
+            archive.display(),
+            report.sealed_bytes
+        ),
+        None => println!(
+            "PLAINTEXT tree retained at {} — it contains the server identity seed and the TLS \
+             private key.",
+            report.destination.display()
+        ),
+    }
+    println!(
+        "Server ID: {} (record it; restore verifies the same ID before writing anything).",
+        hex(&report.server_id)
+    );
     Ok(())
+}
+
+/// Restore/unseal mode: verifies the backup, then writes the plaintext tree.
+///
+/// `destination` is the directory that receives `syna.db`, `tls/`, `blobs/`,
+/// and `avatars/`. With no destination the backup is verified and unpacked into
+/// a scratch directory that is deleted, which is the drill and audit path.
+fn run_restore(
+    source: &Path,
+    destination: Option<&Path>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let allow_plaintext = matches!(
+        std::env::var("SYNA_RESTORE_UNENCRYPTED").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    );
+    let passphrase = match env_path("SYNA_BACKUP_PASSPHRASE_FILE") {
+        Some(path) => Some(backup::BackupPassphrase::from_file(&path)?),
+        None => None,
+    };
+    if restore::source_kind(source) == restore::SourceKind::Plaintext && !allow_plaintext {
+        println!(
+            "The source is an unencrypted backup directory. Set SYNA_RESTORE_UNENCRYPTED=1 only \
+             if you are sure it was never stored off-host in the clear."
+        );
+    }
+    let verified = restore::open_and_verify(
+        source,
+        passphrase.as_ref().map(backup::BackupPassphrase::secret),
+        allow_plaintext,
+    )?;
+    for warning in &verified.warnings {
+        println!("Warning: {warning}");
+    }
+    println!(
+        "Verified {} backup: schema {}, {} files, {} blob files, {} avatar files, created {}.",
+        if verified.sealed {
+            "sealed"
+        } else {
+            "plaintext"
+        },
+        verified.manifest.schema,
+        verified.manifest.files,
+        verified.manifest.blobs,
+        verified.manifest.avatars,
+        verified.manifest.created_at_ms
+    );
+    println!(
+        "Server ID: {} (manifest and database agree).",
+        restore::hex_bytes(&verified.identity.server_id)
+    );
+    if let Some(fingerprint) = verified.tls_fingerprint {
+        println!("TLS fingerprint: {}", hex(&fingerprint));
+    } else {
+        println!("TLS fingerprint: (backup contains no TLS material)");
+    }
+    match destination {
+        Some(destination) => {
+            restore::copy_tree(verified.tree.path(), destination)?;
+            println!(
+                "Restored plaintext tree to {}. Stop the relay before starting it on this \
+                 directory, and revoke pre-backup sessions (DELETE FROM tokens).",
+                destination.display()
+            );
+        }
+        None => {
+            println!(
+                "Verification only: the backup was unpacked into a scratch directory and \
+                 discarded. Pass --dir (or SYNA_RESTORE_DIR) to write the tree."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Verifies a backup without writing a tree.
+fn run_verify(source: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+    run_restore(source, None)
 }
 
 async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
