@@ -39,7 +39,7 @@ object SensitiveClipboard {
             putBoolean(ClipboardPolicy.EXTRA_IS_SENSITIVE, true)
         }
         if (ClipboardPolicy.shouldExcludeFromRemoteClipboard(kind, Build.VERSION.SDK_INT)) {
-            markExcludedFromRemoteClipboard(clip)
+            excludeFromRemoteClipboard(clip)
         }
         return clip
     }
@@ -56,7 +56,7 @@ object SensitiveClipboard {
      * [ClipboardPolicy.shouldExcludeFromRemoteClipboard]; a failure only loses
      * the remote-copy hint.
      */
-    private fun markExcludedFromRemoteClipboard(clip: ClipData) {
+    private fun excludeFromRemoteClipboard(clip: ClipData) {
         runCatching {
             android.content.ClipDescription::class.java
                 .getMethod(REMOTE_EXCLUSION_METHOD, Boolean::class.javaPrimitiveType)
