@@ -292,6 +292,100 @@ async fn challenge(state: &Arc<AppState>) -> [u8; 32] {
     decode_hex(info["nonce"].as_str().unwrap())
 }
 
+async fn fetch_bundle_response(env: &TestEnv, uri: &str) -> (StatusCode, Value) {
+    let (status, body, _) = call(
+        &env.state,
+        request("GET", uri, Some(&env.owner.token), None),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn prekey_fetch_reports_pool_state_and_fails_closed_on_request() {
+    let env = test_env(StorageLimits::default()).await;
+    let uri = format!("/v1/keys/{}", env.owner.identity.syna_id().to_hex());
+
+    // The owner's bundle OPK is seeded into the pool and claimed once.
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remaining_opks"], 0);
+    assert_eq!(body["replenish"], true);
+    let first = PreKeyBundle::from_bytes(
+        &URL_SAFE_NO_PAD
+            .decode(body["bundle"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(first.one_time_prekey.is_some());
+
+    // The pool is now empty: the plain fetch is an explicit `opk: null`, and a
+    // caller that requires an OPK gets the documented 409 instead.
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remaining_opks"], 0);
+    let second = PreKeyBundle::from_bytes(
+        &URL_SAFE_NO_PAD
+            .decode(body["bundle"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(second.one_time_prekey.is_none());
+
+    let (status, body) = fetch_bundle_response(&env, &format!("{uri}?require_opk=true")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "prekey_unavailable");
+}
+
+#[tokio::test]
+async fn prekey_batch_upload_refills_the_pool() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let current = &env.owner.bundle;
+    let uri = format!("/v1/keys/{}", identity.syna_id().to_hex());
+    let (_, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(body["remaining_opks"], 0);
+
+    // Upload five fresh OPKs in the additive batch alongside the bundle.
+    let batch: Vec<String> = (10..=14)
+        .map(|prekey_id| {
+            let prekey = OneTimePreKeyRecord::create(identity, prekey_id).unwrap();
+            encode_b64(&syna_core::cbor::encode(&prekey.public.to_value().unwrap()).unwrap())
+        })
+        .collect();
+    let mut body = signed_bundle_update(
+        &env.state,
+        identity,
+        current,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    body["one_time_prekeys"] = json!(batch);
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    // Each fetch claims exactly one key and the remaining count falls.
+    let mut claimed = Vec::new();
+    for expected_remaining in (0..5).rev() {
+        let (status, body) = fetch_bundle_response(&env, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["remaining_opks"], expected_remaining);
+        let bundle = PreKeyBundle::from_bytes(
+            &URL_SAFE_NO_PAD
+                .decode(body["bundle"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        claimed.push(bundle.one_time_prekey.expect("pooled key").id);
+    }
+    claimed.sort_unstable();
+    assert_eq!(claimed, vec![10, 11, 12, 13, 14]);
+    let (status, body) = fetch_bundle_response(&env, &format!("{uri}?require_opk=true")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "prekey_unavailable");
+}
+
 async fn put_bundle(env: &TestEnv, body: &Value) -> (StatusCode, Value) {
     let (status, body, _) = call(
         &env.state,
