@@ -15,6 +15,7 @@
 #   ./scripts/supply-chain-audit.sh --offline    # use a warm local DB, no network
 #   ./scripts/supply-chain-audit.sh --audit-only
 #   ./scripts/supply-chain-audit.sh --deny-only
+#   ./scripts/supply-chain-audit.sh --self-test  # prove the audit fails on a known-bad entry
 #
 # Exit status: 0 pass, 1 policy/audit failure, 2 missing tool or database.
 #
@@ -29,13 +30,15 @@ cd "$ROOT"
 OFFLINE=0
 RUN_AUDIT=1
 RUN_DENY=1
+SELF_TEST=0
 for arg in "$@"; do
     case "$arg" in
         --offline) OFFLINE=1 ;;
         --audit-only) RUN_DENY=0 ;;
         --deny-only) RUN_AUDIT=0 ;;
+        --self-test) SELF_TEST=1 ;;
         -h|--help)
-            sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -55,6 +58,60 @@ fail_tool() {
 }
 
 export CARGO_TERM_COLOR=never
+
+# --self-test: prove the audit fails on a known-bad advisory entry. It copies
+# the warm local advisory DB, appends one synthetic vulnerable advisory for a
+# crate that is in Cargo.lock (sha2), and asserts `cargo audit` exits non-zero
+# against it. This is the negative test that a "passes silently" regression
+# would break; it never touches the real database or the lockfile.
+if [[ "$SELF_TEST" -eq 1 ]]; then
+    command -v cargo >/dev/null 2>&1 || fail_tool "cargo is not installed"
+    cargo audit --version >/dev/null 2>&1 \
+        || fail_tool "cargo-audit is not installed; run: cargo install cargo-audit --locked"
+    SOURCE_DB=""
+    for candidate in \
+        "${CARGO_HOME:-$HOME/.cargo}/advisory-db" \
+        "${CARGO_HOME:-$HOME/.cargo}"/advisory-dbs/advisory-db-*; do
+        if [[ -d "$candidate" ]]; then
+            SOURCE_DB="$candidate"
+            break
+        fi
+    done
+    [[ -n "$SOURCE_DB" ]] \
+        || fail_tool "no local advisory DB for --self-test; run once online first"
+    WORK="$(mktemp -d)"
+    trap 'rm -rf "$WORK"' EXIT
+    cp -R "$SOURCE_DB" "$WORK/db"
+    mkdir -p "$WORK/db/crates/sha2"
+    cat > "$WORK/db/crates/sha2/RUSTSEC-2026-9999.md" <<'ADVISORY'
+```toml
+[advisory]
+id = "RUSTSEC-2026-9999"
+package = "sha2"
+date = "2026-01-01"
+url = "https://example.invalid/known-bad-self-test"
+categories = ["vulnerability"]
+
+[versions]
+patched = [">= 999.0.0"]
+```
+
+# Synthetic known-bad advisory (self-test only)
+
+Inserted by `supply-chain-audit.sh --self-test` to prove the audit fails closed.
+ADVISORY
+    printf '==> self-test: audit must FAIL on the injected advisory\n'
+    if cargo audit --no-fetch --stale -d "$WORK/db" >"$WORK/out.txt" 2>&1; then
+        cat "$WORK/out.txt" >&2
+        fail "self-test failed: cargo audit passed despite a known-bad advisory (it is degrading silently)"
+    fi
+    if ! grep -q 'RUSTSEC-2026-9999' "$WORK/out.txt"; then
+        cat "$WORK/out.txt" >&2
+        fail "self-test failed: audit failed for the wrong reason (injected advisory not reported)"
+    fi
+    printf 'self-test ok: audit rejects the injected advisory\n'
+    exit 0
+fi
 
 printf '==> advisory exception policy\n'
 python3 scripts/supply-chain-policy.py --check

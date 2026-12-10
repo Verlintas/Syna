@@ -1841,6 +1841,47 @@ message content. `/healthz` is minimal liveness; `/readyz` checks SQLite/blob wr
 identity, migrations, and disk watermark. Audit is append-only and trigger-protected, but
 only tamper-evident relative to the application, not against root.
 
+### 10.1 Loopback operational counters (OPS-10)
+
+The relay ships a small, aggregate-only counters endpoint for self-hosters who
+want alerting without a full Prometheus stack. It is **inert by default**:
+
+- It answers `GET /v1/ops/metrics` only when the operator sets
+  `SYNA_OPS_METRICS=1`. Without that variable the route returns `404`, exactly
+  like an unknown path, so an unconfigured relay has no metrics surface.
+- Even when enabled it refuses any request whose peer address is not loopback or
+  a private (RFC 1918 / ULA / link-local) address, and it refuses requests that
+  carry an `Origin` header (a browser on the relay host cannot read it). A
+  refused peer gets `403`.
+- The document is JSON of aggregate counters and gauges only. It contains **no**
+  identities, mailbox/group/message IDs, sender linkage, per-peer message
+  counts, or push endpoints. `server/tests/ops_metrics.rs` asserts the route is
+  `404` when disabled, that a rejected bearer token moves the auth-failure
+  counter, and that the document carries no identifier-shaped string.
+
+The fields are (all aggregate):
+
+| Field | Meaning |
+| --- | --- |
+| `failed_admissions_total` | failed setup/invite admissions (guesses plus refusals) |
+| `failed_admissions_per_min` | failed admissions in the current one-minute slot |
+| `auth_failures_total` / `auth_failures_per_min` | failed authentications, total and per minute |
+| `ws_connections_total` / `ws_connections_current` | WebSocket connections ever opened / open now |
+| `ws_rejected_total` | WebSocket handshakes refused by a cap |
+| `envelope_queued` | queued ciphertext envelopes (a metadata count, not content) |
+| `group_log_bytes` | aggregate retained group ciphertext bytes |
+| `backups_failed_total` | failed backup attempts |
+| `disk_free_percent` | free percent on the storage filesystem (`null` if unknown) |
+| `backup_age_seconds` | seconds since the last successful backup (`null` if never) |
+| `certificate_expiry_seconds` | seconds until the served TLS certificate expires (`null` without TLS) |
+
+These are scraped over the loopback interface (for example `curl
+http://127.0.0.1:8443/v1/ops/metrics` with `SYNA_OPS_METRICS=1`). A sample
+Prometheus alert block is in
+[self-hosting.md § Self-hosting monitoring](self-hosting.md#81-self-hosting-monitoring-with-the-ops-counters).
+The endpoint is a convenience for a single self-hosted relay, not a multi-tenant
+telemetry pipeline.
+
 ## 11. Backup, restore, upgrade
 
 **Format.** `SYNABK1` magic, CBOR header (version, KDF params, salt, nonce, time, server

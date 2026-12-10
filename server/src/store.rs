@@ -4432,6 +4432,26 @@ pub(crate) fn fetch_bounded(
     Ok(output)
 }
 
+/// Aggregate count of queued (unexpired is not required here; rows present)
+/// ciphertext envelopes. Used only by the OPS-10 metrics document; returns a
+/// plain number with no per-mailbox detail.
+pub(crate) fn queued_envelopes_count(connection: &Connection) -> Result<u64, StoreError> {
+    let count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM envelopes", [], |row| row.get(0))?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+/// Aggregate bytes of retained group ciphertext across every group. Used only
+/// by OPS-10; never exposes per-group or per-sender detail.
+pub(crate) fn group_log_total_bytes(connection: &Connection) -> Result<u64, StoreError> {
+    let bytes: i64 = connection.query_row(
+        "SELECT COALESCE(SUM(bytes), 0) FROM group_log_usage",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(bytes).unwrap_or(0))
+}
+
 /// Deletes at most [`ENVELOPE_SWEEP_LIMIT`] expired queued envelopes.
 pub(crate) fn sweep_expired_envelopes(
     connection: &Connection,
@@ -7448,32 +7468,64 @@ mod tests {
 
     /// Criterion-free Argon2id micro-benchmark for SRV-04.
     ///
-    /// Records the cost of the current setup/invite verifier parameters
-    /// (64 MiB / t=3 / p=1) so the value is visible in `cargo test -- --nocapture`
-    /// and a regression that makes the KDF pathologically slow (or near-instant,
-    /// i.e. broken) is caught. The bounds are deliberately loose: this is a
-    /// sanity guard, not a precise perf gate. Measured on this machine it prints
-    /// ~100-300 ms per hash.
+    /// Records the cost of the current setup/invite verifier parameters and
+    /// fails loudly if a future change drops the work factor towards a cheap
+    /// value (for example 8 MiB) or makes it pathologically slow. The exact
+    /// per-run time still needs a representative host, so the printed number is
+    /// a measurement, not a service-level guarantee.
     #[test]
     fn argon2_setup_verifier_cost_is_benchmarked() {
+        // The profile the rest of the server is documented against.
+        let params = Params::new(
+            CODE_ARGON2_MEMORY_KIB,
+            CODE_ARGON2_ITERATIONS,
+            CODE_ARGON2_PARALLELISM,
+            Some(CODE_HASH_BYTES),
+        )
+        .expect("argon2 params");
+        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+
+        // Assert the work factor against the compiled constants first, so a
+        // regression that lowers memory/iterations fails even if the timing on
+        // this host happens to land inside the loose wall-clock band below.
+        // `black_box` keeps these from being folded into `assert!(true)`, which
+        // clippy rejects for good reason: a constant-true assertion proves
+        // nothing at run time.
+        let memory_kib = std::hint::black_box(CODE_ARGON2_MEMORY_KIB);
+        let iterations = std::hint::black_box(CODE_ARGON2_ITERATIONS);
+        assert!(
+            memory_kib >= 64 * 1024,
+            "Argon2id memory dropped to {memory_kib} KiB; the 64 MiB profile is required"
+        );
+        assert!(
+            iterations >= 3,
+            "Argon2id iterations dropped to {iterations}; t=3 is the required floor"
+        );
+
         let salt = [7_u8; CODE_SALT_BYTES];
+        let mut hash = [0_u8; CODE_HASH_BYTES];
         // Warm any one-time lazily-initialised backend state.
-        let _ = code_hash("warmup", &salt).unwrap();
+        argon2
+            .hash_password_into(b"warmup", &salt, &mut hash)
+            .expect("argon2 warmup");
         let iterations = 3;
         let started = std::time::Instant::now();
         for _ in 0..iterations {
-            let _ = code_hash("benchmark-code", &salt).unwrap();
+            argon2
+                .hash_password_into(b"benchmark-code", &salt, &mut hash)
+                .expect("argon2 benchmark");
         }
         let elapsed = started.elapsed();
         let per_hash_ms = elapsed.as_secs_f64() * 1000.0 / f64::from(iterations);
         println!(
             "argon2id setup verifier: {per_hash_ms:.1} ms/hash at 64 MiB/t=3/p=1 (target profile)"
         );
-        // A broken/too-cheap configuration would finish in well under a
-        // millisecond; a pathological one would take seconds. Keep a wide band.
+        // A profile that dropped to 8 MiB / t=1 typically runs well under this
+        // floor; a broken config finishes in under a millisecond. A pathologically
+        // slow config takes seconds.
         assert!(
-            per_hash_ms > 5.0,
-            "Argon2id verifier is suspiciously cheap ({per_hash_ms:.3} ms); params may be wrong"
+            per_hash_ms > 20.0,
+            "Argon2id verifier is suspiciously cheap ({per_hash_ms:.3} ms); params may have regressed"
         );
         assert!(
             per_hash_ms < 5_000.0,
