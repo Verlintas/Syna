@@ -1,9 +1,9 @@
 package com.syna.app.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import androidx.annotation.VisibleForTesting
+import com.syna.app.security.KeySecurityLevel
+import com.syna.app.security.KeystoreKeys
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.nio.ByteBuffer
@@ -11,7 +11,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -34,6 +33,7 @@ class SecureStoreException(message: String, cause: Throwable? = null) : Exceptio
  * retained; once the database migration marker is set, neither is read again.
  */
 class SecureStateStore(context: Context) {
+    private val appContext = context.applicationContext
     private val directory = File(context.filesDir, "secure")
     private val file = File(directory, "state.bin")
     private val previousFile = File(directory, "state.bin.prev")
@@ -46,6 +46,12 @@ class SecureStateStore(context: Context) {
         hashKeyProvider = { messageHashKey() },
     )
     private val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+
+    @Synchronized
+    fun keySecurityLevels(): Map<String, KeySecurityLevel> = mapOf(
+        KEY_ALIAS to KeystoreKeys.securityLevelOf(KEY_ALIAS),
+        KEY_ALIAS_MESSAGE_HASH to KeystoreKeys.securityLevelOf(KEY_ALIAS_MESSAGE_HASH),
+    )
 
     @Synchronized
     fun exists(): Boolean = database.exists() || file.exists() || previousFile.exists()
@@ -287,23 +293,7 @@ class SecureStateStore(context: Context) {
         }
     }
 
-    private fun stateKey(): SecretKey {
-        val existing = keyStore.getKey(KEY_ALIAS, null)
-        if (existing is SecretKey) return existing
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setRandomizedEncryptionRequired(true)
-                .build(),
-        )
-        return generator.generateKey()
-    }
+    private fun stateKey(): SecretKey = KeystoreKeys.aesGcmKey(appContext, KEY_ALIAS)
 
     /**
      * Separate non-exportable HMAC key for message-row `payload_hash`.
@@ -312,23 +302,15 @@ class SecureStateStore(context: Context) {
      * `Syna/state/message-hash/v1` domain inside the MAC input provides the
      * same key separation.
      */
-    private fun messageHashKey(): SecretKey {
-        val existing = keyStore.getKey(KEY_ALIAS_MESSAGE_HASH, null)
-        if (existing is SecretKey) return existing
-        val generator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_HMAC_SHA256,
-            ANDROID_KEYSTORE,
-        )
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS_MESSAGE_HASH,
-                KeyProperties.PURPOSE_SIGN,
-            )
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .build(),
-        )
-        return generator.generateKey()
-    }
+    private fun messageHashKey(): SecretKey =
+        KeystoreKeys.hmacSha256Key(appContext, KEY_ALIAS_MESSAGE_HASH)
+
+    /**
+     * Hardware protection of the two at-rest keys, read after creation/load.
+     * Never triggers key creation: a missing alias reports UNKNOWN.
+     */
+    fun keyProtectionSummary(): String =
+        com.syna.app.security.summarizeKeyLevels(keySecurityLevels().values)
 
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"

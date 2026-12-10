@@ -314,7 +314,12 @@ fun planNotificationSummaries(
             serverId = serverId,
             serverName = state.serverName,
             conversations = conversations,
-            hideDetails = state.settings.hideNotificationDetails,
+            // App lock hides conversation names in the summary too; the pure
+            // policy keeps the two suppression reasons in one place.
+            hideDetails = com.syna.app.security.NotificationPrivacy.shouldHideSummaryDetails(
+                hideDetails = state.settings.hideNotificationDetails,
+                appLockArmed = state.settings.appLockEnabled,
+            ),
         )
     }
 

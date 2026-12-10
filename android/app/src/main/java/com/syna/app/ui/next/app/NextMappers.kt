@@ -1047,6 +1047,8 @@ fun UiSnapshot.settingsUiState(
     notificationsEnabled: Boolean,
     deviceSecure: Boolean,
     storageAction: StorageActionUi = StorageActionUi(),
+    security: com.syna.app.security.SecurityDiagnosticsUi =
+        com.syna.app.security.SecurityDiagnosticsUi(),
 ): SettingsUiState {
     val settings = state.settings
     val device = LinkedDeviceUi(
@@ -1082,6 +1084,7 @@ fun UiSnapshot.settingsUiState(
             blockedCount = state.blockedPeerIds.size,
             deviceSecure = deviceSecure,
         ),
+        security = security,
         notifications = NotificationSettingsUi(
             enabled = notificationsEnabled,
             messageLevel = NotificationLevel.ALL,

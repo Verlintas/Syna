@@ -3,8 +3,6 @@ package com.syna.app.ui.next.app
 import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -73,6 +71,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.syna.app.security.ClipContentKind
+import com.syna.app.security.SensitiveClipboard
 import com.syna.app.LauncherShortcutNavigation
 import com.syna.app.LauncherShortcutPublisher
 import com.syna.app.SynaDeliveryService
@@ -1395,6 +1395,7 @@ fun SynaNextApp(repository: SynaRepository) {
                                         KeyguardManager::class.java,
                                     )?.isDeviceSecure == true,
                                     storageAction = storageAction,
+                                    security = rememberSecurityDiagnostics(snapshot),
                                 ),
                                 initialSection = settingsSection,
                                 actions = SettingsActions(
@@ -2098,6 +2099,10 @@ private fun NextAppLock(
     var unlocked by remember { mutableStateOf(false) }
     var unlocking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val attempts = remember(context) {
+        com.syna.app.security.AppLockAttemptStore(context)
+    }
+    var throttle by remember { mutableStateOf(attempts.load()) }
     val secure = keyguard?.isDeviceSecure == true
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -2105,13 +2110,35 @@ private fun NextAppLock(
         unlocking = false
         if (result.resultCode == Activity.RESULT_OK) {
             error = null
+            attempts.recordSuccess()
+            throttle = com.syna.app.security.AppLockThrottleState()
             unlocked = true
             onUnlocked()
         } else {
-            error = "Syna stays locked until the device screen lock is confirmed."
+            // A cancelled prompt counts as a failed attempt; see
+            // AppLockThrottle for why the platform's own throttle is not enough.
+            throttle = attempts.recordFailure()
+            error = if (throttle.isLockedOut(System.currentTimeMillis())) {
+                "Too many attempts. Try again in " +
+                    com.syna.app.ui.next.state.home.formatLockout(
+                        (throttle.remainingMs(System.currentTimeMillis()) / 1000).toInt(),
+                    ) + "."
+            } else {
+                "Syna stays locked until the device screen lock is confirmed."
+            }
         }
     }
     fun prompt() {
+        val now = System.currentTimeMillis()
+        val fresh = com.syna.app.security.AppLockThrottle.afterCooldown(throttle, now)
+        if (fresh != throttle) throttle = fresh
+        if (!com.syna.app.security.AppLockThrottle.canAttempt(fresh, now)) {
+            error = "Too many attempts. Try again in " +
+                com.syna.app.ui.next.state.home.formatLockout(
+                    (fresh.remainingMs(now) / 1000).toInt(),
+                ) + "."
+            return
+        }
         if (!secure) {
             error = "This device has no screen lock. Set one in system settings before using App lock."
             return
@@ -2501,8 +2528,42 @@ private fun hasNotificationPermission(context: Context): Boolean =
         PackageManager.PERMISSION_GRANTED
 
 private fun copyToClipboard(context: Context, label: String, value: String) {
-    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    manager.setPrimaryClip(ClipData.newPlainText(label, value))
+    SensitiveClipboard.copy(context, clipKindFor(label), value)
+}
+
+/**
+ * Read-only Settings → Security diagnostics. Computed once when the settings
+ * screen opens (key aliases and posture do not change within a session), and
+ * never on the composition hot path.
+ */
+@Composable
+private fun rememberSecurityDiagnostics(
+    snapshot: com.syna.app.data.UiSnapshot,
+): com.syna.app.security.SecurityDiagnosticsUi {
+    val context = LocalContext.current
+    return remember(
+        snapshot.phase,
+        snapshot.identityReady,
+        snapshot.state.serverIdHex,
+    ) {
+        (context.applicationContext as? com.syna.app.SynaApplication)
+            ?.repository
+            ?.securityDiagnostics()
+            ?: com.syna.app.security.SecurityDiagnosticsUi()
+    }
+}
+
+/**
+ * Maps the existing UI labels onto the clipboard policy. Unknown labels are
+ * treated as sensitive so a new call site cannot silently copy plaintext.
+ */
+private fun clipKindFor(label: String): ClipContentKind = when {
+    label.equals("Syna ID", ignoreCase = true) -> ClipContentKind.SYNA_ID
+    label.contains("invite", ignoreCase = true) -> ClipContentKind.SERVER_INVITE
+    label.contains("fingerprint", ignoreCase = true) -> ClipContentKind.TLS_FINGERPRINT
+    label.contains("diagnostic", ignoreCase = true) -> ClipContentKind.DIAGNOSTICS
+    label.contains("version", ignoreCase = true) -> ClipContentKind.VERSION
+    else -> ClipContentKind.MESSAGE
 }
 
 private fun shareText(context: Context, text: String, title: String) {

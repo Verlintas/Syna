@@ -47,39 +47,71 @@ fun AppLockScreen(
     val context = LocalContext.current
     val keyguard = remember { context.getSystemService(KeyguardManager::class.java) }
     val visuals = LocalSynaVisuals.current
+    val attempts = remember(context) {
+        com.syna.app.security.AppLockAttemptStore(context)
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var prompted by remember { mutableStateOf(false) }
     var promptUnavailable by remember { mutableStateOf(false) }
+    var throttle by remember { mutableStateOf(attempts.load()) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             error = null
+            attempts.recordSuccess()
+            throttle = com.syna.app.security.AppLockThrottleState()
             onUnlocked()
         } else {
-            error = "Syna stays locked until the device screen lock is confirmed."
+            // A dismissed/cancelled prompt counts as a failed attempt. Android
+            // already throttles the credential itself; this adds a cooldown on
+            // cancel-and-retry so a short PIN cannot be guessed by repetition.
+            throttle = attempts.recordFailure()
+            error = if (throttle.isLockedOut(System.currentTimeMillis())) {
+                "Too many attempts. Try again in " +
+                    com.syna.app.ui.next.state.home.formatLockout(
+                        (throttle.remainingMs(System.currentTimeMillis()) / 1000).toInt(),
+                    ) + "."
+            } else {
+                "Syna stays locked until the device screen lock is confirmed."
+            }
         }
     }
     val secure = keyguard?.isDeviceSecure == true
     val prompt = {
-        if (!secure) {
-            error = "This device has no screen lock. Set one in system settings, or disable App lock."
-        } else {
-            val activity = context.findActivity()
-            val intent = runCatching {
-                keyguard?.createConfirmDeviceCredentialIntent(
-                    "Unlock Syna",
-                    "Confirm your device screen lock",
-                )
-            }.getOrNull()
-            if (activity == null || intent == null) {
-                promptUnavailable = true
-                error = "The device screen lock could not be opened. Open device security " +
-                    "settings, or disable App lock to regain access."
-            } else {
-                promptUnavailable = false
-                error = null
-                launcher.launch(intent)
+        val now = System.currentTimeMillis()
+        val fresh = com.syna.app.security.AppLockThrottle.afterCooldown(throttle, now)
+        if (fresh != throttle) {
+            throttle = fresh
+            attempts.clear()
+        }
+        when {
+            !com.syna.app.security.AppLockThrottle.canAttempt(fresh, now) -> {
+                error = "Too many attempts. Try again in " +
+                    com.syna.app.ui.next.state.home.formatLockout(
+                        (fresh.remainingMs(now) / 1000).toInt(),
+                    ) + "."
+            }
+            !secure -> {
+                error = "This device has no screen lock. Set one in system settings, or disable App lock."
+            }
+            else -> {
+                val activity = context.findActivity()
+                val intent = runCatching {
+                    keyguard?.createConfirmDeviceCredentialIntent(
+                        "Unlock Syna",
+                        "Confirm your device screen lock",
+                    )
+                }.getOrNull()
+                if (activity == null || intent == null) {
+                    promptUnavailable = true
+                    error = "The device screen lock could not be opened. Open device security " +
+                        "settings, or disable App lock to regain access."
+                } else {
+                    promptUnavailable = false
+                    error = null
+                    launcher.launch(intent)
+                }
             }
         }
     }

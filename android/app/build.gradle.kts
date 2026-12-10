@@ -233,6 +233,12 @@ abstract class VerifyReleaseConfigTask : DefaultTask() {
             check("allowBackup", application.androidAttr("allowBackup"), "false")
             // Release must not inherit the debug manifest's plain-HTTP overlay.
             check("usesCleartextTraffic", application.androidAttr("usesCleartextTraffic"), "false")
+            val networkSecurityConfig = application.androidAttr("networkSecurityConfig")
+            if (networkSecurityConfig == null) {
+                failures += "networkSecurityConfig: release manifest must reference a config"
+            } else if (!networkSecurityConfig.contains("network_security_config")) {
+                failures += "networkSecurityConfig: unexpected resource '$networkSecurityConfig'"
+            }
             val debuggable = application.androidAttr("debuggable")
             if (debuggable != null && debuggable != "false") {
                 failures += "debuggable: release manifest must not be debuggable (found '$debuggable')"

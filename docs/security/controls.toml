@@ -134,11 +134,11 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-01"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Keystore security level — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/security/KeystoreKeys.kt", "android/app/src/main/java/com/syna/app/security/KeySecurityLevel.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/main/java/com/syna/app/ui/next/screens/settings/SecuritySettingsSheet.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
+notes = "New at-rest keys try StrongBox first and fall back; KeyInfo.getSecurityLevel (API 31+) / isInsideSecureHardware (<31) is read after load and surfaced as Settings -> Security status. Existing keys are never re-keyed. Mixed sets report the weakest level."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -146,8 +146,8 @@ waiver_expires = ""
 id = "CLI-02"
 phase = "P2"
 status = "planned"
-owner = ""
-evidence = []
+owner = "android agent"
+evidence = ["docs/security/android-endpoint.md"]
 tests = []
 notes = "Key attestation — assign a phase and owner."
 waiver_reason = ""
@@ -155,34 +155,34 @@ waiver_expires = ""
 
 [[controls]]
 id = "CLI-03"
-phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "At-rest key protection — assign a phase and owner."
+phase = "P0"
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/security/KeyBindingMatrix.kt", "android/app/src/main/java/com/syna/app/security/AppLockThrottle.kt", "android/app/src/main/java/com/syna/app/security/AppLockAttemptStore.kt", "android/app/src/main/java/com/syna/app/ui/AppLockScreen.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"]
+notes = "setUnlockedDeviceRequired(true) attempted first for new keys. Auth binding is intentionally not applied: the delivery foreground service decrypts state while the UI is locked, so an auth-bound key would break background receipt; the decision is encoded in KeyBindingMatrix.decideAuthBinding and documented. App-lock retries are throttled after 3 failed/cancelled prompts (30s doubling, 15min cap) with a persisted counter only."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-04"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Device posture — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/security/DevicePosture.kt", "android/app/src/main/java/com/syna/app/security/DevicePostureReader.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
+notes = "Advisory DevicePosture helper: test-keys/dev-keys tags, userdebug/eng builds, ro.boot.verifiedbootstate (reflective SystemProperties read, skipped when hidden), ro.debuggable, emulator, and Build.VERSION.SECURITY_PATCH below MIN_SECURITY_PATCH (2026-06-01). Findings shown in Settings -> Security; never blocks identity or sending."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-05"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Screen/notification/clipboard — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/MainActivity.kt", "android/app/src/main/java/com/syna/app/security/SensitiveClipboard.kt", "android/app/src/main/java/com/syna/app/security/ClipboardPolicy.kt", "android/app/src/main/java/com/syna/app/security/NotificationPrivacy.kt", "android/app/src/main/java/com/syna/app/SynaDeliveryService.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
+notes = "FLAG_SECURE kept and setRecentsScreenshotEnabled(false) on API 33+. All clipboard writes go through SensitiveClipboard with ClipDescription.EXTRA_IS_SENSITIVE (API 33+) and setExcludedFromRemoteClipboard (API 34+; the checklist name Builder.setConfidential does not exist in the public SDK). Message notifications are VISIBILITY_PRIVATE with a redacted setPublicVersion and setLocalOnly; sender/server/actions are suppressed when hideNotificationDetails is on or app lock is armed."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -190,8 +190,8 @@ waiver_expires = ""
 id = "CLI-06"
 phase = "P2"
 status = "planned"
-owner = ""
-evidence = []
+owner = "android agent"
+evidence = ["docs/security/android-endpoint.md"]
 tests = []
 notes = "Duress/panic wipe (optional) — assign a phase and owner."
 waiver_reason = ""
@@ -200,55 +200,55 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-07"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Network posture — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/AndroidManifest.xml", "android/app/src/main/res/xml/network_security_config.xml", "android/app/src/debug/res/xml/network_security_config.xml", "android/app/build.gradle.kts", "docs/security/android-endpoint.md"]
+tests = ["bash scripts/check-android-hardening.sh", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"]
+notes = "Release manifest sets usesCleartextTraffic=false and references res/xml/network_security_config.xml with cleartextTrafficPermitted=false; the debug overlay substitutes a cleartext-permitting config. verifyReleaseConfig now fails a release manifest without the config. Certificate-fingerprint pinning and the user-confirmed rotation dialog already live in the JVM SynaApi/SynaRepository layer. Proxy support and pinning in the Rust fetch paths remain out of scope."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-08"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Attachment cache lifecycle — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/data/LocalAttachmentStore.kt", "android/app/src/main/java/com/syna/app/security/AttachmentCachePolicy.kt", "android/app/src/main/res/xml/data_extraction_rules.xml", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
+notes = "Plaintext attachment copies live only under cache/syna-open and are zero-overwritten then deleted at store creation, by the one-hour prune, and by pruneUnreferencedOpenCopies. Download partials stay ciphertext with a 24h expiry. allowBackup=false, fullBackupContent=false and data_extraction_rules exclude every domain. Secure deletion is explicitly best-effort (flash wear-levelling)."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-09"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Release build hygiene — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/build.gradle.kts", "android/app/src/main/AndroidManifest.xml", "android/app/src/main/res/xml/data_extraction_rules.xml", "docs/security/android-endpoint.md"]
+tests = ["bash scripts/check-android-hardening.sh", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"]
+notes = "Release keeps R8/shrinkResources, isDebuggable=false, signing only from env/Gradle properties (never the debug key), and verifyReleaseConfig checks id/version/SDK levels/backup/cleartext/networkSecurityConfig/debuggable. Only MainActivity and launcher aliases are exported; services, receivers and FileProvider are not. Debug-only logs never include message text, keys or tokens."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-10"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Security UX — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/ui/next/screens/settings/SecuritySettingsSheet.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/main/java/com/syna/app/ui/AppLockScreen.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
+notes = "Settings -> Security status reports encryption backing, posture warnings, the patch level against the floor, and an explicit Unaudited row. The app-lock screen explains the retry cooldown instead of failing silently. Key-change/rotation already has a blocking review dialog."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "CLI-11"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Key binding matrix — assign a phase and owner."
+status = "implemented"
+owner = "android agent"
+evidence = ["android/app/src/main/java/com/syna/app/security/KeyBindingMatrix.kt", "android/app/src/test/java/com/syna/app/security/KeyBindingMatrixTest.kt", "docs/security/android-endpoint.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
+notes = "KeyBindingMatrix returns the ordered creation attempts (StrongBox+unlocked, StrongBox, unlocked, plain) and records the auth-binding decision. Pure JVM tests cover TEE/StrongBox/software/legacy/API<28 and auth-bound vs background-delivery decisions; device-side level is the CLI-01 diagnostic row (no instrumented hardware runner on CI)."
 waiver_reason = ""
 waiver_expires = ""
 

@@ -32,6 +32,7 @@ import com.syna.app.data.NotificationSummaryContent
 import com.syna.app.data.PersistedState
 import com.syna.app.data.Phase
 import com.syna.app.data.SynaRepository
+import com.syna.app.security.NotificationPrivacy
 import com.syna.app.ui.AppLockSession
 import com.syna.app.data.activeConversationIdsFor
 import com.syna.app.data.contactFor
@@ -475,6 +476,7 @@ class SynaDeliveryService : Service() {
                 if (hideDetails) NotificationCompat.VISIBILITY_SECRET
                 else NotificationCompat.VISIBILITY_PRIVATE,
             )
+            .setLocalOnly(true)
             .build()
 
     private fun notificationServersFor(state: PersistedState): List<NotificationServerState> {
@@ -727,10 +729,16 @@ class SynaDeliveryService : Service() {
             .setGroupSummary(true)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setDeleteIntent(dismissIntent(summary.serverId, null, summary.notificationId))
-            .setVisibility(
-                if (summary.hideDetails) NotificationCompat.VISIBILITY_SECRET
-                else NotificationCompat.VISIBILITY_PRIVATE,
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(NotificationPrivacy.REDACTED_APP_NAME)
+                    .setContentText("New messages")
+                    .setLocalOnly(true)
+                    .build(),
             )
+            .setLocalOnly(true)
             .setShowWhen(false)
             .build()
     }
@@ -744,26 +752,34 @@ class SynaDeliveryService : Service() {
         replyEligible: Boolean,
         actionsEligible: Boolean,
     ) {
-        val appLocked = state.settings.appLockEnabled
-        val hideDetails = state.settings.hideNotificationDetails || appLocked
-        val name = if (hideDetails) "Syna" else state.displayNameFor(peerIdHex)
-        val serverName = state.serverName.ifBlank { "Syna" }
-        val text = if (hideDetails) {
-            if (newMessageCount > 1) "$newMessageCount new messages" else "New message"
-        } else if (newMessageCount > 1) {
-            "$newMessageCount new messages on $serverName"
-        } else {
-            "New message on $serverName"
-        }
+        // App lock suppresses sender names/avatars/actions even when the user
+        // has not enabled hideNotificationDetails. The pure plan keeps the
+        // message notification VISIBILITY_PRIVATE with a redacted public
+        // version; it never carries message text.
+        val plan = NotificationPrivacy.plan(
+            displayName = state.displayNameFor(peerIdHex),
+            newMessageCount = newMessageCount,
+            serverName = state.serverName.ifBlank { "Syna" },
+            hideDetails = state.settings.hideNotificationDetails,
+            appLockArmed = state.settings.appLockEnabled,
+        )
+        val hideDetails = plan.redacted
         val notificationId = notificationIdFor(serverIdHex, peerIdHex)
         val builder = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(name)
-            .setContentText(text)
-            .setVisibility(
-                if (hideDetails) NotificationCompat.VISIBILITY_SECRET
-                else NotificationCompat.VISIBILITY_PRIVATE,
+            .setContentTitle(plan.title)
+            .setContentText(plan.text)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(plan.publicTitle)
+                    .setContentText(plan.publicText)
+                    .setOnlyAlertOnce(true)
+                    .setLocalOnly(true)
+                    .build(),
             )
+            .setLocalOnly(true)
             .setContentIntent(openAppIntent(peerIdHex, serverIdHex, notificationId))
             .setAutoCancel(true)
             .setOnlyAlertOnce(!alert)
@@ -773,7 +789,7 @@ class SynaDeliveryService : Service() {
             .setGroup(notificationGroupKeyFor(serverIdHex))
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setDeleteIntent(dismissIntent(serverIdHex, peerIdHex, notificationId))
-        if (replyEligible && !appLocked) {
+        if (replyEligible && plan.actionsAllowed) {
             builder.addAction(
                 replyAction(
                     serverIdHex = serverIdHex,
@@ -781,7 +797,7 @@ class SynaDeliveryService : Service() {
                 ),
             )
         }
-        if (actionsEligible && !appLocked) {
+        if (actionsEligible && plan.actionsAllowed) {
             builder.addAction(
                 markReadAction(
                     serverIdHex = serverIdHex,

@@ -1,8 +1,9 @@
 package com.syna.app.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import com.syna.app.security.AttachmentCachePolicy
+import com.syna.app.security.KeySecurityLevel
+import com.syna.app.security.KeystoreKeys
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -272,10 +273,12 @@ internal object LocalAttachmentStreamCrypto {
 class LocalAttachmentStore internal constructor(
     private val attachmentsDirectory: File,
     private val openDirectory: File,
+    private val keystoreContext: Context? = null,
 ) {
     constructor(context: Context) : this(
         File(context.applicationContext.filesDir, "attachments"),
         File(context.applicationContext.cacheDir, "syna-open"),
+        context.applicationContext,
     )
 
     private val keyStore by lazy {
@@ -293,6 +296,17 @@ class LocalAttachmentStore internal constructor(
     private var activeServerId: String = ""
 
     private val downloadDirectory = File(openDirectory.parentFile ?: openDirectory, "syna-download")
+
+    init {
+        // Plaintext copies left by a killed process: overwrite then delete
+        // every entry at startup. A live UI re-materializes on demand, and the
+        // download partials (already ciphertext) live in another directory.
+        // Tests that only exercise path handling pass no Context and are not
+        // wiped here.
+        if (keystoreContext != null && openDirectory.isDirectory) {
+            AttachmentCachePolicy.eraseDirectory(openDirectory)
+        }
+    }
 
     /** Marks the server whose namespaced blobs blank-server UI calls resolve. */
     fun setActiveServer(serverId: String) {
@@ -467,7 +481,6 @@ class LocalAttachmentStore internal constructor(
         }
         deleteOpenCopy(safeId)
     }
-
     /** Removes every local blob, staging file, and plaintext open copy for one server. */
     fun wipeServer(serverId: String) {
         val safeId = safeServerIdOrNull(serverId) ?: return
@@ -638,8 +651,15 @@ class LocalAttachmentStore internal constructor(
         maxAgeMs: Long = OPEN_CACHE_MAX_AGE_MS,
     ) {
         openDirectory.listFiles()?.forEach { entry ->
-            if (entry.isFile && nowMs - entry.lastModified() > maxAgeMs) {
-                runCatching { entry.delete() }
+            if (entry.isFile && AttachmentCachePolicy.isStaleOpenCopy(
+                    modifiedMs = entry.lastModified(),
+                    nowMs = nowMs,
+                    maxAgeMs = maxAgeMs,
+                )
+            ) {
+                // Best-effort overwrite before delete; plaintext media is the
+                // most sensitive thing in the cache.
+                AttachmentCachePolicy.erase(entry)
             }
         }
         // Encrypted download partials survive the startup open-cache wipe so a
@@ -658,6 +678,23 @@ class LocalAttachmentStore internal constructor(
                 pruneDownloadEntry(entry)
             }
         }
+    }
+
+    /**
+     * Removes plaintext open-copies for blobs no message references any more
+     * (for example a cache copy left after its message was deleted while the
+     * process was killed). Encrypted attachments are not touched.
+     */
+    fun pruneUnreferencedOpenCopies(referencedBlobIds: Set<String>): Int {
+        var removed = 0
+        openDirectory.listFiles()?.forEach { entry ->
+            if (!entry.isFile) return@forEach
+            val blobId = entry.name.substringBefore('.')
+            if (blobId !in referencedBlobIds) {
+                if (AttachmentCachePolicy.erase(entry)) removed += 1
+            }
+        }
+        return removed
     }
 
     /** Removes all encrypted attachments, legacy plaintext files, and the open cache. */
@@ -818,6 +855,7 @@ class LocalAttachmentStore internal constructor(
         }
     }
 
+    /** Drops any plaintext open-copy for [blobId] from the cache. */
     private fun deleteOpenCopy(safeId: String) {
         runCatching { openFile(safeId).delete() }
         openDirectory.listFiles()?.forEach { file ->
@@ -874,31 +912,20 @@ class LocalAttachmentStore internal constructor(
     @Synchronized
     private fun attachmentKey(): SecretKey {
         cachedKey?.let { return it }
-        val existing = keyStore.getKey(KEY_ALIAS, null)
-        if (existing is SecretKey) {
-            cachedKey = existing
-            return existing
-        }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setRandomizedEncryptionRequired(true)
-                .build(),
-        )
-        return generator.generateKey().also { cachedKey = it }
+        val context = keystoreContext
+            ?: throw LocalAttachmentException("The Android Keystore is unavailable.")
+        return KeystoreKeys.aesGcmKey(context, KEY_ALIAS).also { cachedKey = it }
     }
+
+    /** Hardware protection of the attachment key, or UNKNOWN when unreadable. */
+    fun keySecurityLevel(): KeySecurityLevel = KeystoreKeys.securityLevelOf(KEY_ALIAS)
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "syna-attachment-v1"
-        private const val OPEN_CACHE_MAX_AGE_MS = 60L * 60 * 1000
-        private const val DOWNLOAD_PARTIAL_MAX_AGE_MS = 24L * 60 * 60 * 1000
+        private const val OPEN_CACHE_MAX_AGE_MS = AttachmentCachePolicy.OPEN_CACHE_MAX_AGE_MS
+        private const val DOWNLOAD_PARTIAL_MAX_AGE_MS =
+            AttachmentCachePolicy.DOWNLOAD_PARTIAL_MAX_AGE_MS
 
         @Volatile
         private var shared: LocalAttachmentStore? = null

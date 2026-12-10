@@ -24,6 +24,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // FLAG_SECURE already blanks screenshots and the recents preview on most
+        // builds; API 33 adds an explicit opt-out for the system recents
+        // snapshot so an OEM that snapshots before FLAG_SECURE applies cannot
+        // leak a frame to the task switcher.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+        // Rooted/dev builds are a warning, never a gate: evaluate posture and
+        // log it only in debug builds (never identity or message metadata).
+        if (BuildConfig.DEBUG) {
+            val posture = com.syna.app.security.DevicePostureReader.read(this)
+            android.util.Log.d("SynaPosture", posture.summary())
+        }
         enableEdgeToEdge()
         // A pending share survives a configuration change, so leave its grant
         // alone in that case. On a fresh start the inbox is empty and any
