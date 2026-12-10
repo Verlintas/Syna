@@ -492,57 +492,69 @@ at rest**, and **traffic shape**—not key substitution.
 
 ## Phased plan
 
-### Phase 0 — next 30 days (no protocol break)
+Phase and status are machine state in
+[security/controls.toml](security/controls.toml); the table below is generated
+from it by `scripts/security-program.py --sync`. Gates (G0–G7) and the
+definition of done are in [security-program.md](security-program.md).
 
-1. SUP-01/02/08/11/13: mandatory audit/deny/SBOM, remove unmaintained
-   `rustls-pemfile`, move to rustls >=0.23.48.
-2. BASE-01/02/03: dependency/version inventory, claims cleanup.
-3. BKP-01/02: encrypted backup + verified restore.
-4. CLI-01/04/05/11: Keystore security level, device posture warning, screen/
-   notification/clipboard hardening, key-binding matrix.
-5. SRV-03/04/05/11: push SSRF, blob streaming/concurrency, token lifecycle,
-   WebSocket auth placement.
-6. PRO-09/TST-01: fuzz harness for decoders.
-7. PQ-08: TLS hybrid negotiation test/logging (not a PQ-payload claim).
-8. MET-04/06: log and push metadata minimization.
-9. OPS-09/10: systemd sandbox and loopback monitoring counters.
+<!-- BEGIN GENERATED PHASED PLAN (scripts/security-program.py --sync) -->
 
-### Phase 1 — 1–3 months
+Generated from `docs/security/controls.toml`. Do not edit by hand; run
+`python3 scripts/security-program.py --sync`. Every checklist control
+appears in exactly one phase below.
 
-1. PRO-01/02/03: atomic OPK pool, SPK rotation, key deletion.
-2. SRV-01: RFC 9266 exporter binding (current `tls_exporter` is zeroed).
-3. BKP-03/04/05: restore drills, key compromise runbook, GUI secrets.
-4. SUP-03/05/06/07/12: reproducible builds, release key protection, platform
-   signing, verification UX, build attestations.
-5. MET-01/02/03/05/08: consistency checkpoints, blind-index metadata, sender
-   linkage removal, MLS padding/batching, group/profile minimization.
-6. TST-03/05/06/07/11: interop, metadata leakage, backup, instrumentation, TEE
-   failure matrix.
-7. OPS-10: monitoring/alerting.
+### Phase 0 — next 30 days, no protocol break
 
-### Phase 2 — 3–6 months
+| Gate | Controls |
+| --- | --- |
+| G0 — Baseline, claims, and documentation truth | `BASE-01`, `BASE-02`, `BASE-03`, `DOC-02` |
+| G1 — Supply chain and release integrity | `SUP-01`, `SUP-02`, `SUP-08`, `SUP-11`, `SUP-13` |
+| G2 — Data protection at rest: backup, keys, restore | `BKP-01`, `BKP-02` |
+| G3 — Transport and server identity | `SRV-02`, `SRV-03`, `SRV-04`, `SRV-05`, `SRV-10`, `SRV-11` |
+| G4 — Android endpoint hardening | `CLI-01`, `CLI-04`, `CLI-05`, `CLI-07`, `CLI-09`, `CLI-10`, `CLI-11` |
+| G5 — Metadata and traffic-analysis privacy | `MET-04`, `MET-06` |
+| G6 — Protocol and key lifecycle | `PQ-08`, `PRO-09` |
+| G7 — Assurance, testing, and operations | `OPS-09`, `OPS-10`, `TST-01` |
 
-1. PQ-01/02/03/04/05/09/10/11/12: suite registry, PQXDH 1:1, PQ prekeys,
-   hybrid identity signatures, PQ server hello, performance, dual-stack,
-   dependency review, server-order rollout.
-2. PQ-06: experimental MLS PQ ciphersuite evaluation (pilot only; no rc code
-   points to users).
-3. PRO-05: group revocation design/implementation.
-4. MET-07/08/09: sealed sender (opt-in), avatar/name minimization, group
-   membership research.
-5. CLI-02/03/06: attestation, auth binding, duress decision.
-6. TST-04: PQ KATs and interop.
+0/31 done in this phase.
 
-### Phase 3 — 6–12 months
+### Phase 1 — 1–3 months, contained design work
 
-1. PQ-07: PQ ratchet/post-compromise design and rollout; enforce session
-   rekey in the meantime.
-2. PQ-06 default for MLS only after RFC/final OpenMLS; explicit warning for
-   classical-only pairs.
-3. MET-09/10: group membership hiding and IP unlinkability research/deploy if
-   warranted.
-4. Complete consistency checkpoints/gossip and group consistency.
-5. Audit-readiness package and independent review when available.
+| Gate | Controls |
+| --- | --- |
+| G0 — Baseline, claims, and documentation truth | `DOC-01`, `DOC-03`, `DOC-04`, `DOC-05` |
+| G1 — Supply chain and release integrity | `SUP-03`, `SUP-04`, `SUP-05`, `SUP-06`, `SUP-07`, `SUP-09`, `SUP-10`, `SUP-12` |
+| G2 — Data protection at rest: backup, keys, restore | `BKP-03`, `BKP-04`, `BKP-05`, `BKP-06` |
+| G3 — Transport and server identity | `SRV-01`, `SRV-06`, `SRV-07`, `SRV-08`, `SRV-09`, `SRV-12` |
+| G4 — Android endpoint hardening | `CLI-08` |
+| G5 — Metadata and traffic-analysis privacy | `MET-01`, `MET-02`, `MET-03`, `MET-05`, `MET-08`, `MET-11`, `MET-12` |
+| G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
+| G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
+
+0/53 done in this phase.
+
+### Phase 2 — 3–6 months, protocol/privacy migration
+
+| Gate | Controls |
+| --- | --- |
+| G2 — Data protection at rest: backup, keys, restore | `BKP-07` |
+| G4 — Android endpoint hardening | `CLI-02`, `CLI-03`, `CLI-06` |
+| G5 — Metadata and traffic-analysis privacy | `MET-07`, `MET-09` |
+| G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
+| G7 — Assurance, testing, and operations | `TST-04` |
+
+0/20 done in this phase.
+
+### Phase 3 — 6–12 months, research and default flips
+
+| Gate | Controls |
+| --- | --- |
+| G5 — Metadata and traffic-analysis privacy | `MET-10` |
+| G6 — Protocol and key lifecycle | `PQ-07` |
+
+0/2 done in this phase.
+
+<!-- END GENERATED PHASED PLAN -->
 
 ## Exit criteria for "security-hardened" (internal)
 

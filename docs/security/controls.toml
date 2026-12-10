@@ -1,0 +1,1188 @@
+# Syna security control register.
+#
+# This file is the only place a control's phase, status, and evidence live.
+# The human rationale is docs/security-upgrade-checklist.md; the phased plan in
+# that document is generated from this file.
+#
+# After editing:  python3 scripts/security-program.py --sync
+# CI gate:        python3 scripts/security-program.py --check
+#
+# A new checklist id must be added here (with a phase) before CI passes.
+#
+# status: planned | in-progress | implemented | verified | waived | not-applicable
+#   planned         not started
+#   in-progress     being worked on
+#   implemented     code or docs exist, test/verification command recorded
+#   verified        evidence path exists and a test proves it; acceptance met
+#   waived          accepted risk; requires waiver_reason and waiver_expires
+#   not-applicable  decided out of scope; put the decision in notes
+#
+# evidence: repo-relative paths or URLs that a reviewer can open.
+# tests:    commands or test names that actually prove the control.
+
+
+[[controls]]
+id = "BASE-01"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Version and dependency inventory \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BASE-02"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Envelope and generation model \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BASE-03"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "No security claim without evidence \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-01"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Encrypted off-host backups \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-02"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Manifest signing and restore verification \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Restore drills \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-04"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Key compromise runbook \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-05"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Server GUI secrets \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-06"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Android export \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "BKP-07"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ-ready backup recipients \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-01"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Keystore security level \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-02"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Key attestation \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-03"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "At-rest key protection \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-04"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Device posture \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-05"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Screen/notification/clipboard \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-06"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Duress/panic wipe (optional) \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-07"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Network posture \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-08"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Attachment cache lifecycle \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-09"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Release build hygiene \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-10"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Security UX \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "CLI-11"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Key binding matrix \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "DOC-01"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Update threat model \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "DOC-02"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Claims policy \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "DOC-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Compatibility and upgrade runbooks \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "DOC-04"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Transparency artifacts \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "DOC-05"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "User-facing security status \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-01"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Signed consistency checkpoints for groups and profiles \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-02"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Blind-index local metadata \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Remove sender linkage at rest \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-04"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Log, retention, and IP minimization \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-05"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Padding and batching parity for 1:1 and MLS \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-06"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Push metadata \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-07"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Sealed sender (opt-in, contacts-only) \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-08"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Group/profile metadata minimization \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-09"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Group membership hiding (research) \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-10"
+phase = "P3"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "IP unlinkability (research) \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-11"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Key transparency scope \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-12"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Traffic-analysis test harness \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-01"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Patch SLA and CVE watch \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-02"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Incident response runbook \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Monitoring/alerting \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-04"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Backup retention/offsite \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-05"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Self-hosting hardening guide \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-06"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Disclosure process \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-07"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "User guidance \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-08"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Rollback plan \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-09"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "systemd sandbox specifics \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "OPS-10"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Monitoring and alerting \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-01"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Crypto suite registry and capability bits \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-02"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQXDH 1:1 handshake (X25519 + ML-KEM-768) \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-03"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ prekeys and server ordering \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-04"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ identity and signatures (Ed25519 + ML-DSA-65) \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-05"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ server identity/hello \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-06"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "MLS PQ ciphersuite pilot \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-07"
+phase = "P3"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ ratchet / post-compromise security \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-08"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "TLS hybrid X25519MLKEM768 \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-09"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Performance and size budget \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-10"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Dual-stack migration and claims \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-11"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ dependency review \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PQ-12"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Server-order rollout \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-01"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Atomic OPK claim pool \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-02"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "SPK rotation and retention \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Key deletion and zeroization \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-04"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Replay, ordering, and skipped-key bounds \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-05"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Group revocation reality check \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-06"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Key transparency / identity continuity \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-07"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "RNG and all-zero checks \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-08"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Constant-time and secret handling \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-09"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Decoder fuzzing \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "PRO-10"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Protocol versioning \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-01"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "RFC 9266 TLS exporter binding \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-02"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "TLS hardening \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-03"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Push SSRF/DNS rebinding \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-04"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Quotas, rate limits, and Argon2 \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-05"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Token/session lifecycle \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-06"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Audit log integrity \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-07"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Host hardening \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-08"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Admin API and break-glass \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-09"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Server identity key protection \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-10"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Backup path encryption \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-11"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "WebSocket auth placement \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SRV-12"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Argon2 parameter migration \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-01"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Mandatory dependency audit in CI \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-02"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "SBOM per release \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Reproducible builds \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-04"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Security upgrade SLA \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-05"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Release key protection \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-06"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Platform signing \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-07"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Verification UX \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-08"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Dependency policy \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-09"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Fuzz/property tests in CI \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-10"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Update automation \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-11"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Remove unmaintained crates \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-12"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Build provenance attestations \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "SUP-13"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Upgrade rustls \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-01"
+phase = "P0"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Wire-decoder fuzzing \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-02"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Ratchet property tests \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-03"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Interop matrix \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-04"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "PQ KATs \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-05"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Metadata leakage tests \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-06"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Backup tests \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-07"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Android instrumentation \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-08"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Device matrix \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-09"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "DoS/load tests \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-10"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Audit-readiness packet \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "TST-11"
+phase = "P1"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "TEE failure-class matrix \u2014 assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
