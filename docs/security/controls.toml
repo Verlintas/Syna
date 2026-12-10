@@ -57,77 +57,65 @@ waiver_expires = ""
 [[controls]]
 id = "BKP-01"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Encrypted off-host backups \u2014 assign a phase and owner."
-waiver_reason = ""
-waiver_expires = ""
+status = "verified"
+owner = "backup agent"
+evidence = ["server/src/seal.rs", "server/src/backup.rs", "server/src/main.rs", "server/src/fsutil.rs", "docs/backup.md", "Cargo.lock"]
+tests = ["cargo test --locked -p syna-server --lib seal::", "cargo test --locked -p syna-server --lib backup::", "SYNA_SERVER_BIN=target/debug/syna-server ./scripts/restore-drill.sh"]
+notes = "Backups are sealed by default as one self-contained archive (magic SYNABKP\\0, version 1) holding an Argon2id (m=64 MiB, t=3, p=1) -> HKDF-SHA256 -> AES-256-GCM stream in ~1 MiB frames. Every frame binds the archive nonce, its index, and the frame count in the AAD, so reordering, splicing, truncation, and trailing data fail closed. The header carries the KDF parameters, salt, and base nonce, is itself GCM-authenticated, and is validated (parameter bounds) before hashing so a hostile header cannot become a memory bomb. The passphrase comes from SYNA_BACKUP_PASSPHRASE_FILE (owner-only, regular file, first line); without it the backup fails unless SYNA_BACKUP_UNENCRYPTED=1, which prints a loud plaintext warning. No age shell-out and no new crates: aes-gcm 0.10.3, argon2 0.5.3, hkdf 0.12, sha2, zeroize were already in the lock. Passphrase material is zeroized and never Debug-printed. The GUI stores only the passphrase file path."
 
 [[controls]]
 id = "BKP-02"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Manifest signing and restore verification \u2014 assign a phase and owner."
-waiver_reason = ""
-waiver_expires = ""
+status = "verified"
+owner = "backup agent"
+evidence = ["server/src/restore.rs", "server/src/backup.rs", "server/src/main.rs", "docs/backup.md"]
+tests = ["cargo test --locked -p syna-server --lib restore::", "cargo test --locked -p syna-server --lib backup::"]
+notes = "backup.json is authenticated separately from the payload with HMAC-SHA256 under its own HKDF-derived key (info Syna/BKP/1/manifest-mac, domain-separated label), and the manifest MAC is carried inside the encrypted end frame, so a swapped manifest or a manifest from another archive is rejected. Restore verifies the manifest schema (1..=2, newer rejected), every listed file's size and SHA-256, the database SHA-256, blob/avatar counts against the file list, the total file count, TLS key/cert pairing (SPKI comparison plus a real rustls load), the database server ID and layout generation against the manifest, the schema generation (a database older than the manifest is rejected as a downgrade), and the recorded tls_enabled flag. Warnings cover ownership rollback and plaintext sources; errors are distinct per failure class (wrong passphrase vs tamper vs verification)."
 
 [[controls]]
 id = "BKP-03"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Restore drills \u2014 assign a phase and owner."
-waiver_reason = ""
-waiver_expires = ""
+status = "verified"
+owner = "backup agent"
+evidence = ["scripts/restore-drill.sh", "docs/backup.md"]
+tests = ["./scripts/restore-drill.sh"]
+notes = "scripts/restore-drill.sh is a local, network-free drill: it boots a real relay with TLS on a free loopback port, waits for /healthz, takes an encrypted backup, proves a wrong passphrase and a bit-flipped archive are refused, restores, checks the server ID and TLS fingerprint match, revokes pre-backup bearer tokens with sqlite3 when available, then boots the restored tree and compares identity again. The scratch directory and both relay processes are cleaned up on exit and on failure. Documented in docs/backup.md (what it proves, and what it does not: it does not exercise a full client login/send/attachment cycle, which stays a release-gate manual step)."
 
 [[controls]]
 id = "BKP-04"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Key compromise runbook \u2014 assign a phase and owner."
-waiver_reason = ""
-waiver_expires = ""
+status = "implemented"
+owner = "backup agent"
+evidence = ["docs/security/key-compromise-runbook.md", "docs/backup.md", "docs/README.md"]
+tests = ["test -s docs/security/key-compromise-runbook.md && grep -q 'key-compromise-runbook.md' docs/README.md docs/backup.md"]
+notes = "The runbook covers each key class separately -- server identity seed, TLS private key, owner/admin bearer tokens, release signing key, Android signing key, and the backup passphrase -- each with what it protects, detection signals, containment, rotation, client/operator notification, and rollback. The common first-hour order and the after-rotation checklist are shared. Linked from the docs index and from docs/backup.md. Status is implemented, not verified: the rotation steps are documented but no drill yet exercises a rotation end to end."
 
 [[controls]]
 id = "BKP-05"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Server GUI secrets \u2014 assign a phase and owner."
-waiver_reason = ""
-waiver_expires = ""
+status = "implemented"
+owner = "backup agent"
+evidence = ["server-gui/src/main/kotlin/dev/syna/servergui/core/OutputText.kt", "server-gui/src/main/kotlin/dev/syna/servergui/core/AppConfig.kt", "server-gui/src/main/kotlin/dev/syna/servergui/core/BackupRunner.kt", "server-gui/src/test/kotlin/dev/syna/servergui/core/SecretRedactionTest.kt"]
+tests = ["cd server-gui && ./gradlew test --no-daemon --offline --tests '*SecretRedactionTest*'"]
+notes = "server-gui.json is documented and tested as non-secret: the backup passphrase is stored only as a file path (backupPassphraseFile, with backupPassphraseProblem() validation), BackupRunner passes only the path to the child process, and a test asserts the config file and child environment never contain the value. Every log/diagnostic line goes through SecretRedaction.redact(), which hides pairing codes, passphrase values, passphrase file paths, bearer/authorization values, and PEM private-key blocks after stripping ANSI. No OS keychain is used because the GUI persists no admin tokens or keys at all; if a future feature stores one, it must use the keychain and this control is revisited."
 
 [[controls]]
 id = "BKP-06"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Android export \u2014 assign a phase and owner."
-waiver_reason = ""
-waiver_expires = ""
+status = "verified"
+owner = "backup agent"
+evidence = ["android/app/src/main/java/com/syna/app/ui/ChatExport.kt", "android/app/src/main/java/com/syna/app/ui/next/app/NextChatRoute.kt", "android/app/src/test/java/com/syna/app/ui/ChatExportTest.kt"]
+tests = ["cd android && ./gradlew :app:testDebugUnitTest --no-daemon --offline --tests '*ChatExportTest*'"]
+notes = "Chat export writes CHAT_EXPORT_WARNING as the first line of every transcript, stating the file is unencrypted plaintext readable by any app with access, and NextChatRoute shows a confirmation dialog before writing. Tests prove the warning is present, that the transcript carries no keys, tokens, or attachment secrets, and that control bodies, blank messages, and expired messages are skipped. Encrypted export files remain future work and are not claimed."
 
 [[controls]]
 id = "BKP-07"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
+status = "in-progress"
+owner = "backup agent"
+evidence = ["docs/backup.md"]
 tests = []
-notes = "PQ-ready backup recipients \u2014 assign a phase and owner."
+notes = "docs/backup.md records the evaluation: age v1.3+ PQ recipients (age1pq1) are the candidate path for long-lived off-host backups, but the relay must not shell out to age, the sealed format already gives Argon2id + AES-256-GCM, and a PQ recipient must never be the only copy without a tested restore path because the tooling and key material are still experimental. Decision for now: keep the built-in sealed format as the only supported backup, revisit PQ recipients when a library (not a CLI) can unseal in-process and a restore drill covers it."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -882,22 +870,22 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-09"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
+status = "in-progress"
+owner = "backup agent"
+evidence = ["docs/security/key-compromise-runbook.md", "server/src/store.rs"]
 tests = []
-notes = "Server identity key protection \u2014 assign a phase and owner."
+notes = "The compromise and rotation procedure is documented (docs/security/key-compromise-runbook.md section 1: detection, containment, re-provision, client notification, rollback). The seed itself is still stored as server_meta.server_seed inside syna.db (load_or_create_server_seed), so OS keychain/HSM or encrypted-file wrapping is not done; that migration remains open under this control."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-10"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Backup path encryption \u2014 assign a phase and owner."
+status = "verified"
+owner = "backup agent"
+evidence = ["server/src/seal.rs", "server/src/backup.rs", "server/src/main.rs", "docs/backup.md"]
+tests = ["cargo test --locked -p syna-server --lib backup::", "SYNA_SERVER_BIN=target/debug/syna-server ./scripts/restore-drill.sh"]
+notes = "The relay refuses to write a backup without a passphrase: create_backup takes an explicit BackupMode, and the CLI resolves Sealed unless SYNA_BACKUP_PASSPHRASE_FILE is set, so there is no default plaintext path. The plaintext staging tree is sealed and then deleted, leaving only backup.syna-backup plus a secret-free backup.json. SYNA_BACKUP_UNENCRYPTED=1 is the single, loud opt-out and prints a warning naming the plaintext risk; the sealed-backup test asserts the destination holds no syna.db or TLS key."
 waiver_reason = ""
 waiver_expires = ""
 
