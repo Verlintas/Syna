@@ -66,6 +66,12 @@ tell the checklist where the first hours should go.
   buckets; group fan-out therefore leaks size/count more directly. See MET-05.
 - Envelope and group rows persist stable sender identity; logs retain IDs for
   ~14 days and the audit log stores `source_ip_hash`. See MET-03/MET-04.
+  **Update (2026-12-10, MET-04 Phase 0):** application log fields now carry
+  per-boot redacted labels instead of raw IDs, the executable scrubs 32+ hex
+  runs at the stderr boundary, and owner-audit retention is 30–90 days by time
+  as well as 10k rows. `source_ip_hash` is a target-schema column (not shipped);
+  the sanctioned derivation is a per-boot, truncated fingerprint. Sender
+  linkage at rest (MET-03) is unchanged.
 - Group name/avatar and a plaintext `group_members` mirror are relay-visible;
   MLS plus server fan-out cannot hide the roster. See MET-08/MET-09.
 - Existing useful primitives: 512 B–1 MB padding, signed epoch chain with

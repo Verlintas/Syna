@@ -188,7 +188,7 @@ pub(super) async fn update_server_profile(
 
     tracing::debug!(
         profile_version = profile.profile_version,
-        name = %profile.name,
+        name_chars = profile.name.chars().count(),
         "updated server profile"
     );
     Ok(Json(profile_response(&state, &bytes)))

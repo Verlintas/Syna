@@ -580,6 +580,43 @@ async fn push_registration_is_one_endpoint_per_identity_and_relay() {
     assert_eq!(rows[0].0, server.owner.identity.syna_id().to_hex());
 }
 
+/// Registers a second endpoint and asserts the row rotates in one identity-scoped
+/// record, then removes it. This is the `PUT /v1/push` half of endpoint
+/// rotation: a distributor-issued replacement never leaves two active rows.
+#[tokio::test]
+async fn push_endpoint_rotation_replaces_the_stored_capability() {
+    let server = test_server().await;
+    let identity = server.member.identity.syna_id().to_hex();
+    let first = "https://push.example.com/up/rotation-first";
+    let (status, _) = register_push(&server.state, &server.member_token, first, Some("ntfy")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let second = "https://push.example.com/up/rotation-second";
+    let (status, _) =
+        register_push(&server.state, &server.member_token, second, Some("ntfy")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let rows = stored_endpoints(&server.database_path);
+    assert_eq!(rows.len(), 1, "rotation must leave one endpoint row");
+    assert_eq!(rows[0].0, identity);
+    assert_eq!(rows[0].1, second, "the newer endpoint must win");
+    assert!(!rows[0].1.contains("rotation-first"));
+
+    // Disable is the relay-side half of the switch and is idempotent.
+    for _ in 0..2 {
+        let (status, _) = call(
+            &server.state,
+            request("DELETE", "/v1/push", Some(&server.member_token), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert!(
+        stored_endpoints(&server.database_path).is_empty(),
+        "disable must leave no capability behind"
+    );
+}
+
 #[tokio::test]
 async fn push_endpoint_is_never_returned_by_the_api() {
     let server = test_server().await;

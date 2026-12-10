@@ -25,6 +25,14 @@ pub(crate) const AUDIT_DEFAULT_PAGE: u32 = 50;
 pub(crate) const AUDIT_MAX_PAGE: u32 = 200;
 /// Maximum size of one audit metadata JSON value.
 pub(crate) const AUDIT_METADATA_MAX_BYTES: usize = 1024;
+/// Default time-based retention for owner-audit rows, in days.
+pub(crate) const DEFAULT_AUDIT_RETENTION_DAYS: u64 = 90;
+/// Lower bound an operator may configure for audit retention.
+pub(crate) const AUDIT_RETENTION_DAYS_MIN: u64 = 30;
+/// Upper bound an operator may configure for audit retention.
+pub(crate) const AUDIT_RETENTION_DAYS_MAX: u64 = 90;
+/// Maximum audit rows removed by one time-based retention pass.
+const AUDIT_SWEEP_LIMIT: usize = 500;
 
 /// Stable audit action names recorded by owner-facing endpoints.
 pub(crate) const AUDIT_INVITE_CREATE: &str = "invite.create";
@@ -3648,6 +3656,38 @@ pub(crate) fn upsert_push_endpoint(
     Ok(())
 }
 
+/// Deletes at most [`AUDIT_SWEEP_LIMIT`] audit rows older than the configured
+/// time-based retention window.
+///
+/// The owner-facing register is also bounded by row count
+/// ([`AUDIT_LOG_MAX_ENTRIES`]); this ceiling isolates the two limits so a busy
+/// relay cannot keep months of history just because it never reached the row
+/// cap. `retention_days` is clamped to
+/// `AUDIT_RETENTION_DAYS_MIN..=AUDIT_RETENTION_DAYS_MAX`; a zero or out-of-range
+/// value therefore cannot silently disable cleanup. The row-count cap still
+/// applies on insert.
+pub(crate) fn sweep_expired_audit(
+    connection: &Connection,
+    now_ms: u64,
+    retention_days: u64,
+) -> Result<usize, StoreError> {
+    let retention_days = retention_days.clamp(AUDIT_RETENTION_DAYS_MIN, AUDIT_RETENTION_DAYS_MAX);
+    let retention_ms = retention_days.saturating_mul(DAY_MS);
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let retention_ms = i64::try_from(retention_ms).unwrap_or(i64::MAX);
+    let cutoff = now.saturating_sub(retention_ms);
+    Ok(connection.execute(
+        "DELETE FROM audit_log
+         WHERE id IN (
+             SELECT id FROM audit_log
+             WHERE created_at < ?1
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?2
+         )",
+        params![cutoff, i64::try_from(AUDIT_SWEEP_LIMIT).unwrap_or(i64::MAX)],
+    )?)
+}
+
 /// Returns one identity's active wake endpoint. The URL is capability material
 /// and must only be used by the outbound push sender.
 pub(crate) fn push_endpoint(
@@ -6836,6 +6876,76 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
             .unwrap();
         assert_eq!(total, AUDIT_LOG_MAX_ENTRIES);
+    }
+
+    #[test]
+    fn audit_retention_is_time_based_and_bounded() {
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([7_u8; 16]);
+        let now = 400 * DAY_MS;
+
+        // A zero/garbage window clamps up to the 30-day minimum, so retention
+        // can never be disabled and never deletes fresh rows.
+        insert_audit(
+            &connection,
+            actor,
+            "test.over_min",
+            None,
+            None,
+            now - 31 * DAY_MS,
+        )
+        .unwrap();
+        insert_audit(
+            &connection,
+            actor,
+            "test.under_min",
+            None,
+            None,
+            now - 29 * DAY_MS,
+        )
+        .unwrap();
+        assert_eq!(sweep_expired_audit(&connection, now, 0).unwrap(), 1);
+
+        // A huge window clamps down to the 90-day maximum.
+        insert_audit(
+            &connection,
+            actor,
+            "test.over_max",
+            None,
+            None,
+            now - 91 * DAY_MS,
+        )
+        .unwrap();
+        insert_audit(
+            &connection,
+            actor,
+            "test.under_max",
+            None,
+            None,
+            now - 89 * DAY_MS,
+        )
+        .unwrap();
+        assert_eq!(
+            sweep_expired_audit(&connection, now, 3650).unwrap(),
+            1,
+            "a 3650-day request must be clamped to 90 days"
+        );
+        assert_eq!(sweep_expired_audit(&connection, now, 3650).unwrap(), 0);
+
+        let remaining: Vec<String> = {
+            let mut statement = connection
+                .prepare("SELECT action FROM audit_log ORDER BY id")
+                .unwrap();
+            statement
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            remaining,
+            vec!["test.under_min".to_owned(), "test.under_max".to_owned()]
+        );
     }
 
     #[test]

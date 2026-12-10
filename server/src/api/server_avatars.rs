@@ -9,6 +9,7 @@ use super::avatars::{
 };
 use super::server_profile::ensure_server_profile;
 use super::{ApiError, AppState, authenticate_bearer, hex_encode, now_ms};
+use crate::redact::log_id;
 use crate::store;
 use axum::Json;
 use axum::body::Bytes;
@@ -77,7 +78,11 @@ pub(super) async fn upload_server_avatar(
         .map_err(ApiError::from_store)?
     };
     remove_avatar_files(&server_avatar_dir(&state), &pruned).await;
-    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored server avatar");
+    tracing::debug!(
+        avatar = %log_id(&avatar_id),
+        bytes = body.len(),
+        "stored server avatar"
+    );
     Ok(Json(ServerAvatarResponse {
         avatar_id,
         avatar_hash: hex_encode(&hash),

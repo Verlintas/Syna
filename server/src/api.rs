@@ -1,5 +1,6 @@
 //! M1 HTTP API for the Syna relay server.
 
+use crate::redact;
 use crate::store::{self, StoreError};
 use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
@@ -111,6 +112,8 @@ pub struct AppState {
     avatar_dir: PathBuf,
     /// Relay-side group ciphertext lifetime in days; `0` keeps rows forever.
     group_log_retention_days: u64,
+    /// Owner-audit retention in days, clamped to 30..=90 by the store sweep.
+    audit_retention_days: u64,
     events: Mutex<HashMap<SynaId, broadcast::Sender<ServerEvent>>>,
     /// Global and per-identity WebSocket connection caps.
     ws_connections: Arc<Semaphore>,
@@ -353,7 +356,30 @@ impl PushGate {
 
 /// One opaque wake body. It deliberately contains no server, mailbox, group,
 /// sender, or message identifiers; waking the app is the only signal.
+///
+/// The body is a fixed 13-byte constant. A distributor can learn that a wake
+/// happened, but not which message or mailbox caused it. Do not add fields:
+/// any per-message value here would hand the distributor the relay's routing
+/// metadata.
 const PUSH_WAKE_BODY: &str = r#"{"wake":true}"#;
+
+/// Builds the one outbound wake request for `url`.
+///
+/// Centralised so a test can inspect the exact URL, headers, and body without
+/// sending anything. The only headers are the fixed content type and TTL; no
+/// identity, server, mailbox, group, or message value is ever added. `url` is
+/// the distributor capability itself and must not be logged.
+fn push_wake_request(
+    client: &reqwest::Client,
+    url: Url,
+) -> Result<reqwest::Request, reqwest::Error> {
+    client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("ttl", PUSH_PAYLOAD_TTL_SECONDS.to_string())
+        .body(PUSH_WAKE_BODY)
+        .build()
+}
 
 impl AppState {
     /// Opens the server database and creates a new server identity.
@@ -437,6 +463,30 @@ impl AppState {
         blob_dir: impl AsRef<std::path::Path>,
         avatar_dir: impl AsRef<std::path::Path>,
         group_log_retention_days: u64,
+        limits: StorageLimits,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::new_with_dirs_limits_and_retention(
+            database_path,
+            tls_fingerprint,
+            blob_dir,
+            avatar_dir,
+            group_log_retention_days,
+            audit_retention_days_from_env(),
+            limits,
+        )
+    }
+
+    /// Opens a server with explicit storage limits and audit retention.
+    ///
+    /// The audit window is clamped to `30..=90` days by the retention sweep.
+    /// Intended for tests and constrained deployments.
+    pub fn new_with_dirs_limits_and_retention(
+        database_path: &str,
+        tls_fingerprint: Option<[u8; 32]>,
+        blob_dir: impl AsRef<std::path::Path>,
+        avatar_dir: impl AsRef<std::path::Path>,
+        group_log_retention_days: u64,
+        audit_retention_days: u64,
         limits: StorageLimits,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let blob_dir = blob_dir.as_ref().to_path_buf();
@@ -611,6 +661,7 @@ impl AppState {
             setup_hash_calls: AtomicUsize::new(0),
             claimed,
             group_log_retention_days,
+            audit_retention_days,
             nonce_key,
             consumed_nonces: Mutex::new(HashMap::new()),
             send_buckets: Mutex::new(HashMap::new()),
@@ -729,6 +780,18 @@ impl AppState {
         }
         if let Err(error) = store::sweep_group_join_requests(&db, now) {
             tracing::warn!(%error, "group join request sweep failed");
+        }
+        match store::sweep_expired_audit(&db, now, self.audit_retention_days) {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(
+                rows,
+                retention_days = self.audit_retention_days.clamp(
+                    store::AUDIT_RETENTION_DAYS_MIN,
+                    store::AUDIT_RETENTION_DAYS_MAX
+                ),
+                "swept expired audit rows"
+            ),
+            Err(error) => tracing::warn!(%error, "audit retention sweep failed"),
         }
         drop(db);
         store::harden_database_permissions(&self.database_path);
@@ -866,20 +929,26 @@ impl AppState {
         let Ok(url) = validate_push_endpoint_value(&endpoint.endpoint) else {
             self.record_push_result(identity, false);
             tracing::debug!(
-                syna_id = %identity.to_hex(),
+                identity = %redact::log_id(&identity.to_hex()),
                 "stored push endpoint is no longer valid; wake skipped"
             );
             self.finish_push(identity);
             return;
         };
-        let body = PUSH_WAKE_BODY;
-        let result = client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("ttl", PUSH_PAYLOAD_TTL_SECONDS.to_string())
-            .body(body)
-            .send()
-            .await;
+        let request = match push_wake_request(&client, url) {
+            Ok(request) => request,
+            Err(_) => {
+                self.record_push_result(identity, false);
+                tracing::debug!(
+                    identity = %redact::log_id(&identity.to_hex()),
+                    error_kind = "request",
+                    "wake push failed"
+                );
+                self.finish_push(identity);
+                return;
+            }
+        };
+        let result = client.execute(request).await;
         match result {
             Ok(response) if response.status().is_success() => {
                 self.record_push_result(identity, true);
@@ -887,7 +956,7 @@ impl AppState {
             Ok(response) => {
                 self.record_push_result(identity, false);
                 tracing::debug!(
-                    syna_id = %identity.to_hex(),
+                    identity = %redact::log_id(&identity.to_hex()),
                     status = response.status().as_u16(),
                     "wake push was rejected"
                 );
@@ -902,7 +971,7 @@ impl AppState {
                     "request"
                 };
                 tracing::debug!(
-                    syna_id = %identity.to_hex(),
+                    identity = %redact::log_id(&identity.to_hex()),
                     error_kind = kind,
                     "wake push failed"
                 );
@@ -1736,6 +1805,42 @@ fn group_log_retention_days_from_env() -> u64 {
                 "cannot read group log retention value; using the default"
             );
             store::DEFAULT_GROUP_LOG_RETENTION_DAYS
+        }
+    }
+}
+
+/// Reads `SYNA_AUDIT_RETENTION_DAYS`, falling back to 90 days.
+///
+/// The value is clamped to 30..=90 by [`store::sweep_expired_audit`], so a
+/// typo or an out-of-range value cannot disable the ceiling or extend it beyond
+/// the documented window. Invalid values are logged and treated as the default.
+fn audit_retention_days_from_env() -> u64 {
+    const VARIABLE: &str = "SYNA_AUDIT_RETENTION_DAYS";
+    match std::env::var(VARIABLE) {
+        Ok(value) => match value.trim().parse::<u64>() {
+            Ok(days) => days.clamp(
+                store::AUDIT_RETENTION_DAYS_MIN,
+                store::AUDIT_RETENTION_DAYS_MAX,
+            ),
+            Err(_) => {
+                tracing::warn!(
+                    variable = VARIABLE,
+                    value = %value,
+                    default_days = store::DEFAULT_AUDIT_RETENTION_DAYS,
+                    "invalid audit retention value; using the default"
+                );
+                store::DEFAULT_AUDIT_RETENTION_DAYS
+            }
+        },
+        Err(std::env::VarError::NotPresent) => store::DEFAULT_AUDIT_RETENTION_DAYS,
+        Err(error) => {
+            tracing::warn!(
+                variable = VARIABLE,
+                %error,
+                default_days = store::DEFAULT_AUDIT_RETENTION_DAYS,
+                "cannot read audit retention value; using the default"
+            );
+            store::DEFAULT_AUDIT_RETENTION_DAYS
         }
     }
 }
@@ -2929,7 +3034,7 @@ async fn create_invite(
     let invite_id = store::create_invite(&db, caller, &code, created_at, expires_at, max_uses)
         .map_err(ApiError::from_store)?;
     drop(db);
-    tracing::debug!(invite_id = %invite_id, max_uses, "created member invite");
+    tracing::debug!(invite = %redact::log_id(&invite_id), max_uses, "created member invite");
     Ok(Json(InviteCreateResponse {
         invite_id,
         code,
@@ -2988,7 +3093,7 @@ async fn revoke_invite(
         ));
     }
     drop(db);
-    tracing::debug!(invite_id = %invite_id, "revoked member invite");
+    tracing::debug!(invite = %redact::log_id(&invite_id), "revoked member invite");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3030,7 +3135,12 @@ async fn create_group_invite(
     )
     .map_err(ApiError::from_store)?;
     drop(db);
-    tracing::debug!(group_id = %group_id, invite_id = %invite_id, max_uses, "created group invite");
+    tracing::debug!(
+        group = %redact::log_id(&group_id.to_hex()),
+        invite = %redact::log_id(&invite_id),
+        max_uses,
+        "created group invite"
+    );
     Ok(Json(GroupInviteCreateResponse {
         invite_id,
         code,
@@ -3100,7 +3210,11 @@ async fn revoke_group_invite(
         ));
     }
     drop(db);
-    tracing::debug!(group_id = %group_id, invite_id = %invite_id, "revoked group invite");
+    tracing::debug!(
+        group = %redact::log_id(&group_id.to_hex()),
+        invite = %redact::log_id(&invite_id),
+        "revoked group invite"
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3183,8 +3297,8 @@ async fn redeem_group_invite(
         .ok_or_else(|| ApiError::internal("stored group mirror is incomplete"))?;
     drop(db);
     tracing::debug!(
-        group_id = %group_id,
-        request_id = %redemption.request_id,
+        group = %redact::log_id(&group_id.to_hex()),
+        request = %redact::log_id(&redemption.request_id),
         existing = redemption.existing,
         "recorded group join request"
     );
@@ -3283,8 +3397,8 @@ async fn decide_group_join_request(
             .map_err(ApiError::from_store)?;
     drop(db);
     tracing::debug!(
-        group_id = %group_id,
-        request_id = %request_id,
+        group = %redact::log_id(&group_id.to_hex()),
+        request = %redact::log_id(&request_id),
         status = %decision.status,
         "decided group join request"
     );
@@ -3333,7 +3447,7 @@ async fn create_ban(
     let created = store::ban_identity(&mut db, target, caller, body.reason.as_deref(), now_ms())
         .map_err(ApiError::from_store)?;
     drop(db);
-    tracing::debug!(syna_id = %target, created, "recorded identity ban");
+    tracing::debug!(identity = %redact::log_id(&target.to_hex()), created, "recorded identity ban");
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -3415,7 +3529,7 @@ async fn delete_ban(
         ));
     }
     drop(db);
-    tracing::debug!(syna_id = %target, "removed identity ban");
+    tracing::debug!(identity = %redact::log_id(&target.to_hex()), "removed identity ban");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3538,8 +3652,8 @@ async fn transfer_owner(
     store::transfer_server_ownership(&mut db, caller, target, now).map_err(ApiError::from_store)?;
     drop(db);
     tracing::debug!(
-        previous_owner = %caller,
-        new_owner = %target,
+        previous_owner = %redact::log_id(&caller.to_hex()),
+        new_owner = %redact::log_id(&target.to_hex()),
         "transferred server ownership"
     );
     Ok(Json(OwnerTransferResponse {
@@ -4113,7 +4227,7 @@ async fn delete_identity(
                 ));
             }
             tracing::debug!(
-                syna_id = %syna_id,
+                identity = %redact::log_id(&syna_id.to_hex()),
                 "accepted idempotent deletion retry for tombstoned identity"
             );
             return Ok(StatusCode::NO_CONTENT);
@@ -4160,7 +4274,7 @@ async fn delete_identity(
         blobs::remove_stored_blob(&state.blob_dir, blob_id).await;
     }
     tracing::debug!(
-        syna_id = %caller,
+        identity = %redact::log_id(&caller.to_hex()),
         avatars = deleted.avatar_ids.len(),
         blobs = deleted.blob_ids.len(),
         "deleted identity"
@@ -4191,11 +4305,20 @@ fn hex_array<const N: usize>(value: &str) -> Option<[u8; N]> {
 /// logged and do not turn a committed deletion into an error response.
 async fn remove_identity_file(directory: &std::path::Path, id: &str, kind: &str) {
     let Some(path) = stored_file_path(directory, id) else {
-        tracing::warn!(file_id = %id, file_kind = kind, "refusing to remove invalid stored file");
+        tracing::warn!(
+            file = %redact::log_id(id),
+            file_kind = kind,
+            "refusing to remove invalid stored file"
+        );
         return;
     };
     if let Err(error) = tokio::fs::remove_file(&path).await {
-        tracing::debug!(file_id = %id, file_kind = kind, %error, "failed to remove stored file");
+        tracing::debug!(
+            file = %redact::log_id(id),
+            file_kind = kind,
+            %error,
+            "failed to remove stored file"
+        );
     }
 }
 
@@ -4460,7 +4583,7 @@ async fn post_group_message(
     )
     .map_err(ApiError::from_store)?;
     tracing::debug!(
-        group_id = %group_id,
+        group = %redact::log_id(&group_id.to_hex()),
         seq = appended.seq,
         epoch = request.epoch,
         kind = %request.kind,
@@ -4518,7 +4641,7 @@ async fn fetch_group_messages(
         )
     };
     tracing::debug!(
-        group_id = %group_id,
+        group = %redact::log_id(&group_id.to_hex()),
         after_seq,
         is_member,
         count = messages.len(),
@@ -4555,7 +4678,12 @@ async fn purge_group_messages(
     // in one immediate transaction so a concurrent role change cannot slip in.
     let purged = store::purge_group_messages(&mut db, group_id, caller, query.up_to_seq, now)
         .map_err(ApiError::from_store)?;
-    tracing::debug!(%group_id, purged, up_to_seq = ?query.up_to_seq, "purged group messages");
+    tracing::debug!(
+        group = %redact::log_id(&group_id.to_hex()),
+        purged,
+        up_to_seq = ?query.up_to_seq,
+        "purged group messages"
+    );
     Ok(Json(PurgeMessagesResponse { purged }))
 }
 
@@ -4633,7 +4761,10 @@ async fn fetch_key_package(
             "no unused KeyPackage is available for this identity",
         ));
     };
-    tracing::debug!(package_id = %taken.package_id, "took MLS KeyPackage");
+    tracing::debug!(
+        package = %redact::log_id(&taken.package_id),
+        "took MLS KeyPackage"
+    );
     Ok(Json(KeyPackageFetchResponse {
         package: encode_b64(&taken.package),
         package_id: taken.package_id,
@@ -4696,7 +4827,7 @@ async fn create_group(
         .map_err(ApiError::from_store)?;
     }
     tracing::debug!(
-        group_id = %membership.group_id,
+        group = %redact::log_id(&membership.group_id.to_hex()),
         epoch = membership.epoch,
         revision = membership.revision,
         members = membership.members.len(),
@@ -4788,7 +4919,7 @@ async fn group_events_with_state(
     let (events, latest_event_seq) =
         read_group_event_history(&db, group_id, after_event_seq, limit)?;
     tracing::debug!(
-        group_id = %group_id,
+        group = %redact::log_id(&group_id.to_hex()),
         after_event_seq,
         count = events.len(),
         latest_event_seq,
@@ -4823,7 +4954,7 @@ async fn fetch_group_event_history(
     let (events, latest_event_seq) =
         read_group_event_history(&db, group_id, after_event_seq, limit)?;
     tracing::debug!(
-        group_id = %group_id,
+        group = %redact::log_id(&group_id.to_hex()),
         after_event_seq,
         count = events.len(),
         latest_event_seq,
@@ -5117,7 +5248,7 @@ async fn update_group(
         }
     }
     tracing::debug!(
-        group_id = %membership.group_id,
+        group = %redact::log_id(&membership.group_id.to_hex()),
         epoch = membership.epoch,
         revision = membership.revision,
         members = membership.members.len(),
@@ -5286,7 +5417,7 @@ async fn leave_group(
         }
     }
     tracing::debug!(
-        group_id = %membership.group_id,
+        group = %redact::log_id(&membership.group_id.to_hex()),
         epoch = membership.epoch,
         revision = membership.revision,
         members = membership.members.len(),
@@ -5330,7 +5461,10 @@ async fn archive_group_recovery(
             let _ = tokio::fs::remove_file(path).await;
         }
     }
-    tracing::warn!(group_id = %group_id, "relay owner archived group");
+    tracing::warn!(
+        group = %redact::log_id(&group_id.to_hex()),
+        "relay owner archived group"
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -5353,7 +5487,10 @@ async fn delete_solo_group(
             let _ = tokio::fs::remove_file(path).await;
         }
     }
-    tracing::debug!(group_id = %group_id, "deleted solo-owner group");
+    tracing::debug!(
+        group = %redact::log_id(&group_id.to_hex()),
+        "deleted solo-owner group"
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -7426,6 +7563,63 @@ mod tests {
                 "wake body contains {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn wake_request_has_no_identity_mailbox_or_message_metadata() {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .user_agent("Syna-Relay-Push/1")
+            .build()
+            .unwrap();
+        let url = Url::parse("https://push.example.com/up/capability-token").unwrap();
+        let request = push_wake_request(&client, url).unwrap();
+
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(
+            request.body().unwrap().as_bytes().unwrap(),
+            PUSH_WAKE_BODY.as_bytes()
+        );
+        assert_eq!(
+            PUSH_WAKE_BODY.len(),
+            13,
+            "the wake body must stay fixed-size"
+        );
+
+        let headers = request.headers();
+        let mut names: Vec<_> = headers
+            .keys()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["content-type", "ttl"],
+            "an unexpected header could carry routing metadata"
+        );
+        let mut values = String::new();
+        for value in headers.values() {
+            values.push_str(value.to_str().unwrap());
+            values.push('\n');
+        }
+        values.push_str(PUSH_WAKE_BODY);
+        for forbidden in [
+            "syna_id",
+            "server_id",
+            "mailbox",
+            "group_id",
+            "message_id",
+            "sender",
+            "ciphertext",
+        ] {
+            assert!(
+                !values.contains(forbidden),
+                "wake request carries {forbidden}: {values}"
+            );
+        }
+        // The endpoint path is the capability; only the test may know it.
+        assert!(!values.contains("capability-token"));
     }
 
     #[test]

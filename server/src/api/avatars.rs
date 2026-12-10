@@ -5,6 +5,7 @@
 //! avatar; clients verify the hash carried in the signed identity document.
 
 use super::{ApiError, AppState, authenticate_bearer, now_ms, parse_group_id, parse_syna_id};
+use crate::redact::log_id;
 use crate::store;
 use axum::Json;
 use axum::body::Bytes;
@@ -68,7 +69,11 @@ pub(super) async fn upload_avatar(
         .map_err(ApiError::from_store)?
     };
     remove_avatar_files(&state.avatar_dir, &pruned).await;
-    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), "stored avatar upload");
+    tracing::debug!(
+        avatar = %log_id(&avatar_id),
+        bytes = body.len(),
+        "stored avatar upload"
+    );
     Ok(Json(AvatarResponse {
         avatar_id,
         avatar_hash: super::hex_encode(&hash),
@@ -180,7 +185,12 @@ pub(super) async fn upload_group_avatar(
         .map_err(ApiError::from_store)?
     };
     remove_avatar_files(&group_avatar_dir(&state), &pruned).await;
-    tracing::debug!(avatar_id = %avatar_id, bytes = body.len(), %group_id, "stored group avatar");
+    tracing::debug!(
+        avatar = %log_id(&avatar_id),
+        bytes = body.len(),
+        group = %log_id(&group_id.to_hex()),
+        "stored group avatar"
+    );
     Ok(Json(AvatarResponse {
         avatar_id,
         avatar_hash: super::hex_encode(&hash),

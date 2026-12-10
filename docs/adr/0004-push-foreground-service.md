@@ -49,6 +49,49 @@ connection while delivery is enabled.
 - A later UnifiedPush provider may see push metadata. That tradeoff must be
   documented before the upgrade.
 
+## MET-06: what the distributor sees, and its limits
+
+The v1.1 UnifiedPush path is deliberately the least informative wake the
+protocol allows. The relay's POST body is the fixed 13-byte `{"wake":true}`;
+its only headers are `content-type: application/json` and `ttl: 300`. It carries
+no Syna ID, server ID, mailbox, group, sender, message, attachment, or ciphertext
+value, and no timing hint inside the payload (the POST time itself is, of
+course, the timing). The relay coalesces wakes to at most one per endpoint per
+5 seconds and rate-limits them, so the wake rate does not mirror the message
+rate one-for-one.
+
+The distributor is still a metadata observer. It sees:
+
+| Visible to the distributor | Not visible |
+| --- | --- |
+| The device endpoint (a capability URL, unique per registration) | Message content, sender, group or mailbox IDs |
+| Wake timing, frequency, and coalescing pattern | Which device user or Syna identity owns the endpoint |
+| The source IP of the relay's outbound POST (the relay host) | Why the wake happened (envelope, group append, join decision) |
+| The `ttl` header and body size (both constant) | Tokens, server identity, or any long-term identifier |
+
+The endpoint is a capability: anyone who learns it can cause a wake, but cannot
+read messages. It must never be logged by the relay, the client, or the
+distributor integration; the client's `PushRegistrationState` deliberately
+omits it. IP-level linkage between the relay host and the distributor is
+unavoidable without an anonymity network; MET-10 covers that research.
+
+**Rotation.** A distributor can issue a new endpoint at any time. The client
+re-registers through `PUT /v1/push` (one row per identity, replaced
+transactionally), and the relay retires a dead endpoint after 10 consecutive
+failures or a 7-day failure streak. Reinstall, distributor re-registration, and
+provider changes therefore rotate the capability naturally; operators SHOULD
+also force a re-registration at most every 30 days to bound how long a leaked
+endpoint stays valid.
+
+**Disable switch (in progress).** The relay side is complete and idempotent
+(`DELETE /v1/push`). The Android client unregisters on sign-out, server
+removal, and distributor unregistration, but there is no user-facing switch that
+turns push off while leaving message delivery on the foreground service. Until
+that UI exists, a user can disable the installed distributor (or uninstall it),
+which stops wakes and leaves WebSocket/REST delivery working. The required
+implementation is tracked in `docs/security-upgrade-checklist.md` MET-06 as
+`in-progress`.
+
 ## Alternatives considered
 
 - **FCM:** good delivery on Android, but depends on Google, exposes metadata,

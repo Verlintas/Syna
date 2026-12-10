@@ -36,6 +36,11 @@ fn init_tracing() {
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
+        // Field-level redaction in the code is the primary control. This
+        // writer is the last line of defence: any 32-hex identifier a missed
+        // field or `Display` impl emits is replaced by a per-boot label before
+        // it reaches the journal or a log file.
+        .with_writer(syna_server::redact::RedactingLogWriter::new())
         .init();
 }
 

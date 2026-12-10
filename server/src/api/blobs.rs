@@ -10,6 +10,7 @@ use super::{
     ApiError, AppState, BLOB_CHUNK_REQUEST_COST, authenticate_bearer, hex_encode, now_ms,
     parse_syna_id,
 };
+use crate::redact::log_id;
 use crate::store::{
     self, BlobCancelAccess, BlobCancelOutcome, BlobReservation, BlobUpload, StoredBlobChunk,
 };
@@ -184,7 +185,7 @@ pub(super) async fn reserve_blob(
     }
 
     tracing::debug!(
-        blob_id = %blob_id,
+        blob = %log_id(&blob_id),
         ciphertext_size = body.ciphertext_size,
         chunk_size = chunk_size.unwrap_or(0),
         chunk_count = chunk_count.unwrap_or(0),
@@ -295,7 +296,7 @@ pub(super) async fn upload_blob(
         ));
     }
     tracing::debug!(
-        blob_id = %blob_id_hex,
+        blob = %log_id(&blob_id_hex),
         ciphertext_size = expected_size,
         state = "committed",
         "stored blob"
@@ -358,7 +359,7 @@ pub(super) async fn upload_blob_chunk(
         if !chunk_file_matches(&state.blob_dir, &blob_id, chunk_index, &existing).await {
             write_chunk_file(&state.blob_dir, &blob_id, chunk_index, &body).await?;
             tracing::warn!(
-                blob_id = %blob_id_hex,
+                blob = %log_id(&blob_id_hex),
                 chunk_index,
                 "repaired a corrupted stored blob chunk"
             );
@@ -399,7 +400,7 @@ pub(super) async fn upload_blob_chunk(
         return Err(chunk_conflict(chunk_index));
     }
     tracing::debug!(
-        blob_id = %blob_id_hex,
+        blob = %log_id(&blob_id_hex),
         chunk_index,
         chunk_size = body.len(),
         "stored blob chunk"
@@ -572,7 +573,7 @@ pub(super) async fn complete_blob(
     }
     remove_partial_dir(&state.blob_dir, &blob_id).await;
     tracing::debug!(
-        blob_id = %blob_id_hex,
+        blob = %log_id(&blob_id_hex),
         ciphertext_size = upload.ciphertext_size,
         chunks = chunk_count,
         state = "committed",
@@ -619,7 +620,7 @@ pub(super) async fn grant_blob(
             .map_err(ApiError::from_store)?;
     }
     tracing::debug!(
-        blob_id = %blob_id_hex,
+        blob = %log_id(&blob_id_hex),
         grants = recipients.len(),
         "granted blob access"
     );
@@ -705,7 +706,7 @@ pub(super) async fn download_blob(
         );
     }
     tracing::debug!(
-        blob_id = %blob_id_hex,
+        blob = %log_id(&blob_id_hex),
         ciphertext_size = total,
         range_start = start,
         range_length = length,
@@ -719,7 +720,10 @@ pub(super) async fn download_blob(
 /// directory) after an identity deletion. Invalid identifiers are ignored.
 pub(super) async fn remove_stored_blob(directory: &FsPath, id_hex: &str) {
     let Ok(id) = parse_blob_id(id_hex) else {
-        tracing::warn!(file_id = %id_hex, "refusing to remove invalid stored blob");
+        tracing::warn!(
+            file = %log_id(id_hex),
+            "refusing to remove invalid stored blob"
+        );
         return;
     };
     let _guard = blob_write_lock(&id).lock().await;
@@ -768,7 +772,7 @@ pub(super) async fn cancel_blob(
         BlobCancelOutcome::Deleted => {
             remove_blob_files(&state.blob_dir, &blob_id).await;
             tracing::debug!(
-                blob_id = %blob_id_hex,
+                blob = %log_id(&blob_id_hex),
                 upload_token = upload_token_caller,
                 state = "cancelled",
                 "cancelled blob"
@@ -1407,7 +1411,7 @@ async fn remove_blob_temp_files(directory: &FsPath, id: &[u8; 16]) {
             && error.kind() != std::io::ErrorKind::NotFound
         {
             tracing::debug!(
-                blob_id = %hex_encode(id),
+                blob = %log_id(&hex_encode(id)),
                 %error,
                 "failed to remove blob temporary file"
             );
@@ -1421,7 +1425,7 @@ async fn remove_partial_dir(directory: &FsPath, id: &[u8; 16]) {
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::debug!(
-            blob_id = %hex_encode(id),
+            blob = %log_id(&hex_encode(id)),
             %error,
             "failed to remove blob chunk directory"
         );
@@ -1685,12 +1689,22 @@ async fn quarantine_chunk(state: &AppState, id: &[u8; 16], id_hex: &str, index: 
     if let Err(error) = tokio::fs::remove_file(&path).await
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(blob_id = %id_hex, chunk_index = index, %error, "cannot remove corrupt chunk");
+        tracing::warn!(
+            blob = %log_id(id_hex),
+            chunk_index = index,
+            %error,
+            "cannot remove corrupt chunk"
+        );
     }
     if let Ok(db) = state.db()
         && let Err(error) = store::delete_blob_chunk(&db, id_hex, index)
     {
-        tracing::warn!(blob_id = %id_hex, chunk_index = index, %error, "cannot clear corrupt chunk row");
+        tracing::warn!(
+            blob = %log_id(id_hex),
+            chunk_index = index,
+            %error,
+            "cannot clear corrupt chunk row"
+        );
     }
 }
 
@@ -1701,7 +1715,11 @@ async fn discard_chunks(state: &AppState, id: &[u8; 16], id_hex: &str) {
     if let Ok(db) = state.db()
         && let Err(error) = store::delete_blob_chunks(&db, id_hex)
     {
-        tracing::warn!(blob_id = %id_hex, %error, "cannot clear blob chunks");
+        tracing::warn!(
+            blob = %log_id(id_hex),
+            %error,
+            "cannot clear blob chunks"
+        );
     }
 }
 

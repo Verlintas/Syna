@@ -343,11 +343,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-04"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Log, retention, and IP minimization — assign a phase and owner."
+status = "implemented"
+owner = "metadata agent"
+evidence = ["server/src/redact.rs", "server/src/main.rs", "server/src/api.rs", "server/src/store.rs", "server/src/api/blobs.rs", "server/tests/log_redaction.rs", "docs/server.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-server --test log_redaction", "cargo test --locked -p syna-server --lib redact::", "cargo test --locked -p syna-server --lib audit_retention_is_time_based_and_bounded"]
+notes = "Phase 0 complete for logs and audit retention. Every tracing field that named a Syna, mailbox, group, invite, blob, avatar, package, or join-request ID now emits a 12-hex per-boot HMAC label (server/src/redact.rs::log_id); the server profile log records the name length, not the name. main.rs installs a writer that scrubs any 32+ hex run before stderr, so a missed field or Display impl cannot print a raw ID. Source scan plus a live debug-level capture are in server/tests/log_redaction.rs. Owner-audit retention is now count (10k) AND time: SYNA_AUDIT_RETENTION_DAYS, default 90, clamped 30-90, swept in 500-row batches; tests cover the clamp. IP: source_ip_hash is a target-schema column, not shipped; the sanctioned derivation is redact::ip_fingerprint, a per-boot keyed 8-hex fingerprint, documented as non-correlatable across restarts with a migration note for old stable-seed hashes. Not verified yet: the acceptance names GET /v1/admin/logs, but v1 ships no admin log view (owner audit returns IDs by design), so there is no admin endpoint to redact; access logging is an operator/proxy concern, documented as opt-in with a 24 h ceiling but not enforced by the binary, and the 14-day file retention is deployment config."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -365,11 +365,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-06"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Push metadata — assign a phase and owner."
+status = "in-progress"
+owner = "metadata agent"
+evidence = ["server/src/api.rs", "server/tests/push.rs", "server/tests/log_redaction.rs", "docs/server.md", "docs/threat-model.md", "docs/adr/0004-push-foreground-service.md", "android/app/src/main/java/com/syna/app/SynaPushService.kt", "android/app/src/main/java/com/syna/app/UnifiedPushRegistration.kt", "android/app/src/main/java/com/syna/app/data/PushRegistration.kt"]
+tests = ["cargo test --locked -p syna-server --lib wake_", "cargo test --locked -p syna-server --test push", "cargo test --locked -p syna-server --test log_redaction"]
+notes = "Phase 0 complete on the relay side, client disable UI outstanding. PUSH_WAKE_BODY is the fixed 13-byte {\"wake\":true}; push_wake_request is the single construction point and a unit test asserts the exact header set (content-type, ttl), fixed body length, and absence of identity/server/mailbox/group/message values. Endpoint is a capability, never logged and never returned; log_redaction covers the wake/push debug lines. Coalescing (one wake per endpoint per 5 s, one in flight) and the 10-failure/7-day retirement are unchanged and tested. server/tests/push.rs adds an explicit rotation test (second PUT replaces the single row, no duplicate capability) and DELETE /v1/push idempotence as the relay disable path. Distributor visibility (endpoint, timing, frequency, relay egress IP, constant body/TTL) and <=30-day rotation are documented in docs/threat-model.md section 11, docs/server.md and ADR 0004. Still open: the Android app has no user-facing push disable switch while signed in; it only unregisters on sign-out, server removal, or distributor unregistration. Documented requirement: a Settings switch that unregisters the connector, calls DELETE /v1/push, clears PushRegistrationStatus, and leaves foreground-service delivery. Android code and docs only; Android build was run and passes but the switch is not implemented."
 waiver_reason = ""
 waiver_expires = ""
 

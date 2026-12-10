@@ -105,6 +105,55 @@ TLS disabled refuses to start; `SYNA_ALLOW_INSECURE_BIND=1` is the explicit deve
 override. M1 can run plain HTTP for isolated
 development; it is not a supported public deployment.
 
+**M1 logs, redaction, and retention.** Structured application logs are
+metadata-minimized, not just filtered by level. Every identity, mailbox, group,
+invite, blob, avatar, package, and join-request identifier in a log field is
+replaced by a 12-hex-character label derived as
+`HMAC-SHA-256(per-boot key, "Syna/v0.1/log-id" || 0 || value)` and truncated.
+The key is fresh random memory on each start, so labels group events within one
+process run but cannot be correlated across restarts, backups, or with any
+persisted hash. Log labels are diagnostics only and never drive routing,
+authorization, or rate limits. The executable also scrubs any run of 32 or more
+hexadecimal characters on the way to stderr as a last line of defence, so a
+missed field or `Display` impl cannot print a raw Syna ID. Bearer and setup
+tokens, push endpoint capability URLs, invite codes, message contents, and raw
+service names are never logged; the server profile change log records the name
+length, not the name.
+
+`RUST_LOG` defaults to `info`. Operators who raise it to `debug` get the same
+redaction. Access logging (request lines with source address, path, and status)
+is **opt-in** and, when enabled by the operator's proxy or service manager, must
+be retained for at most 24 hours; the shipped binary emits no per-request access
+line of its own. The systemd unit and GUI supervisor write structured logs to
+journald or a rotating file; the deployment guidance is 14 days for application
+logs, and operators MUST NOT ship startup output (which carries the one-time
+setup code and server ID) to a shared log aggregator.
+
+The owner audit log is retained by count (newest 10,000 rows) **and** by time:
+`SYNA_AUDIT_RETENTION_DAYS` defaults to 90 and is clamped to 30–90 days, so a
+typo cannot extend it or disable cleanup. The sweep runs at startup and every
+five minutes, in bounded 500-row batches. Owner audit rows carry Syna IDs and
+bounded metadata JSON because the relay owner must be able to review owner
+actions; they never carry IP addresses. The administrative `admin_audit` table
+described in the schema section may store `source_ip_hash`; that hash is
+derived from the same **per-boot** key and truncated to 32 bits, so it cannot be
+correlated across restarts. Hashes written by older releases used a stable
+server seed and a full-length digest; they remain in old databases, are
+meaningless for correlation, and are not migrated (a migration would have to
+retain the linking property to be useful).
+
+**Subpoena and disclosure surface.** A server operator who receives a legal
+request can disclose, at most: registration identities and public keys, display
+names, group names and rosters, delivery metadata (sender/recipient mailbox,
+message sizes, timestamps, sequence numbers), attachment/blob metadata, avatar
+images, invite and ban records, the owner audit rows above, and any access logs
+their own deployment enabled. Message bodies, attachment bytes, MLS group
+ciphertext, and private keys are ciphertext or absent. Application logs do not
+add a second copy of the social graph: they carry per-boot labels and no stable
+identifiers, and the relay does not log endpoint URLs, tokens, or IP addresses.
+Backups contain the database, blobs, avatars, and TLS/server keys; operators
+MUST encrypt backups and treat them as the same disclosure surface.
+
 **M1 group log retention.** `SYNA_GROUP_LOG_RETENTION_DAYS` sets the relay-side
 retention window for group log ciphertext. It defaults to `180`; `0` disables the
 sweep. The server sweeps at startup, every five minutes in the executable, and
@@ -954,6 +1003,16 @@ CREATE TABLE admin_audit (
  target_type TEXT, target_id TEXT, request_id TEXT,
  source_ip_hash BLOB, details_json TEXT, created_at INTEGER NOT NULL
 ) STRICT;
+```
+
+`admin_audit` is the target admin API's table, not shipped in v1. When it is
+implemented, `source_ip_hash` MUST be produced by
+`server/src/redact.rs::ip_fingerprint`: a keyed hash under the per-boot log key,
+truncated to 8 hex characters. It is for abuse correlation within one process
+run only. Rows written by an older build that hashed the address with the
+stable server seed or stored a full 32-byte digest are left untouched; they
+cannot be re-linked to current fingerprints and MUST NOT be treated as a
+continuing identity trail (migration note, 2026-12-10).
 
 CREATE TABLE reports (
  id TEXT PRIMARY KEY,
@@ -1016,8 +1075,9 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Server/group profile | current signed row; no history beyond audit metadata (180 days) |
 | Badge attestation | until replaced/expired; retain exact bytes 180 days after removal for audit |
 | Voice blob media metadata | with the blob row; purged with the committed/pending blob |
+| Audit log (owner actions) | newest 10,000 rows **and** 30–90 days (`SYNA_AUDIT_RETENTION_DAYS`, default 90; clamped) |
 | Admin audit / report | 180 days |
-| Logs | 14 days |
+| Logs | 14 days (application); access logs opt-in and ≤24 h; may hold redacted per-boot labels only |
 
 Deletion in every row above is logical deletion: SQLite `DELETE` removes the row from the
 live database, but freed pages, the WAL, filesystem snapshots, and backups are not
@@ -1157,6 +1217,38 @@ Retired or unregistered endpoints receive no further wakes. `failure_count`,
 they are never returned by an API and never include the endpoint URL. Wake payloads
 are hints only: the app still fetches and decrypts over its authenticated
 WebSocket/REST path, so a push cannot duplicate or replace a notification.
+
+**Push metadata and endpoint rotation (MET-06).** The wake request is fixed:
+`PUSH_WAKE_BODY` is the 13-byte constant `{"wake":true}`, with a fixed
+`content-type` and `ttl: 300` and *no other headers*. A unit test builds the
+request and asserts the header set, body length, and absence of identity,
+server, mailbox, group, or message values. The distributor therefore learns the
+device endpoint (the capability URL), wake timing and frequency, and the
+source IP of the relay's outbound POST — and nothing about who or what triggered
+the wake. That residual is documented in
+[threat-model.md](threat-model.md) §11 and [adr/0004](adr/0004-push-foreground-service.md);
+the app still uses the foreground-service WebSocket path when UnifiedPush is
+absent or disabled, so disabling pushes changes the delivery mechanism, not the
+ability to receive messages.
+
+Endpoint rotation: the client registers a **new** endpoint whenever the
+distributor issues one (reinstall, provider update, distributor re-registration)
+and replaces the old row in one transaction; the relay retires an endpoint after
+10 consecutive failures or a 7-day failure streak. Operators and client
+implementers SHOULD also force re-registration at least every 30 days. The
+`DELETE /v1/push` route is the server-side disable path and is idempotent.
+
+**Push disable switch (client).** The shipped Android client does not yet expose
+a user-visible "turn off push notifications" control: it unregisters the relay
+endpoint and the distributor connector on sign-out, server removal, or
+distributor unregistration (`SynaRepository.onUnifiedPushUnregistered`,
+`UnifiedPushRegistration.unregister`), but a signed-in user cannot disable it
+while keeping the foreground service. This is a documented gap tracked under
+MET-06 (`in-progress`); the required behaviour is a Settings → Notifications
+switch that unregisters the connector instance, calls `DELETE /v1/push`, clears
+`PushRegistrationStatus`, and leaves the foreground service as the delivery
+path. Users who need no push today can uninstall/disable the distributor, which
+removes the endpoint at the next registration attempt.
 
 The wake POST is deliberately unencrypted because it carries no message content. This
 works with distributors that accept plain wake bodies, such as ntfy with anonymous write
