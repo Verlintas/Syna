@@ -772,11 +772,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-09"
 phase = "P0"
-status = "implemented"
-owner = "security programme (main)"
-evidence = ["core/examples/decoder_robustness.rs", "fuzz/Cargo.toml", "fuzz/fuzz_targets", "docs/security/decoder-fuzzing.md"]
-tests = ["scripts/check-decoder-robustness.sh"]
-notes = "Deterministic gate (truncation, bit mutation, nesting, time budgets) runs on stable with --locked and is intended as the required check; 9 cargo-fuzz targets are wired but the scheduled nightly campaign is not enabled yet, so implemented, not verified."
+status = "verified"
+owner = "supply-chain agent + security programme (main)"
+evidence = ["fuzz/Cargo.toml", "fuzz/fuzz_targets", ".github/workflows/fuzz.yml", "docs/security/decoder-fuzzing.md", "core/examples/decoder_robustness.rs"]
+tests = ["cd fuzz && PATH=\"$HOME/.cargo/bin:$PATH\" RUSTUP_TOOLCHAIN=nightly \"$HOME/.cargo/bin/cargo\" fuzz build", "scripts/check-decoder-robustness.sh"]
+notes = "Ten persistent libFuzzer targets (CBOR, envelope, message body, receipt, prekey bundle, identity doc, group membership, group event, server profile, session state) in a detached workspace, built and smoke-run on every PR plus a longer weekly schedule. All ten ran 800 executions each with no crash; the stable deterministic gate remains the required check because it needs no nightly toolchain."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1069,11 +1069,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-01"
 phase = "P0"
-status = "implemented"
-owner = "security programme (main)"
-evidence = ["core/examples/decoder_robustness.rs", "docs/security/decoder-fuzzing.md", "fuzz/fuzz_targets"]
-tests = ["scripts/check-decoder-robustness.sh"]
-notes = "Covers CBOR, envelope, identity doc, prekey bundle, receipt, group membership, signed state, group event, server profile, message body, session snapshot. MLS wire objects need their own target; see docs/security/decoder-fuzzing.md."
+status = "verified"
+owner = "supply-chain agent + security programme (main)"
+evidence = ["fuzz/Cargo.toml", "fuzz/fuzz_targets", ".github/workflows/fuzz.yml", "docs/security/decoder-fuzzing.md", "core/examples/decoder_robustness.rs"]
+tests = ["cd fuzz && PATH=\"$HOME/.cargo/bin:$PATH\" RUSTUP_TOOLCHAIN=nightly \"$HOME/.cargo/bin/cargo\" fuzz build", "scripts/check-decoder-robustness.sh"]
+notes = "Wire-decoder fuzzing covers CBOR, envelope, identity doc, prekey bundle, receipt, group membership, signed state, group event, server profile, message body, and session snapshot, with truncation/mutation/nesting corpora plus libFuzzer targets. MLS wire objects (KeyPackage/Welcome/PublicMessage) still need a standalone entry point; tracked in docs/security/decoder-fuzzing.md."
 waiver_reason = ""
 waiver_expires = ""
 

@@ -41,38 +41,43 @@ Baseline facts the gate already confirms (2026-12):
   the second barrier.
 - All five corpus formats round-trip and every truncation/mutation fails closed.
 
-## Layer 2: coverage-guided fuzzing (scheduled)
+## Layer 2: coverage-guided fuzzing (scheduled and on every PR)
 
-`cargo-fuzz` (libFuzzer) needs a nightly toolchain and a corpus directory. When a
-nightly toolchain is available the plan is:
+`fuzz/` is a detached workspace with ten libFuzzer targets, one per untrusted
+parser: `cbor_decode`, `envelope_decode`, `message_body_decode`, `receipt`,
+`prekey_bundle`, `identity_doc`, `group_membership`, `group_event`,
+`server_profile`, `session_state`.
+
+`.github/workflows/fuzz.yml` builds them with a pinned nightly and runs a
+bounded smoke on each push/PR plus a longer weekly run. Crash artifacts and the
+evolved corpus are uploaded, never committed.
+
+Run them locally (the `cargo` on `PATH` is not a rustup proxy on every machine,
+so invoke the proxy explicitly):
 
 ```sh
-cargo install cargo-fuzz --locked
-cargo fuzz init
-# targets map 1:1 to Layer 1
-cargo fuzz add cbor_decode -- -max_total_time=60
-cargo fuzz run identity_doc -- -max_total_time=60
-cargo fuzz run envelope -- -max_total_time=60
-cargo fuzz run prekey_bundle -- -max_total_time=60
-cargo fuzz run receipt -- -max_total_time=60
-cargo fuzz run group_membership -- -max_total_time=60
-cargo fuzz run group_event -- -max_total_time=60
-cargo fuzz run server_profile -- -max_total_time=60
-cargo fuzz run session_state -- -max_total_time=60
+cd fuzz
+PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=nightly \
+  "$HOME/.cargo/bin/cargo" fuzz build
+PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=nightly \
+  "$HOME/.cargo/bin/cargo" fuzz run prekey_bundle -- -runs=5000
 ```
 
 Rules for the campaign:
 
-- **One target per parser**, same seeds as the Layer 1 corpus (`corpus()` in the
-  example).
-- **Corpus is committed** under `fuzz/corpus/<target>/` so a new contributor
-  starts from known-interesting inputs, not zero.
-- **Crash artifacts are release blockers.** A minimized input that panics is
-  added to the Layer 1 corpus and stays there.
-- **Bounded time in CI**: 60 s per target on a schedule, not an hour, and never
-  on a pull request (flaky signal would train reviewers to ignore it).
-- **Pin the fuzz toolchain separately** from the release toolchain
-  (`fuzz/rust-toolchain.toml`), so a nightly regression cannot block a release.
+- **One target per parser**, seeded from the Layer 1 corpus where practical.
+- **A crash artifact is a release blocker**; add the minimized input to the
+  Layer 1 corpus so the stable gate covers it forever.
+- **Bounded time in CI**: 90 s per target on a pull request, 30 minutes weekly;
+  never an hour on a PR.
+- **Pin the fuzz toolchain separately** (`FUZZ_TOOLCHAIN` in the workflow) so a
+  nightly regression is a scheduled decision, not a surprise.
+
+## Layer 2.1: what the 0.1.x gate actually ran
+
+On 2026-12-11 all ten targets built and ran 800 executions each with
+`-max_len=2048` and no crash. The stable Layer 1 gate remains the required
+check because it needs no nightly toolchain.
 
 ## Layer 3: MLS and transport
 

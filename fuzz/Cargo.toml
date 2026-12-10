@@ -40,6 +40,55 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "receipt"
+path = "fuzz_targets/receipt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prekey_bundle"
+path = "fuzz_targets/prekey_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "identity_doc"
+path = "fuzz_targets/identity_doc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "group_membership"
+path = "fuzz_targets/group_membership.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "group_event"
+path = "fuzz_targets/group_event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_profile"
+path = "fuzz_targets/server_profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_state"
+path = "fuzz_targets/session_state.rs"
+test = false
+doc = false
+bench = false
+
 # Detach from the main workspace: fuzz targets only build on nightly with
 # libFuzzer and must never be part of `cargo build --workspace`.
 #

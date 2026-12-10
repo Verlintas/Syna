@@ -3,7 +3,8 @@ name: Fuzz smoke
 # SUP-09: bounded fuzz smoke on every push/PR, plus a longer periodic run.
 #
 # The targets live in fuzz/ (a detached workspace) and cover attacker-reachable
-# decoders: canonical CBOR, envelopes, and encrypted message bodies. Fuzz
+# decoders: CBOR, envelopes, message bodies, receipts, prekey bundles, identity
+# documents, group membership/events, server profiles, and session snapshots. Fuzz
 # targets exercise parsers owned by PRO-09/TST-01; this workflow only wires them
 # into CI and keeps the runs bounded so a pull request does not spend hours.
 #
@@ -28,7 +29,7 @@ env:
   # libFuzzer needs nightly; pin the date so a fresh nightly regression is a
   # scheduled decision, not a surprise on an unrelated pull request.
   FUZZ_TOOLCHAIN: "nightly-2026-12-09"
-  FUZZ_TARGETS: "cbor_decode envelope_decode message_body_decode"
+  FUZZ_TARGETS: "cbor_decode envelope_decode message_body_decode receipt prekey_bundle identity_doc group_membership group_event server_profile session_state"
 
 jobs:
   smoke:
