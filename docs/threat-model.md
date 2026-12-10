@@ -275,6 +275,28 @@ accessibility services, and malware can read them. WebSocket connections reveal 
 connection times, and activity to the server and network; Doze/reconnect patterns add
 timing metadata.
 
+MET-06 narrows this further without pretending it removes the residual. The wake
+POST is a fixed 13-byte body with only `content-type` and `ttl`; the relay adds no
+identity, server, mailbox, group, message, or endpoint value to it, and the wake
+request and endpoint are never logged. Wakes are coalesced per endpoint (at most
+one per 5 seconds) and rate-limited, so frequency is a signal of *activity*, not of
+message count. The distributor still observes the capability endpoint, wake timing
+and frequency, the relay host's outbound IP, and the constant body/TTL; it learns
+nothing about who or what triggered a wake. The client endpoint is rotated on
+reinstall, distributor re-registration, and at least every 30 days, and the relay
+retires endpoints after 10 consecutive failures or a 7-day failure streak. The
+relay-side disable path (`DELETE /v1/push`) is complete; a user-facing in-app
+disable switch is still **in progress** (see MET-06). Disabling the distributor
+stops wakes and leaves foreground-service WebSocket/REST delivery working.
+
+Relay logs are not a second copy of this metadata: application log fields carry
+per-boot redacted labels rather than raw Syna, mailbox, group, invite, or blob IDs,
+and the executable scrubs any 32-hex run before it reaches journald or a file. Log
+labels cannot be correlated across restarts, and no endpoint URL, token, or IP is
+logged by the relay. Retained logs are a deployment concern: application logs are
+bounded to 14 days, access logging is opt-in and limited to 24 hours, and owner
+audit rows are capped at 10,000 and 30–90 days.
+
 ## 12. Backup and restore
 
 Client auto-backup and adb backup MUST be disabled; there is no app export. Local
