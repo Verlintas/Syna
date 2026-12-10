@@ -1080,11 +1080,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-02"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Ratchet property tests — assign a phase and owner."
+status = "verified"
+owner = "protocol agent + security programme (main)"
+evidence = ["core/tests/session_resilience.rs", "core/tests/ratchet_vectors.rs", "core/src/session.rs"]
+tests = ["cargo test --locked -p syna-core --test session_resilience", "cargo test --locked -p syna-core --test ratchet_vectors"]
+notes = "Out-of-order and delayed delivery, replay (including a replayed init), forged ratchet headers, pending-encryption restore, explicit reset, the 1,000/chain and 2,000 total skipped-key bounds, and a message number past MAX_SKIP are covered; fixed KAT vectors pin the ratchet derivation."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1124,11 +1124,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-06"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Backup tests — assign a phase and owner."
+status = "verified"
+owner = "backup agent"
+evidence = ["server/src/seal.rs", "server/src/restore.rs", "server/src/backup.rs", "scripts/restore-drill.sh"]
+tests = ["cargo test --locked -p syna-server --lib seal", "cargo test --locked -p syna-server --lib restore", "scripts/restore-drill.sh"]
+notes = "Encryption round-trip, wrong passphrase, tampered frames, manifest MAC, schema-downgrade rejection, TLS key/cert pairing, and a full drill that seals a live relay, refuses a bad passphrase and a flipped bit, restores, and boots with the same identity."
 waiver_reason = ""
 waiver_expires = ""
 
