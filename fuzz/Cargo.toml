@@ -42,4 +42,15 @@ bench = false
 
 # Detach from the main workspace: fuzz targets only build on nightly with
 # libFuzzer and must never be part of `cargo build --workspace`.
+#
+# fuzz/Cargo.lock is its own lockfile (a detached workspace cannot share the
+# main one). It is seeded by copying the root Cargo.lock and letting cargo add
+# libfuzzer-sys/arbitrary, so the decoder crates under test match the shipped
+# versions. Regenerate it after a root Cargo.lock bump:
+#
+#   cp Cargo.lock fuzz/Cargo.lock && (cd fuzz && cargo +nightly metadata --format-version 1 >/dev/null)
+#
+# `cargo fuzz build` in CI will update it if it is stale; the workflow does not
+# run `--locked` on purpose so a nightly-only dependency resolution is not a
+# hard failure on an unrelated PR.
 [workspace]
