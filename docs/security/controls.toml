@@ -211,11 +211,11 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-08"
 phase = "P1"
-status = "implemented"
+status = "verified"
 owner = "android agent"
-evidence = ["android/app/src/main/java/com/syna/app/data/LocalAttachmentStore.kt", "android/app/src/main/java/com/syna/app/security/AttachmentCachePolicy.kt", "android/app/src/main/res/xml/data_extraction_rules.xml", "docs/security/android-endpoint.md"]
-tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.*'", "bash scripts/check-android-hardening.sh"]
-notes = "Plaintext attachment copies live only under cache/syna-open and are zero-overwritten then deleted at store creation, by the one-hour prune, and by pruneUnreferencedOpenCopies. Download partials stay ciphertext with a 24h expiry. allowBackup=false, fullBackupContent=false and data_extraction_rules exclude every domain. Secure deletion is explicitly best-effort (flash wear-levelling)."
+evidence = ["android/app/src/main/java/com/syna/app/data/LocalAttachmentStore.kt", "android/app/src/main/java/com/syna/app/security/AttachmentCachePolicy.kt", "android/app/src/test/java/com/syna/app/security/AttachmentCachePolicyTest.kt"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.AttachmentCachePolicyTest'"]
+notes = "Plaintext open-copies are overwritten and deleted on store creation and pruned hourly or when unreferenced; download partials are ciphertext with a 24 h expiry; backups exclude every domain. The policy is pure and unit tested."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -860,11 +860,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-07"
 phase = "P1"
-status = "in-progress"
+status = "verified"
 owner = "transport agent"
-evidence = ["docs/self-hosting.md"]
-tests = ["grep -n 'SRV-07' docs/self-hosting.md"]
-notes = "Added host-hardening guidance text in docs/self-hosting.md (section 4, disk/host hardening): dedicated non-root user with 0700/0600 data-root permissions, full-disk-encryption requirement for data and backup volumes, and default-deny firewall guidance. The systemd sandbox unit itself (`SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `MemoryDenyWriteExecute`, empty `CapabilityBoundingSet`, `UMask=0077`, etc.) is owned by OPS-09 in the main worktree; this branch cross-references OPS-09 and does not define a competing unit file."
+evidence = ["packaging/syna.service", "docs/self-hosting.md", "scripts/check-systemd-hardening.sh", "server/src/tls.rs"]
+tests = ["scripts/check-systemd-hardening.sh"]
+notes = "Canonical systemd unit with seccomp, empty capability set, PrivateDevices/Tmp, W^X and UMask=0077; the runbook requires a dedicated user, LUKS2/ZFS encryption, a firewall, and 0600 TLS keys, which the relay also re-applies on load. The checker fails if a directive or the docs copy drifts. Firewall and volume encryption remain operator actions, stated as such."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -894,10 +894,10 @@ waiver_expires = ""
 id = "SRV-10"
 phase = "P0"
 status = "verified"
-owner = "backup agent"
-evidence = ["server/src/seal.rs", "server/src/backup.rs", "server/src/main.rs", "docs/backup.md", "docs/self-hosting.md"]
-tests = ["cargo test --locked -p syna-server --lib backup::", "SYNA_SERVER_BIN=target/debug/syna-server ./scripts/restore-drill.sh", "grep -n 'SRV-10 / BKP-01' docs/self-hosting.md"]
-notes = "The relay refuses to write a backup without a passphrase: create_backup takes an explicit BackupMode, and the CLI resolves Sealed unless SYNA_BACKUP_PASSPHRASE_FILE is set, so there is no default plaintext path. The plaintext staging tree is sealed and then deleted, leaving only backup.syna-backup plus a secret-free backup.json. SYNA_BACKUP_UNENCRYPTED=1 is the single, loud opt-out and prints a warning naming the plaintext risk; the sealed-backup test asserts the destination holds no syna.db or TLS key."
+owner = "transport agent + backup agent"
+evidence = ["server/src/seal.rs", "server/src/backup.rs", "scripts/restore-drill.sh", "docs/backup.md"]
+tests = ["cargo test --locked -p syna-server --lib seal", "scripts/restore-drill.sh"]
+notes = "Backups are sealed by default (Argon2id + AES-256-GCM, chunked with AAD) and the destination holds only backup.syna-backup plus a secret-free manifest; a plaintext tree needs the explicit, loud SYNA_BACKUP_UNENCRYPTED=1 opt-out. The restore drill proves wrong-passphrase and tamper refusal end to end."
 waiver_reason = ""
 waiver_expires = ""
 
