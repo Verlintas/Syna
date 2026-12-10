@@ -21,6 +21,8 @@ permissions:
   contents: write
   actions: read
   id-token: write
+  # SUP-12: required for actions/attest-build-provenance.
+  attestations: write
 
 jobs:
   attach:
@@ -221,6 +223,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           SERVER_VERSION: ${{ steps.release.outputs.server_version }}
           DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
+          TAG_COMMIT: ${{ steps.release.outputs.commit }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
@@ -237,6 +240,12 @@ jobs:
           cp release-assets/android/apksigner-verify.txt "$STAGE/"
           cp release-assets/android/aapt-badging.txt "$STAGE/"
           cp release-assets/android/build-info.json "$STAGE/build-info-android.json"
+          SBOM="$(find release-assets/android -maxdepth 1 -type f -name 'sbom-rust-*.cdx.json' -print -quit)"
+          [ -n "$SBOM" ] || fail "the Android release run has no Rust SBOM"
+          git show "${TAG_COMMIT}:Cargo.lock" | python3 scripts/generate-sbom.py \
+            --verify "$SBOM" --lock - \
+            || fail "the release SBOM does not match the tag's Cargo.lock"
+          cp "$SBOM" "$STAGE/sbom-rust-$RELEASE_VERSION.cdx.json"
 
           if [ -n "$DESKTOP_RUN_ID" ]; then
             cp release-assets/macos/build-info.json "$STAGE/build-info-macos.json"
@@ -295,6 +304,24 @@ jobs:
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/attach-release-assets.yml@${GITHUB_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             release-assets/out/SHA256SUMS
+
+      # SUP-12: publish SLSA build provenance for every staged release asset.
+      # Keyless OIDC ties the attestation to this workflow run; it still trusts
+      # the GitHub account and repository permissions, which docs/release.md
+      # states explicitly.
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: release-assets/out/*
+
+      - name: Verify the attestations we just published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify release-assets/out/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/attach-release-assets.yml"
 
       - name: Create or update a draft only, never a published release
         env:
