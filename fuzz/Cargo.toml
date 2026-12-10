@@ -1,0 +1,45 @@
+[package]
+name = "syna-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# SUP-09: bounded decoder fuzz smoke. Targets exercise the parsers that accept
+# attacker-controlled bytes; they must panic-free and OOM-safe on any input.
+# Full corpus runs are periodic; CI runs a short bounded smoke (see
+# .github/workflows/fuzz.yml). TST-01/PRO-09 own growing this corpus.
+[dependencies]
+libfuzzer-sys = "0.4"
+syna-core = { path = "../core" }
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "cbor_decode"
+path = "fuzz_targets/cbor_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope_decode"
+path = "fuzz_targets/envelope_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message_body_decode"
+path = "fuzz_targets/message_body_decode.rs"
+test = false
+doc = false
+bench = false
+
+# Detach from the main workspace: fuzz targets only build on nightly with
+# libFuzzer and must never be part of `cargo build --workspace`.
+[workspace]
