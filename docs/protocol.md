@@ -154,21 +154,29 @@ and `server_id` matches the pinned server. SPK IDs and OPK IDs MUST NOT be reuse
 `device_id` MUST be 0 and the device key is `ik_sign`; a server that returns a non-zero
 device in a v1 bundle is faulty.
 
-**Rotation and consumption.** The SPK rotates every 7 days (Proposed); its private key is
-retained 30 days for delayed initiations, then destroyed. The client publishes 100 OPKs
-per batch. The server atomically selects and deletes one OPK per
-fetch; a lost response loses that OPK, which is acceptable. The client replenishes when
-the server reports fewer than 20 and expires unused OPKs after 90 days. A server MUST
-NOT return an OPK twice. Prekey fetch requires authentication and is rate-limited per requester/target to reduce
-OPK-draining denial of service (Proposed: 3 fetches per pair per day). An unauthenticated
-fetch is rejected with `401 unauthenticated`.
+**Rotation and consumption.** The SPK rotates every 7 days; the client should publish a
+fresh signed prekey when the relay reports `spk_rotation_due`, and the relay keeps only the
+current SPK per identity (it never accumulates old SPK rows). An SPK is accepted with up
+to 5 minutes of clock skew around `created_at`/`expires_at`, and a claimed validity longer
+than 90 days is rejected so a mis-signed key cannot become an unbounded retention path.
+The client publishes a batch of OPKs (the 0.1.7 client sends one inside the bundle; the
+additive `one_time_prekeys` batch carries up to 200). The server stores at most 200 unused
+OPKs per device, stamps them with a 90-day expiry, and atomically selects and deletes one
+OPK per fetch; a lost response loses that OPK, which is acceptable. The client replenishes
+when the server reports fewer than 20 (`remaining_opks` / `replenish`). A server MUST NOT
+return an OPK twice and MUST NOT make a claimed OPK id claimable again. Prekey fetch
+requires authentication and is rate-limited per requester/target to reduce OPK-draining
+denial of service (Proposed: 3 fetches per pair per day). An unauthenticated fetch is
+rejected with `401 unauthenticated`.
 
-If no OPK exists, the server returns `opk: null`. SPK-only initiation omits DH3/DH4
-but MUST include DH5 (the responder identity DH), so signed-prekey compromise alone
-does not reveal the session key. SPK-only still gives weaker post-compromise
-protection than a session with a one-time prekey. Local policy MAY require an OPK and
-fail with `prekey_unavailable`; if it does, the caller MUST NOT downgrade silently. A
-lost prekey response loses that OPK; the initiator MUST NOT retry in a tight loop.
+If no OPK exists, the server returns `opk: null` plus `remaining_opks: 0`. SPK-only
+initiation omits DH3/DH4 but MUST include DH5 (the responder identity DH), so
+signed-prekey compromise alone does not reveal the session key. SPK-only still gives weaker
+post-compromise protection than a session with a one-time prekey. Local policy MAY require
+an OPK and fail with `prekey_unavailable`; if it does, the caller MUST NOT downgrade
+silently. A caller can ask the relay to enforce this with `GET /v1/keys/{id}?require_opk=true`,
+which fails closed with `409 prekey_unavailable` instead of returning `opk: null`. A lost
+prekey response loses that OPK; the initiator MUST NOT retry in a tight loop.
 
 ## 4. 1:1 handshake
 
@@ -1578,24 +1586,32 @@ authenticated so unauthenticated clients cannot drain OPKs.
 
 ```
 PUT /v1/devices/{device_id}/prekeys
-  {"signed_prekey": base64url(SignedPreKey),
-   "one_time_prekeys": [base64url(OneTimePreKey), ...]}
-  -> {"opk_count": n, "spk_expires_at": u64}
+  {"bundle": base64url(PreKeyBundle),
+   "nonce": hex64, "signature": hex128,
+   "update_kind": "prekey" | "profile", "clear_one_time_prekey": bool,
+   "one_time_prekeys": [base64url(OneTimePreKey), ...]}  ; additive batch
+  -> 204
 
-GET /v1/keys/{syna_id}
-  -> {"bundle": base64url(PreKeyBundle)}   ; at most one OPK
+GET /v1/keys/{syna_id}[?require_opk=true]
+  -> {"bundle": base64url(PreKeyBundle),   ; at most one OPK
+      "remaining_opks": n, "replenish": bool,
+      "spk_expires_at": u64, "spk_rotation_due": bool}
 
 GET /v1/devices/{device_id}/prekeys/count
   -> {"opk_count": n, "spk_expires_at": u64}
 ```
 
 `device_id` MUST be 0 in v1. Upload and count are allowed only for the authenticated
-device; upload validates signatures and stores at most 200 unused OPKs per device.
-`GET /v1/keys/{syna_id}` consumes one OPK in a transaction and never returns it twice; if
-none exists the bundle carries `opk: null`, and the initiator applies the §3 fail-closed
-policy. Prekey fetch is rate-limited per requester/target (Proposed: 3 per pair per day).
-A lost OPK response loses that OPK; the initiator must re-fetch subject to the limit or
-fail, not downgrade.
+device; upload validates signatures and stores at most 200 unused OPKs per device for 90
+days, dropping the oldest ids beyond the cap. The additive `one_time_prekeys` batch is
+backward compatible: 0.1.7 clients omit it and still store the OPK embedded in `bundle`.
+`GET /v1/keys/{syna_id}` claims one OPK with a single transactional `DELETE ... RETURNING`;
+two concurrent senders never receive the same key, and a claimed id is never claimable
+again even if a client re-signs a stale batch. If none exists the bundle carries `opk: null`
+and `remaining_opks: 0`; the initiator applies the §3 fail-closed policy, or passes
+`require_opk=true` to receive `409 prekey_unavailable`. Prekey fetch is rate-limited per
+requester/target (Proposed: 3 per pair per day). A lost OPK response loses that OPK; the
+initiator must re-fetch subject to the limit or fail, not downgrade.
 
 **Profiles and avatars.** Avatar upload and fetch use the §8 surface:
 

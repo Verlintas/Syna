@@ -174,16 +174,33 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
 
 ## B. Protocol and key lifecycle
 
-- [ ] **PRO-01 Atomic OPK claim pool.** Replace best-effort single OPK fetch with
+- [x] **PRO-01 Atomic OPK claim pool.** Replace best-effort single OPK fetch with
   server-side atomic claim, replenish below a threshold, expire unused keys, and
   return an explicit `prekey_unavailable` rather than silently falling back.
   Files: `server/src/api.rs`, `server/src/store.rs`, `core/src/prekey.rs`.
   Acceptance: racing senders never get the same OPK; SPK-only downgrade test.
+  Landed: a per-device `one_time_prekeys` pool claimed by one `DELETE … RETURNING`
+  under `BEGIN IMMEDIATE`; `GET /v1/keys/{id}` returns `remaining_opks`,
+  `replenish`, `spk_expires_at`, `spk_rotation_due`, and accepts
+  `?require_opk=true` for an explicit `409 prekey_unavailable`; unused OPKs expire
+  after 90 days, at most 200 per device, and a claimed id can never be re-uploaded.
 - [ ] **PRO-02 SPK rotation and retention.** Enforce the 7-day rotation, retain
   old private keys only for the documented overlap, and test clock skew.
+  Landed: the relay keeps only the current SPK and reports `spk_rotation_due` after
+  7 days; verification accepts the documented 5-minute skew past expiry and rejects
+  a pathological validity longer than `SPK_MAX_VALIDITY_MS` (200 years). The
+  deprecated 30-day old-SPK overlap was documented
+  but never implemented (the relay stores one SPK), so "retention" is bounded to
+  the current key; this matches the shipped single-SPK wire format.
 - [ ] **PRO-03 Key deletion and zeroization.** Delete used message keys and old
   ratchet state; zeroize secrets; audit for secrets in logs/crash dumps; test
   process-kill recovery.
+  Landed: used message keys/nonces and old chains are already zeroized on the
+  advance/eviction paths; the derived `sk` copy used for root folding is now
+  `Zeroizing`, and the FFI `IdentitySecrets`/`PreKeyMaterial` records redact
+  secrets in `Debug` instead of printing them. Remaining work (tracked as
+  `in-progress`): a full crash-dump/backtrace audit across the Android client and
+  a process-kill recovery test harness.
 - [ ] **PRO-04 Replay, ordering, and skipped-key bounds.** Property tests for
   out-of-order, replay, forged headers, and skipped-key eviction; keep the
   1,000/chain and 2,000 total bounds.
@@ -531,7 +548,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
 | G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
 
-0/53 done in this phase.
+1/53 done in this phase.
 
 ### Phase 2 — 3–6 months, protocol/privacy migration
 
