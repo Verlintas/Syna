@@ -419,6 +419,21 @@ for extra in build-info.json native-libs-sha256.txt signing-cert-sha256.txt apks
         cp "$ANDROID_STAGE/$extra" "$STAGE/"
     fi
 done
+# SUP-02: publish the Rust SBOM next to the binaries. Regenerate it from the
+# tagged Cargo.lock when the Android stage did not produce one, so a local
+# release path cannot silently ship without an SBOM.
+SBOM="$ANDROID_STAGE/sbom-rust-$VERSION_NAME.cdx.json"
+if [ ! -f "$SBOM" ]; then
+    release_note "==> Generating Rust SBOM for $VERSION_NAME"
+    python3 "$REPO_ROOT/scripts/generate-sbom.py" \
+        --output "$STAGE/sbom-rust-$VERSION_NAME.cdx.json"
+    python3 "$REPO_ROOT/scripts/generate-sbom.py" --verify \
+        "$STAGE/sbom-rust-$VERSION_NAME.cdx.json" --lock "$REPO_ROOT/Cargo.lock"
+else
+    cp "$SBOM" "$STAGE/"
+    python3 "$REPO_ROOT/scripts/generate-sbom.py" --verify \
+        "$STAGE/sbom-rust-$VERSION_NAME.cdx.json" --lock "$REPO_ROOT/Cargo.lock"
+fi
 
 python3 - "$STAGE" <<'PY'
 import hashlib
