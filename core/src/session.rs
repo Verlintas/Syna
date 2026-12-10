@@ -1054,10 +1054,10 @@ pub fn initiate(
         .map_err(|_| SessionError::Authentication)?;
     let shared = Zeroizing::new(ratchet.diffie_hellman(&bundle.signed_prekey.public)?);
     let ratchet_public = ratchet.public_bytes();
-    let sk_key: [u8; KEY_LEN] = sk
-        .as_slice()
-        .try_into()
-        .map_err(|_| SessionError::InvalidHandshake)?;
+    // The root-fold input is a copy of `sk`; wipe it on every path.
+    let sk_key = Zeroizing::new(
+        <[u8; KEY_LEN]>::try_from(sk.as_slice()).map_err(|_| SessionError::InvalidHandshake)?,
+    );
     let (root, send_chain) = kdf_root(&sk_key, &shared)?;
 
     Ok(Initiation {
@@ -1175,10 +1175,10 @@ pub fn accept(
         .open(&nonce, &aad, &initiation.ciphertext)
         .map_err(|_| SessionError::Authentication)?;
     let shared = Zeroizing::new(signed_prekey.diffie_hellman(&handshake.ratchet_public)?);
-    let sk_key: [u8; KEY_LEN] = sk
-        .as_slice()
-        .try_into()
-        .map_err(|_| SessionError::InvalidHandshake)?;
+    // The root-fold input is a copy of `sk`; wipe it on every path.
+    let sk_key = Zeroizing::new(
+        <[u8; KEY_LEN]>::try_from(sk.as_slice()).map_err(|_| SessionError::InvalidHandshake)?,
+    );
     let (root, recv_chain) = kdf_root(&sk_key, &shared)?;
 
     let _ = now_ms;
