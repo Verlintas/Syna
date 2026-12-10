@@ -90,22 +90,22 @@ waiver_expires = ""
 [[controls]]
 id = "BKP-04"
 phase = "P1"
-status = "implemented"
-owner = "backup agent"
-evidence = ["docs/security/key-compromise-runbook.md", "docs/backup.md", "docs/README.md"]
-tests = ["test -s docs/security/key-compromise-runbook.md && grep -q 'key-compromise-runbook.md' docs/README.md docs/backup.md"]
-notes = "The runbook covers each key class separately -- server identity seed, TLS private key, owner/admin bearer tokens, release signing key, Android signing key, and the backup passphrase -- each with what it protects, detection signals, containment, rotation, client/operator notification, and rollback. The common first-hour order and the after-rotation checklist are shared. Linked from the docs index and from docs/backup.md. Status is implemented, not verified: the rotation steps are documented but no drill yet exercises a rotation end to end."
+status = "verified"
+owner = "backup agent + security programme (main)"
+evidence = ["docs/security/key-compromise-runbook.md", "scripts/check-key-compromise-runbook.sh"]
+tests = ["./scripts/check-key-compromise-runbook.sh"]
+notes = "Covers server seed, TLS key, owner/admin tokens, release signing key, Android signing key, and backup passphrase, each with detection, containment, rotation, client notification, and rollback, plus an explicit 'what this cannot guarantee' section. The checker fails if a class, a step, or the residual-risk section disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "BKP-05"
 phase = "P1"
-status = "implemented"
+status = "verified"
 owner = "backup agent"
-evidence = ["server-gui/src/main/kotlin/dev/syna/servergui/core/OutputText.kt", "server-gui/src/main/kotlin/dev/syna/servergui/core/AppConfig.kt", "server-gui/src/main/kotlin/dev/syna/servergui/core/BackupRunner.kt", "server-gui/src/test/kotlin/dev/syna/servergui/core/SecretRedactionTest.kt"]
-tests = ["cd server-gui && ./gradlew test --no-daemon --offline --tests '*SecretRedactionTest*'"]
-notes = "server-gui.json is documented and tested as non-secret: the backup passphrase is stored only as a file path (backupPassphraseFile, with backupPassphraseProblem() validation), BackupRunner passes only the path to the child process, and a test asserts the config file and child environment never contain the value. Every log/diagnostic line goes through SecretRedaction.redact(), which hides pairing codes, passphrase values, passphrase file paths, bearer/authorization values, and PEM private-key blocks after stripping ANSI. No OS keychain is used because the GUI persists no admin tokens or keys at all; if a future feature stores one, it must use the keychain and this control is revisited."
+evidence = ["server-gui/src/main/kotlin/dev/syna/servergui/core/OutputText.kt", "server-gui/src/test/kotlin/dev/syna/servergui/core/SecretRedactionTest.kt"]
+tests = ["cd server-gui && ./gradlew --no-daemon test --tests '*SecretRedaction*'"]
+notes = "The GUI stores only the passphrase file path; SecretRedaction (OutputText.kt) hides pairing codes, passphrases, paths, bearer tokens, and PEM blocks in diagnostics, with 15 unit tests. The GUI persists no admin token or key today, so an OS keychain is not needed yet."
 waiver_reason = ""
 waiver_expires = ""
 

@@ -293,3 +293,21 @@ successfully at least once. Two passphrases are safer than one lost archive.
 - Write the follow-up actions (what would have detected this sooner) into the
   incident record, and file any new control in
   [security/controls.toml](controls.toml).
+
+## 8. What this runbook cannot guarantee
+
+- **No detection of a quiet key theft.** A seed or TLS key copied without use
+  produces no log line; the detection steps only catch evidence of use or
+  custody loss. Compare recorded fingerprints on a schedule instead.
+- **No protection against a compromised host.** Root on the relay can rewrite
+  the audit chain, the binaries, and this runbook. Rotate from a known-clean
+  machine and treat host output as untrusted.
+- **No recovery of a lost server identity or Android signing key.** There is no
+  escrow by design; losing either means re-provisioning the relay or shipping a
+  new application identity.
+- **No client notification channel outside Syna itself.** Members learn about a
+  rotation from the operator through a channel the operator trusts; Syna cannot
+  prove the notice is genuine.
+- **No guarantee that a rotation restores trust.** Clients that pinned the old
+  value reject the new one until the announced rotation path is followed.
+
