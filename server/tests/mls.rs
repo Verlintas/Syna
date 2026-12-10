@@ -1637,7 +1637,7 @@ async fn fifty_member_group_log_pagination_and_owner_commits() {
             db.execute(
                 "INSERT INTO identities (syna_id, bundle, role, created_at)
                  VALUES (?1, ?2, 'member', ?3)",
-                params![member.id().to_hex(), b"mirror-only bundle", now_ms()],
+                params![member.id().to_hex(), b"mirror-only bundle", now_ms() as i64],
             )
             .expect("register mirror-only member");
         }
