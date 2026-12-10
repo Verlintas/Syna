@@ -717,11 +717,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-04"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Replay, ordering, and skipped-key bounds — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/session.rs", "core/tests/session_resilience.rs"]
+tests = ["cargo test --locked -p syna-core --test session_resilience"]
+notes = "Replay, ordering, skipped-key bounds, and tamper are covered by existing tests plus a new one proving a message number past MAX_SKIP is rejected and the session stays usable."
 waiver_reason = ""
 waiver_expires = ""
 

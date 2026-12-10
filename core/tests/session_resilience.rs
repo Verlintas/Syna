@@ -540,3 +540,29 @@ fn used_ratchet_pubs_are_bounded_and_persisted() {
         MAX_USED_RATCHET_PUBS
     );
 }
+
+#[test]
+fn message_number_past_the_skip_bound_is_rejected_without_advancing() {
+    let (mut alice, mut bob) = session_pair();
+    let first = alice.encrypt(b"first", 3).unwrap();
+    assert_eq!(bob.decrypt(&first).unwrap(), b"first");
+
+    // Ask Bob to skip past his per-chain bound. The header is authenticated, so
+    // this is a legitimate (if hostile) sender; the receiver must refuse rather
+    // than derive and cache an unbounded number of keys.
+    let mut hostile = alice.encrypt(b"hostile", 4).unwrap();
+    hostile
+        .header
+        .ratchet
+        .as_mut()
+        .expect("ratchet header")
+        .message_number = syna_core::session::MAX_SKIP + 10;
+    assert!(matches!(
+        bob.decrypt(&hostile),
+        Err(SessionError::ReplayWindow | SessionError::Authentication)
+    ));
+
+    // The refused envelope must not leave the session unusable or half-advanced.
+    let next = alice.encrypt(b"next", 5).unwrap();
+    assert_eq!(bob.decrypt(&next).unwrap(), b"next");
+}
