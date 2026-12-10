@@ -7,6 +7,16 @@
 > pre-release deviation. Mailbox notifications use `GET /v1/events` as a TLS
 > WebSocket authenticated with the short-lived bearer token; REST polling remains
 > the fallback.
+>
+> **G3 hardening note (2026-12-10).** The event WebSocket now rejects any
+> browser `Origin`, rejects (rather than ignores) any query string so a bearer
+> token can never ride in a URL, enforces per-IP + per-identity + global
+> connection caps, bounds frame/message size, and adds a server-driven
+> ping/idle timeout. The push egress client resolves DNS at connect time and
+> drops every non-public address, closing the DNS-rebinding hole. TLS 1.3-only,
+> 0-RTT-disabled and pin consistency are asserted by `server/tests/tls_hardening.rs`.
+> The SRV-01 exporter gap below is still open; see §11 for the exact gap and the
+> two viable implementation paths.
 
 # Transport Security Baseline
 
@@ -215,3 +225,46 @@ What hybrid key exchange does and does not guarantee:
 - Reverse-proxy support matrix and trusted-header configuration.
 - Server identity rotation UX for offline clients.
 - Whether v1 ships Tor/VPN guidance or only documents the metadata boundary.
+
+## 11. RFC 9266 exporter binding — gap and paths (SRV-01)
+
+**Current state (pre-release deviation).** Auth is challenge-response signed by
+the device identity key. The `tls_exporter` field of the auth transcript
+(`core/src/auth.rs`) is filled on the client by
+`SynaRepository.exporterFor(...)`, which returns the **pinned certificate
+fingerprint bytes** (or 32 zero bytes for local HTTP). The server
+(`authenticate` in `server/src/api.rs`) compares it against its own
+`tls_fingerprint` and rejects a mismatch. This is a static, per-certificate
+value, not the RFC 9266 per-connection `tls-exporter` value produced from the
+handshake's exporter master secret. It binds auth to the pinned certificate but
+does **not** bind it to the specific TLS connection.
+
+**Why it is hard to fix in the current Android stack.** An RFC 9266 exporter is
+obtained from the finished handshake (`SSL_get_peer_finished` / the Java
+`SSLSession` "tls-exporter" channel binding, available on Android 13+/Conscrypt).
+OkHttp does not expose that value on a per-connection basis; its `Handshake`
+object exposes the peer certificate but not the exporter. Deriving one would
+require intercepting the `SSLSocket`/`SSLSession` before OkHttp wraps it.
+
+**The two viable paths.**
+
+1. **Move transport into the Rust core (preferred, clean).** Terminate TLS inside
+   the Rust client (rustls, already a dependency of the core/FFI) so the same
+   code that runs the handshake exports the RFC 9266 value and feeds it into the
+   `AuthTranscript`. This removes OkHttp from the security-critical path, makes
+   the exporter a true per-connection binding, and keeps one crypto provider.
+   Cost: a new Rust networking surface (connect, HTTP/1.1 + WebSocket framing,
+   certificate pinning) behind the FFI, and an Android transport shim.
+2. **Java-side channel binding.** Keep OkHttp but install a custom `SSLSocket`
+   factory / `Conscrypt` provider that captures the `SSLSession` and reads the
+   `tls-exporter` channel binding after the handshake, then pass those 32 bytes
+   into `exporterFor`. Cheaper, but couples to Conscrypt availability and the
+   Android API level, and still lives inside the OkHttp lifecycle.
+
+**Server-side boundary (safe now).** The server accepts the legacy
+fingerprint/zero value so existing 0.1.7 clients keep working. A capability bit
+and a "real exporter required" mode cannot be added without a client that can
+send a real exporter, so this stays `in-progress`: no server code claims the
+exporter is RFC 9266 when it is not. Any future client that advertises exporter
+support must send a non-fingerprint value, which this server will then verify as
+a real keying-material export rather than a certificate hash.

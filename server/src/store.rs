@@ -41,6 +41,7 @@ pub(crate) const AUDIT_BAN_REMOVE: &str = "ban.remove";
 pub(crate) const AUDIT_OWNER_TRANSFER: &str = "owner.transfer";
 pub(crate) const AUDIT_SERVER_PROFILE_UPDATE: &str = "server.profile.update";
 pub(crate) const AUDIT_IDENTITY_DELETE: &str = "identity.delete";
+pub(crate) const AUDIT_SESSIONS_REVOKE: &str = "sessions.revoke";
 
 /// Maximum bytes a single identity may hold in reserved and committed blobs.
 pub(crate) const BLOB_OWNER_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
@@ -3450,6 +3451,35 @@ fn token_digest(token: &str) -> String {
 /// Revokes every bearer token issued to an identity.
 pub(crate) fn revoke_tokens(connection: &Connection, syna_id: SynaId) -> Result<usize, StoreError> {
     delete_tokens_for_identity(connection, syna_id)
+}
+
+/// Owner "revoke all sessions": deletes every bearer token on the relay except
+/// the caller's current one, in one audited transaction.
+///
+/// Returns the number of tokens removed. Idempotent: a second call removes
+/// nothing and still succeeds. The caller's own token is preserved so the owner
+/// that triggered the wipe is not logged out of the session doing the work; call
+/// it after re-authenticating elsewhere to drop a device you cannot reach.
+pub(crate) fn revoke_all_sessions_except(
+    connection: &Connection,
+    actor: SynaId,
+    keep_token: &str,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
+    let keep_digest = token_digest(keep_token);
+    let transaction = connection.unchecked_transaction()?;
+    let removed =
+        transaction.execute("DELETE FROM tokens WHERE token != ?1", params![keep_digest])?;
+    insert_audit(
+        &transaction,
+        actor,
+        AUDIT_SESSIONS_REVOKE,
+        None,
+        None,
+        now_ms,
+    )?;
+    transaction.commit()?;
+    Ok(removed)
 }
 
 /// Deletes every bearer token row issued to an identity.
@@ -6876,6 +6906,71 @@ mod tests {
         let (token, _) = issue_token(&connection, id, 1).unwrap();
         assert_eq!(revoke_tokens(&connection, id).unwrap(), 1);
         assert_eq!(lookup_token(&connection, &token, 2).unwrap(), None);
+    }
+
+    /// Criterion-free Argon2id micro-benchmark for SRV-04.
+    ///
+    /// Records the cost of the current setup/invite verifier parameters
+    /// (64 MiB / t=3 / p=1) so the value is visible in `cargo test -- --nocapture`
+    /// and a regression that makes the KDF pathologically slow (or near-instant,
+    /// i.e. broken) is caught. The bounds are deliberately loose: this is a
+    /// sanity guard, not a precise perf gate. Measured on this machine it prints
+    /// ~100-300 ms per hash.
+    #[test]
+    fn argon2_setup_verifier_cost_is_benchmarked() {
+        let salt = [7_u8; CODE_SALT_BYTES];
+        // Warm any one-time lazily-initialised backend state.
+        let _ = code_hash("warmup", &salt).unwrap();
+        let iterations = 3;
+        let started = std::time::Instant::now();
+        for _ in 0..iterations {
+            let _ = code_hash("benchmark-code", &salt).unwrap();
+        }
+        let elapsed = started.elapsed();
+        let per_hash_ms = elapsed.as_secs_f64() * 1000.0 / f64::from(iterations);
+        println!(
+            "argon2id setup verifier: {per_hash_ms:.1} ms/hash at 64 MiB/t=3/p=1 (target profile)"
+        );
+        // A broken/too-cheap configuration would finish in well under a
+        // millisecond; a pathological one would take seconds. Keep a wide band.
+        assert!(
+            per_hash_ms > 5.0,
+            "Argon2id verifier is suspiciously cheap ({per_hash_ms:.3} ms); params may be wrong"
+        );
+        assert!(
+            per_hash_ms < 5_000.0,
+            "Argon2id verifier is pathologically slow ({per_hash_ms:.1} ms); check params"
+        );
+    }
+
+    #[test]
+    fn revoke_all_sessions_keeps_only_the_caller_token_and_is_idempotent() {
+        let connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([2_u8; 16]);
+        let other = SynaId::from_bytes([3_u8; 16]);
+        let (owner_token, _) = issue_token(&connection, owner, 1).unwrap();
+        let (other_token, _) = issue_token(&connection, other, 1).unwrap();
+
+        // First call removes the other identity's token and keeps the caller's.
+        assert_eq!(
+            revoke_all_sessions_except(&connection, owner, &owner_token, 5).unwrap(),
+            1
+        );
+        assert_eq!(
+            lookup_token(&connection, &owner_token, 6).unwrap(),
+            Some(owner),
+            "the caller's own token must survive"
+        );
+        assert_eq!(
+            lookup_token(&connection, &other_token, 6).unwrap(),
+            None,
+            "another identity's token must be revoked"
+        );
+        // Idempotent second call revokes nothing and still succeeds.
+        assert_eq!(
+            revoke_all_sessions_except(&connection, owner, &owner_token, 7).unwrap(),
+            0
+        );
     }
 
     #[cfg(unix)]

@@ -44,6 +44,7 @@ use url::{Host, Url};
 
 mod avatars;
 mod blobs;
+mod push_resolver;
 mod server_avatars;
 mod server_profile;
 
@@ -114,6 +115,9 @@ pub struct AppState {
     /// Global and per-identity WebSocket connection caps.
     ws_connections: Arc<Semaphore>,
     ws_by_identity: Arc<Mutex<HashMap<SynaId, usize>>>,
+    /// Per-source-IP WebSocket connection counts. Only tracked when the peer
+    /// address is known (in-process tests have no `ConnectInfo`).
+    ws_by_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
     /// Outbound UnifiedPush wake client. `None` when TLS support could not be
     /// initialized; message delivery is unaffected.
     push_client: Option<reqwest::Client>,
@@ -200,6 +204,8 @@ enum ServerEvent {
 struct WsConnectionGuard {
     by_identity: Arc<Mutex<HashMap<SynaId, usize>>>,
     identity: SynaId,
+    by_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: Option<IpAddr>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -211,6 +217,15 @@ impl Drop for WsConnectionGuard {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 identities.remove(&self.identity);
+            }
+        }
+        if let Some(ip) = self.ip
+            && let Ok(mut counts) = self.by_ip.lock()
+            && let Some(count) = counts.get_mut(&ip)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&ip);
             }
         }
     }
@@ -549,6 +564,13 @@ impl AppState {
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
             .user_agent("Syna-Relay-Push/1")
+            // Resolve at connect time and reject any address that is not a
+            // globally routable public IP. This closes the DNS-rebinding hole
+            // the literal-host check in `validate_push_endpoint_value` cannot:
+            // a stored hostname that later resolves to 127.0.0.1, an RFC1918
+            // range, a link-local/metadata address, or a ULA is refused before
+            // a packet is sent.
+            .dns_resolver(push_resolver::resolver())
             .build()
         {
             Ok(client) => Some(client),
@@ -615,6 +637,7 @@ impl AppState {
             events: Mutex::new(HashMap::new()),
             ws_connections: Arc::new(Semaphore::new(MAX_WS_CONNECTIONS)),
             ws_by_identity: Arc::new(Mutex::new(HashMap::new())),
+            ws_by_ip: Arc::new(Mutex::new(HashMap::new())),
             push_client,
             push_gate: Mutex::new(PushGate::default()),
             push_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_PUSHES)),
@@ -1744,6 +1767,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/v1/members", get(list_members))
         .route("/v1/audit", get(list_audit))
         .route("/v1/owner/transfer", post(transfer_owner))
+        .route("/v1/owner/revoke-sessions", post(revoke_sessions))
         .route("/v1/me", get(me))
         .route("/v1/auth", post(authenticate))
         .route(
@@ -2366,6 +2390,12 @@ struct OwnerTransferRequest {
 struct OwnerTransferResponse {
     owner_id: String,
     previous_owner_id: String,
+}
+
+#[derive(Serialize)]
+struct RevokeSessionsResponse {
+    /// Number of bearer-token rows deleted (the caller's own token is kept).
+    revoked: usize,
 }
 
 #[derive(Serialize)]
@@ -3516,6 +3546,26 @@ async fn transfer_owner(
         owner_id: target.to_hex(),
         previous_owner_id: caller.to_hex(),
     }))
+}
+
+/// `POST /v1/owner/revoke-sessions` — owner-only, audited "revoke all sessions".
+///
+/// Deletes every bearer token on the relay except the caller's own, so a
+/// compromised or lost device is logged out without ending the owner's current
+/// session. Idempotent: a second call removes nothing and still returns `200`.
+/// Bans and identity deletion already revoke tokens through their own paths;
+/// this is the explicit operator action for the "someone stole a device" case.
+async fn revoke_sessions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<RevokeSessionsResponse>, ApiError> {
+    let (caller, token) = authenticate_owner_token(&state, &headers)?;
+    let db = state.db()?;
+    let revoked = store::revoke_all_sessions_except(&db, caller, &token, now_ms())
+        .map_err(ApiError::from_store)?;
+    drop(db);
+    tracing::debug!(%caller, revoked, "revoked all bearer sessions except caller");
+    Ok(Json(RevokeSessionsResponse { revoked }))
 }
 
 async fn redeem(
@@ -5569,8 +5619,10 @@ fn verify_create_event(
 ///
 /// The endpoint is a capability URL. It must be HTTPS, must not carry userinfo
 /// or a fragment, must use a public host, and must not name obvious local or
-/// metadata services. DNS rebinding is not fully solvable here: this checks the
-/// literal host only and does not pin the addresses the sender later resolves.
+/// metadata services. This only checks the literal host: the addresses a
+/// hostname later resolves to are re-validated at connect time by
+/// [`push_resolver::PublicOnlyResolver`], which is installed on the outbound
+/// client and drops every non-public address (defeating DNS rebinding).
 fn validate_push_endpoint_value(value: &str) -> Result<Url, ()> {
     if value.is_empty() || value.len() > store::MAX_PUSH_ENDPOINT_BYTES {
         return Err(());
@@ -5728,14 +5780,23 @@ fn banned_error() -> ApiError {
 }
 
 fn authenticate_owner(state: &AppState, headers: &HeaderMap) -> Result<SynaId, ApiError> {
-    let caller = authenticate_bearer(state, headers)?;
+    Ok(authenticate_owner_token(state, headers)?.0)
+}
+
+/// Authenticates the server owner and also returns the raw token so an owner
+/// action can preserve the caller's own session (e.g. "revoke all sessions").
+fn authenticate_owner_token(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(SynaId, String), ApiError> {
+    let (caller, token) = authenticate_bearer_token(state, headers)?;
     let db = state.db()?;
     if !store::is_server_owner(&db, caller).map_err(ApiError::from_store)? {
         return Err(ApiError::forbidden(
             "only the server owner can manage this resource",
         ));
     }
-    Ok(caller)
+    Ok((caller, token))
 }
 
 fn parse_syna_id(value: &str) -> Result<SynaId, ApiError> {
@@ -5829,11 +5890,41 @@ fn invalid_challenge() -> ApiError {
     )
 }
 
+/// Enforces the transport rules for the `GET /v1/events` WebSocket handshake.
+///
+/// The bearer token is only ever accepted from the `Authorization` header; the
+/// event socket takes no query parameters (rejecting any stops a legacy
+/// `?token=` shape from silently leaking the token into proxy/access logs).
+/// Browser-originated handshakes are refused: the native client sends no
+/// `Origin`, so any non-empty `Origin` is cross-site WebSocket hijacking.
+fn check_event_handshake(headers: &HeaderMap, uri: &axum::http::Uri) -> Result<(), ApiError> {
+    if let Some(origin) = headers.get(axum::http::header::ORIGIN) {
+        let origin = origin.to_str().unwrap_or("");
+        if !origin.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "origin_not_allowed",
+                "browser origins cannot open the event socket; use the native client",
+            ));
+        }
+    }
+    if uri.query().is_some_and(|query| !query.is_empty()) {
+        return Err(ApiError::bad_request(
+            "query_not_allowed",
+            "the event socket takes no query parameters; send the bearer token in the Authorization header",
+        ));
+    }
+    Ok(())
+}
+
 async fn events_socket(
     State(state): State<Arc<AppState>>,
+    ip: ClientIp,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    check_event_handshake(&headers, &uri)?;
     let (caller, token) = authenticate_bearer_token(&state, &headers)?;
     let permit = state
         .ws_connections
@@ -5846,27 +5937,64 @@ async fn events_socket(
                 "too many active event connections; retry later",
             )
         })?;
+    // Check every cap before incrementing any counter, so a rejected handshake
+    // never leaks a per-identity or per-IP slot.
     {
-        let mut identities = state
+        let identities = state
             .ws_by_identity
             .lock()
             .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
-        let count = identities.entry(caller).or_insert(0);
-        if *count >= MAX_WS_CONNECTIONS_PER_IDENTITY {
+        if identities.get(&caller).copied().unwrap_or(0) >= MAX_WS_CONNECTIONS_PER_IDENTITY {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "websocket_full",
                 "too many event connections for this identity",
             ));
         }
-        *count += 1;
+    }
+    // Enforce a per-source-IP cap in addition to the per-identity and global
+    // caps, so one host cannot exhaust the global socket budget by cycling
+    // through many identities. Skipped when the peer address is unknown.
+    if let Some(peer) = ip.0 {
+        let per_ip = state
+            .ws_by_ip
+            .lock()
+            .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
+        if per_ip.get(&peer).copied().unwrap_or(0) >= MAX_WS_CONNECTIONS_PER_IP {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "websocket_full",
+                "too many event connections from this address",
+            ));
+        }
+    }
+    // Both caps pass; commit the increments (the guard decrements on drop).
+    {
+        let mut identities = state
+            .ws_by_identity
+            .lock()
+            .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
+        *identities.entry(caller).or_insert(0) += 1;
+    }
+    if let Some(peer) = ip.0 {
+        let mut per_ip = state
+            .ws_by_ip
+            .lock()
+            .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
+        *per_ip.entry(peer).or_insert(0) += 1;
     }
     let guard = WsConnectionGuard {
         by_identity: Arc::clone(&state.ws_by_identity),
         identity: caller,
+        by_ip: Arc::clone(&state.ws_by_ip),
+        ip: ip.0,
         _permit: permit,
     };
+    // Bound frame and whole-message sizes. The event channel carries tiny JSON
+    // control frames; anything larger is a client bug or an attack.
     Ok(upgrade
+        .max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_FRAME_BYTES)
         .on_upgrade(move |socket| handle_events_socket(state, caller, token, socket, guard))
         .into_response())
 }
@@ -5891,6 +6019,13 @@ async fn handle_events_socket(
     }
     let mut revalidate = tokio::time::interval(Duration::from_millis(WS_REVALIDATE_MS));
     revalidate.tick().await;
+    // Server-driven keepalive and idle timeout. Every ping interval we ping; if
+    // the peer has made no progress (no pong, no close, no frame) for the full
+    // idle timeout window we close the socket. This reaps half-open connections
+    // and bounds per-connection cost.
+    let mut idle = tokio::time::interval(Duration::from_millis(WS_IDLE_PING_MS));
+    idle.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
     loop {
         tokio::select! {
             event = receiver.recv() => {
@@ -5940,16 +6075,37 @@ async fn handle_events_socket(
                     break;
                 }
             }
+            _ = idle.tick() => {
+                // Close a connection that has been silent for longer than one
+                // full idle window (no pong, close, or any frame). Otherwise
+                // send a keepalive ping; a write failure means the peer is gone.
+                if last_seen.elapsed()
+                    >= Duration::from_millis(WS_IDLE_TIMEOUT_MS)
+                {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+                if socket
+                    .send(Message::Ping(WS_IDLE_PING_PAYLOAD.into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
             message = socket.recv() => {
                 match message {
                     Some(Ok(Message::Ping(payload))) => {
+                        last_seen = tokio::time::Instant::now();
                         if socket.send(Message::Pong(payload)).await.is_err() {
                             break;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(_)) => break,
-                    _ => {}
+                    Some(Ok(_)) => {
+                        last_seen = tokio::time::Instant::now();
+                    }
                 }
             }
         }
@@ -6127,8 +6283,23 @@ const DISK_SPACE_CACHE_MS: u64 = 5_000;
 const MAX_WS_CONNECTIONS: usize = 1_024;
 /// Maximum simultaneous event connections for one identity.
 const MAX_WS_CONNECTIONS_PER_IDENTITY: usize = 4;
+/// Maximum simultaneous event connections from one source IP.
+const MAX_WS_CONNECTIONS_PER_IP: usize = 16;
 /// How often an event socket rechecks that its bearer token is still valid.
 const WS_REVALIDATE_MS: u64 = 30 * 1_000;
+/// Largest whole event message accepted from a client. The event channel only
+/// carries tiny JSON control/heartbeat frames in this direction.
+const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Largest single WebSocket frame accepted from a client.
+const WS_MAX_FRAME_BYTES: usize = 16 * 1024;
+/// Idle window after which the server pings; a socket that fails to accept the
+/// ping (or otherwise makes no progress) is closed.
+const WS_IDLE_PING_MS: u64 = 30 * 1_000;
+/// Maximum silence (no pong, close, or any frame) before the server closes the
+/// event socket.
+const WS_IDLE_TIMEOUT_MS: u64 = 75 * 1_000;
+/// Payload carried by the server-initiated keepalive ping.
+const WS_IDLE_PING_PAYLOAD: &[u8] = b"syna-keepalive";
 
 /// KeyPackage fetches allowed in one burst per caller.
 const KEY_PACKAGE_RATE_BURST: f64 = 128.0;
@@ -6349,6 +6520,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn event_socket_rejects_browser_origin_and_query_tokens() {
+        // A browser `Origin` must be refused outright.
+        let origin_headers = {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::ORIGIN,
+                axum::http::HeaderValue::from_static("https://evil.example"),
+            );
+            headers
+        };
+        let uri: axum::http::Uri = "/v1/events".parse().unwrap();
+        assert!(matches!(
+            check_event_handshake(&origin_headers, &uri),
+            Err(ApiError {
+                status: StatusCode::FORBIDDEN,
+                code: "origin_not_allowed",
+                ..
+            })
+        ));
+
+        // A token smuggled into the query string must be refused, never ignored.
+        let query_uri: axum::http::Uri = "/v1/events?token=secret".parse().unwrap();
+        assert!(matches!(
+            check_event_handshake(&HeaderMap::new(), &query_uri),
+            Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                code: "query_not_allowed",
+                ..
+            })
+        ));
+
+        // A native client: no Origin, no query -> allowed.
+        assert!(check_event_handshake(&HeaderMap::new(), &uri).is_ok());
+
+        // An empty Origin value is treated as absent (some HTTP/2 clients send
+        // an empty pseudo-header); the token still has to authenticate.
+        let mut empty_origin = HeaderMap::new();
+        empty_origin.insert(
+            axum::http::header::ORIGIN,
+            axum::http::HeaderValue::from_static(""),
+        );
+        assert!(check_event_handshake(&empty_origin, &uri).is_ok());
+    }
+
+    #[tokio::test]
+    async fn event_socket_bounds_are_set_conservatively() {
+        // Guard against a future change silently loosening the event channel.
+        // These are compile-time constants, so assert via a runtime helper the
+        // optimiser cannot fold away.
+        assert!(
+            std::hint::black_box(WS_MAX_FRAME_BYTES) <= std::hint::black_box(WS_MAX_MESSAGE_BYTES)
+        );
+        assert!(std::hint::black_box(WS_MAX_MESSAGE_BYTES) <= std::hint::black_box(1024 * 1024));
+        assert!(
+            std::hint::black_box(MAX_WS_CONNECTIONS_PER_IP)
+                >= std::hint::black_box(MAX_WS_CONNECTIONS_PER_IDENTITY)
+        );
     }
 
     #[tokio::test]

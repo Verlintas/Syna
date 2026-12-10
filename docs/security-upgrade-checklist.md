@@ -516,7 +516,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-08`, `PRO-09` |
 | G7 — Assurance, testing, and operations | `OPS-09`, `OPS-10`, `TST-01` |
 
-7/31 done in this phase.
+10/31 done in this phase.
 
 ### Phase 1 — 1–3 months, contained design work
 
