@@ -3281,11 +3281,14 @@ dependencies = [
 name = "syna-server"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "argon2",
  "axum",
  "axum-server",
  "base64 0.22.1",
  "futures-util",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
  "http-body-util",
  "rcgen",
  "reqwest",
@@ -3305,6 +3308,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "windows-sys 0.61.2",
+ "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

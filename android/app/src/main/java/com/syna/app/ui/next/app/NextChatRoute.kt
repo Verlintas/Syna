@@ -38,9 +38,15 @@ import com.syna.app.data.messagesFor
 import com.syna.app.data.reactionTargetRef
 import com.syna.app.data.visibleContacts
 import com.syna.app.ui.CHAT_EXPORT_MIME_TYPE
+import com.syna.app.ui.CHAT_EXPORT_WARNING
 import com.syna.app.ui.ChatExportRequest
 import com.syna.app.ui.chatExportFileName
 import com.syna.app.ui.writeChatExport
+import com.syna.app.ui.next.controls.GlassButton
+import com.syna.app.ui.next.controls.GlassDialog
+import com.syna.app.ui.next.controls.GlassDialogTone
+import com.syna.app.ui.next.controls.SynaButtonSize
+import com.syna.app.ui.next.controls.SynaButtonVariant
 import com.syna.app.ui.next.controls.rememberGlassToastState
 import com.syna.app.ui.next.media.openLocalAttachment
 import com.syna.app.ui.next.media.shareLocalAttachment
@@ -123,6 +129,7 @@ fun NextChatRoute(
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var pendingSave by remember { mutableStateOf<Pair<MediaItemUi, File>?>(null) }
     var pendingExport by remember { mutableStateOf<ChatExportRequest?>(null) }
+    var confirmExport by remember { mutableStateOf(false) }
     var faved by remember { mutableStateOf(prefs.favoriteMediaIds) }
     var groupInvites by remember(peerIdHex) { mutableStateOf<List<GroupInviteUi>>(emptyList()) }
     var groupRequests by remember(peerIdHex) {
@@ -729,18 +736,7 @@ fun NextChatRoute(
                 runCatching { repository.clearChat(peerIdHex) }
             }
         },
-        onExportChat = {
-            val exportedAt = System.currentTimeMillis()
-            val contactName = state.displayNameFor(peerIdHex)
-            val human = state.contactFor(peerIdHex)?.synaIdHuman ?: peerIdHex
-            pendingExport = ChatExportRequest(
-                contactName = contactName,
-                synaId = human,
-                messages = state.messagesFor(peerIdHex),
-                exportedAtMs = exportedAt,
-            )
-            exportLauncher.launch(chatExportFileName(contactName, exportedAt))
-        },
+        onExportChat = { confirmExport = true },
     )
 
     // Built before the actions so every member action can consult the same
@@ -1198,6 +1194,40 @@ fun NextChatRoute(
             },
         )
     }
+
+    GlassDialog(
+        visible = confirmExport,
+        onDismissRequest = { confirmExport = false },
+        title = "Export this chat as plain text?",
+        body = CHAT_EXPORT_WARNING,
+        tone = GlassDialogTone.DANGER,
+        actions = {
+            GlassButton(
+                text = "Cancel",
+                onClick = { confirmExport = false },
+                variant = SynaButtonVariant.GHOST,
+                size = SynaButtonSize.MEDIUM,
+            )
+            GlassButton(
+                text = "Export",
+                onClick = {
+                    confirmExport = false
+                    val exportedAt = System.currentTimeMillis()
+                    val contactName = state.displayNameFor(peerIdHex)
+                    val human = state.contactFor(peerIdHex)?.synaIdHuman ?: peerIdHex
+                    pendingExport = ChatExportRequest(
+                        contactName = contactName,
+                        synaId = human,
+                        messages = state.messagesFor(peerIdHex),
+                        exportedAtMs = exportedAt,
+                    )
+                    exportLauncher.launch(chatExportFileName(contactName, exportedAt))
+                },
+                variant = SynaButtonVariant.DANGER,
+                size = SynaButtonSize.MEDIUM,
+            )
+        },
+    )
 }
 
 private fun ReplySnippetTarget.toReplyTo(): ReplyTo = ReplyTo(

@@ -92,9 +92,12 @@ v1 Community is unaudited and its macOS package is unsigned or source-built.
 - Debug-level structured delivery logs; no message plaintext is logged.
 - `GET /healthz` and `GET /v1/server`.
 - `SYNA_BACKUP_DIR` hot backup: SQLite snapshot, TLS identity, blobs, avatars,
-  manifest with a database SHA-256, fsync, and owner-only permissions. It fails
-  closed on missing TLS key material, symlinks/special files, and destinations
-  inside a source tree. See [backup.md](backup.md).
+  manifest with a database SHA-256, fsync, and owner-only permissions, sealed by
+  default (Argon2id + AES-256-GCM) into `backup.syna-backup` with the passphrase
+  read from `SYNA_BACKUP_PASSPHRASE_FILE`. It fails closed on a missing
+  passphrase, missing TLS key material, symlinks/special files, and destinations
+  inside a source tree, and never shells out to another encryption tool. See
+  [backup.md](backup.md).
 - Owner-managed identity bans: list/create/revoke, auth/admission rejection, and
   token revocation; banned rows survive identity deletion. Identities that own a
   group cannot be banned, because the owner is required to make group changes.
@@ -307,7 +310,7 @@ v1 Community is unaudited and its macOS package is unsigned or source-built.
 | Prekeys | One SPK + one OPK, best-effort first fetch | OPK pool, atomic claim, replenishment, multi-device |
 | Admission | Persistent owner-issued invites with Argon2id hashes, signed nonce-bound admission, 7-day default TTL, list/revoke, and `max_uses` 1..100 | Server-GUI invite management, remote admin, invite audit UI, and idempotent retry after a lost admission response |
 | Reset account | Signed `DELETE /v1/identity` with owner/group preconditions, hard deletion, local wipe only after server success, typed `RESET`, and the device credential when configured; server-owner transfer is available first from Server details | Tombstone/180-day purge, strict idempotency after a lost response, group leave, and a retry path for a failed local wipe |
-| Server identity | Seed stored in SQLite | Documented backup/protection and rotation proof |
+| Server identity | Seed stored in SQLite | Documented rotation/compromise procedure in `docs/security/key-compromise-runbook.md`; seed still in the database (OS keychain/HSM wrapping open under SRV-09) |
 | Storage | Indexed encrypted SQLite row store: AES-GCM rows for flat meta, per-server state, and per-message `ChatMessage` JSON; a last-good snapshot that is advanced to an exact copy of live in the same final transaction that clears the save marker; schema v3 with transactional v1→v2 message-row and v2→v3 keyed-hash migrations; per-server SHA-256 change detection and per-message HMAC-SHA256 `payload_hash` under a separate non-exportable Keystore key (`Syna/state/message-hash/v1` domain); batched saves with a recovery marker; 5,000-message cap per server. Message ids/peer/timestamp/outgoing/kind/expiry are plaintext index metadata (documented leak). Android instrumentation tests run against real SQLite for first/incremental save, message-row AAD, close/reopen, delete without snapshot resurrection, corrupt-live-row promotion, stuck save-marker recovery, schema markers, and a separate-process SIGKILL after the first server batch (last-good promotion, no partial rows) | A v2→v3 keyed-hash migration fixture, a blind index for message text search, plaintext-metadata threat-model sign-off, and lazy per-conversation loading instead of reconstructing every message on load |
 | Multiple servers | One identity with isolated per-server snapshots, switcher/add/manage UI, configurable REST background sync for inactive servers, and per-server grouped notifications; only the active server keeps a WebSocket | Simultaneous all-server WebSocket streams and a server-management console |
 | Identity profiles | Signed profile-update message plus prekey-bundle rebind; the server rejects a lower `profile_version` on bundle upload | Dedicated `PUT /v1/profile` with full server-side avatar ownership and version checks; Unicode normalization |
@@ -570,7 +573,9 @@ release:
 3. Add a blind index for message-text search and lazy per-conversation loading.
 4. Replace best-effort OPK delivery with a server-side atomically claimed OPK
    pool, and finish voice transcription.
-5. Encrypt off-host server backups as a supported archive format.
+5. Ship a PQ-ready backup recipient and a rotation drill for the backup
+   passphrase; the sealed Argon2id + AES-256-GCM archive itself is now the
+   supported off-host format (BKP-01..BKP-03, BKP-07).
 6. Finish UnifiedPush deployment hardening: distributor-selection UX, real
    distributor and lock-screen E2E, encrypted-payload distributor support,
    resolution-time SSRF/egress checks, and simultaneous all-server event streams.

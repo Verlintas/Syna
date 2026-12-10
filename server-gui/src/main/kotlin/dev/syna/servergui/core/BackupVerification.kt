@@ -47,6 +47,10 @@ data class BackupManifest(
     val source: String = "",
     val treeSha256: Map<String, String> = emptyMap(),
     val files: List<BackupFileEntry> = emptyList(),
+    /** True when the folder holds a sealed archive instead of a plaintext tree. */
+    val sealed: Boolean = false,
+    /** Name of the sealed archive, when [sealed]. */
+    val archive: String? = null,
 ) {
     companion object {
         const val KIND_MANUAL = "manual"
@@ -80,6 +84,8 @@ private data class RawBackupManifest(
     val source: String? = null,
     @SerialName("tree_sha256") val treeSha256: Map<String, String>? = null,
     val files: List<RawBackupFile>? = null,
+    val sealed: Boolean? = null,
+    val archive: String? = null,
 )
 
 /** Strict reader for the small manifest written by `server/src/backup.rs`. */
@@ -90,10 +96,16 @@ object BackupManifestParser {
 
     fun parse(text: String): BackupManifest {
         val raw = json.decodeFromString(RawBackupManifest.serializer(), text)
-        if (raw.schema != null && raw.schema != SUPPORTED_SCHEMA) {
+        if (raw.schema != null && raw.schema > SUPPORTED_SCHEMA) {
             throw IllegalArgumentException(
-                "backup.json schema ${raw.schema} is not supported by this app " +
-                    "(expected $SUPPORTED_SCHEMA).",
+                "backup.json schema ${raw.schema} is newer than this app supports " +
+                    "(maximum $SUPPORTED_SCHEMA); update the Server GUI.",
+            )
+        }
+        if (raw.schema != null && raw.schema < MIN_SUPPORTED_SCHEMA) {
+            throw IllegalArgumentException(
+                "backup.json schema ${raw.schema} is too old for this app " +
+                    "(minimum $MIN_SUPPORTED_SCHEMA).",
             )
         }
         if (raw.complete == false) {
@@ -138,14 +150,23 @@ object BackupManifestParser {
         if (raw.createdAtMs != null && raw.createdAtMs < 0) {
             throw IllegalArgumentException("backup.json has an invalid created_at_ms value.")
         }
+        val sealed = raw.sealed == true
+        val archive = raw.archive?.trim()?.takeIf { it.isNotEmpty() }
+        if (sealed && !archive.isNullOrEmpty()) {
+            if (archive.split('/').any { it == ".." || it.isEmpty() } ||
+                Path.of(archive).isAbsolute
+            ) {
+                throw IllegalArgumentException("backup.json has an unsafe archive name.")
+            }
+        }
         val kind = raw.kind?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             ?: BackupManifest.KIND_MANUAL
         if (kind !in BackupManifest.KNOWN_KINDS) {
             throw IllegalArgumentException("backup.json has an unknown backup kind \"$kind\".")
         }
-        if (!present && kind != BackupManifest.KIND_SAFETY) {
+        if (!present && kind != BackupManifest.KIND_SAFETY && !sealed) {
             throw IllegalArgumentException(
-                "Only a safety backup may omit the live database.",
+                "Only a safety backup or a sealed archive may omit the live database.",
             )
         }
         val treeHashes = raw.treeSha256.orEmpty().mapValues { (label, value) ->
@@ -200,12 +221,15 @@ object BackupManifestParser {
             source = raw.source.orEmpty().take(MAX_SOURCE_CHARS),
             treeSha256 = treeHashes,
             files = files,
+            sealed = sealed,
+            archive = archive,
         )
     }
 
     private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
     private val SERVER_ID_HEX = Regex("[0-9a-fA-F]{32}")
-    private const val SUPPORTED_SCHEMA = 1
+    private const val SUPPORTED_SCHEMA = 2
+    private const val MIN_SUPPORTED_SCHEMA = 1
     private const val MAX_SOURCE_CHARS = 200
 }
 
@@ -253,6 +277,11 @@ object BackupInspector {
     const val TLS_CERT = "cert.pem"
     const val MAX_MANIFEST_BYTES = 4L * 1024L * 1024L
     const val MAX_TREE_ENTRIES = 100_000
+    const val SEALED_ARCHIVE_NAME = "backup.syna-backup"
+    /** Magic bytes at the start of every sealed archive (`SYNABKP\0`). */
+    val SEALED_MAGIC = byteArrayOf(0x53, 0x59, 0x4E, 0x41, 0x42, 0x4B, 0x50, 0x00)
+    /** Header + header tag + one empty end frame: the smallest possible archive. */
+    const val SEALED_HEADER_BYTES = 8 + 2 + 4 + 4 + 4 + 16 + 12 + 16
     val TREE_LABELS = listOf(TLS_DIRECTORY, BLOB_DIRECTORY, AVATAR_DIRECTORY)
 
     fun inspect(source: Path): BackupInspection {
@@ -270,6 +299,9 @@ object BackupInspector {
         }
 
         val manifest = readManifest(root, problems)
+        if (manifest?.sealed == true) {
+            return inspectSealed(root, manifest, problems)
+        }
         val database = root.resolve(DATABASE_NAME)
         var databaseSha256: String? = null
         var databaseBytes: Long? = null
@@ -421,6 +453,73 @@ object BackupInspector {
         )
     }
 
+    /**
+     * Verifies a sealed folder: the archive must exist as a regular file, and
+     * the clear manifest must name it. The archive itself is authenticated by
+     * the relay at restore with the passphrase, so this check cannot verify its
+     * contents and says so instead of pretending the file hashes were checked.
+     */
+    private fun inspectSealed(
+        root: Path,
+        manifest: BackupManifest,
+        problems: MutableList<String>,
+    ): BackupInspection {
+        val warnings = mutableListOf<String>()
+        val name = manifest.archive
+        if (name.isNullOrBlank()) {
+            problems += "backup.json says the backup is sealed but names no archive."
+            return BackupInspection(source = root, manifest = manifest, problems = problems)
+        }
+        val archive = root.resolve(name).normalize()
+        if (!archive.startsWith(root)) {
+            problems += "backup.json names an archive outside the backup folder."
+            return BackupInspection(source = root, manifest = manifest, problems = problems)
+        }
+        when {
+            Files.isSymbolicLink(archive) ->
+                problems += "$name is a symbolic link; backups must contain a regular file."
+            !Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS) ->
+                problems += "$name is missing from the backup folder."
+            else -> {
+                val size = runCatching { Files.size(archive) }.getOrNull() ?: 0L
+                if (size < SEALED_HEADER_BYTES) {
+                    problems += "$name is too small to be a sealed archive."
+                }
+                val header = runCatching {
+                    Files.newInputStream(archive, LinkOption.NOFOLLOW_LINKS).use { input ->
+                        val buffer = ByteArray(8)
+                        val read = input.read(buffer)
+                        if (read < 8) null else buffer
+                    }
+                }.getOrNull()
+                if (header == null || !header.contentEquals(SEALED_MAGIC)) {
+                    problems += "$name is not a sealed Syna backup archive."
+                }
+            }
+        }
+        if (Files.exists(root.resolve(DATABASE_NAME), LinkOption.NOFOLLOW_LINKS)) {
+            problems += "The folder contains a plaintext $DATABASE_NAME beside the sealed archive; " +
+                "delete it before copying the folder anywhere."
+        }
+        if (Files.exists(root.resolve(TLS_DIRECTORY), LinkOption.NOFOLLOW_LINKS)) {
+            problems += "The folder contains a plaintext $TLS_DIRECTORY/ beside the sealed archive; " +
+                "delete it before copying the folder anywhere."
+        }
+        warnings += "This folder is sealed. Decryption, manifest authentication, file hashes, " +
+            "TLS pairing, and the server ID are verified by the relay when you restore; " +
+            "the Server GUI cannot read them without the passphrase."
+        return BackupInspection(
+            source = root,
+            manifest = manifest,
+            databaseSha256 = manifest.databaseSha256,
+            blobCount = manifest.blobs.toInt(),
+            avatarCount = manifest.avatars.toInt(),
+            tlsPresent = manifest.tls,
+            warnings = warnings,
+            problems = problems,
+        )
+    }
+
     fun sha256(path: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")
         Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
@@ -508,6 +607,18 @@ object BackupInspector {
         val existing = Json { ignoreUnknownKeys = true }
             .parseToJsonElement(Files.readString(manifestPath))
             .jsonObject
+        if (existing["sealed"]?.jsonPrimitive?.contentOrNull == "true") {
+            // A sealed folder has no plaintext tree to hash, and rewriting the
+            // server's hashes would break the archive's authenticated manifest.
+            // Only the GUI-owned labels are added.
+            val merged = buildJsonObject {
+                existing.forEach { (key, value) -> put(key, value) }
+                put("kind", kind)
+                put("source", source.take(200))
+            }
+            writeJsonAtomically(manifestPath, merged)
+            return
+        }
         val database = root.resolve(DATABASE_NAME)
         val databasePresent = Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS)
         val databaseSha = if (databasePresent) sha256(database) else null

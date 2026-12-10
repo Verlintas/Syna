@@ -152,9 +152,11 @@ cd ../server-gui
   rejected.
 - Server owner transfer is signed and audited. Group owner transfer and admin
   changes are signed group events, not relay policy.
-- Backups contain the server identity seed, TLS private key, and encrypted user
-  data in a plaintext directory. Encrypt them before off-host storage; Syna does
-  not upload them.
+- Backups are sealed by default into one authenticated archive (Argon2id →
+  AES-256-GCM) with a separately authenticated manifest; the passphrase lives in
+  a separate owner-only file. A warned `SYNA_BACKUP_UNENCRYPTED=1` opt-out still
+  writes a plaintext tree, so keep the passphrase off the backup host. Syna never
+  uploads backups.
 - UnifiedPush delivers an opaque wake signal. It requires a compatible
   distributor app; without one, Syna falls back to WebSocket/REST delivery.
 - Local state is encrypted with Android Keystore-backed keys. Message text is
@@ -190,7 +192,7 @@ Post-v1 / Hardened work is tracked separately:
 - RFC 9266 TLS exporter and proxy-aware networking,
 - atomically claimed one-time-prekey pool,
 - message-level blind-index search and lazy conversation loading,
-- encrypted off-host backup workflow,
+- encrypted off-host backup recipients (PQ-ready) and a passphrase rotation drill,
 - real-device UnifiedPush distributor and encrypted-payload paths,
 - localization, large-font, and TalkBack verification.
 

@@ -522,7 +522,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-08`, `PRO-09` |
 | G7 — Assurance, testing, and operations | `OPS-09`, `OPS-10`, `TST-01` |
 
-10/32 done in this phase.
+13/32 done in this phase.
 
 ### Phase 1 — 1–3 months, contained design work
 
@@ -537,7 +537,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
 | G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
 
-4/53 done in this phase.
+6/53 done in this phase.
 
 ### Phase 2 — 3–6 months, protocol/privacy migration
 
@@ -591,7 +591,9 @@ appears in exactly one phase below.
   membership and sender metadata until a much larger redesign.
 - Metadata is visible to the relay by design; reducing it is a roadmap item, not
   a current guarantee.
-- Backups remain plaintext until BKP-01 ships; operators must encrypt now.
+- Backups are sealed by default since BKP-01 (Argon2id + AES-256-GCM); a
+  passphrase-less plaintext backup requires an explicit, warned opt-out and must
+  not be the only copy. PQ-ready recipients are not shipped (BKP-07).
 - PQ protection is not present until PQ-02/PQ-04/PQ-06 ship; do not claim it
   from TLS hybrid alone. PQXDH protects establishment, not a PQ ratchet or PQ
   forward secrecy.

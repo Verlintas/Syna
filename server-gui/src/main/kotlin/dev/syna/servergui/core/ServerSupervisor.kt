@@ -354,7 +354,7 @@ class ServerSupervisor(
             appendLog("Backup completed: ${result.destination}")
         } else {
             appendLog(
-                "Backup failed: ${SecretRedaction.redactPairingCodes(result.message)}",
+                "Backup failed: ${SecretRedaction.redact(result.message)}",
                 LogLevel.ERROR,
             )
         }
@@ -366,7 +366,7 @@ class ServerSupervisor(
                 appendLog("Backup output truncated; see Overview for the full result.")
                 break
             }
-            appendLog("Backup: ${SecretRedaction.redactPairingCodes(line)}")
+            appendLog("Backup: ${SecretRedaction.redact(line)}")
             logged += 1
         }
     }
@@ -564,7 +564,7 @@ class ServerSupervisor(
             appendLog("Restore completed: ${result.source} -> ${result.restoredDatabase}")
         } else {
             appendLog(
-                "Restore failed: ${SecretRedaction.redactPairingCodes(result.message)}",
+                "Restore failed: ${SecretRedaction.redact(result.message)}",
                 LogLevel.ERROR,
             )
         }
@@ -579,7 +579,7 @@ class ServerSupervisor(
             )
         }
         result.warnings.forEach { warning ->
-            appendLog("Restore: ${SecretRedaction.redactPairingCodes(warning)}", LogLevel.WARN)
+            appendLog("Restore: ${SecretRedaction.redact(warning)}", LogLevel.WARN)
         }
     }
 
@@ -993,7 +993,7 @@ class ServerSupervisor(
                         }
                     }
 
-                    appendLog(SecretRedaction.redactPairingCodes(clean), levelFor(clean))
+                    appendLog(SecretRedaction.redact(clean), levelFor(clean))
                 }
             }
         } catch (error: IOException) {

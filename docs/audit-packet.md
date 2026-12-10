@@ -111,8 +111,9 @@ The authoritative boundary descriptions are in
 - **Attachment:** reserve blob → chunk encryption/upload → complete/grant →
   recipient download/range → verify/decrypt to a short-lived cache.
 - **Admin/backup:** local admin token or signed remote admin request → server
-  audit log; backup writes a plaintext file tree with the server identity and TLS
-  key.
+  audit log; backup seals the tree (Argon2id + AES-256-GCM) with the server
+  identity and TLS key inside, or writes a plaintext tree only on an explicit,
+  warned opt-out.
 - **Push:** authenticated endpoint registration → relay validates URL → wake POST
   through distributor → app fetches over its normal authenticated channel.
 
@@ -160,7 +161,7 @@ reported as a vulnerability unless the code or documentation claims otherwise.
 | Local state and attachments | At-rest confidentiality/integrity; safe cleanup | Encrypted SQLite `state.db`, encrypted `.enc` attachments, short-lived plaintext cache | Message index stores some metadata in clear (peer/group, timestamp, direction, kind, expiry). Root or a copied database can recover the social graph and timing. |
 | Relay metadata | Bounded exposure, no plaintext leakage | SQLite tables, logs, audit log, blobs/avatars | Includes routing, membership, display/group/server names, avatars, blob IDs, timing, sizes, IPs. Metadata is **not** hidden. Logs must not contain plaintext, tokens, or secrets. |
 | Server identity, admin keys/tokens, setup/invite codes | Server authenticity, least privilege, revocation | Server data directory; token digests in SQLite; invite code hashes | Admin API is separate from client auth. Setup/invite tokens are hashed, time-limited, and rate-limited. |
-| Server backups | Confidentiality of server keys and metadata; recoverability | Plaintext file tree chosen by the operator | Contains database, blobs, avatars, TLS private key, and server identity seed. Owner-only permissions but no built-in archive encryption in v1; operators must encrypt before off-host storage. |
+| Server backups | Confidentiality of server keys and metadata; recoverability | Sealed archive chosen by the operator, passphrase in a separate file | Contains database, blobs, avatars, TLS private key, and server identity seed, sealed with Argon2id + AES-256-GCM and a separately authenticated manifest (BKP-01/BKP-02). A warned plaintext opt-out still exists and must not be used off-host. |
 | Release artifacts and signing keys | Integrity, authenticity, update ordering | APK/AAB, DMG/MSI/DEB, checksums, signing key outside the repo | No in-app updater. Android release signing is separate from debug; macOS packages are unsigned/not notarized. Build/release compromise defeats the design. |
 
 The corresponding invariants (I1–I11) and residual risks are in
@@ -402,7 +403,7 @@ finding can focus on whether the implementation exceeds or misstates it.
 | 2 | Best-effort single one-time prekey (OPK) | A racing sender can receive a bundle with no OPK and fall back; there is no atomic server-side OPK pool/replenishment yet. | [m1-status.md](m1-status.md#deviations-from-the-design), `core/src/prekey.rs`, `server/src/api.rs`, `server/src/store.rs` |
 | 3 | Plaintext message-index metadata | A database reader sees server ID, peer/group ID, timestamp, direction, kind, expiry, and ciphertext length. The HMAC payload hash prevents offline confirmation of guessed text but does not hide the graph or timing. | [threat-model.md §7.1](threat-model.md#71-local-state-database-metadata), `EncryptedStateDatabase.kt`, `StateMessageRows.kt` |
 | 4 | No blind index and no lazy per-conversation loading | Search uses locally decrypted messages and the client reconstructs history on load; the metadata/privacy and performance tradeoffs remain. | [m1-status.md](m1-status.md#deviations-from-the-design), `android/.../data/Search.kt`, `EncryptedStateDatabase.kt` |
-| 5 | Plaintext off-host backup tree | Server backups contain the database, blobs, avatars, TLS private key, and server identity seed with owner-only permissions but no built-in archive encryption. Operators must encrypt before off-host storage; theft exposes metadata and server keys. | [backup.md](backup.md), [threat-model.md §12](threat-model.md#12-backup-and-restore), `server/src/backup.rs` |
+| 5 | Backup passphrase is the single point of failure | Backups are sealed by default (Argon2id + AES-256-GCM, manifest MAC); there is no recovery path for a lost passphrase, and the warned `SYNA_BACKUP_UNENCRYPTED=1` opt-out can still produce a plaintext tree. PQ-ready recipients are not shipped (BKP-07). | [backup.md](backup.md), [key-compromise-runbook.md](security/key-compromise-runbook.md), [threat-model.md §12](threat-model.md#12-backup-and-restore), `server/src/seal.rs` |
 | 6 | UnifiedPush distributor and encrypted-payload limits | A user-installed distributor sees the endpoint, timing, and wake frequency. The wake body is opaque, but distributors that require RFC 8291 encrypted Web Push payloads are unsupported. Push endpoint validation is literal-host based; DNS rebinding is an accepted v1 limitation (egress/resolution-time checks are future work). | [m1-status.md](m1-status.md#deviations-from-the-design), [server.md](server.md), `server/src/api.rs`, `server/tests/push.rs`, `UnifiedPushRegistration.kt`, `SynaPushService.kt` |
 | 7 | Accessibility and localization are incomplete | Real-device TalkBack, large-font/layout verification, and Android string extraction remain. This is a release/UX gap, not a cryptographic boundary. | [m1-status.md](m1-status.md#before-v1-community-is-complete), [accessibility review](reviews/2026-12-01-accessibility-review.md) |
 | 8 | No external audit | There is no independent assurance, no paid audit, and no Apple notarization. Internal reviews and tests must not be presented as an audit. | [SECURITY.md](../SECURITY.md), [roadmap](roadmap.md#m5--hardened-release-v11-optional) |

@@ -18,7 +18,7 @@ because they are listed here.
 | [deployment.md](deployment.md) | Listener, LAN/public/VPN/L4 deployment paths, NAT limits, and certificate pinning. |
 | [self-hosting.md](self-hosting.md) | End-to-end self-hosting runbook: install, systemd, TLS, invites, backup/restore, upgrades, verification, and troubleshooting. |
 | [tunnels.md](tunnels.md) | Support matrix and keyword-oriented guide for ChmlFrp, frp, nps, ngrok, SSH, VPNs, and proxies. |
-| [backup.md](backup.md) | Hot SQLite backup, manifest, restore drill, and ownership/token caveats. |
+| [backup.md](backup.md) | Sealed (Argon2id + AES-256-GCM) hot backup, manifest and restore verification, restore drill, and ownership/token caveats. |
 | [release.md](release.md) | Android signing, release builds, APK/AAB verification, checksums, and self-hosted distribution. |
 | [compatibility.html](compatibility.html) | Generated client/relay compatibility matrix, protocol version, and upgrade guidance. |
 | [security-upgrade-checklist.md](security-upgrade-checklist.md) | Internal security hardening plan: PQ migration, metadata, backups, client/server, supply chain, and operations. |
@@ -31,6 +31,7 @@ because they are listed here.
 | [security-program.md](security-program.md) | How the security programme runs: gates, control register, definition of done. |
 | [security/android-endpoint.md](security/android-endpoint.md) | G4 Android endpoint hardening: Keystore level, binding matrix, posture, clipboard/notification policy. |
 | [security/decoder-fuzzing.md](security/decoder-fuzzing.md) | Decoder fuzzing: deterministic gate, cargo-fuzz targets, and the scheduled campaign. |
+| [security/key-compromise-runbook.md](security/key-compromise-runbook.md) | What to do when a server seed, TLS key, owner/admin token, release signing key, Android signing key, or backup passphrase is compromised: detection, containment, rotation, notification, rollback. |
 | [community-release.md](community-release.md) | Free v1 release checklist: self-signed APK, unsigned macOS/Windows/Linux packages, checksums, and platform warnings. |
 | [audit-packet.md](audit-packet.md) | External-review/audit preparation packet: scope, trust boundaries, build/test commands, known gaps, and suggested focus areas. |
 | [attachments.md](attachments.md) | Encrypted attachment message body, chunk format, limits, and relay API. |
