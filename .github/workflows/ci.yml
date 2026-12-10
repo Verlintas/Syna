@@ -34,6 +34,14 @@ jobs:
           ./scripts/check-release-workflows.sh
           ./scripts/check-compatibility.sh
 
+      - name: Check supply-chain policy and SBOM reproducibility
+        run: |
+          set -euo pipefail
+          ./scripts/check-supply-chain-docs.sh
+          python3 scripts/supply-chain-policy.py --check
+          python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json
+          python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json
+
       - name: Check shell script syntax
         run: |
           find scripts android/scripts site -type f -name '*.sh' -print0 |
@@ -65,6 +73,39 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --workspace
+
+  # SUP-01 and SUP-08: a required dependency-audit job. It fails the build on
+  # any advisory outside docs/security/advisory-exceptions.toml (which is
+  # dated and expiring), on unmaintained crates, and on a license/source/bans
+  # policy violation. Both tools are installed from crates.io at run time so
+  # the runner has network access to the RustSec advisory database.
+  supply-chain:
+    name: Supply chain audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" \
+            --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+
+      - name: Install cargo-audit and cargo-deny
+        run: |
+          set -euo pipefail
+          cargo install cargo-audit --locked
+          # cargo-deny >=0.22 needs rustc 1.95; 0.21 is the newest release that
+          # builds on the pinned 1.91 toolchain.
+          cargo install cargo-deny --locked --version 0.21.0
+          cargo audit --version
+          cargo deny --version
+
+      - name: Dependency audit and deny policy
+        run: ./scripts/supply-chain-audit.sh
 
   android:
     name: Android
