@@ -1,0 +1,90 @@
+# Justified exceptions for scripts/security-claims.py.
+#
+# Every entry must match at least one line, or the checker fails so the list
+# cannot rot. Use the narrowest pattern that covers the real text. The reason
+# must say why the line is not a claim, not merely that it was inconvenient.
+#
+# `path` is a glob relative to the repository root (Python Path.match rules).
+# `pattern` is a regular expression applied to a single line.
+
+schema = 1
+
+[[allow]]
+path = "docs/00-decisions.md"
+pattern = "planned after the classical protocol is audited"
+reason = "States a precondition for future PQ work; it does not claim an audit exists."
+
+[[allow]]
+path = "docs/audit-packet.md"
+pattern = "^- Anonymity, sealed sender, mixnet"
+reason = "Out-of-scope list in section 3.2: names anonymity as something Syna does not provide."
+
+[[allow]]
+path = "docs/audit-packet.md"
+pattern = "Ed25519/X25519/HKDF-SHA256/SHA-256/AES-256-GCM are secure"
+reason = "Lists the standard cryptographic assumptions of the design, not an implementation or audit claim."
+
+[[allow]]
+path = "docs/server.md"
+pattern = "transparency, anonymity claims, admin access"
+reason = "Non-goals list; explicitly rejects making anonymity claims."
+
+[[allow]]
+path = "docs/server.md"
+pattern = "Both are audited, require explicit confirmation"
+reason = "Refers to audit-log records for reset-owner/unclaim, not a security audit."
+
+[[allow]]
+path = "docs/server.md"
+pattern = "change is audited with the old/new name"
+reason = "Describes an audit-log entry, not a security audit of the code."
+
+[[allow]]
+path = "docs/server-gui.md"
+pattern = "consequence, optionally create a backup, and are audited"
+reason = "Describes audit-log records for destructive admin actions."
+
+[[allow]]
+path = "docs/protocol.md"
+pattern = "Per-mailbox `seq` is the only ordering guarantee"
+reason = "A precise protocol statement about ordering (seq is the only one); it is not a product security claim."
+
+[[allow]]
+path = "docs/server.md"
+pattern = "ntfy with anonymous write"
+reason = "Describes a third-party distributor's deployment option; it does not claim Syna provides anonymity."
+
+[[allow]]
+path = "docs/threat-model.md"
+pattern = "Ed25519, X25519, HKDF-SHA256, SHA-256, and AES-256-GCM are secure"
+reason = "Lists standard cryptographic assumptions for the design; it is not an implementation or audit claim."
+
+[[allow]]
+path = "android/app/src/main/java/com/syna/app/data/SynaRepository.kt"
+pattern = "The secure core rejected that operation"
+reason = "User-facing name of the Rust core component in an error string; not a security promise. Android copy is owned by the endpoint workstream."
+
+[[allow]]
+path = "SECURITY.md"
+pattern = "documentation that promises a guarantee the code does not provide"
+reason = "Names a class of reportable issue; it does not make a guarantee."
+
+[[allow]]
+path = "docs/security-upgrade-checklist.md"
+pattern = "Signal-style anonymous credentials"
+reason = "Describes a research option (anonymous credentials) for future membership hiding, not a Syna claim."
+
+[[allow]]
+path = "docs/security-upgrade-checklist.md"
+pattern = "Secure deletion, short-lived"
+reason = "Technical name for best-effort file deletion in a backlog item; not a published claim."
+
+[[allow]]
+path = "docs/security/claims-policy.md"
+pattern = "message deletion guarantee"
+reason = "Quotes a forbidden claim in the 'what may not be claimed' list; it is not published as a Syna property."
+
+[[allow]]
+path = "docs/security-upgrade-checklist.md"
+pattern = "Do not call the default"
+reason = "Explicit instruction not to claim anonymity; the word is negated by the same sentence."

@@ -516,7 +516,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-08`, `PRO-09` |
 | G7 — Assurance, testing, and operations | `OPS-09`, `OPS-10`, `TST-01` |
 
-3/31 done in this phase.
+7/31 done in this phase.
 
 ### Phase 1 — 1–3 months, contained design work
 
@@ -531,7 +531,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
 | G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
 
-0/53 done in this phase.
+4/53 done in this phase.
 
 ### Phase 2 — 3–6 months, protocol/privacy migration
 

@@ -217,6 +217,8 @@ icons/       Source artwork for launcher icons
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Security status: what is protected and what is not](docs/security-status.md)
+- [Claims policy](docs/security/claims-policy.md)
 - [M0 decisions](docs/00-decisions.md) — the design source of truth
 - [M1 implementation status](docs/m1-status.md) — shipped behavior and gaps
 - [Protocol specification](docs/protocol.md)

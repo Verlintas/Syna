@@ -24,33 +24,33 @@
 [[controls]]
 id = "BASE-01"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Version and dependency inventory — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["scripts/security-inventory.py", "docs/security/dependency-inventory.md", "scripts/generate-build-info.sh", ".github/workflows/ci.yml", "Cargo.lock"]
+tests = ["python3 -I scripts/security-inventory.py --check"]
+notes = "Generated inventory records client 0.1.7/code 9, relay 0.1.6/code 8, Rust 1.91.0 (rust-toolchain.toml must agree with the ci.yml pin), NDK 27.0.12077973, JDK 17, the Gradle wrapper hash, the Cargo.lock SHA-256, and every resolved openmls*/rustls*/libcrux*/hpke-rs*/dalek/aes-gcm/argon2/hkdf/sha2/ml-kem/zeroize version. generate-build-info.sh now emits the same versions plus cryptoCrates in every release build-info.json. CI fails when the page is stale. The rustls >=0.23.48 and rustls-pemfile removal are SUP-13/SUP-11, not this control."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "BASE-02"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Envelope and generation model — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["docs/protocol.md", "docs/compatibility.toml", "core/src/envelope.rs", "scripts/check-protocol-docs.py"]
+tests = ["python3 -I scripts/check-protocol-docs.py"]
+notes = "protocol.md 1.1 defines ENVELOPE_VERSION=1 (unchanged since v0.1.0), SUITE_CLASSIC=1, and the v0.1.2 prekey/SPK generation boundary as a non-envelope change. The machine-readable block is compared against the Rust constants and compatibility.toml envelope/current_generation; the checker also requires the generation-boundary sentence to remain."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "BASE-03"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "No security claim without evidence — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["scripts/security-claims.py", "docs/security/claims-allowlist.toml", "docs/security/claims-policy.md"]
+tests = ["python3 -I scripts/security-claims.py"]
+notes = "Claims checker scans README, SECURITY, docs/*.md, docs/security/*.md, site/*.html, release notes, Android strings.xml and Kotlin UI literals. Absolute claims pass only with a same-sentence/clause qualifier or a justified allow-list entry; every claim surface must state unaudited/pre-release. v0.1.6 and v0.1.7 release notes gained the missing unaudited banner; 16 exceptions are justified and any unused entry fails."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -255,55 +255,55 @@ waiver_expires = ""
 [[controls]]
 id = "DOC-01"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Update threat model — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["docs/threat-model.md", "docs/security-status.md", "scripts/check-security-docs.py"]
+tests = ["python3 -I scripts/check-security-docs.py"]
+notes = "threat-model.md section 16 adds PQ status per layer (TLS hybrid, E2EE payload, PQXDH-only establishment, MLS suite), metadata residual risks (split-view, at-rest linkage, membership, push, logs, size leakage), plaintext-backup status, the fingerprint-not-exporter binding limit, Keystore/StrongBox limits, and an explicit list of what the programme does not cover. Section 14 review checklist links back to 16."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "DOC-02"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Claims policy — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["docs/security/claims-policy.md", "scripts/security-claims.py", "docs/security/claims-allowlist.toml", "docs/security-status.md"]
+tests = ["python3 -I scripts/security-claims.py"]
+notes = "claims-policy.md states what may be claimed today, what may never be claimed, which claims need a test/audit first (exporter, backups, PQ, metadata), where the rule applies, and the review rule. The checker is the same gate BASE-03 uses and is wired into the release-metadata CI job."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "DOC-03"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Compatibility and upgrade runbooks — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["docs/security/upgrade-runbooking.md", "docs/compatibility.toml", "docs/compatibility.html", "scripts/check-compatibility.sh", "scripts/check-security-docs.py"]
+tests = ["./scripts/check-compatibility.sh", "python3 -I scripts/check-security-docs.py"]
+notes = "The generated checker remains the source of truth for pairs (HTML regenerated, current). upgrade-runbooking.md adds relay-first, client-first, generation-boundary orderings, a rollback matrix, and done criteria; linked from docs/README.md. compatibility.toml only gained a comment pointing at it, so the generated HTML is unchanged."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "DOC-04"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Transparency artifacts — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["docs/security/transparency.md", "docs/release.md", "docs/security/dependency-inventory.md", "scripts/generate-build-info.sh"]
+tests = ["python3 -I scripts/check-security-docs.py"]
+notes = "transparency.md lists the per-release artifacts (build-info.json, SHA256SUMS, Sigstore bundle, SBOM/inventory, known limitations, native hashes), a tick-list, reader verification commands, what the bundle does not prove, and current gaps (SUP-02/03/12). release.md 11.3 links it."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "DOC-05"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "User-facing security status — assign a phase and owner."
+status = "verified"
+owner = "baseline agent"
+evidence = ["docs/security-status.md", "README.md", "docs/README.md", "scripts/security-claims.py"]
+tests = ["python3 -I scripts/security-claims.py", "python3 -I scripts/check-security-docs.py"]
+notes = "security-status.md is a one-page protected/not-protected page: relay metadata, endpoint compromise, PQ absence, backup plaintext, exporter and Keystore limits, deletion, availability, and eight current gaps. It states unaudited, makes no PQ claim, and is linked from README and docs/README.md. check-security-docs.py fails if the link or the unaudited statement disappears."
 waiver_reason = ""
 waiver_expires = ""
 

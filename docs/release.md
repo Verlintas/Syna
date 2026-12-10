@@ -808,6 +808,10 @@ At minimum publish:
 - the version/tag, supported Android SDK range, and release notes;
 - the previous release and mapping for rollback.
 
+The per-release checklist and the verification commands for a reader of a
+release are in [`security/transparency.md`](security/transparency.md); this
+section is the process, that page is the artefact list.
+
 A signed update **manifest** is not consumed by an in-app updater in v1. If one
 is published for self-hosters, it should include the application ID,
 `versionCode`, `versionName`, artifact SHA-256, signing-certificate SHA-256, and

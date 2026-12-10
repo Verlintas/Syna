@@ -3,8 +3,11 @@
 #
 # Usage: scripts/generate-build-info.sh <output.json> <tag> [version] [platform]
 #
-# The output contains toolchain versions, the Cargo.lock SHA-256, and every
-# action pin found in .github/workflows. It never contains signing secrets.
+# The output contains client/relay versions, toolchain versions, the resolved
+# cryptographic crate versions, the Cargo.lock SHA-256, and every action pin
+# found in .github/workflows. It never contains signing secrets. The same
+# inventory is rendered for review at docs/security/dependency-inventory.md by
+# scripts/security-inventory.py (BASE-01).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -66,21 +69,40 @@ def sha256(path):
     return digest.hexdigest()
 
 
-properties = {}
+def read_properties(path, wanted):
+    found = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() in wanted:
+            found[key.strip()] = value.strip()
+    return found
+
+
+# Both sides are recorded in every build so a client-only release still states
+# which relay version it pairs with, and a relay release states the client it
+# was tested against.
+client_properties = read_properties(
+    root / "android" / "gradle.properties",
+    {"syna.versionName", "syna.versionCode"},
+)
+server_properties = read_properties(
+    root / "server" / "version.properties",
+    {"syna.server.versionName", "syna.server.versionCode"},
+)
+
 if tag.startswith("server-v"):
     properties_path = root / "server" / "version.properties"
+    properties = server_properties
     version_key = "syna.server.versionName"
     code_key = "syna.server.versionCode"
 else:
     properties_path = root / "android" / "gradle.properties"
+    properties = client_properties
     version_key = "syna.versionName"
     code_key = "syna.versionCode"
-for line in properties_path.read_text(encoding="utf-8").splitlines():
-    line = line.strip()
-    if not line or line.startswith("#") or "=" not in line:
-        continue
-    key, value = line.split("=", 1)
-    properties[key.strip()] = value.strip()
 
 version_name = properties.get(version_key, "")
 version_code = properties.get(code_key, "")
@@ -149,6 +171,47 @@ if toolchain_file.is_file():
 java_version = run("java", "-version").splitlines()
 java_version = java_version[0] if java_version else ""
 
+# Resolved cryptographic crate versions, read from Cargo.lock so the release
+# build info answers "which crypto code shipped" without a second source.
+CRATE_PREFIXES = (
+    "openmls",
+    "rustls",
+    "aws-lc-rs",
+    "ed25519-dalek",
+    "x25519-dalek",
+    "aes-gcm",
+    "argon2",
+    "hkdf",
+    "sha2",
+    "libcrux",
+    "hpke-rs",
+    "ml-kem",
+    "zeroize",
+    "chacha20poly1305",
+    "sha3",
+)
+
+
+def lock_crypto_crates(path):
+    wanted = {}
+    name = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("name = "):
+            name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("version = ") and name:
+            if any(
+                name == prefix
+                or name.startswith(prefix + "-")
+                or name.startswith(prefix + "_")
+                for prefix in CRATE_PREFIXES
+            ):
+                version = line.split("=", 1)[1].strip().strip('"')
+                wanted.setdefault(name, []).append(version)
+            name = None
+    return {crate: sorted(versions) for crate, versions in sorted(wanted.items())}
+
+
 info = {
     "schema": 1,
     "project": "Syna",
@@ -160,6 +223,16 @@ info = {
     "tagPresent": tag_present,
     "platform": platform,
     "generatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "versions": {
+        "client": {
+            "versionName": client_properties.get("syna.versionName", ""),
+            "versionCode": client_properties.get("syna.versionCode", ""),
+        },
+        "server": {
+            "versionName": server_properties.get("syna.server.versionName", ""),
+            "versionCode": server_properties.get("syna.server.versionCode", ""),
+        },
+    },
     "workflow": {
         "name": os.environ.get("GITHUB_WORKFLOW", ""),
         "runId": os.environ.get("GITHUB_RUN_ID", ""),
@@ -179,6 +252,7 @@ info = {
         "androidNdkRevision": ndk_revision,
     },
     "cargoLockSha256": sha256(lock),
+    "cryptoCrates": lock_crypto_crates(lock),
     "actionPins": action_pins,
 }
 out.parent.mkdir(parents=True, exist_ok=True)
