@@ -45,9 +45,16 @@ use url::{Host, Url};
 
 mod avatars;
 mod blobs;
+mod metrics;
 mod push_resolver;
 mod server_avatars;
 mod server_profile;
+
+pub use metrics::{
+    MetricsExposure, OpsCounters, counters, metrics_document_for_test, record_admission_failure,
+    record_admission_rejection, record_auth_failure, record_backup, record_ws_close,
+    record_ws_open, record_ws_rejected,
+};
 
 /// Shared server state.
 pub struct AppState {
@@ -128,6 +135,8 @@ pub struct AppState {
     push_gate: Mutex<PushGate>,
     /// Bounds concurrent outbound wake POSTs across all identities.
     push_permits: Arc<Semaphore>,
+    /// How the loopback-only `/v1/ops/metrics` route behaves (OPS-10).
+    metrics_exposure: MetricsExposure,
 }
 
 /// Optional source address supplied by axum's `ConnectInfo`.
@@ -214,6 +223,7 @@ struct WsConnectionGuard {
 
 impl Drop for WsConnectionGuard {
     fn drop(&mut self) {
+        crate::api::record_ws_close();
         if let Ok(mut identities) = self.by_identity.lock()
             && let Some(count) = identities.get_mut(&self.identity)
         {
@@ -698,6 +708,7 @@ impl AppState {
             push_client,
             push_gate: Mutex::new(PushGate::default()),
             push_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_PUSHES)),
+            metrics_exposure: MetricsExposure::from_env(),
         })
     }
 
@@ -732,6 +743,60 @@ impl AppState {
     #[must_use]
     pub fn fingerprint(&self) -> [u8; 16] {
         self.fingerprint
+    }
+
+    /// How the loopback metrics route behaves for this instance (OPS-10).
+    #[must_use]
+    pub(crate) fn metrics_exposure(&self) -> MetricsExposure {
+        self.metrics_exposure
+    }
+
+    /// Returns `(queued_envelopes, group_log_bytes)` for the metrics document.
+    ///
+    /// Both are aggregate `SUM`/`COUNT` queries, never a list of rows or IDs.
+    fn ops_totals(&self) -> Result<(u64, u64), ApiError> {
+        let db = self.db()?;
+        let queued = store::queued_envelopes_count(&db).map_err(ApiError::from_store)?;
+        let group_log_bytes = store::group_log_total_bytes(&db).map_err(ApiError::from_store)?;
+        Ok((queued, group_log_bytes))
+    }
+
+    /// Free disk on the storage filesystem as a percent, or `None` if unknown.
+    #[must_use]
+    fn disk_free_percent(&self) -> Option<u8> {
+        let candidate = if self.database_path == std::path::Path::new(":memory:") {
+            &self.blob_dir
+        } else {
+            self.blob_dir
+                .ancestors()
+                .find(|path| path.exists())
+                .unwrap_or(&self.blob_dir)
+        };
+        let available = available_disk_bytes(candidate)
+            .or_else(|| self.database_path.parent().and_then(available_disk_bytes))?;
+        // `df -k` also reports the block size, so total = blocks * 1024. Use the
+        // same helper shape: read total from a second field of `df`.
+        let total = total_disk_bytes(candidate)
+            .or_else(|| self.database_path.parent().and_then(total_disk_bytes))?;
+        let percent = available.saturating_mul(100).checked_div(total)?;
+        Some(u8::try_from(percent.min(100)).unwrap_or(100))
+    }
+
+    /// Seconds until the served TLS certificate expires, or `None` when TLS is
+    /// off or the date cannot be read.
+    #[must_use]
+    fn certificate_expiry_seconds(&self) -> Option<u64> {
+        let certificate = &self.tls_certificate_path()?;
+        let not_after = crate::restore::certificate_not_after_seconds(certificate).ok()?;
+        let now = now_ms() / 1000;
+        Some(not_after.saturating_sub(now))
+    }
+
+    /// TLS certificate path when the server is serving TLS.
+    fn tls_certificate_path(&self) -> Option<PathBuf> {
+        self.tls_fingerprint?;
+        let certificate = crate::data_root::DataPaths::resolve().tls.join("cert.pem");
+        certificate.exists().then_some(certificate)
     }
 
     /// Runs one bounded sweep of group ciphertext past the retention cutoff.
@@ -1660,6 +1725,7 @@ impl AppState {
             .lock()
             .map_err(|_| ApiError::internal("setup rate lock poisoned"))?;
         if !take_bucket_token(&mut bucket, now_ms, SETUP_RATE_BURST, SETUP_REFILL_PER_MS) {
+            crate::api::record_admission_rejection();
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
@@ -1750,6 +1816,31 @@ fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
 
 #[cfg(not(any(unix, windows)))]
 fn available_disk_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// Total filesystem bytes at `path`, used with [`available_disk_bytes`] to
+/// report a free-space percentage for OPS-10. Returns `None` on platforms or
+/// errors where it cannot be read; the metrics document then omits the value.
+#[cfg(unix)]
+fn total_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    let output = std::process::Command::new("df")
+        .arg("-k")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    // `df -k` columns: Filesystem 1024-blocks Used Available Capacity Mounted.
+    let blocks: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(blocks.saturating_mul(1024))
+}
+
+#[cfg(not(unix))]
+fn total_disk_bytes(_path: &std::path::Path) -> Option<u64> {
     None
 }
 
@@ -1981,6 +2072,10 @@ pub fn app(state: Arc<AppState>) -> Router {
             get(avatars::fetch_avatar),
         )
         .route("/v1/events", get(events_socket))
+        // OPS-10: loopback-only aggregate counters. The route answers 404
+        // unless SYNA_OPS_METRICS=1 and 403 for any non-local peer or browser
+        // origin, so it is inert and un-registered on a default relay.
+        .merge(metrics::router(Arc::clone(&state)))
         .with_state(state)
 }
 
@@ -3037,6 +3132,9 @@ async fn setup(
 }
 
 fn record_setup_failure(state: &AppState) -> Result<(), ApiError> {
+    // A wrong setup code is a real failed admission guess; count it for OPS-10
+    // before the attempt bookkeeping below.
+    crate::api::record_admission_failure();
     let mut attempts = state
         .setup_attempts
         .lock()
@@ -3812,6 +3910,7 @@ async fn redeem(
     .await
     .map_err(|_| ApiError::internal("invite verification task failed"))?;
     let Some(matched_invite_id) = matched else {
+        crate::api::record_admission_failure();
         return Err(ApiError::from_store(StoreError::InviteInvalid));
     };
     // With an explicit ID the candidate set is that one row; keep the
@@ -3930,6 +4029,7 @@ async fn authenticate(
     };
     let expected_exporter = state.tls_fingerprint.unwrap_or([0_u8; 32]);
     if tls_exporter != expected_exporter {
+        crate::api::record_auth_failure();
         return Err(ApiError::unauthorized("invalid TLS channel binding"));
     }
     let now = now_ms();
@@ -3942,14 +4042,18 @@ async fn authenticate(
     if bundle.syna_id != syna_id {
         return Err(ApiError::unauthorized("identity mismatch"));
     }
-    let document = IdentityDoc::from_bytes(&bundle.identity_doc)
-        .map_err(|_| ApiError::unauthorized("invalid identity document"))?;
-    document
-        .verify()
-        .map_err(|_| ApiError::unauthorized("invalid identity document"))?;
+    let document = IdentityDoc::from_bytes(&bundle.identity_doc).map_err(|_| {
+        crate::api::record_auth_failure();
+        ApiError::unauthorized("invalid identity document")
+    })?;
+    document.verify().map_err(|_| {
+        crate::api::record_auth_failure();
+        ApiError::unauthorized("invalid identity document")
+    })?;
     // Defense in depth: bind the document ID to the registered bundle ID even
     // if a future caller forgets `bundle.syna_id == syna_id`.
     if document.syna_id() != bundle.syna_id {
+        crate::api::record_auth_failure();
         return Err(ApiError::unauthorized("identity mismatch"));
     }
     let transcript = AuthTranscript {
@@ -3962,7 +4066,10 @@ async fn authenticate(
     };
     transcript
         .verify(&document.signing_public, &signature)
-        .map_err(|_| ApiError::unauthorized("invalid auth signature"))?;
+        .map_err(|_| {
+            crate::api::record_auth_failure();
+            ApiError::unauthorized("invalid auth signature")
+        })?;
     // Do not reveal ban state to an unauthenticated caller: the ban check runs
     // only after proof of key possession. A genuine banned identity still gets
     // the stable 403 response.
@@ -5726,11 +5833,14 @@ fn caller_document(state: &AppState, syna_id: SynaId) -> Result<IdentityDoc, Api
         .ok_or_else(|| ApiError::unauthorized("unknown identity"))?;
     let bundle = PreKeyBundle::from_bytes(&bundle)
         .map_err(|_| ApiError::unauthorized("invalid identity bundle"))?;
-    let document = IdentityDoc::from_bytes(&bundle.identity_doc)
-        .map_err(|_| ApiError::unauthorized("invalid identity document"))?;
-    document
-        .verify()
-        .map_err(|_| ApiError::unauthorized("invalid identity document"))?;
+    let document = IdentityDoc::from_bytes(&bundle.identity_doc).map_err(|_| {
+        crate::api::record_auth_failure();
+        ApiError::unauthorized("invalid identity document")
+    })?;
+    document.verify().map_err(|_| {
+        crate::api::record_auth_failure();
+        ApiError::unauthorized("invalid identity document")
+    })?;
     if document.syna_id() != syna_id {
         return Err(ApiError::unauthorized("identity mismatch"));
     }
@@ -6002,14 +6112,21 @@ fn authenticate_bearer_token(
     let value = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| ApiError::unauthorized("missing bearer token"))?;
-    let token = value
-        .strip_prefix("Bearer ")
-        .ok_or_else(|| ApiError::unauthorized("invalid authorization scheme"))?;
+        .ok_or_else(|| {
+            crate::api::record_auth_failure();
+            ApiError::unauthorized("missing bearer token")
+        })?;
+    let token = value.strip_prefix("Bearer ").ok_or_else(|| {
+        crate::api::record_auth_failure();
+        ApiError::unauthorized("invalid authorization scheme")
+    })?;
     let db = state.db()?;
     let syna_id = store::lookup_token(&db, token, now_ms())
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::unauthorized("invalid or expired token"))?;
+        .ok_or_else(|| {
+            crate::api::record_auth_failure();
+            ApiError::unauthorized("invalid or expired token")
+        })?;
     // A ban revokes all existing tokens, but keep the check defensive so a
     // token created by a race or an older build can never authenticate.
     if store::is_banned(&db, syna_id).map_err(ApiError::from_store)? {
@@ -6175,6 +6292,7 @@ async fn events_socket(
         .clone()
         .try_acquire_owned()
         .map_err(|_| {
+            record_ws_rejected();
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "websocket_full",
@@ -6189,6 +6307,7 @@ async fn events_socket(
             .lock()
             .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
         if identities.get(&caller).copied().unwrap_or(0) >= MAX_WS_CONNECTIONS_PER_IDENTITY {
+            record_ws_rejected();
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "websocket_full",
@@ -6205,6 +6324,7 @@ async fn events_socket(
             .lock()
             .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
         if per_ip.get(&peer).copied().unwrap_or(0) >= MAX_WS_CONNECTIONS_PER_IP {
+            record_ws_rejected();
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "websocket_full",
@@ -6227,6 +6347,7 @@ async fn events_socket(
             .map_err(|_| ApiError::internal("websocket lock poisoned"))?;
         *per_ip.entry(peer).or_insert(0) += 1;
     }
+    record_ws_open();
     let guard = WsConnectionGuard {
         by_identity: Arc::clone(&state.ws_by_identity),
         identity: caller,

@@ -312,6 +312,82 @@ reading the backup/restore notes; schema downgrades are rejected.
 - [ ] Users know Syna is unaudited and single-device; losing the phone loses the
       identity.
 
+## 8.1 Self-hosting monitoring with the OPS counters
+
+For a single self-hosted relay, the built-in aggregate counters (OPS-10) are
+enough to alert on the failure modes that matter without a full telemetry
+stack. Start the relay with `SYNA_OPS_METRICS=1` and scrape only over loopback:
+
+```sh
+curl -s http://127.0.0.1:8443/v1/ops/metrics
+```
+
+The endpoint returns JSON (see [server.md § 10.1](server.md#101-loopback-operational-counters-ops10)).
+It reports only totals and one-minute windows: failed admissions, auth failures,
+WebSocket current/total churn, queued envelope count, group-log bytes, disk free
+percent, backup age, and certificate-expiry seconds. It never reports an
+identity, mailbox/group ID, per-peer message count, or endpoint. Leave
+`SYNA_OPS_METRICS` unset to remove the surface entirely (the route answers `404`).
+
+A minimal Prometheus rule set that works against a JSON exporter of this
+document (the field names match the keys below) is:
+
+```yaml
+groups:
+  - name: syna-relay
+    rules:
+      - alert: SynaAdmissionFlood
+        expr: syna_failed_admissions_per_min > 30
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Many failed admissions in the last minute"
+          description: "Possible invite/setup brute force on the relay; check the firewall and logs."
+
+      - alert: SynaAuthFailureSpike
+        expr: syna_auth_failures_per_min > 30
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Authentication failure spike"
+          description: "A burst of failed logins; verify no credential-stuffing and that tokens are not leaked."
+
+      - alert: SynaDiskLow
+        expr: syna_disk_free_percent < 10
+        for: 15m
+        labels: { severity: critical }
+        annotations:
+          summary: "Relay storage below 10% free"
+          description: "Durable writes will start failing at the watermark; free space or grow the volume."
+
+      - alert: SynaBackupStale
+        expr: syna_backup_age_seconds > 90000
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "No successful backup in over 25 hours"
+          description: "Check the backup job and its passphrase file; run ./scripts/restore-drill.sh after fixing."
+
+      - alert: SynaCertExpiringSoon
+        expr: syna_certificate_expiry_seconds < 1209600
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "Relay TLS certificate expires within 14 days"
+          description: "Rotate the certificate for the same server identity; clients verify the new fingerprint out of band."
+
+      - alert: SynaWebsocketSaturation
+        expr: syna_ws_connections_current > 900
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: "Event sockets near the global cap"
+          description: "Approaching MAX_WS_CONNECTIONS; a client reconnect loop can look like this."
+```
+
+Adapt the metric names to whatever your exporter emits; the counters themselves
+are stable and identifier-free.
+
 ## 9. Troubleshooting
 
 | Symptom | Check |

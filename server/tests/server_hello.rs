@@ -178,3 +178,87 @@ async fn server_info_rejects_malformed_challenge() {
         assert_eq!(body["code"], "invalid_challenge");
     }
 }
+
+/// SRV-02 certificate-rotation path: rotating the TLS certificate (a new
+/// fingerprint) must not change the Ed25519 server identity. A client that
+/// trusts the unchanged `server_pub`/`server_id` can validate the new
+/// fingerprint from the signed hello without re-adding the server.
+///
+/// This drives the real startup path twice over one database: the first run
+/// mints/persists the server seed and publishes fingerprint A; the second run
+/// reuses the same seed (same `server_pub`, same `server_id`) but is given a
+/// different pinned fingerprint B. The `X-TLS-Fingerprint`/hello proof for B is
+/// signed by the unchanged identity and verifies, and the identity is byte
+/// identical across the two boots.
+#[tokio::test]
+async fn certificate_rotation_keeps_the_ed25519_identity() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let database_path = directory.path().join("syna.db");
+    let database_path = database_path.to_str().expect("db path");
+
+    let fingerprint_a = [0x11_u8; 32];
+    let fingerprint_b = [0x22_u8; 32];
+
+    // First boot: persist the server seed and publish fingerprint A.
+    let (info_a, server_pub_a, server_id_a) = {
+        let blobs = tempfile::tempdir().expect("blobs a");
+        let avatars = tempfile::tempdir().expect("avatars a");
+        let state = Arc::new(
+            AppState::new_with_dirs(
+                database_path,
+                Some(fingerprint_a),
+                blobs.path(),
+                avatars.path(),
+            )
+            .expect("first boot"),
+        );
+        let (status, info) = call(&state, "/v1/server").await;
+        assert_eq!(status, StatusCode::OK, "server info A failed: {info}");
+        assert_eq!(
+            info["tls_fingerprint"].as_str().expect("fingerprint a"),
+            encode_hex(&fingerprint_a),
+            "the first boot must publish fingerprint A"
+        );
+        verify_hello(&info, None).expect("hello A verifies under the identity");
+        let server_pub: [u8; 32] = decode_hex(info["server_pub"].as_str().expect("server_pub"));
+        let server_id: [u8; 16] = decode_hex(info["server_id"].as_str().expect("server_id"));
+        (info, server_pub, server_id)
+    };
+
+    // Second boot on the same database: same seed, rotated certificate B.
+    let blobs = tempfile::tempdir().expect("blobs b");
+    let avatars = tempfile::tempdir().expect("avatars b");
+    let state = Arc::new(
+        AppState::new_with_dirs(
+            database_path,
+            Some(fingerprint_b),
+            blobs.path(),
+            avatars.path(),
+        )
+        .expect("second boot"),
+    );
+    let (status, info_b) = call(&state, "/v1/server").await;
+    assert_eq!(status, StatusCode::OK, "server info B failed: {info_b}");
+    assert_eq!(
+        info_b["tls_fingerprint"].as_str().expect("fingerprint b"),
+        encode_hex(&fingerprint_b),
+        "rotation must publish the new fingerprint B"
+    );
+    // The signed hello binds fingerprint B to the same Ed25519 identity, so an
+    // unchanged-trust client accepts the rotation.
+    verify_hello(&info_b, None).expect("hello B verifies under the unchanged identity");
+    let server_pub_b: [u8; 32] = decode_hex(info_b["server_pub"].as_str().expect("server_pub b"));
+    let server_id_b: [u8; 16] = decode_hex(info_b["server_id"].as_str().expect("server_id b"));
+    assert_eq!(
+        server_pub_b, server_pub_a,
+        "the Ed25519 identity must be unchanged across a certificate rotation"
+    );
+    assert_eq!(
+        server_id_b, server_id_a,
+        "the server_id must be unchanged across a certificate rotation"
+    );
+    assert_ne!(
+        info_a["tls_fingerprint"], info_b["tls_fingerprint"],
+        "the fingerprints must actually differ, or this proves nothing"
+    );
+}

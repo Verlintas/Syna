@@ -553,6 +553,14 @@ fn write_backup(
         sync_directory(destination)?;
     }
 
+    // OPS-10: record a successful backup so the metrics document can report
+    // backup age. This is a process-wide gauge with no path or identity data.
+    let finished_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    crate::api::record_backup(true, finished_at);
+
     Ok(BackupReport {
         destination: destination.to_path_buf(),
         database,

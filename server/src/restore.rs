@@ -606,6 +606,22 @@ pub fn verify_tls_material(tls: &Path) -> Result<[u8; 32], String> {
     Ok(material.fingerprint)
 }
 
+/// Returns the certificate's `notAfter` as a Unix timestamp in seconds.
+///
+/// Used by the OPS-10 metrics document to report certificate-expiry seconds.
+/// Returns an error string rather than panicking so a malformed or missing
+/// certificate simply omits the gauge.
+pub fn certificate_not_after_seconds(cert_path: &Path) -> Result<u64, String> {
+    let cert_text = fs::read_to_string(cert_path)
+        .map_err(|error| format!("cert.pem cannot be read: {error}"))?;
+    let certificate_der = pem_certificate_der(&cert_text)
+        .ok_or_else(|| "cert.pem contains no PEM certificate".to_owned())?;
+    let (_, certificate) = x509_parser::parse_x509_certificate(&certificate_der)
+        .map_err(|error| format!("cert.pem is not a supported certificate: {error}"))?;
+    let not_after = certificate.validity().not_after.timestamp();
+    u64::try_from(not_after).map_err(|_| "cert.pem notAfter predates the Unix epoch".to_owned())
+}
+
 fn read_manifest(tree: &Path) -> Result<(serde_json::Value, ManifestSummary), RestoreError> {
     let bytes = fs::read(tree.join(MANIFEST_NAME))?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;

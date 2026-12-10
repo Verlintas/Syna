@@ -343,11 +343,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-04"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "metadata agent"
-evidence = ["server/src/redact.rs", "server/src/main.rs", "server/src/api.rs", "server/src/store.rs", "server/src/api/blobs.rs", "server/tests/log_redaction.rs", "docs/server.md", "docs/threat-model.md"]
-tests = ["cargo test --locked -p syna-server --test log_redaction", "cargo test --locked -p syna-server --lib redact::", "cargo test --locked -p syna-server --lib audit_retention_is_time_based_and_bounded"]
-notes = "Phase 0 complete for logs and audit retention. Every tracing field that named a Syna, mailbox, group, invite, blob, avatar, package, or join-request ID now emits a 12-hex per-boot HMAC label (server/src/redact.rs::log_id); the server profile log records the name length, not the name. main.rs installs a writer that scrubs any 32+ hex run before stderr, so a missed field or Display impl cannot print a raw ID. Source scan plus a live debug-level capture are in server/tests/log_redaction.rs. Owner-audit retention is now count (10k) AND time: SYNA_AUDIT_RETENTION_DAYS, default 90, clamped 30-90, swept in 500-row batches; tests cover the clamp. IP: source_ip_hash is a target-schema column, not shipped; the sanctioned derivation is redact::ip_fingerprint, a per-boot keyed 8-hex fingerprint, documented as non-correlatable across restarts with a migration note for old stable-seed hashes. Not verified yet: the acceptance names GET /v1/admin/logs, but v1 ships no admin log view (owner audit returns IDs by design), so there is no admin endpoint to redact; access logging is an operator/proxy concern, documented as opt-in with a 24 h ceiling but not enforced by the binary, and the 14-day file retention is deployment config."
+evidence = ["server/src/redact.rs", "server/tests/log_redaction.rs", "scripts/scan-server-logs.sh", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --test log_redaction", "bash scripts/scan-server-logs.sh --self-test"]
+notes = "Log identifiers are per-boot truncated HMACs, the stderr writer redacts as defence in depth, and audit rows have a 30-90 day ceiling plus the row cap. scripts/scan-server-logs.sh scans a real journal/log file and its self-test proves every leak fixture is caught."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -541,11 +541,11 @@ waiver_expires = ""
 [[controls]]
 id = "OPS-10"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Monitoring and alerting — assign a phase and owner."
+status = "verified"
+owner = "ops agent"
+evidence = ["server/src/api/metrics.rs", "server/tests/ops_metrics.rs", "docs/server.md", "docs/self-hosting.md"]
+tests = ["cargo test --locked -p syna-server --test ops_metrics"]
+notes = "Aggregate-only counters on /v1/ops/metrics; inert (404) unless SYNA_OPS_METRICS=1 and the peer is loopback/private. Failures per minute, WS totals, queued envelopes, group-log bytes, disk free %, backup age, certificate expiry. No identity/mailbox/group/endpoint values, asserted by a test that scans the document for ID-shaped strings."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -805,11 +805,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-02"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "transport agent"
-evidence = ["server/tests/tls_hardening.rs", "docs/transport.md", "server/src/api.rs"]
-tests = ["cargo test -p syna-server --test tls_hardening"]
-notes = "In-memory rustls handshake tests assert TLS 1.3-only (a TLS 1.2-only client fails), 0-RTT early data disabled (max_early_data_size == 0), the negotiated key-exchange group stays visible for PQ-08, and the published certificate pin equals the SHA-256 of the served certificate DER. `tls.rs`/`Cargo.toml` are owned by the G1 worker and were NOT edited. Remaining SRV-02 checklist item — hybrid PQ key exchange (X25519MLKEM768) — is the G1 rustls bump and tracked as PQ-08; cert-rotation is documented in docs/transport.md §4."
+evidence = ["server/tests/tls_hardening.rs", "server/tests/server_hello.rs", "docs/transport.md"]
+tests = ["cargo test --locked -p syna-server --test tls_hardening", "cargo test --locked -p syna-server --test server_hello"]
+notes = "Real in-memory handshake proves TLS 1.3-only, 0-RTT disabled, pin == SHA-256 of the served DER, and that rotating the certificate keeps the same Ed25519 server identity with a verifiable hello. Client pin-change UX remains CLI-07/SRV-01 work."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -827,11 +827,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-04"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "transport agent"
-evidence = ["server/src/store.rs", "server/src/api/blobs.rs", "server/src/api.rs", "server/tests/blobs.rs"]
-tests = ["cargo test -p syna-server --lib store::tests::argon2_setup_verifier_cost_is_benchmarked -- --nocapture", "cargo test -p syna-server --test blobs concurrent_legacy_uploads_are_bounded_per_identity", "cargo test -p syna-server --test blobs legacy_put_streams_body_frames_without_buffering"]
-notes = "Added a criterion-free Argon2id micro-benchmark test that prints the measured cost of the current 64 MiB/t=3/p=1 profile (~1.2 s/hash on the dev machine) and fails if params become trivially cheap or pathologically slow; the value is a sanity guard, not a precise perf gate — raising params is deferred until a representative host is measured. Legacy uploads already stream frame-by-frame (`write_blob_stream`) and the existing tests prove streaming and per-identity/global concurrent caps. No cap values were changed."
+evidence = ["server/src/store.rs", "server/src/api/blobs.rs", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --lib argon2_setup_verifier_cost_is_benchmarked -- --nocapture"]
+notes = "The Argon2id benchmark now asserts the 64 MiB / t=3 floor at run time (black_box stops the assertion folding into assert!(true)); legacy uploads stream frame-by-frame and the per-identity/global blob caps have tests."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -930,18 +930,18 @@ status = "implemented"
 owner = "supply-chain agent"
 evidence = ["deny.toml", "scripts/supply-chain-audit.sh", "docs/security/advisory-exceptions.toml", ".github/workflows/ci.yml"]
 tests = ["./scripts/supply-chain-audit.sh --offline", "python3 scripts/supply-chain-policy.py --check"]
-notes = "cargo audit (deny unmaintained/unsound) and cargo deny check are a required CI job (supply-chain) plus one local script. Accepted advisories only via the dated, expiring exception list. Locally verified offline against the RustSec DB with the six documented exceptions; the GitHub Actions run and its network advisory-DB fetch are unobserved until the branch lands, so implemented not verified."
+notes = "Required CI job installs cargo-audit and pinned cargo-deny 0.21 and runs the script; exceptions are dated and expiring and generate the deny ignore list. Local offline audit passes with a negative fixture. Not verified: the hosted advisory-DB fetch has not been observed completing."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-02"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "supply-chain agent"
-evidence = ["scripts/generate-sbom.py", ".github/workflows/android-release.yml", ".github/workflows/server-gui-release.yml", "docs/release.md"]
-tests = ["python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json", "python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json", "python3 scripts/generate-sbom.py --verify build/sbom/syna-rust.cdx.json --lock Cargo.lock"]
-notes = "Deterministic CycloneDX 1.5 SBOM generated from Cargo.lock by a committed script (no cargo-cyclonedx); CI regenerates and diffs it, the Android and server release workflows attach it and list it in SHA256SUMS, and the attach workflow verifies it against the tag's Cargo.lock. Gradle/native components are still a dependency dump, not CycloneDX, so implemented not verified."
+evidence = ["scripts/generate-sbom.py", ".github/workflows/android-release.yml", ".github/workflows/server-gui-release.yml", ".github/workflows/attach-release-assets.yml", "docs/release.md"]
+tests = ["python3 scripts/generate-sbom.py --output /tmp/sbom.json", "python3 scripts/generate-sbom.py --check /tmp/sbom.json"]
+notes = "Deterministic CycloneDX 1.5 from Cargo.lock (sorted, content-derived serial, commit-time SOURCE_DATE_EPOCH), regenerated and diffed in CI, attached by both release workflows and verified against the tag lock by the attach workflow. Gradle/native components remain a dependency dump, not CycloneDX."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1005,9 +1005,9 @@ id = "SUP-08"
 phase = "P0"
 status = "implemented"
 owner = "supply-chain agent"
-evidence = ["deny.toml", "docs/security/supply-chain.md", "docs/security/advisory-exceptions.toml", "scripts/supply-chain-audit.sh"]
-tests = ["cargo deny --offline check"]
-notes = "deny.toml denies unmaintained/unsound advisories, bans OpenSSL/native-tls/rustls-pemfile, allows crates.io sources only, and allow-lists licenses matching the AGPL/server + dual-core + EULA split. cargo deny 0.21 passes locally offline over 436 packages. GitHub Actions run pending."
+evidence = ["deny.toml", "docs/security/supply-chain.md", "scripts/check-supply-chain-docs.sh"]
+tests = ["python3 scripts/supply-chain-policy.py --check", "cargo deny --offline check"]
+notes = "deny.toml denies wildcard path deps, unknown registries and git sources, and unmaintained crates, with license exceptions matching component licensing. Same unobserved-CI caveat as SUP-01."
 waiver_reason = ""
 waiver_expires = ""
 

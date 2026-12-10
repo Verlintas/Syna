@@ -217,6 +217,32 @@ else
     skip_check "supply-chain-policy" required "python3 not installed"
 fi
 
+# Optional operator log scan (MET-04). The relay's own tests prove redaction at
+# the source; this scans whatever logs exist on this host so an operator can
+# catch a leak that slipped past (for example a reverse-proxy access log).
+# SYNA_LOG_SCAN_PATHS is a space-separated list of files or globs; when unset
+# the known default locations are tried and the check is skipped if none exist.
+if [[ -x "$REPO_ROOT/scripts/scan-server-logs.sh" ]]; then
+    LOG_SCAN_TARGETS=()
+    for candidate in ${SYNA_LOG_SCAN_PATHS:-}; do
+        LOG_SCAN_TARGETS+=("$candidate")
+    done
+    if [[ ${#LOG_SCAN_TARGETS[@]} -eq 0 ]]; then
+        for candidate in /var/log/syna/*.log "$HOME/.local/state/syna"/*.log; do
+            [[ -f "$candidate" ]] && LOG_SCAN_TARGETS+=("$candidate")
+        done
+    fi
+    if [[ ${#LOG_SCAN_TARGETS[@]} -eq 0 ]]; then
+        skip_check "server-log-scan" optional \
+            "no relay log files found; set SYNA_LOG_SCAN_PATHS to scan a journal export"
+    else
+        run_check "server-log-scan" optional \
+            "$REPO_ROOT/scripts/scan-server-logs.sh" "${LOG_SCAN_TARGETS[@]}"
+    fi
+else
+    skip_check "server-log-scan" optional "scripts/scan-server-logs.sh not found"
+fi
+
 # Report --------------------------------------------------------------------
 {
     echo "# Syna local security review"
