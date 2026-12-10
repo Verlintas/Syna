@@ -242,12 +242,13 @@ class ChatExportTest {
         val lines = output.toString(Charsets.UTF_8.name()).lineSequence().toList()
 
         assertEquals("Syna chat export", lines[0])
-        assertEquals("Exported at: 2026-12-01 14:05:00", lines[1])
-        assertEquals("Contact: Alice", lines[2])
-        assertEquals("Syna ID: abcde-fghij", lines[3])
-        assertEquals("", lines[4])
-        assertTrue(lines[5].endsWith("Me: older"))
-        assertTrue(lines[6].endsWith("Alice: newer"))
+        assertEquals(CHAT_EXPORT_WARNING, lines[1])
+        assertEquals("Exported at: 2026-12-01 14:05:00", lines[2])
+        assertEquals("Contact: Alice", lines[3])
+        assertEquals("Syna ID: abcde-fghij", lines[4])
+        assertEquals("", lines[5])
+        assertTrue(lines[6].endsWith("Me: older"))
+        assertTrue(lines[7].endsWith("Alice: newer"))
         assertTrue(lines.indexOfFirst { it.contains("older") } <
             lines.indexOfFirst { it.contains("newer") })
 
@@ -258,6 +259,23 @@ class ChatExportTest {
         assertFalse(transcript.contains("sha256-secret"))
         assertFalse(transcript.contains("http://"))
         assertFalse(transcript.contains("https://"))
+    }
+
+    @Test
+    fun exportCarriesAnExplicitPlaintextWarning() {
+        val output = ByteArrayOutputStream()
+        writeChatExport(
+            output = output,
+            contactName = "Alice",
+            synaId = "abcde-fghij",
+            messages = listOf(message(text = "hi")),
+            exportedAtMs = fixedNow,
+            zone = utc,
+        )
+        val lines = output.toString(Charsets.UTF_8.name()).lineSequence().toList()
+        assertTrue(lines.contains(CHAT_EXPORT_WARNING))
+        assertTrue(CHAT_EXPORT_WARNING.contains("UNENCRYPTED"))
+        assertTrue(CHAT_EXPORT_WARNING.contains("no keys, tokens"))
     }
 
     private companion object {

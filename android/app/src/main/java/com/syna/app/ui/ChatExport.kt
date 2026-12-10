@@ -17,6 +17,17 @@ internal const val CHAT_EXPORT_MIME_TYPE = "text/plain"
 /** Longest contact-name part of the suggested document name. */
 internal const val CHAT_EXPORT_NAME_MAX_CHARS = 48
 
+/**
+ * First line of every export. A plain-text transcript is readable by any app
+ * or person that can open the file, and its name or location may reveal who
+ * the conversation is with; the warning is part of the artifact, not only of
+ * the confirmation dialog.
+ */
+internal const val CHAT_EXPORT_WARNING =
+    "WARNING: This is an UNENCRYPTED plain-text copy of a Syna chat. " +
+        "Anyone who can open this file can read the conversation. It contains no keys, " +
+        "tokens, or attachment bytes. Keep it somewhere safe and delete it when you are done."
+
 /** Longest attachment file name shown in a transcript line. */
 private const val CHAT_EXPORT_ATTACHMENT_MAX_CHARS = 120
 
@@ -176,6 +187,7 @@ internal fun writeChatExport(
     )
     val safeContact = sanitizeChatExportSingleLine(contactName).ifBlank { "Syna user" }
     writer.write("Syna chat export\n")
+    writer.write("$CHAT_EXPORT_WARNING\n")
     writer.write("Exported at: ${chatExportTimestamp(exportedAtMs, zone)}\n")
     writer.write("Contact: $safeContact\n")
     writer.write("Syna ID: ${sanitizeChatExportSingleLine(synaId).ifBlank { "unknown" }}\n")
