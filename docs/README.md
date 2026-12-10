@@ -21,6 +21,7 @@ because they are listed here.
 | [backup.md](backup.md) | Hot SQLite backup, manifest, restore drill, and ownership/token caveats. |
 | [release.md](release.md) | Android signing, release builds, APK/AAB verification, checksums, and self-hosted distribution. |
 | [compatibility.html](compatibility.html) | Generated client/relay compatibility matrix, protocol version, and upgrade guidance. |
+| [security-upgrade-checklist.md](security-upgrade-checklist.md) | Internal security hardening plan: PQ migration, metadata, backups, client/server, supply chain, and operations. |
 | [community-release.md](community-release.md) | Free v1 release checklist: self-signed APK, unsigned macOS/Windows/Linux packages, checksums, and platform warnings. |
 | [audit-packet.md](audit-packet.md) | External-review/audit preparation packet: scope, trust boundaries, build/test commands, known gaps, and suggested focus areas. |
 | [attachments.md](attachments.md) | Encrypted attachment message body, chunk format, limits, and relay API. |
