@@ -102,6 +102,7 @@ enum class SettingsSection {
     APPEARANCE,
     NOTIFICATIONS,
     PRIVACY,
+    SECURITY,
     WALLPAPER,
     DEVICES,
     STORAGE,
@@ -120,6 +121,9 @@ data class SettingsUiState(
     val reducedMotion: Boolean = false,
     val wallpaper: WallpaperUi = WallpaperUi(),
     val privacy: PrivacySettingsUi = PrivacySettingsUi(),
+    /** Read-only at-rest key / posture diagnostics (CLI-01, CLI-04, CLI-11). */
+    val security: com.syna.app.security.SecurityDiagnosticsUi =
+        com.syna.app.security.SecurityDiagnosticsUi(),
     val notifications: NotificationSettingsUi = NotificationSettingsUi(),
     val devices: List<LinkedDeviceUi> = emptyList(),
     val storage: StorageUsageUi = StorageUsageUi(),

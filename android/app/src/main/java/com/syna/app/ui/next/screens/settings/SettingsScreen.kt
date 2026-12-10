@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Icon
@@ -109,6 +110,9 @@ fun SettingsScreen(
     var appIconOpen by remember { mutableStateOf(false) }
     var privacyOpen by remember(initialSection) {
         mutableStateOf(initialSection == SettingsSection.PRIVACY)
+    }
+    var securityOpen by remember(initialSection) {
+        mutableStateOf(initialSection == SettingsSection.SECURITY)
     }
     var notificationsOpen by remember(initialSection) {
         mutableStateOf(initialSection == SettingsSection.NOTIFICATIONS)
@@ -217,6 +221,12 @@ fun SettingsScreen(
                                 },
                                 onClick = { privacyOpen = true },
                             )
+                            SettingsRow(
+                                icon = Icons.Rounded.Security,
+                                title = "Security status",
+                                subtitle = state.security.summary(),
+                                onClick = { securityOpen = true },
+                            )
                         }
                     }
                     item(key = "data-header") {
@@ -302,6 +312,11 @@ fun SettingsScreen(
         state = state,
         actions = actions,
         onDismiss = { appearanceOpen = false },
+    )
+    SecuritySettingsSheet(
+        visible = securityOpen,
+        state = state,
+        onDismiss = { securityOpen = false },
     )
     PrivacySettingsSheet(
         visible = privacyOpen,

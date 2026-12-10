@@ -1,8 +1,6 @@
 package com.syna.app.ui.next.app
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.syna.app.security.ClipContentKind
+import com.syna.app.security.SensitiveClipboard
 import com.syna.app.data.CreatedGroupInvite
 import com.syna.app.data.GroupInviteSummary
 import com.syna.app.data.GroupJoinRequest
@@ -481,8 +481,7 @@ fun NextChatRoute(
             is MessageContent.Media -> content.title
         }
         if (!text.isNullOrBlank()) {
-            val manager = context.getSystemService(ClipboardManager::class.java)
-            manager?.setPrimaryClip(ClipData.newPlainText("Message", text))
+            SensitiveClipboard.copy(context, ClipContentKind.MESSAGE, text)
             onShowToast("Copied", null)
         }
     }
@@ -796,9 +795,8 @@ fun NextChatRoute(
             }
         },
         onCopyInvite = { invite ->
-            val manager = context.getSystemService(ClipboardManager::class.java)
             val text = invite.link.ifBlank { invite.code }
-            manager?.setPrimaryClip(ClipData.newPlainText("Group invite", text))
+            SensitiveClipboard.copy(context, ClipContentKind.INVITE_LINK, text)
             onShowToast("Invite copied", null)
         },
         onShareInvite = { invite ->
@@ -1188,8 +1186,7 @@ fun NextChatRoute(
             onDismiss = { session.profileMember = null },
             onCopyId = {
                 session.profileMember?.let { member ->
-                    val manager = context.getSystemService(ClipboardManager::class.java)
-                    manager?.setPrimaryClip(ClipData.newPlainText("Syna ID", member.id))
+                    SensitiveClipboard.copy(context, ClipContentKind.SYNA_ID, member.id)
                     onShowToast("Syna ID copied", null)
                 }
             },

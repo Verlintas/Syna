@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Release network posture (CLI-07).
+
+  Cleartext HTTP is disabled both here and in the manifest
+  (android:usesCleartextTraffic="false"). The debug overlay replaces this file
+  with one that permits cleartext so a developer can reach a local relay; a
+  release build can never inherit that.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

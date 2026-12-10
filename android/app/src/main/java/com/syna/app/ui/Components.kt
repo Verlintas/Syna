@@ -1231,16 +1231,21 @@ fun copyText(
     context: android.content.Context,
     label: String,
     text: String,
-    sensitive: Boolean = false,
+    sensitive: Boolean = true,
 ) {
-    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-    val clip = android.content.ClipData.newPlainText(label, text)
-    if (sensitive && android.os.Build.VERSION.SDK_INT >= 33) {
-        clip.description.extras = android.os.PersistableBundle().apply {
-            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
-        }
+    val kind = when {
+        label.equals("Syna ID", ignoreCase = true) -> com.syna.app.security.ClipContentKind.SYNA_ID
+        label.contains("invite", ignoreCase = true) ->
+            com.syna.app.security.ClipContentKind.INVITE_LINK
+        label.contains("fingerprint", ignoreCase = true) ->
+            com.syna.app.security.ClipContentKind.TLS_FINGERPRINT
+        else -> com.syna.app.security.ClipContentKind.MESSAGE
     }
-    clipboard?.setPrimaryClip(clip)
+    com.syna.app.security.SensitiveClipboard.copy(
+        context,
+        if (sensitive) kind else com.syna.app.security.ClipContentKind.DIAGNOSTICS,
+        text,
+    )
 }
 
 /** Horizontal quick-reaction row shared by 1:1 and group action sheets. */

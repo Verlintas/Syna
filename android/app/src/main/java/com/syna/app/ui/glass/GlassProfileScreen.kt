@@ -1,7 +1,5 @@
 package com.syna.app.ui.glass
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,9 +69,6 @@ fun GlassProfileScreen(
     val accent = LocalGlassAccent.current
     var copied by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val clipboard = remember(context) {
-        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    }
     val copyHaptic = rememberGlassHaptic()
     val titleStyle = type.screenTitle.copy(
         fontSize = glassDisplaySp(32f),
@@ -158,8 +153,10 @@ fun GlassProfileScreen(
                         copied = copied,
                         onClick = {
                             copyHaptic.confirm()
-                            clipboard?.setPrimaryClip(
-                                ClipData.newPlainText("Syna ID", PreviewHandle),
+                            com.syna.app.security.SensitiveClipboard.copy(
+                                context,
+                                com.syna.app.security.ClipContentKind.SYNA_ID,
+                                PreviewHandle,
                             )
                             copied = true
                         },

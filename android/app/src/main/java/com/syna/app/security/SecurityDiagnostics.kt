@@ -1,0 +1,81 @@
+package com.syna.app.security
+
+import android.content.Context
+
+/**
+ * Settings → Security diagnostics (CLI-01, CLI-04, CLI-11).
+ *
+ * Read-only facts: the protection level of the at-rest keys, the advisory
+ * device-posture findings, and the Android patch level. The row never gates
+ * onboarding, identity creation or sending; a software-backed key is a warning,
+ * not a lockout.
+ */
+data class SecurityDiagnosticsUi(
+    val keyProtection: String = "",
+    val keySecurityLevel: KeySecurityLevel = KeySecurityLevel.UNKNOWN,
+    val postureSummary: String = "Not checked",
+    val postureWarnings: List<String> = emptyList(),
+    val securityPatch: String = "",
+    val patchBelowFloor: Boolean = false,
+    /** Human-readable minimum patch floor for the detail text. */
+    val patchFloor: String = MIN_SECURITY_PATCH,
+    /**
+     * Syna is unaudited; the diagnostic row says so rather than implying an
+     * external review that has not happened.
+     */
+    val unaudited: Boolean = true,
+) {
+    val hardwareBacked: Boolean get() = keySecurityLevel.hardwareBacked
+
+    /** Protection summary; falls back to the level when no explicit string was set. */
+    private val protectionText: String
+        get() = keyProtection.ifBlank { keySecurityLevel.encryptionSummary }
+
+    /** One-line subtitle for the settings row. */
+    fun summary(): String = buildString {
+        append("Encryption: ")
+        append(protectionText)
+        val warnings = postureWarnings.size
+        if (warnings > 0) {
+            append(" · ")
+            append(if (warnings == 1) "1 posture warning" else "$warnings posture warnings")
+        }
+        if (patchBelowFloor) append(" · old security patch")
+    }
+}
+
+object SecurityDiagnostics {
+    /**
+     * Builds the diagnostic row. [attachmentLevel] is optional because the
+     * attachment store is created lazily; a missing value only narrows the
+     * summary to the state keys.
+     */
+    fun read(
+        context: Context,
+        stateKeyLevels: Collection<KeySecurityLevel>,
+        attachmentLevel: KeySecurityLevel? = null,
+    ): SecurityDiagnosticsUi {
+        val levels = stateKeyLevels.toMutableList()
+        attachmentLevel?.let(levels::add)
+        val worst = levels.minByOrNull { rank(it) } ?: KeySecurityLevel.UNKNOWN
+        val posture = runCatching { DevicePostureReader.read(context) }
+            .getOrDefault(DevicePostureReport(emptyList(), null, false))
+        return SecurityDiagnosticsUi(
+            keyProtection = summarizeKeyLevels(levels),
+            keySecurityLevel = worst,
+            postureSummary = posture.summary(),
+            postureWarnings = posture.findings
+                .filter { it.severity == PostureFinding.Severity.WARNING }
+                .map { it.title },
+            securityPatch = android.os.Build.VERSION.SECURITY_PATCH.orEmpty(),
+            patchBelowFloor = posture.patchBelowFloor,
+        )
+    }
+
+    private fun rank(level: KeySecurityLevel): Int = when (level) {
+        KeySecurityLevel.STRONGBOX -> 3
+        KeySecurityLevel.TEE -> 2
+        KeySecurityLevel.SOFTWARE -> 1
+        KeySecurityLevel.UNKNOWN -> 0
+    }
+}

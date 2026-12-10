@@ -96,6 +96,30 @@ class SynaRepository(context: Context) {
     private val appContext = context.applicationContext
     private val store = SecureStateStore(context)
     private val localAttachments = LocalAttachmentStore.forContext(appContext)
+
+    /** Cached at-rest key protection level for the Settings diagnostic row. */
+    @Volatile
+    private var keyProtectionSummary: String = ""
+
+    fun keyProtectionSummary(): String {
+        keyProtectionSummary.takeIf { it.isNotBlank() }?.let { return it }
+        return runCatching {
+            store.keyProtectionSummary()
+        }.getOrDefault("Not available").also { keyProtectionSummary = it }
+    }
+
+    /**
+     * Read-only Settings → Security diagnostics. Keystore reads are cached by
+     * [com.syna.app.security.KeystoreKeys]; posture is re-read on each call.
+     */
+    fun securityDiagnostics(): com.syna.app.security.SecurityDiagnosticsUi = runCatching {
+        com.syna.app.security.SecurityDiagnostics.read(
+            context = appContext,
+            stateKeyLevels = store.keySecurityLevels().values,
+            attachmentLevel = localAttachments.keySecurityLevel()
+                .takeIf { it != com.syna.app.security.KeySecurityLevel.UNKNOWN },
+        )
+    }.getOrDefault(com.syna.app.security.SecurityDiagnosticsUi())
     private val avatarsDirectory = File(appContext.filesDir, "avatars").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
@@ -6297,6 +6321,9 @@ class SynaRepository(context: Context) {
                 sweepOrphanUploadStagingLocked()
                 migrateLegacyAttachmentsLocked()
                 localAttachments.pruneOpenCache()
+                // Plaintext cache copies whose message/upload vanished while the
+                // process was killed must not outlive the one-hour sweep.
+                localAttachments.pruneUnreferencedOpenCopies(referencedBlobIds(current))
             }
             if (current.onboardingComplete) startPollingLocked()
         } catch (failure: Exception) {
@@ -11268,6 +11295,16 @@ internal fun pendingUploadSourceMatches(
     val actual = sourceContentSha256.trim()
     if (actual.length != 64 || actual.any { it !in "0123456789abcdefABCDEF" }) return false
     return expected.equals(actual, ignoreCase = true)
+}
+
+/** Every attachment blob id that a message or resumable upload still references. */
+internal fun referencedBlobIds(state: PersistedState): Set<String> = buildSet {
+    state.messages.forEach { message -> message.attachment?.blobId?.let(::add) }
+    state.pendingAttachmentUploads.forEach { add(it.blobId) }
+    state.serverStates.values.forEach { server ->
+        server.messages.forEach { message -> message.attachment?.blobId?.let(::add) }
+        server.pendingAttachmentUploads.forEach { add(it.blobId) }
+    }
 }
 
 /**
