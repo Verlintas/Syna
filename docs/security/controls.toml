@@ -849,11 +849,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-06"
 phase = "P1"
-status = "planned"
-owner = "transport agent"
-evidence = ["server/src/store.rs"]
-tests = []
-notes = "Audit log integrity — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["server/src/store.rs", "server/src/audit.rs", "server/tests/audit.rs", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --lib audit_chain", "cargo run --quiet -p syna-server -- --verify-audit"]
+notes = "Every audit row carries prev_hash/entry_hash over length-prefixed fields; the head lives in server_meta and pruning re-anchors at the newest pruned entry. `syna-server --verify-audit` (or SYNA_AUDIT_VERIFY=1) detects a row edit, middle deletion, or truncated tail; tests cover each case plus backfill and both prune paths. A root attacker who rewrites the chain and head together is only detectable via an external sink, which the output tells the operator to use."
 waiver_reason = ""
 waiver_expires = ""
 

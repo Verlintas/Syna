@@ -2122,6 +2122,9 @@ impl ApiError {
             StoreError::Db(_) => Self::internal("database error"),
             StoreError::Io(_) => Self::internal("database file error"),
             StoreError::Crypto(_) => Self::internal("random source failed"),
+            StoreError::AuditChainBroken { .. } => {
+                Self::internal("owner-audit hash chain is inconsistent")
+            }
             StoreError::BlobNotFound => {
                 Self::new(StatusCode::NOT_FOUND, "not_found", "blob not found")
             }

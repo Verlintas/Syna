@@ -25,6 +25,14 @@ pub(crate) const AUDIT_DEFAULT_PAGE: u32 = 50;
 pub(crate) const AUDIT_MAX_PAGE: u32 = 200;
 /// Maximum size of one audit metadata JSON value.
 pub(crate) const AUDIT_METADATA_MAX_BYTES: usize = 1024;
+/// Domain label for the audit hash chain.
+const AUDIT_CHAIN_LABEL: &[u8] = b"Syna/v0.1/audit-entry";
+/// `server_meta` key holding the hash of the newest audit row.
+const AUDIT_HEAD_KEY: &str = "audit_chain_head";
+/// `server_meta` key holding the id of the newest audit row.
+const AUDIT_HEAD_ID_KEY: &str = "audit_chain_head_id";
+/// `server_meta` key anchoring the hash of the newest pruned audit row.
+const AUDIT_ANCHOR_KEY: &str = "audit_chain_anchor";
 /// Default time-based retention for owner-audit rows, in days.
 pub(crate) const DEFAULT_AUDIT_RETENTION_DAYS: u64 = 90;
 /// Lower bound an operator may configure for audit retention.
@@ -555,6 +563,11 @@ pub(crate) enum StoreError {
     StorageQuotaExceeded,
     #[error("relay storage is below the free-space watermark")]
     RelayStorageFull,
+    #[error("owner-audit hash chain is broken at entry {id}")]
+    AuditChainBroken {
+        /// Id of the first entry that does not verify.
+        id: i64,
+    },
     #[error("replay cache is full")]
     ReplayCacheFull,
     #[error("too many live blob reservations")]
@@ -786,7 +799,14 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             action TEXT NOT NULL,
             target TEXT,
             created_at INTEGER NOT NULL,
-            metadata TEXT
+            metadata TEXT,
+            -- Hash chain over (prev_hash, actor, action, target, created_at,
+            -- metadata). A root or filesystem attacker can still rewrite the
+            -- whole chain, but a row edit/delete that is not also applied to
+            -- every later row is detectable, and the head hash is printed for
+            -- an external sink.
+            prev_hash BLOB,
+            entry_hash BLOB
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS server_meta (
@@ -1392,6 +1412,9 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         "DELETE FROM tokens WHERE length(token) != 64 OR token GLOB '*[^0-9a-f]*'",
         [],
     )?;
+    ensure_column(&connection, "audit_log", "prev_hash", "BLOB")?;
+    ensure_column(&connection, "audit_log", "entry_hash", "BLOB")?;
+    ensure_audit_chain(&connection)?;
     restrict_sidecar_permissions(path);
     Ok(connection)
 }
@@ -2054,33 +2077,296 @@ pub(crate) fn insert_audit(
     if metadata.is_some_and(|value| value.len() > AUDIT_METADATA_MAX_BYTES) {
         return Err(StoreError::Conflict);
     }
-    let id: i64 = connection.query_row(
-        "INSERT INTO audit_log (actor, action, target, created_at, metadata)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         RETURNING id",
-        params![
-            actor.to_hex(),
-            action,
-            target,
-            i64::try_from(now_ms).unwrap_or(i64::MAX),
-            metadata
-        ],
-        |row| row.get(0),
-    )?;
-    // AUTOINCREMENT guarantees strictly increasing IDs, so an inserted row at
-    // or below the cap proves the table cannot be over the cap. Once it is
-    // over, delete everything at or before the 10,001st-newest row. This keeps
-    // exactly the newest rows even if IDs have gaps from rolled-back inserts.
-    if id > AUDIT_LOG_MAX_ENTRIES {
-        connection.execute(
-            "DELETE FROM audit_log
-             WHERE id <= (
-                 SELECT id FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?1
-             )",
-            params![AUDIT_LOG_MAX_ENTRIES],
+    let actor = actor.to_hex();
+    let created_at = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let previous = audit_previous_hash(connection)?;
+    let entry_hash = audit_entry_hash(&previous, &actor, action, target, created_at, metadata);
+
+    // A savepoint works whether or not the caller already holds a transaction,
+    // so the row, the head hash, and the prune stay one atomic unit.
+    connection.execute("SAVEPOINT audit_chain", [])?;
+    let result = (|| -> Result<(), StoreError> {
+        let id: i64 = connection.query_row(
+            "INSERT INTO audit_log
+                (actor, action, target, created_at, metadata, prev_hash, entry_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             RETURNING id",
+            params![
+                actor,
+                action,
+                target,
+                created_at,
+                metadata,
+                previous.as_slice(),
+                entry_hash.as_slice()
+            ],
+            |row| row.get(0),
         )?;
+        write_server_meta(connection, AUDIT_HEAD_KEY, &entry_hash)?;
+        write_server_meta(connection, AUDIT_HEAD_ID_KEY, id.to_string().as_bytes())?;
+        // AUTOINCREMENT guarantees strictly increasing IDs, so an inserted row at
+        // or below the cap proves the table cannot be over the cap. Once it is
+        // over, delete everything at or before the oldest retained row.
+        if id > AUDIT_LOG_MAX_ENTRIES {
+            connection.execute(
+                "DELETE FROM audit_log
+                 WHERE id <= (
+                     SELECT id FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?1
+                 )",
+                params![AUDIT_LOG_MAX_ENTRIES],
+            )?;
+            refresh_audit_anchor(connection)?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            connection.execute("RELEASE audit_chain", [])?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = connection.execute("ROLLBACK TO audit_chain", []);
+            let _ = connection.execute("RELEASE audit_chain", []);
+            Err(error)
+        }
+    }
+}
+
+/// Returns the hash the next audit entry must chain to.
+fn audit_previous_hash(connection: &Connection) -> Result<[u8; 32], StoreError> {
+    match read_meta_bytes(connection, AUDIT_HEAD_KEY)? {
+        Some(bytes) => fixed_hash(&bytes).ok_or(StoreError::Conflict),
+        None => Ok(audit_anchor(connection)?),
+    }
+}
+
+/// Returns the hash of the newest pruned entry, or all-zero when the chain
+/// still starts at the first retained row.
+fn audit_anchor(connection: &Connection) -> Result<[u8; 32], StoreError> {
+    match read_meta_bytes(connection, AUDIT_ANCHOR_KEY)? {
+        Some(bytes) => Ok(fixed_hash(&bytes).unwrap_or([0_u8; 32])),
+        None => Ok([0_u8; 32]),
+    }
+}
+
+fn read_meta_bytes(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = ?1",
+            params![key],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?)
+}
+
+fn fixed_hash(bytes: &[u8]) -> Option<[u8; 32]> {
+    bytes.try_into().ok()
+}
+
+/// Domain-separated, length-prefixed hash of one audit entry.
+///
+/// Field boundaries are explicit so `("ab", "c")` and `("a", "bc")` cannot
+/// collide, and optional fields carry a presence byte.
+fn audit_entry_hash(
+    previous: &[u8; 32],
+    actor: &str,
+    action: &str,
+    target: Option<&str>,
+    created_at: i64,
+    metadata: Option<&str>,
+) -> [u8; 32] {
+    let mut buffer = Vec::with_capacity(160);
+    buffer.extend_from_slice(AUDIT_CHAIN_LABEL);
+    buffer.push(0);
+    buffer.extend_from_slice(previous);
+    for field in [Some(actor), Some(action), target, metadata] {
+        match field {
+            Some(text) => {
+                buffer.push(1);
+                buffer.extend_from_slice(&(text.len() as u32).to_be_bytes());
+                buffer.extend_from_slice(text.as_bytes());
+            }
+            None => buffer.push(0),
+        }
+    }
+    buffer.extend_from_slice(&created_at.to_be_bytes());
+    sha256(&buffer)
+}
+
+/// Re-anchors the chain after the oldest audit rows were deleted.
+///
+/// The anchor is the `prev_hash` of the new oldest row, which is the hash of
+/// the entry that was just pruned. Verification then starts from the anchor
+/// instead of demanding an unbroken chain all the way to the first entry.
+fn refresh_audit_anchor(connection: &Connection) -> Result<(), StoreError> {
+    let oldest: Option<(i64, Option<Vec<u8>>)> = connection
+        .query_row(
+            "SELECT id, prev_hash FROM audit_log ORDER BY id ASC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match oldest {
+        Some((id, Some(previous))) => {
+            let previous = fixed_hash(&previous).ok_or(StoreError::Conflict)?;
+            write_server_meta(connection, AUDIT_ANCHOR_KEY, &previous)?;
+            // The head row is retained, so the head metadata still points at it.
+            let _ = id;
+        }
+        Some((_, None)) => return Err(StoreError::Conflict),
+        None => {
+            write_server_meta(connection, AUDIT_ANCHOR_KEY, &[0_u8; 32])?;
+            write_server_meta(connection, AUDIT_HEAD_KEY, &[0_u8; 32])?;
+            write_server_meta(connection, AUDIT_HEAD_ID_KEY, b"0")?;
+        }
     }
     Ok(())
+}
+
+/// Backfills the hash chain for rows that predate it and repairs the head
+/// metadata after an interrupted write.
+fn ensure_audit_chain(connection: &Connection) -> Result<(), StoreError> {
+    let unhashed: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM audit_log WHERE entry_hash IS NULL OR prev_hash IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    if unhashed > 0 {
+        let mut running = audit_anchor(connection)?;
+        let mut rows = connection.prepare(
+            "SELECT id, actor, action, target, created_at, metadata
+             FROM audit_log ORDER BY id ASC",
+        )?;
+        let entries = rows
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, actor, action, target, created_at, metadata) in entries {
+            let hash = audit_entry_hash(
+                &running,
+                &actor,
+                &action,
+                target.as_deref(),
+                created_at,
+                metadata.as_deref(),
+            );
+            connection.execute(
+                "UPDATE audit_log SET prev_hash = ?1, entry_hash = ?2 WHERE id = ?3",
+                params![running.as_slice(), hash.as_slice(), id],
+            )?;
+            running = hash;
+            write_server_meta(connection, AUDIT_HEAD_KEY, &running)?;
+            write_server_meta(connection, AUDIT_HEAD_ID_KEY, id.to_string().as_bytes())?;
+        }
+        // Backfilled rows start at the first retained row, so the anchor is
+        // whatever they originally chained to (all-zero for a fresh chain).
+    } else if read_meta_bytes(connection, AUDIT_HEAD_KEY)?.is_none() {
+        // Rows exist but the head metadata is missing (interrupted write).
+        let last: Option<(i64, Option<Vec<u8>>)> = connection
+            .query_row(
+                "SELECT id, entry_hash FROM audit_log ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, Some(hash))) = last {
+            write_server_meta(connection, AUDIT_HEAD_KEY, &hash)?;
+            write_server_meta(connection, AUDIT_HEAD_ID_KEY, id.to_string().as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Result of verifying the owner-audit hash chain.
+#[derive(Debug)]
+pub(crate) struct AuditChainReport {
+    /// Number of entries in the retained chain.
+    pub entries: usize,
+    /// Hash of the newest entry.
+    pub head: [u8; 32],
+    /// Id of the newest entry, or 0 when the log is empty.
+    pub head_id: i64,
+}
+
+/// Walks the audit chain and returns the head, or reports the first broken id.
+///
+/// This detects a row edit, an insertion, a deletion in the middle, or a
+/// truncated tail relative to the stored head. It does **not** detect a
+/// root-level attacker who rewrites every later row and the head metadata;
+/// that is why the head hash must also be shipped to an external sink.
+pub(crate) fn verify_audit_chain(connection: &Connection) -> Result<AuditChainReport, StoreError> {
+    let mut running = audit_anchor(connection)?;
+    let (head, head_id) = match read_meta_bytes(connection, AUDIT_HEAD_KEY)? {
+        Some(bytes) => {
+            let head = fixed_hash(&bytes).ok_or(StoreError::Conflict)?;
+            let id = read_meta_bytes(connection, AUDIT_HEAD_ID_KEY)?
+                .and_then(|value| String::from_utf8(value).ok())
+                .and_then(|value| value.parse::<i64>().ok())
+                .ok_or(StoreError::Conflict)?;
+            (head, id)
+        }
+        None => ([0_u8; 32], 0),
+    };
+
+    let mut statement = connection.prepare(
+        "SELECT id, actor, action, target, created_at, metadata, prev_hash, entry_hash
+         FROM audit_log ORDER BY id ASC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<Vec<u8>>>(6)?,
+            row.get::<_, Option<Vec<u8>>>(7)?,
+        ))
+    })?;
+
+    let mut entries = 0_usize;
+    let mut last_id = 0_i64;
+    for row in rows {
+        let (id, actor, action, target, created_at, metadata, prev, entry) = row?;
+        let prev = prev
+            .as_deref()
+            .and_then(fixed_hash)
+            .ok_or(StoreError::AuditChainBroken { id })?;
+        if prev != running {
+            return Err(StoreError::AuditChainBroken { id });
+        }
+        let computed = audit_entry_hash(
+            &running,
+            &actor,
+            &action,
+            target.as_deref(),
+            created_at,
+            metadata.as_deref(),
+        );
+        if entry.as_deref().and_then(fixed_hash) != Some(computed) {
+            return Err(StoreError::AuditChainBroken { id });
+        }
+        running = computed;
+        entries += 1;
+        last_id = id;
+    }
+    if last_id != head_id || running != head {
+        return Err(StoreError::AuditChainBroken { id: last_id });
+    }
+    Ok(AuditChainReport {
+        entries,
+        head,
+        head_id,
+    })
 }
 
 /// Returns the newest page of audit rows, newest first.
@@ -3960,7 +4246,7 @@ pub(crate) fn sweep_expired_audit(
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
     let retention_ms = i64::try_from(retention_ms).unwrap_or(i64::MAX);
     let cutoff = now.saturating_sub(retention_ms);
-    Ok(connection.execute(
+    let swept = connection.execute(
         "DELETE FROM audit_log
          WHERE id IN (
              SELECT id FROM audit_log
@@ -3969,7 +4255,11 @@ pub(crate) fn sweep_expired_audit(
              LIMIT ?2
          )",
         params![cutoff, i64::try_from(AUDIT_SWEEP_LIMIT).unwrap_or(i64::MAX)],
-    )?)
+    )?;
+    if swept > 0 {
+        refresh_audit_anchor(connection)?;
+    }
+    Ok(swept)
 }
 
 /// Returns one identity's active wake endpoint. The URL is capability material
@@ -9911,5 +10201,137 @@ mod tests {
             assert_eq!(appended.seq, seq);
             assert!(!appended.duplicate);
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_chain_tests {
+    use super::*;
+
+    fn seeded() -> Connection {
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([7_u8; 16]);
+        for index in 0..5_u64 {
+            insert_audit(
+                &connection,
+                actor,
+                "test.action",
+                Some(&format!("target-{index}")),
+                None,
+                index,
+            )
+            .unwrap();
+        }
+        connection
+    }
+
+    #[test]
+    fn a_clean_chain_verifies_and_reports_the_head() {
+        let connection = seeded();
+        let report = verify_audit_chain(&connection).unwrap();
+        assert_eq!(report.entries, 5);
+        assert_eq!(report.head_id, 5);
+        assert_ne!(report.head, [0_u8; 32]);
+    }
+
+    #[test]
+    fn editing_a_row_breaks_the_chain_at_that_entry() {
+        let connection = seeded();
+        connection
+            .execute("UPDATE audit_log SET target = 'tampered' WHERE id = 3", [])
+            .unwrap();
+        match verify_audit_chain(&connection) {
+            Err(StoreError::AuditChainBroken { id }) => assert_eq!(id, 3),
+            other => panic!("expected a broken chain, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deleting_a_middle_row_breaks_the_chain() {
+        let connection = seeded();
+        connection
+            .execute("DELETE FROM audit_log WHERE id = 3", [])
+            .unwrap();
+        match verify_audit_chain(&connection) {
+            Err(StoreError::AuditChainBroken { id }) => assert_eq!(id, 4),
+            other => panic!("expected a broken chain, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn truncating_the_tail_breaks_the_chain() {
+        let connection = seeded();
+        connection
+            .execute("DELETE FROM audit_log WHERE id = 5", [])
+            .unwrap();
+        assert!(matches!(
+            verify_audit_chain(&connection),
+            Err(StoreError::AuditChainBroken { .. })
+        ));
+    }
+
+    #[test]
+    fn retention_pruning_reanchors_without_breaking_the_chain() {
+        // Hashes cover `created_at`, so the timestamps must be chosen before the
+        // rows are chained; rewriting them afterwards is exactly the tamper case.
+        let now = 100 * DAY_MS;
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([7_u8; 16]);
+        for (index, created_at) in [0_u64, 0, now, now, now].into_iter().enumerate() {
+            insert_audit(
+                &connection,
+                actor,
+                "test.action",
+                Some(&format!("target-{index}")),
+                None,
+                created_at,
+            )
+            .unwrap();
+        }
+        let swept = sweep_expired_audit(&connection, now, 30).unwrap();
+        assert_eq!(swept, 2);
+        let report = verify_audit_chain(&connection).unwrap();
+        assert_eq!(report.entries, 3);
+        assert_eq!(report.head_id, 5);
+    }
+
+    #[test]
+    fn cap_pruning_reanchors_without_breaking_the_chain() {
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([9_u8; 16]);
+        for index in 0..(AUDIT_LOG_MAX_ENTRIES + 3) {
+            insert_audit(
+                &connection,
+                actor,
+                "test.action",
+                None,
+                None,
+                u64::try_from(index).unwrap(),
+            )
+            .unwrap();
+        }
+        let total: i64 = connection
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total, AUDIT_LOG_MAX_ENTRIES);
+        let report = verify_audit_chain(&connection).unwrap();
+        assert_eq!(report.entries as i64, AUDIT_LOG_MAX_ENTRIES);
+    }
+
+    #[test]
+    fn legacy_rows_are_backfilled_on_open() {
+        let connection = open(":memory:").unwrap();
+        // Simulate a database written before the chain existed.
+        connection
+            .execute(
+                "INSERT INTO audit_log (actor, action, target, created_at, metadata)
+                 VALUES ('aa', 'legacy.action', NULL, 1, NULL)",
+                [],
+            )
+            .unwrap();
+        ensure_audit_chain(&connection).unwrap();
+        let report = verify_audit_chain(&connection).unwrap();
+        assert_eq!(report.entries, 1);
+        assert_eq!(report.head_id, 1);
     }
 }

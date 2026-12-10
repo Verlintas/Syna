@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use syna_server::api::{AppState, app};
+use syna_server::audit;
 use syna_server::backup;
 use syna_server::data_root::DataPaths;
 use syna_server::hardware;
@@ -24,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             destination,
         } => return run_restore(&source, destination.as_deref()),
         Command::Verify { source } => return run_verify(&source),
+        Command::VerifyAudit => return run_audit_verify(),
         Command::Serve => {}
     }
 
@@ -57,6 +59,8 @@ enum Command {
         /// Sealed archive or plaintext backup directory.
         source: PathBuf,
     },
+    /// Verify the owner-audit hash chain in the live database.
+    VerifyAudit,
     /// Start the relay (the default).
     Serve,
 }
@@ -78,6 +82,7 @@ impl Command {
                 "--backup" => mode = Some("backup"),
                 "--restore" => mode = Some("restore"),
                 "--verify" => mode = Some("verify"),
+                "--verify-audit" => mode = Some("verify-audit"),
                 "--from" | "--source" => {
                     source = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
                 }
@@ -102,6 +107,11 @@ impl Command {
                     "backup"
                 } else if env_path("SYNA_RESTORE_FROM").is_some() {
                     "restore"
+                } else if std::env::var("SYNA_AUDIT_VERIFY")
+                    .map(|value| matches!(value.trim(), "1" | "true" | "TRUE" | "yes"))
+                    .unwrap_or(false)
+                {
+                    "verify-audit"
                 } else {
                     return Ok(Self::Serve);
                 }
@@ -128,9 +138,25 @@ impl Command {
                     })
                 }
             }
+            "verify-audit" => Ok(Self::VerifyAudit),
             _ => Ok(Self::Serve),
         }
     }
+}
+
+/// Verifies the owner-audit hash chain and exits.
+fn run_audit_verify() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let paths = DataPaths::resolve();
+    let report = audit::verify(&paths.database)?;
+    println!(
+        "Audit chain verified: {} entries, head id {}, head sha256 {}",
+        report.entries, report.head_id, report.head_hex
+    );
+    println!(
+        "Ship the head hash to an append-only sink; this check cannot detect a \
+root attacker who rewrites the chain and the head together."
+    );
+    Ok(())
 }
 
 fn next_value(
@@ -153,6 +179,7 @@ fn print_usage() {
          \x20 syna-server --restore --from SRC [--dir DIR]\n\
          \x20                                verify and unseal SRC into DIR\n\
          \x20 syna-server --verify --from SRC verify a backup without writing\n\
+         \x20 syna-server --verify-audit      verify the owner-audit hash chain\n\
          \n\
          Backup environment:\n\
          \x20 SYNA_BACKUP_DIR                 destination (same as --dir)\n\

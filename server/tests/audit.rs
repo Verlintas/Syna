@@ -548,7 +548,17 @@ async fn audit_rows_contain_no_secret_material() {
         .expect("read columns");
     assert_eq!(
         columns.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["id", "actor", "action", "target", "created_at", "metadata"]
+        [
+            "id",
+            "actor",
+            "action",
+            "target",
+            "created_at",
+            "metadata",
+            // Integrity columns: a hash of the previous entry and this entry.
+            "prev_hash",
+            "entry_hash",
+        ]
     );
 
     let rows = audit_rows(&server.database_path);

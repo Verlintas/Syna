@@ -139,7 +139,8 @@ journald or a rotating file; the deployment guidance is 14 days for application
 logs, and operators MUST NOT ship startup output (which carries the one-time
 setup code and server ID) to a shared log aggregator.
 
-The owner audit log is retained by count (newest 10,000 rows) **and** by time:
+The owner audit log is hash-chained (see the audit section below) and retained by
+count (newest 10,000 rows) **and** by time:
 `SYNA_AUDIT_RETENTION_DAYS` defaults to 90 and is clamped to 30–90 days, so a
 typo cannot extend it or disable cleanup. The sweep runs at startup and every
 five minutes, in bounded 500-row batches. Owner audit rows carry Syna IDs and
