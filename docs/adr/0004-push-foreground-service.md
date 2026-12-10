@@ -83,14 +83,12 @@ provider changes therefore rotate the capability naturally; operators SHOULD
 also force a re-registration at most every 30 days to bound how long a leaked
 endpoint stays valid.
 
-**Disable switch (in progress).** The relay side is complete and idempotent
-(`DELETE /v1/push`). The Android client unregisters on sign-out, server
-removal, and distributor unregistration, but there is no user-facing switch that
-turns push off while leaving message delivery on the foreground service. Until
-that UI exists, a user can disable the installed distributor (or uninstall it),
-which stops wakes and leaves WebSocket/REST delivery working. The required
-implementation is tracked in `docs/security-upgrade-checklist.md` MET-06 as
-`in-progress`.
+**Disable switch.** The relay side is idempotent (`DELETE /v1/push`) and the
+client exposes Settings → Notifications → **Push wakeups**. Turning it off
+unregisters the relay endpoint and leaves message delivery on the foreground
+service; turning it on re-registers immediately. The pure transition rules live
+in `PushDeliveryPolicy` and are covered by unit tests (MET-06). A user can still
+disable the installed distributor instead, which also stops wakes.
 
 ## Alternatives considered
 

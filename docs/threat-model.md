@@ -285,9 +285,11 @@ and frequency, the relay host's outbound IP, and the constant body/TTL; it learn
 nothing about who or what triggered a wake. The client endpoint is rotated on
 reinstall, distributor re-registration, and at least every 30 days, and the relay
 retires endpoints after 10 consecutive failures or a 7-day failure streak. The
-relay-side disable path (`DELETE /v1/push`) is complete; a user-facing in-app
-disable switch is still **in progress** (see MET-06). Disabling the distributor
-stops wakes and leaves foreground-service WebSocket/REST delivery working.
+relay-side disable path (`DELETE /v1/push`) is complete, and Settings →
+Notifications → **Push wakeups** removes the endpoint from the relay
+(`SynaRepository.applyPushPreference`) so the distributor stops seeing wake
+timing. Disabling the distributor stops wakes and leaves foreground-service
+WebSocket/REST delivery working.
 
 Relay logs are not a second copy of this metadata: application log fields carry
 per-boot redacted labels rather than raw Syna, mailbox, group, invite, or blob IDs,

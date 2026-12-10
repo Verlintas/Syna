@@ -359,6 +359,29 @@ fun SettingsSheet(
                             modifier = Modifier.a11yLabel("Hide notification details"),
                         )
                     }
+                    HorizontalDivider(color = visuals.outline.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Push wakeups", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Let a UnifiedPush distributor wake Syna to sync. Turning it off " +
+                                    "removes the relay endpoint and the distributor stops seeing " +
+                                    "wake timing; the app still receives while it is open.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = visuals.mutedText,
+                            )
+                        }
+                        Switch(
+                            checked = settings.pushNotificationsEnabled,
+                            onCheckedChange = {
+                                onSettingsChange(settings.copy(pushNotificationsEnabled = it))
+                            },
+                            modifier = Modifier.a11yLabel("Push wakeups"),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(26.dp))

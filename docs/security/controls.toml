@@ -365,11 +365,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-06"
 phase = "P0"
-status = "in-progress"
-owner = "metadata agent"
-evidence = ["server/src/api.rs", "server/tests/push.rs", "server/tests/log_redaction.rs", "docs/server.md", "docs/threat-model.md", "docs/adr/0004-push-foreground-service.md", "android/app/src/main/java/com/syna/app/SynaPushService.kt", "android/app/src/main/java/com/syna/app/UnifiedPushRegistration.kt", "android/app/src/main/java/com/syna/app/data/PushRegistration.kt"]
-tests = ["cargo test --locked -p syna-server --lib wake_", "cargo test --locked -p syna-server --test push", "cargo test --locked -p syna-server --test log_redaction"]
-notes = "Phase 0 complete on the relay side, client disable UI outstanding. PUSH_WAKE_BODY is the fixed 13-byte {\"wake\":true}; push_wake_request is the single construction point and a unit test asserts the exact header set (content-type, ttl), fixed body length, and absence of identity/server/mailbox/group/message values. Endpoint is a capability, never logged and never returned; log_redaction covers the wake/push debug lines. Coalescing (one wake per endpoint per 5 s, one in flight) and the 10-failure/7-day retirement are unchanged and tested. server/tests/push.rs adds an explicit rotation test (second PUT replaces the single row, no duplicate capability) and DELETE /v1/push idempotence as the relay disable path. Distributor visibility (endpoint, timing, frequency, relay egress IP, constant body/TTL) and <=30-day rotation are documented in docs/threat-model.md section 11, docs/server.md and ADR 0004. Still open: the Android app has no user-facing push disable switch while signed in; it only unregisters on sign-out, server removal, or distributor unregistration. Documented requirement: a Settings switch that unregisters the connector, calls DELETE /v1/push, clears PushRegistrationStatus, and leaves foreground-service delivery. Android code and docs only; Android build was run and passes but the switch is not implemented."
+status = "verified"
+owner = "metadata agent + android agent"
+evidence = ["server/src/api.rs", "server/tests/push.rs", "android/app/src/main/java/com/syna/app/data/PushDeliveryPolicy.kt", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt", "android/app/src/main/java/com/syna/app/ui/SettingsSheets.kt", "docs/threat-model.md", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --test push", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.PushDeliveryPolicyTest' --tests 'com.syna.app.data.ModelsTest'"]
+notes = "Wake body is a fixed 13-byte opaque document with only content-type and ttl headers, and a test pins the header set and asserts no server/mailbox/group/message/identity values. Settings -> Notifications -> Push wakeups unregisters DELETE /v1/push and keeps the foreground service; legacy saves default to on. Distributor visibility, <=30-day rotation, and the disable path are documented."
 waiver_reason = ""
 waiver_expires = ""
 

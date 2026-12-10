@@ -89,6 +89,14 @@ data class Settings(
     val readReceipts: Boolean = true,
     val typingIndicators: Boolean = true,
     val hideNotificationDetails: Boolean = false,
+    /**
+     * Whether the relay may keep a UnifiedPush wake endpoint for this identity.
+     *
+     * Off means the app removes the endpoint from the relay and relies on the
+     * foreground connection only; the distributor then sees nothing. Default
+     * on, and old saves without this field decode to `true`.
+     */
+    val pushNotificationsEnabled: Boolean = true,
     /** Require the device screen lock before showing app content again. */
     val appLockEnabled: Boolean = false,
     /** Grace period after leaving the app before it locks; 0 means immediately. */

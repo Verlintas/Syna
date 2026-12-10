@@ -1260,17 +1260,14 @@ and replaces the old row in one transaction; the relay retires an endpoint after
 implementers SHOULD also force re-registration at least every 30 days. The
 `DELETE /v1/push` route is the server-side disable path and is idempotent.
 
-**Push disable switch (client).** The shipped Android client does not yet expose
-a user-visible "turn off push notifications" control: it unregisters the relay
-endpoint and the distributor connector on sign-out, server removal, or
-distributor unregistration (`SynaRepository.onUnifiedPushUnregistered`,
-`UnifiedPushRegistration.unregister`), but a signed-in user cannot disable it
-while keeping the foreground service. This is a documented gap tracked under
-MET-06 (`in-progress`); the required behaviour is a Settings → Notifications
-switch that unregisters the connector instance, calls `DELETE /v1/push`, clears
-`PushRegistrationStatus`, and leaves the foreground service as the delivery
-path. Users who need no push today can uninstall/disable the distributor, which
-removes the endpoint at the next registration attempt.
+**Push disable switch (client).** Settings → Notifications → **Push wakeups**
+turns the relay endpoint off: `SynaRepository.updateSettings` detects the
+transition, calls `DELETE /v1/push` for the active session, clears the
+registration memo, and leaves the foreground service as the delivery path.
+Turning it back on registers again immediately. `PushDeliveryPolicy` holds the
+pure decisions and `PushDeliveryPolicyTest` covers the transitions, including
+"disable even when no endpoint is cached locally" (the relay may hold one from
+an earlier launch).
 
 The wake POST is deliberately unencrypted because it carries no message content. This
 works with distributors that accept plain wake bodies, such as ntfy with anonymous write

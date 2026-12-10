@@ -291,6 +291,14 @@ class SynaRepository(context: Context) {
      */
     private suspend fun syncPushRegistrationLocked(force: Boolean = false) {
         val endpoint = unifiedPushEndpoint ?: return
+        if (!PushDeliveryPolicy.shouldMaintainEndpoint(
+                enabled = current.settings.pushNotificationsEnabled,
+                hasEndpoint = endpoint.isNotBlank(),
+                hasSession = current.token.isNotBlank(),
+            )
+        ) {
+            return
+        }
         if (backgroundSyncing ||
             !current.onboardingComplete ||
             current.serverUrl.isBlank() ||
@@ -5742,10 +5750,49 @@ class SynaRepository(context: Context) {
 
     fun updateSettings(settings: Settings) {
         scope.launch {
-            mutex.withLock {
+            val previous = mutex.withLock {
+                val before = current.settings
                 current = current.copy(settings = settings)
                 persistLocked()
                 publishLocked()
+                before
+            }
+            if (previous.pushNotificationsEnabled != settings.pushNotificationsEnabled) {
+                applyPushPreference(
+                    PushDeliveryPolicy.toggleAction(
+                        wasEnabled = previous.pushNotificationsEnabled,
+                        enabled = settings.pushNotificationsEnabled,
+                        hasSession = current.token.isNotBlank(),
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Applies the user's push switch to the relay (MET-06).
+     *
+     * Turning push off removes the stored wake endpoint so the distributor no
+     * longer sees delivery timing for this identity; turning it on registers
+     * again immediately instead of waiting for the next profile sync. Wake
+     * delivery is best-effort either way, so the foreground service keeps
+     * working when the relay has no endpoint.
+     */
+    private suspend fun applyPushPreference(action: PushDeliveryPolicy.ToggleAction) {
+        mutex.withLock {
+            pushRegistrationMemo.invalidate()
+            val client = api
+            val token = current.token
+            when (action) {
+                PushDeliveryPolicy.ToggleAction.UNREGISTER -> {
+                    if (client != null && token.isNotBlank()) {
+                        runCatching { client.unregisterPush(token) }
+                    }
+                    PushRegistrationStatus.markUnavailable("disabled in settings")
+                }
+                PushDeliveryPolicy.ToggleAction.REGISTER ->
+                    syncPushRegistrationLocked(force = true)
+                PushDeliveryPolicy.ToggleAction.NONE -> Unit
             }
         }
     }

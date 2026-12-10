@@ -90,6 +90,10 @@ class ModelsTest {
         assertTrue(decoded.settings.readReceipts)
         assertTrue(decoded.settings.typingIndicators)
         assertFalse(decoded.settings.appLockEnabled)
+        // MET-06: push wakeups default on, so an old save that predates the
+        // switch keeps behaving exactly as before.
+        assertTrue(defaults.pushNotificationsEnabled)
+        assertTrue(decoded.settings.pushNotificationsEnabled)
         val enabled = defaults.copy(
             readReceipts = true,
             typingIndicators = true,
