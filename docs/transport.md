@@ -70,6 +70,47 @@ anonymity, or replace the E2EE protocol.
   therefore unsupported in M1; use TCP/TLS passthrough, port forwarding, or a VPN
   overlay until a proxy-aware transport binding is implemented.
 
+## 3.1 Post-quantum hybrid key exchange (server side)
+
+**Status (2026-12-10):** the Rust relay offers `X25519MLKEM768` first and is
+tested against a hybrid-only client and a classical-only client. This is
+**key exchange only**; client-side negotiation is not yet confirmed on Android
+and is tracked as outstanding work.
+
+- Offer order, most preferred first: `X25519MLKEM768` (draft-ietf-tls-ecdhe-mlkem),
+  `X25519`, `secp256r1`. The order is pinned in `server/src/tls.rs`
+  (`KX_GROUP_ORDER`) and asserted by `cargo test -p syna-server --lib tls::`.
+- The provider is `rustls::crypto::aws_lc_rs::default_provider()` with only
+  `kx_groups` overridden; cipher suites, signature algorithms, and the RNG stay
+  on the aws-lc-rs defaults.
+- TLS 1.3 only. `TLS12` is never enabled and the negotiation tests assert the
+  negotiated version is TLS 1.3.
+- The startup log prints the configured offer order (`TLS key exchange offer:
+  x25519mlkem768 > x25519 > secp256r1`). It does **not** log a per-connection
+  negotiated group: rustls 0.23 has no `ServerConfig` hook that observes the
+  selected group per connection without wrapping the acceptor. Treat the offer
+  line as configuration evidence, not proof of what a given client negotiated.
+- The operator can confirm the negotiated group from the client side (for
+  example `openssl s_client -groups X25519MLKEM768` or a packet capture
+  showing the 0x11ec key share) when a real hybrid peer is available.
+
+What hybrid key exchange does and does not guarantee:
+
+- **Does** protect the TLS handshake against a future quantum adversary that
+  records ciphertext today (recorded-now-decrypt-later) as long as the client
+  also offers the hybrid group.
+- **Does not** change Syna's end-to-end encryption. Message payloads keep their
+  own key schedule; PQXDH/PQ identity are separate controls (PQ-01..PQ-07).
+- **Fallback is silent.** A client that does not offer `X25519MLKEM768`
+  negotiates `X25519` with no warning to the user. Do not describe a connection
+  as post-quantum without checking the negotiated group.
+- **Client availability is not guaranteed.** Android OkHttp 4.12 delegates to
+  the platform Conscrypt provider, which may not offer the hybrid group; a
+  bundled Conscrypt and `SSLParameters.namedGroups` are required before the
+  Android client can claim hybrid. That work is tracked separately.
+- **Middleboxes** that drop unknown groups will cause a silent classical
+  fallback, not a hard failure. This is a deployment risk, not a Syna bug.
+
 ## 4. Server identity and rotation
 
 - `server_id = H(DS("Syna/v0.1/server-id", server_pub))[0..16]`.

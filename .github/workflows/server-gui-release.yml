@@ -280,6 +280,12 @@ jobs:
           cp server-gui/build/reports/server-gui/release-artifacts.txt "$STAGE/"
           ./scripts/generate-build-info.sh \
             "$STAGE/build-info.json" "$RELEASE_TAG" "$RELEASE_VERSION" "$RUNNER_OS"
+          # SUP-02: the Rust SBOM ships with every server release and is
+          # checksummed alongside the installer.
+          python3 scripts/generate-sbom.py \
+            --output "$STAGE/sbom-rust-$RELEASE_VERSION.cdx.json"
+          python3 scripts/generate-sbom.py --verify \
+            "$STAGE/sbom-rust-$RELEASE_VERSION.cdx.json" --lock Cargo.lock
           python - "$STAGE" <<'PY'
           import hashlib
           import sys

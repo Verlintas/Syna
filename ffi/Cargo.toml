@@ -11,7 +11,7 @@ publish.workspace = true
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
-syna-core = { path = "../core" }
+syna-core = { path = "../core", version = "0.0.0" }
 thiserror = "2"
 uniffi = "0.33"
 zeroize = { version = "1", features = ["derive"] }

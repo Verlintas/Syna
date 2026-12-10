@@ -28,7 +28,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Version and dependency inventory \u2014 assign a phase and owner."
+notes = "Version and dependency inventory — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -39,7 +39,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Envelope and generation model \u2014 assign a phase and owner."
+notes = "Envelope and generation model — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -50,7 +50,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "No security claim without evidence \u2014 assign a phase and owner."
+notes = "No security claim without evidence — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -61,7 +61,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Encrypted off-host backups \u2014 assign a phase and owner."
+notes = "Encrypted off-host backups — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -72,7 +72,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Manifest signing and restore verification \u2014 assign a phase and owner."
+notes = "Manifest signing and restore verification — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -83,7 +83,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Restore drills \u2014 assign a phase and owner."
+notes = "Restore drills — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -94,7 +94,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Key compromise runbook \u2014 assign a phase and owner."
+notes = "Key compromise runbook — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -105,7 +105,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Server GUI secrets \u2014 assign a phase and owner."
+notes = "Server GUI secrets — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -116,7 +116,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Android export \u2014 assign a phase and owner."
+notes = "Android export — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -127,7 +127,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ-ready backup recipients \u2014 assign a phase and owner."
+notes = "PQ-ready backup recipients — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -138,7 +138,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Keystore security level \u2014 assign a phase and owner."
+notes = "Keystore security level — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -149,7 +149,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Key attestation \u2014 assign a phase and owner."
+notes = "Key attestation — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -160,7 +160,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "At-rest key protection \u2014 assign a phase and owner."
+notes = "At-rest key protection — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -171,7 +171,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Device posture \u2014 assign a phase and owner."
+notes = "Device posture — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -182,7 +182,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Screen/notification/clipboard \u2014 assign a phase and owner."
+notes = "Screen/notification/clipboard — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -193,7 +193,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Duress/panic wipe (optional) \u2014 assign a phase and owner."
+notes = "Duress/panic wipe (optional) — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -204,7 +204,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Network posture \u2014 assign a phase and owner."
+notes = "Network posture — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -215,7 +215,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Attachment cache lifecycle \u2014 assign a phase and owner."
+notes = "Attachment cache lifecycle — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -226,7 +226,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Release build hygiene \u2014 assign a phase and owner."
+notes = "Release build hygiene — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -237,7 +237,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Security UX \u2014 assign a phase and owner."
+notes = "Security UX — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -248,7 +248,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Key binding matrix \u2014 assign a phase and owner."
+notes = "Key binding matrix — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -259,7 +259,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Update threat model \u2014 assign a phase and owner."
+notes = "Update threat model — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -270,7 +270,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Claims policy \u2014 assign a phase and owner."
+notes = "Claims policy — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -281,7 +281,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Compatibility and upgrade runbooks \u2014 assign a phase and owner."
+notes = "Compatibility and upgrade runbooks — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -292,7 +292,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Transparency artifacts \u2014 assign a phase and owner."
+notes = "Transparency artifacts — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -303,7 +303,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "User-facing security status \u2014 assign a phase and owner."
+notes = "User-facing security status — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -314,7 +314,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Signed consistency checkpoints for groups and profiles \u2014 assign a phase and owner."
+notes = "Signed consistency checkpoints for groups and profiles — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -325,7 +325,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Blind-index local metadata \u2014 assign a phase and owner."
+notes = "Blind-index local metadata — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -336,7 +336,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Remove sender linkage at rest \u2014 assign a phase and owner."
+notes = "Remove sender linkage at rest — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -347,7 +347,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Log, retention, and IP minimization \u2014 assign a phase and owner."
+notes = "Log, retention, and IP minimization — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -358,7 +358,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Padding and batching parity for 1:1 and MLS \u2014 assign a phase and owner."
+notes = "Padding and batching parity for 1:1 and MLS — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -369,7 +369,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Push metadata \u2014 assign a phase and owner."
+notes = "Push metadata — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -380,7 +380,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Sealed sender (opt-in, contacts-only) \u2014 assign a phase and owner."
+notes = "Sealed sender (opt-in, contacts-only) — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -391,7 +391,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Group/profile metadata minimization \u2014 assign a phase and owner."
+notes = "Group/profile metadata minimization — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -402,7 +402,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Group membership hiding (research) \u2014 assign a phase and owner."
+notes = "Group membership hiding (research) — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -413,7 +413,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "IP unlinkability (research) \u2014 assign a phase and owner."
+notes = "IP unlinkability (research) — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -424,7 +424,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Key transparency scope \u2014 assign a phase and owner."
+notes = "Key transparency scope — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -435,7 +435,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Traffic-analysis test harness \u2014 assign a phase and owner."
+notes = "Traffic-analysis test harness — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -446,7 +446,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Patch SLA and CVE watch \u2014 assign a phase and owner."
+notes = "Patch SLA and CVE watch — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -457,7 +457,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Incident response runbook \u2014 assign a phase and owner."
+notes = "Incident response runbook — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -468,7 +468,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Monitoring/alerting \u2014 assign a phase and owner."
+notes = "Monitoring/alerting — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -479,7 +479,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Backup retention/offsite \u2014 assign a phase and owner."
+notes = "Backup retention/offsite — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -490,7 +490,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Self-hosting hardening guide \u2014 assign a phase and owner."
+notes = "Self-hosting hardening guide — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -501,7 +501,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Disclosure process \u2014 assign a phase and owner."
+notes = "Disclosure process — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -512,7 +512,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "User guidance \u2014 assign a phase and owner."
+notes = "User guidance — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -523,7 +523,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Rollback plan \u2014 assign a phase and owner."
+notes = "Rollback plan — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -545,7 +545,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Monitoring and alerting \u2014 assign a phase and owner."
+notes = "Monitoring and alerting — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -556,7 +556,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Crypto suite registry and capability bits \u2014 assign a phase and owner."
+notes = "Crypto suite registry and capability bits — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -567,7 +567,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQXDH 1:1 handshake (X25519 + ML-KEM-768) \u2014 assign a phase and owner."
+notes = "PQXDH 1:1 handshake (X25519 + ML-KEM-768) — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -578,7 +578,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ prekeys and server ordering \u2014 assign a phase and owner."
+notes = "PQ prekeys and server ordering — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -589,7 +589,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ identity and signatures (Ed25519 + ML-DSA-65) \u2014 assign a phase and owner."
+notes = "PQ identity and signatures (Ed25519 + ML-DSA-65) — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -600,7 +600,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ server identity/hello \u2014 assign a phase and owner."
+notes = "PQ server identity/hello — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -611,7 +611,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "MLS PQ ciphersuite pilot \u2014 assign a phase and owner."
+notes = "MLS PQ ciphersuite pilot — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -622,18 +622,18 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ ratchet / post-compromise security \u2014 assign a phase and owner."
+notes = "PQ ratchet / post-compromise security — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PQ-08"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "TLS hybrid X25519MLKEM768 \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["server/src/tls.rs", "server/Cargo.toml", "Cargo.lock", "docs/transport.md"]
+tests = ["cargo test --locked -p syna-server --lib tls::", "grep -n 'kx_offer_summary' server/src/main.rs"]
+notes = "Server side done: explicit provider with KX order X25519MLKEM768 > X25519 > P-256, TLS 1.3 only, startup logs the offer order (no per-connection negotiated-group hook in rustls 0.23), tests cover hybrid negotiation, classical fallback and version. Outstanding: Android Conscrypt/OkHttp may not offer the hybrid group; client-side negotiation verification and namedGroups work are not done, and hybrid is key exchange only, never an E2EE claim."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -644,7 +644,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Performance and size budget \u2014 assign a phase and owner."
+notes = "Performance and size budget — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -655,7 +655,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Dual-stack migration and claims \u2014 assign a phase and owner."
+notes = "Dual-stack migration and claims — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -666,7 +666,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ dependency review \u2014 assign a phase and owner."
+notes = "PQ dependency review — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -677,7 +677,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Server-order rollout \u2014 assign a phase and owner."
+notes = "Server-order rollout — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -688,7 +688,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Atomic OPK claim pool \u2014 assign a phase and owner."
+notes = "Atomic OPK claim pool — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -699,7 +699,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "SPK rotation and retention \u2014 assign a phase and owner."
+notes = "SPK rotation and retention — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -710,7 +710,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Key deletion and zeroization \u2014 assign a phase and owner."
+notes = "Key deletion and zeroization — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -721,7 +721,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Replay, ordering, and skipped-key bounds \u2014 assign a phase and owner."
+notes = "Replay, ordering, and skipped-key bounds — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -732,7 +732,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Group revocation reality check \u2014 assign a phase and owner."
+notes = "Group revocation reality check — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -743,7 +743,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Key transparency / identity continuity \u2014 assign a phase and owner."
+notes = "Key transparency / identity continuity — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -754,7 +754,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "RNG and all-zero checks \u2014 assign a phase and owner."
+notes = "RNG and all-zero checks — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -765,7 +765,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Constant-time and secret handling \u2014 assign a phase and owner."
+notes = "Constant-time and secret handling — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -787,7 +787,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Protocol versioning \u2014 assign a phase and owner."
+notes = "Protocol versioning — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -798,7 +798,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "RFC 9266 TLS exporter binding \u2014 assign a phase and owner."
+notes = "RFC 9266 TLS exporter binding — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -809,7 +809,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "TLS hardening \u2014 assign a phase and owner."
+notes = "TLS hardening — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -820,7 +820,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Push SSRF/DNS rebinding \u2014 assign a phase and owner."
+notes = "Push SSRF/DNS rebinding — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -831,7 +831,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Quotas, rate limits, and Argon2 \u2014 assign a phase and owner."
+notes = "Quotas, rate limits, and Argon2 — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -842,7 +842,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Token/session lifecycle \u2014 assign a phase and owner."
+notes = "Token/session lifecycle — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -853,7 +853,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Audit log integrity \u2014 assign a phase and owner."
+notes = "Audit log integrity — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -864,7 +864,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Host hardening \u2014 assign a phase and owner."
+notes = "Host hardening — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -875,7 +875,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Admin API and break-glass \u2014 assign a phase and owner."
+notes = "Admin API and break-glass — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -886,7 +886,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Server identity key protection \u2014 assign a phase and owner."
+notes = "Server identity key protection — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -897,7 +897,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Backup path encryption \u2014 assign a phase and owner."
+notes = "Backup path encryption — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -908,7 +908,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "WebSocket auth placement \u2014 assign a phase and owner."
+notes = "WebSocket auth placement — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -919,150 +919,150 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Argon2 parameter migration \u2014 assign a phase and owner."
+notes = "Argon2 parameter migration — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-01"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Mandatory dependency audit in CI \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["deny.toml", "scripts/supply-chain-audit.sh", "docs/security/advisory-exceptions.toml", ".github/workflows/ci.yml"]
+tests = ["./scripts/supply-chain-audit.sh --offline", "python3 scripts/supply-chain-policy.py --check"]
+notes = "cargo audit (deny unmaintained/unsound) and cargo deny check are a required CI job (supply-chain) plus one local script. Accepted advisories only via the dated, expiring exception list. Locally verified offline against the RustSec DB with the six documented exceptions; the GitHub Actions run and its network advisory-DB fetch are unobserved until the branch lands, so implemented not verified."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-02"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "SBOM per release \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["scripts/generate-sbom.py", ".github/workflows/android-release.yml", ".github/workflows/server-gui-release.yml", "docs/release.md"]
+tests = ["python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json", "python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json", "python3 scripts/generate-sbom.py --verify build/sbom/syna-rust.cdx.json --lock Cargo.lock"]
+notes = "Deterministic CycloneDX 1.5 SBOM generated from Cargo.lock by a committed script (no cargo-cyclonedx); CI regenerates and diffs it, the Android and server release workflows attach it and list it in SHA256SUMS, and the attach workflow verifies it against the tag's Cargo.lock. Gradle/native components are still a dependency dump, not CycloneDX, so implemented not verified."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-03"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Reproducible builds \u2014 assign a phase and owner."
+status = "in-progress"
+owner = "supply-chain agent"
+evidence = ["scripts/reproducible-build.sh", "docs/release.md", "scripts/generate-build-info.sh"]
+tests = ["./scripts/reproducible-build.sh", "python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json"]
+notes = "SOURCE_DATE_EPOCH, CARGO_INCREMENTAL=0 and --remap-path-prefix are scripted; build-info records toolchains, lock hash and action pins. Bit-for-bit reproducibility is NOT achieved: Gradle APK packaging, DMG/MSI/DEB tooling and the host C compiler for aws-lc-rs are non-reproducible inputs. A two-clean-build comparison is documented but not automated."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-04"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Security upgrade SLA \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["docs/security/supply-chain.md", "CONTRIBUTING.md", "scripts/check-supply-chain-docs.sh"]
+tests = ["./scripts/check-supply-chain-docs.sh"]
+notes = "SLA: critical/exploited 72h, high 7 days, medium 30 days, low/unmaintained 90 days, yanked immediately; tracked crypto crates listed; expiry of an advisory exception is the SLA clock; emergency releases still run CI and tag provenance. The doc drift checker proves the table and tracked list exist; actual response timing is an operational property that cannot be proven from the tree."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-05"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Release key protection \u2014 assign a phase and owner."
+status = "in-progress"
+owner = "supply-chain agent"
+evidence = ["docs/security/supply-chain.md", "docs/release.md", "scripts/android-release-signing-cert.sha256"]
+tests = ["./scripts/check-release-workflows.sh", "grep -q 'SYNA_KEYSTORE_BASE64' .github/workflows/android-release.yml", "grep -q 'android-release-signing-cert.sha256' scripts/check-release-workflows.sh"]
+notes = "Android key is a protected-environment secret, never committed, and its certificate fingerprint is pinned; the release workflow fails without the four signing secrets. HSM/offline storage and split custody are NOT implemented: blocked on the project owner provisioning an HSM. A new Android key would be a new app identity."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-06"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Platform signing \u2014 assign a phase and owner."
+status = "in-progress"
+owner = "supply-chain agent"
+evidence = ["docs/security/supply-chain.md", "docs/release.md"]
+tests = ["grep -q 'Unsigned DMG' docs/release.md", "grep -q 'unnotarized' docs/security/supply-chain.md"]
+notes = "macOS DMG and Windows MSI ship unsigned in the Community track. Notarization/Authenticode need an Apple Developer ID and a Windows code-signing certificate, neither present; blocked on owner credentials. Unsigned fallback, Gatekeeper and checksum/Sigstore verification are documented instead of claiming platform signing."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-07"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Verification UX \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["scripts/verify-release-assets.sh", "docs/security/supply-chain.md", ".github/workflows/attach-release-assets.yml"]
+tests = ["./scripts/verify-release-assets.sh --self-test", "./scripts/check-release-workflows.sh"]
+notes = "One verifier checks SHA256SUMS coverage, the SBOM against the tagged lockfile, build-info tag/version, and optionally cosign and gh attestation. Its --self-test builds a synthetic release, accepts the valid one, and rejects both an unlisted file and a checksum mismatch; CI runs it. Docs state the Sigstore identity, issuer, and the GitHub-account trust limit. The cosign/gh paths still need real signed release assets, so this stays implemented rather than verified."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-08"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Dependency policy \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["deny.toml", "docs/security/supply-chain.md", "docs/security/advisory-exceptions.toml", "scripts/supply-chain-audit.sh"]
+tests = ["cargo deny --offline check"]
+notes = "deny.toml denies unmaintained/unsound advisories, bans OpenSSL/native-tls/rustls-pemfile, allows crates.io sources only, and allow-lists licenses matching the AGPL/server + dual-core + EULA split. cargo deny 0.21 passes locally offline over 436 packages. GitHub Actions run pending."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-09"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Fuzz/property tests in CI \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = ["fuzz/Cargo.toml", "fuzz/fuzz_targets/cbor_decode.rs", "fuzz/fuzz_targets/envelope_decode.rs", "fuzz/fuzz_targets/message_body_decode.rs", ".github/workflows/fuzz.yml"]
+tests = ["cd fuzz && RUSTUP_TOOLCHAIN=nightly cargo fuzz build", "cd fuzz && RUSTUP_TOOLCHAIN=nightly cargo fuzz run cbor_decode -- -runs=2000 -max_len=512"]
+notes = "Three decoder fuzz targets (CBOR, envelope, message body) build with cargo-fuzz on nightly 2026-12-09 and completed bounded 2000-run smoke runs locally with no crash. CI runs 90 s per target on PRs and a weekly longer run, uploading corpus/crash artifacts. Growing the target set is PRO-09/TST-01; this only wires what builds here."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-10"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Update automation \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = [".github/dependabot.yml", "docs/security/supply-chain.md", "scripts/check-supply-chain-docs.sh"]
+tests = ["./scripts/check-supply-chain-docs.sh"]
+notes = "Dependabot groups tracked crypto crates into a crypto group labelled manual-review, keeps non-crypto runtime/patch updates separate, pins GitHub Actions and both Gradle projects, and ignores major bumps. Auto-merge is off. The checker proves the split exists; actual PR behaviour is unobserved, so implemented not verified."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-11"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Remove unmaintained crates \u2014 assign a phase and owner."
+status = "verified"
+owner = "supply-chain agent"
+evidence = ["server/src/tls.rs", "server/Cargo.toml", "Cargo.lock", "deny.toml"]
+tests = ["! cargo tree --locked -i rustls-pemfile", "cargo test --locked -p syna-server --lib tls::", "cargo deny --offline check"]
+notes = "rustls-pemfile removed; all PEM parsing now goes through rustls-pki-types PemObject in server/src/tls.rs (read_certificates, read_private_key). `cargo tree -i rustls-pemfile` reports nothing, deny.toml bans the crate if it returns, and the five TLS tests pass. Accepted unmaintained advisories remain only for unreachable or upstream-pinned crates, each dated and expiring."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-12"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Build provenance attestations \u2014 assign a phase and owner."
+status = "implemented"
+owner = "supply-chain agent"
+evidence = [".github/workflows/attach-release-assets.yml", "docs/release.md", "docs/security/supply-chain.md"]
+tests = ["grep -n 'attest-build-provenance' .github/workflows/attach-release-assets.yml", "./scripts/check-release-workflows.sh"]
+notes = "attach-release-assets now publishes actions/attest-build-provenance over every staged asset and runs gh attestation verify before draft creation, with attestations: write. The step can only run in GitHub Actions, so it is implemented, not verified. Docs state that keyless provenance still trusts the GitHub account."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-13"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Upgrade rustls \u2014 assign a phase and owner."
+status = "verified"
+owner = "supply-chain agent"
+evidence = ["server/Cargo.toml", "Cargo.lock", "server/src/tls.rs", "docs/transport.md"]
+tests = ["cargo test --locked -p syna-server --lib tls::", "cargo clippy --locked --workspace --all-targets -- -D warnings"]
+notes = "rustls 0.23.48 in Cargo.lock and server/Cargo.toml. TLS 1.3-only is asserted, and tests prove a hybrid-only client negotiates X25519MLKEM768 while a classical client falls back to X25519 without leaving TLS 1.3. Hybrid acceptance on Android is PQ-08/client work and not claimed here."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1084,7 +1084,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Ratchet property tests \u2014 assign a phase and owner."
+notes = "Ratchet property tests — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1095,7 +1095,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Interop matrix \u2014 assign a phase and owner."
+notes = "Interop matrix — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1106,7 +1106,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "PQ KATs \u2014 assign a phase and owner."
+notes = "PQ KATs — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1117,7 +1117,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Metadata leakage tests \u2014 assign a phase and owner."
+notes = "Metadata leakage tests — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1128,7 +1128,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Backup tests \u2014 assign a phase and owner."
+notes = "Backup tests — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1139,7 +1139,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Android instrumentation \u2014 assign a phase and owner."
+notes = "Android instrumentation — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1150,7 +1150,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Device matrix \u2014 assign a phase and owner."
+notes = "Device matrix — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1161,7 +1161,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "DoS/load tests \u2014 assign a phase and owner."
+notes = "DoS/load tests — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1172,7 +1172,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Audit-readiness packet \u2014 assign a phase and owner."
+notes = "Audit-readiness packet — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1183,6 +1183,6 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "TEE failure-class matrix \u2014 assign a phase and owner."
+notes = "TEE failure-class matrix — assign a phase and owner."
 waiver_reason = ""
 waiver_expires = ""

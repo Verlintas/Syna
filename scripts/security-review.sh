@@ -196,12 +196,25 @@ fi
 
 if cargo deny --version >/dev/null 2>&1; then
     if [[ -f "$REPO_ROOT/deny.toml" ]]; then
-        run_check "cargo-deny" optional cargo deny check
+        # cargo deny fetches its advisory DB regardless of CARGO_NET_OFFLINE,
+        # so pass --offline explicitly in the offline review mode.
+        if [[ "$OFFLINE" -eq 1 ]]; then
+            run_check "cargo-deny" optional cargo deny --offline check
+        else
+            run_check "cargo-deny" optional cargo deny check
+        fi
     else
         skip_check "cargo-deny" optional "cargo-deny installed but no deny.toml"
     fi
 else
     skip_check "cargo-deny" optional "cargo-deny not installed"
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+    run_check "supply-chain-policy" required \
+        python3 scripts/supply-chain-policy.py --check
+else
+    skip_check "supply-chain-policy" required "python3 not installed"
 fi
 
 # Report --------------------------------------------------------------------

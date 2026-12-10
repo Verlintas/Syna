@@ -1,69 +1,56 @@
 [package]
 name = "syna-fuzz"
 version = "0.0.0"
-edition = "2021"
+edition = "2024"
 publish = false
 
 [package.metadata]
 cargo-fuzz = true
 
+# SUP-09: bounded decoder fuzz smoke. Targets exercise the parsers that accept
+# attacker-controlled bytes; they must panic-free and OOM-safe on any input.
+# Full corpus runs are periodic; CI runs a short bounded smoke (see
+# .github/workflows/fuzz.yml). TST-01/PRO-09 own growing this corpus.
 [dependencies]
 libfuzzer-sys = "0.4"
-syna-core = { path = ".." }
+syna-core = { path = "../core" }
+
+[profile.release]
+debug = 1
+overflow-checks = true
 
 [[bin]]
 name = "cbor_decode"
 path = "fuzz_targets/cbor_decode.rs"
 test = false
 doc = false
+bench = false
 
 [[bin]]
-name = "envelope"
-path = "fuzz_targets/envelope.rs"
+name = "envelope_decode"
+path = "fuzz_targets/envelope_decode.rs"
 test = false
 doc = false
+bench = false
 
 [[bin]]
-name = "identity_doc"
-path = "fuzz_targets/identity_doc.rs"
+name = "message_body_decode"
+path = "fuzz_targets/message_body_decode.rs"
 test = false
 doc = false
+bench = false
 
-[[bin]]
-name = "prekey_bundle"
-path = "fuzz_targets/prekey_bundle.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "receipt"
-path = "fuzz_targets/receipt.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "group_membership"
-path = "fuzz_targets/group_membership.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "group_event"
-path = "fuzz_targets/group_event.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "server_profile"
-path = "fuzz_targets/server_profile.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "session_state"
-path = "fuzz_targets/session_state.rs"
-test = false
-doc = false
-
-# Keep this crate out of the release workspace: it needs nightly and libFuzzer.
+# Detach from the main workspace: fuzz targets only build on nightly with
+# libFuzzer and must never be part of `cargo build --workspace`.
+#
+# fuzz/Cargo.lock is its own lockfile (a detached workspace cannot share the
+# main one). It is seeded by copying the root Cargo.lock and letting cargo add
+# libfuzzer-sys/arbitrary, so the decoder crates under test match the shipped
+# versions. Regenerate it after a root Cargo.lock bump:
+#
+#   cp Cargo.lock fuzz/Cargo.lock && (cd fuzz && cargo +nightly metadata --format-version 1 >/dev/null)
+#
+# `cargo fuzz build` in CI will update it if it is stale; the workflow does not
+# run `--locked` on purpose so a nightly-only dependency resolution is not a
+# hard failure on an unrelated PR.
 [workspace]

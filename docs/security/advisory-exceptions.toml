@@ -1,0 +1,107 @@
+# Accepted dependency advisories, with an expiry date.
+#
+# This file is the single source of truth for advisory exceptions. `deny.toml`
+# gets its `[advisories] ignore` list generated from it by:
+#
+#   python3 scripts/supply-chain-policy.py --sync    # rewrite deny.toml block
+#   python3 scripts/supply-chain-policy.py --check    # CI gate
+#
+# Rules:
+#   * Every exception has a real reason, an owner, an `added` date, and a
+#     future `expires` date. CI fails on an expired exception so accepted risk
+#     cannot become permanent by neglect.
+#   * `crate` + `version` must still be present in Cargo.lock. If an upgrade
+#     removes the crate, the exception is stale and CI fails: delete it.
+#   * A new exception needs a linked advisory URL and a mitigation statement.
+#   * Exceptions are for advisories we cannot fix today (upstream pin), not for
+#     advisories we have not read.
+#
+# Reviewed by: supply-chain agent. Next review: every dependency-update PR and
+# at least once per quarter.
+
+[[exceptions]]
+id = "RUSTSEC-2026-0387"
+crate = "crypto-bigint"
+version = "0.5.5"
+added = "2026-12-10"
+expires = "2027-03-31"
+owner = "supply-chain agent"
+advisory = "https://rustsec.org/advisories/RUSTSEC-2026-0387"
+reason = """Constant-time variability in crypto-bigint 0.5.x. Reached only through
+elliptic-curve 0.13.8 -> p256/p384/k256 -> hpke-rs -> openmls_rust_crypto, i.e.
+the MLS/HPKE path. crypto-bigint 0.7 requires elliptic-curve 0.14, which the
+pinned openmls 0.9.2 / hpke-rs 0.7 stack does not allow. Mitigation: the
+affected scalar paths are only used for classical ECDH/ECDSA inside OpenMLS,
+not for Syna's Ed25519/X25519 identity path; remove this exception when the
+OpenMLS 0.10.x bump (PQ-06) lands."""
+
+[[exceptions]]
+id = "RUSTSEC-2026-0620"
+crate = "curve25519-dalek"
+version = "4.1.3"
+added = "2026-12-10"
+expires = "2027-03-31"
+owner = "supply-chain agent"
+advisory = "https://rustsec.org/advisories/RUSTSEC-2026-0620"
+reason = """AVX-512 backend scalar-multiplication bug. Version 4.1.3 is pulled by
+ed25519-dalek 2.2.0 and x25519-dalek 2.0.1, which are pinned for the identity
+path. The bug requires a nightly-only backend cfg or `-C target-cpu=native` on
+an AVX-512 host; Syna builds on the pinned stable 1.91.0 toolchain with no
+target-cpu flags, and scripts/supply-chain-audit.sh fails if either appears in
+the build configuration. Remove this exception when the dalek 4.x pin moves."""
+
+[[exceptions]]
+id = "RUSTSEC-2026-0330"
+crate = "libcrux-kem"
+version = "0.0.9"
+added = "2026-12-10"
+expires = "2027-03-31"
+owner = "supply-chain agent"
+advisory = "https://rustsec.org/advisories/RUSTSEC-2026-0330"
+reason = """Cargo.lock retains libcrux-kem 0.0.9 as an optional dependency of
+hpke-rs-libcrux 0.7.0. The workspace enables hpke-rs's rust-crypto backend only
+(openmls_rust_crypto depends on hpke-rs-rust-crypto), so hpke-rs-libcrux and
+libcrux-kem are never compiled or linked: `cargo tree --target all -i
+libcrux-kem` prints nothing. Remove this exception if the libcrux backend is
+ever enabled."""
+
+[[exceptions]]
+id = "RUSTSEC-2026-0331"
+crate = "libcrux-kem"
+version = "0.0.9"
+added = "2026-12-10"
+expires = "2027-03-31"
+owner = "supply-chain agent"
+advisory = "https://rustsec.org/advisories/RUSTSEC-2026-0331"
+reason = """Same unreachable optional path as RUSTSEC-2026-0330: libcrux-kem is in
+Cargo.lock but not in the built dependency graph (hpke-rs's libcrux backend is
+disabled). Remove this exception if the libcrux backend is ever enabled."""
+
+[[exceptions]]
+id = "RUSTSEC-2026-0173"
+crate = "proc-macro-error2"
+version = "2.0.1"
+added = "2026-12-10"
+expires = "2027-06-30"
+owner = "supply-chain agent"
+advisory = "https://rustsec.org/advisories/RUSTSEC-2026-0173"
+reason = """proc-macro-error2 is unmaintained and is only a build-time dependency of
+hax-lib-macros, pulled by libcrux-intrinsics -> libcrux-sha3 -> hpke-rs. It is
+never linked into the shipped binary and processes only trusted build input.
+No replacement is available from the pinned libcrux stack. Remove this
+exception when OpenMLS 0.10.x updates the libcrux chain."""
+
+[[exceptions]]
+id = "RUSTSEC-2026-0374"
+crate = "basic-toml"
+version = "0.1.10"
+added = "2026-12-10"
+expires = "2027-06-30"
+owner = "supply-chain agent"
+advisory = "https://rustsec.org/advisories/RUSTSEC-2026-0374"
+reason = """basic-toml is unmaintained and enters Cargo.lock only through
+askama_derive -> askama_macros, the template/bindgen chain used by uniffi to
+generate Kotlin bindings. It runs at binding-generation time on trusted source
+templates and is not linked into the relay or the Android .so payload. No
+replacement is available from the pinned uniffi/askama versions. Remove this
+exception when the lock entry disappears with an uniffi update."""

@@ -393,6 +393,12 @@ jobs:
           ./scripts/verify-apk-release.sh "$STAGE/app-release.apk" "$RELEASE_VERSION" "" "$STAGE"
           ./scripts/generate-build-info.sh \
             "$STAGE/build-info.json" "$RELEASE_TAG" "$RELEASE_VERSION" "android"
+          # SUP-02: the Rust SBOM ships with the release and is checksummed with
+          # the binaries. It is generated deterministically from Cargo.lock.
+          python3 scripts/generate-sbom.py \
+            --output "$STAGE/sbom-rust-$RELEASE_VERSION.cdx.json"
+          python3 scripts/generate-sbom.py --verify \
+            "$STAGE/sbom-rust-$RELEASE_VERSION.cdx.json" --lock Cargo.lock
           (
             cd "$STAGE"
             : > SHA256SUMS
@@ -400,6 +406,7 @@ jobs:
               app-release.apk \
               app-release.aab \
               build-info.json \
+              "sbom-rust-$RELEASE_VERSION.cdx.json" \
               native-libs-sha256.txt \
               signing-cert-sha256.txt \
               apksigner-verify.txt \

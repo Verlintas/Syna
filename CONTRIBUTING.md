@@ -65,6 +65,38 @@ Also:
 - justify every new dependency and have its security and license reviewed. The
   M0 workspace deliberately has none.
 
+## Supply chain rules
+
+The full policy is [docs/security/supply-chain.md](docs/security/supply-chain.md).
+The rules that apply to every pull request:
+
+- **Run the audit.** `./scripts/supply-chain-audit.sh` (or at least
+  `cargo audit` + `cargo deny check`) must pass. CI runs it as a required job.
+- **No unmaintained crates.** `cargo deny` fails on unmaintained/unsound crates.
+  Accepted advisories live only in
+  [docs/security/advisory-exceptions.toml](docs/security/advisory-exceptions.toml)
+  with a reason, an owner, and an expiry; edit that file and run
+  `python3 scripts/supply-chain-policy.py --sync`.
+- **Explain the lockfile diff.** A `Cargo.lock` change must say which crates
+  moved and why. A new dependency needs its purpose, license, and maintenance
+  status in the PR description.
+- **Crypto crates are never a silent upgrade.** A bump of `openmls*`,
+  `rustls*`, `aws-lc-rs`, `ed25519-dalek`, `x25519-dalek`,
+  `curve25519-dalek`, `aes-gcm`, `chacha20poly1305`, `ml-kem`, `ml-dsa`,
+  `libcrux-*`, or `hpke-rs*` needs a crypto reviewer and the relevant tests
+  (TLS negotiation, MLS vectors, or protocol round-trips) in the same PR.
+  Dependabot groups these separately; do not auto-merge them.
+- **Respect the SLA.** High-severity advisories: 7 days. Critical or exploited:
+  72 hours. Medium: 30 days. Low/unmaintained: 90 days. Details and the
+  emergency-release path are in the supply-chain policy.
+- **Regenerate the SBOM** when `Cargo.lock` changes:
+  `python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json`.
+  CI fails if it is stale.
+- **Do not pin a yanked version.** Fix forward or drop the dependency.
+- **Do not add a second TLS/crypto stack.** OpenSSL, `native-tls`, `ring`-and-
+  `aws-lc-rs` side by side, or a platform trust-all `TrustManager` are declined
+  by `deny.toml`.
+
 ## Pull requests
 
 Keep changes focused and explain the security impact. CI must pass. Do not

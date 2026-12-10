@@ -718,32 +718,40 @@ audit. Publish them next to the APK when the release process supports it.
 
 ### 11.1 Dependency inventory (SBOM)
 
-There is no committed SBOM generator dependency. A release operator can produce
-an inventory from the locked inputs:
+The Rust workspace SBOM is generated deterministically from `Cargo.lock` by
+`scripts/generate-sbom.py` (CycloneDX 1.5 JSON, no extra tool install):
 
 ```sh
-# Rust workspace (Cargo.lock is authoritative)
-cargo metadata --locked --format-version 1 > syna-cargo-metadata.json
-
-# Android dependency graph
-cd android
-./gradlew :app:dependencies --configuration releaseRuntimeClasspath \
-  > syna-android-dependencies.txt
+python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json
+python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json   # reproducible
+python3 scripts/generate-sbom.py --verify build/sbom/syna-rust.cdx.json --lock Cargo.lock
 ```
 
-If `cargo-cyclonedx` or another CycloneDX/SPDX generator is installed, emit a
-machine-readable SBOM from `Cargo.lock` and attach it to the release. Do not
-hand-edit the SBOM, and do not claim a package is present unless the lockfile or
-Gradle graph contains it.
+- `--check` regenerates and diffs; CI runs it, so a changed lockfile without a
+  regenerated SBOM fails.
+- `--verify` confirms the released SBOM names exactly the crates in the tagged
+  `Cargo.lock` (use `--lock -` with `git show <tag>:Cargo.lock`). The attach
+  workflow does this against the tag before publishing.
+- The release workflows attach `sbom-rust-<version>.cdx.json`, it is listed in
+  `SHA256SUMS`, and it is covered by the Sigstore signature.
+- The SBOM timestamp comes from `SOURCE_DATE_EPOCH` (or the commit time), so it
+  is stable for a tag instead of changing on every run.
+
+Android and native inventories are still a `gradlew :app:dependencies` dump,
+which is not yet a CycloneDX component list. That gap is recorded in SUP-02.
 
 ### 11.2 Reproducible-build expectations
 
-Syna does not currently claim bit-for-bit reproducible Android APKs. The
+Syna does not currently claim bit-for-bit reproducible APKs or installers. The
 following reduce drift and make a rebuild comparable:
 
 - build from a clean checkout at the release tag, not a dirty working tree;
 - use the locked Rust toolchain (`rust-toolchain.toml`, currently `1.91.0`) and
   the pinned JDK 17;
+- run `eval "$(scripts/reproducible-build.sh)"` before the Rust build. It sets
+  `SOURCE_DATE_EPOCH` to the commit time, `CARGO_INCREMENTAL=0`, and
+  `--remap-path-prefix` for the workspace, the Cargo registry, and the rustc
+  sysroot so absolute paths do not enter the binary;
 - run `./android/scripts/build-rust.sh` with NDK `27.0.12077973`;
 - use `--no-build-cache --rerun-tasks` for the release build;
 - record `syna.versionCode`, `syna.versionName`, NDK version, JDK vendor/version,
@@ -755,20 +763,49 @@ following reduce drift and make a rebuild comparable:
 combined checksums and verified again by the attach workflow (tag, version,
 commit, and `Cargo.lock` hash must all match).
 
+Known non-reproducible inputs today:
+
+- the Android/Gradle packaging step embeds tool timestamps and the APK signing
+  block, so the APK is not yet bit-for-bit reproducible;
+- the desktop installers (DMG/MSI/DEB) embed packaging-tool metadata;
+- `aws-lc-rs` compiles C/assembly with the host compiler, so the exact compiler
+  version is an input to the Rust shared library.
+
 Compare a rebuild by installing both APKs and checking `apksigner verify
 --print-certs`, the manifest from `aapt dump badging`, and a functional smoke
 test. Equal SHA-256 is a bonus, not a guarantee; timestamps and packaging tools
-can differ.
+can differ. For the Rust relay, build twice from clean worktrees and compare
+`sha256sum target/release/syna-server`; report any difference with the inputs
+above.
 
-### 11.3 Publication manifest
+### 11.3 Build provenance attestations (SUP-12)
+
+The attach workflow publishes SLSA build provenance with
+`actions/attest-build-provenance` for every staged asset and verifies its own
+attestation with `gh attestation verify` before creating the draft. Verify a
+downloaded release asset with:
+
+```sh
+gh attestation verify syna-community-<version>.apk \
+  --repo <owner>/<repo> \
+  --signer-workflow <owner>/<repo>/.github/workflows/attach-release-assets.yml
+```
+
+Keyless OIDC binds the attestation to the workflow run, the repository, and the
+commit. It **still trusts the GitHub account and repository permissions**: a
+compromised maintainer account or a malicious workflow change can produce a
+valid attestation. Provenance proves "this workflow built this digest", not
+"this code is safe". Store the expected workflow path out of band.
+
+### 11.4 Publication manifest
 
 At minimum publish:
 
 - `syna-community-<version>.apk` and its SHA-256;
 - a signature over the combined checksum file (see §7);
 - `build-info-*.json`;
+- `sbom-rust-<version>.cdx.json` and its entry in `SHA256SUMS`;
 - the version/tag, supported Android SDK range, and release notes;
-- the SBOM or dependency inventory, if generated;
 - the previous release and mapping for rollback.
 
 A signed update **manifest** is not consumed by an in-app updater in v1. If one

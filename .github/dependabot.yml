@@ -1,0 +1,133 @@
+version: 2
+
+# SUP-10: update automation with a "no silent crypto upgrade" split.
+#
+# Every update is a pull request. Required CI (ci.yml, including
+# scripts/supply-chain-audit.sh) decides whether it can merge. Dependabot never
+# commits to a branch and auto-merge is disabled repo-wide, so the `crypto`
+# group always gets a human review.
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    # A security update is still a pull request; it is just opened sooner and
+    # labelled so the SLA clock starts visibly.
+    labels:
+      - "dependencies"
+    groups:
+      # Tracked crypto crates. One grouped PR per week at most, manual review,
+      # and the reviewer must be the crypto reviewer (docs/security/supply-chain.md).
+      crypto:
+        patterns:
+          - "openmls*"
+          - "rustls*"
+          - "aws-lc-rs"
+          - "aws-lc-sys"
+          - "ed25519-dalek"
+          - "x25519-dalek"
+          - "curve25519-dalek"
+          - "aes-gcm"
+          - "chacha20poly1305"
+          - "ml-kem"
+          - "ml-dsa"
+          - "libcrux-*"
+          - "hpke-rs*"
+        labels:
+          - "crypto"
+          - "manual-review"
+      # Non-crypto runtime dependencies.
+      rust-runtime:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "openmls*"
+          - "rustls*"
+          - "aws-lc-rs"
+          - "aws-lc-sys"
+          - "ed25519-dalek"
+          - "x25519-dalek"
+          - "curve25519-dalek"
+          - "aes-gcm"
+          - "chacha20poly1305"
+          - "ml-kem"
+          - "ml-dsa"
+          - "libcrux-*"
+          - "hpke-rs*"
+        update-types:
+          - "minor"
+          - "patch"
+        labels:
+          - "rust-runtime"
+    # Major bumps are deliberately not grouped: the groups above list only
+    # minor/patch, so a major arrives as its own PR and its own review. They
+    # are not ignored, because a security fix sometimes requires a major.
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+      - "github-actions"
+
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    groups:
+      android:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "android"
+
+  - package-ecosystem: "gradle"
+    directory: "/server-gui"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    groups:
+      server-gui:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "server-gui"

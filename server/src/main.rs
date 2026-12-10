@@ -175,7 +175,12 @@ async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
         let config = axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(
             tls::server_config(&material)?,
         ));
-        tracing::info!(%address, "Syna server listening with TLS 1.3");
+        tracing::info!(
+            %address,
+            kx = %tls::kx_offer_summary(),
+            "Syna server listening with TLS 1.3; key-exchange offer order (most preferred first)"
+        );
+        println!("TLS key exchange offer: {}", tls::kx_offer_summary());
         axum_server::bind_rustls(address, config)
             .serve(app(state).into_make_service_with_connect_info::<SocketAddr>())
             .await?;
