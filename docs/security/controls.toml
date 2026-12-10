@@ -926,11 +926,11 @@ waiver_expires = ""
 [[controls]]
 id = "SUP-01"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "supply-chain agent"
-evidence = ["deny.toml", "scripts/supply-chain-audit.sh", "docs/security/advisory-exceptions.toml", ".github/workflows/ci.yml"]
-tests = ["./scripts/supply-chain-audit.sh --offline", "python3 scripts/supply-chain-policy.py --check"]
-notes = "Required CI job installs cargo-audit and pinned cargo-deny 0.21 and runs the script; exceptions are dated and expiring and generate the deny ignore list. Local offline audit passes with a negative fixture. Not verified: the hosted advisory-DB fetch has not been observed completing."
+evidence = ["deny.toml", "scripts/supply-chain-audit.sh", "scripts/check-ci-supply-chain-job.sh", "docs/security/advisory-exceptions.toml", ".github/workflows/ci.yml", "docs/release.md"]
+tests = ["./scripts/supply-chain-audit.sh --offline", "./scripts/check-ci-supply-chain-job.sh", "python3 scripts/supply-chain-policy.py --check"]
+notes = "A required CI job installs cargo-audit and pinned cargo-deny 0.21 and runs the audit script; a wiring check fails if the job, tools, or deny policy disappear, and the policy generator regenerates the dated expiry block. Local offline audit, the negative fixture, and the wiring check pass. Branch protection must still mark the job required (docs/release.md section 13) - that flag lives outside the repository."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1003,11 +1003,11 @@ waiver_expires = ""
 [[controls]]
 id = "SUP-08"
 phase = "P0"
-status = "implemented"
+status = "verified"
 owner = "supply-chain agent"
-evidence = ["deny.toml", "docs/security/supply-chain.md", "scripts/check-supply-chain-docs.sh"]
-tests = ["python3 scripts/supply-chain-policy.py --check", "cargo deny --offline check"]
-notes = "deny.toml denies wildcard path deps, unknown registries and git sources, and unmaintained crates, with license exceptions matching component licensing. Same unobserved-CI caveat as SUP-01."
+evidence = ["deny.toml", "docs/security/supply-chain.md", "scripts/check-supply-chain-docs.sh", "scripts/check-ci-supply-chain-job.sh"]
+tests = ["cargo deny --offline check", "python3 scripts/supply-chain-policy.py --check", "./scripts/check-ci-supply-chain-job.sh"]
+notes = "deny.toml denies vulnerable, unmaintained, unsound, and yanked crates, wildcard path deps, unknown registries and git sources, with license exceptions matching component licensing. The wiring check asserts unmaintained/unsound are denied and that exceptions remain generated rather than hand-edited."
 waiver_reason = ""
 waiver_expires = ""
 

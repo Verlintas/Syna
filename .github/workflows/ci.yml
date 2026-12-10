@@ -37,6 +37,7 @@ jobs:
           ./scripts/check-systemd-hardening.sh
           ./scripts/check-android-hardening.sh
           ./scripts/check-security-release-gate.sh G0
+          ./scripts/check-ci-supply-chain-job.sh
 
       - name: Check supply-chain policy and SBOM reproducibility
         run: |

@@ -877,6 +877,11 @@ them:
   environment secrets.
 - **Tag protection/ruleset:** restrict creation, update, and deletion of `v*`
   tags to release managers. Signed tags are strongly recommended.
+- **Required status checks:** mark `Supply chain audit` (and the rest of CI) as
+  required in **Settings → Branches → Branch protection rules**. The job and its
+  policy live in the repository and are checked by
+  `scripts/check-ci-supply-chain-job.sh`; only the "required" flag is a
+  repository setting, so a red audit run blocks a merge only once this is on.
 - **Private vulnerability reporting:** **Settings → Code security → Private
   vulnerability reporting → Enable**. The public link is
   <https://github.com/Verlintas/Syna/security/advisories/new>.
