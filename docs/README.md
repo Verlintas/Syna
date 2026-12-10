@@ -22,6 +22,12 @@ because they are listed here.
 | [release.md](release.md) | Android signing, release builds, APK/AAB verification, checksums, and self-hosted distribution. |
 | [compatibility.html](compatibility.html) | Generated client/relay compatibility matrix, protocol version, and upgrade guidance. |
 | [security-upgrade-checklist.md](security-upgrade-checklist.md) | Internal security hardening plan: PQ migration, metadata, backups, client/server, supply chain, and operations. |
+| [security-status.md](security-status.md) | Honest one-page "what is protected / what is not", linked from the README. |
+| [security/claims-policy.md](security/claims-policy.md) | What may be claimed, what needs a test or audit, and the review rule. |
+| [security/upgrade-runbooking.md](security/upgrade-runbooking.md) | Client-first vs relay-first upgrades, generation boundaries, and rollback matrix. |
+| [security/transparency.md](security/transparency.md) | Per-release SBOM, checksums, Sigstore bundle, build-info, and known-limitations checklist. |
+| [security/dependency-inventory.md](security/dependency-inventory.md) | Generated client/relay versions, toolchain pins, and resolved cryptographic crates. |
+| [security-program.md](security-program.md) | How the security programme runs: gates, control register, definition of done. |
 | [community-release.md](community-release.md) | Free v1 release checklist: self-signed APK, unsigned macOS/Windows/Linux packages, checksums, and platform warnings. |
 | [audit-packet.md](audit-packet.md) | External-review/audit preparation packet: scope, trust boundaries, build/test commands, known gaps, and suggested focus areas. |
 | [attachments.md](attachments.md) | Encrypted attachment message body, chunk format, limits, and relay API. |
