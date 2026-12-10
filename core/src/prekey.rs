@@ -19,6 +19,43 @@ use thiserror::Error;
 pub const PREKEY_BUNDLE_VERSION: u64 = 1;
 /// v1 device identifier.
 pub const V1_DEVICE_ID: u16 = 0;
+
+/// Signed-prekey rotation interval (7 days).
+///
+/// The client is expected to publish a fresh signed prekey at least this often.
+/// The relay reports `spk_rotation_due` once the current key reaches this age so
+/// a lagging client can be told to rotate without breaking older clients.
+pub const SPK_ROTATION_INTERVAL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// Tolerated clock skew when checking signed-prekey validity (5 minutes).
+///
+/// An SPK is accepted up to this long after its `expires_at`, matching the
+/// documented "5-minute skew" from `docs/protocol.md`, so a verifier whose
+/// clock runs slightly ahead does not reject a still-valid key.
+pub const SPK_MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1_000;
+
+/// Maximum lifetime a signed prekey may claim when uploaded.
+///
+/// The protocol rotates the SPK every 7 days and the relay keeps only the
+/// current one, but a client may publish a longer-lived key (the 0.1.7 client
+/// uses 90 days and the fixed test vector uses a multi-year key). Anything
+/// beyond this bound is rejected so a mis-signed "valid forever" key cannot
+/// become an unbounded retention path. The bound is deliberately far above a
+/// real key's lifetime so it only catches pathological input.
+pub const SPK_MAX_VALIDITY_MS: u64 = 200 * 365 * 24 * 60 * 60 * 1_000;
+
+/// Maximum unused one-time prekeys the relay stores per device.
+pub const OPK_MAX_STORED: usize = 200;
+
+/// Lifetime of an unused, server-stored one-time prekey (90 days).
+///
+/// One-time prekeys carry no signed timestamp, so the relay stamps the row at
+/// upload and expires it here. A device that stops replenishing loses old OPKs.
+pub const OPK_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
+
+/// Remaining-OPK count below which a client should top up its pool.
+pub const OPK_REPLENISH_THRESHOLD: u64 = 20;
+
 /// Domain label for signed prekey/profile bundle updates.
 ///
 /// The full separator is `Syna/v0.1/prekey-update`.
@@ -349,6 +386,11 @@ impl OneTimePreKeyRecord {
 
 impl SignedPreKey {
     /// Verifies the signature and expiry.
+    ///
+    /// Expiry allows the documented 5-minute clock skew: a key is still valid
+    /// up to [`SPK_MAX_CLOCK_SKEW_MS`] past `expires_at`. A claimed validity
+    /// longer than [`SPK_MAX_VALIDITY_MS`] is rejected so a mis-signed
+    /// "never expires" key cannot become an unbounded retention path.
     pub fn verify(
         &self,
         identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
@@ -356,7 +398,13 @@ impl SignedPreKey {
         device_id: u16,
         now_ms: u64,
     ) -> Result<(), PreKeyError> {
-        if self.expires_at <= now_ms {
+        if self.expires_at <= self.created_at {
+            return Err(PreKeyError::Expired);
+        }
+        if self.expires_at.saturating_sub(self.created_at) > SPK_MAX_VALIDITY_MS {
+            return Err(PreKeyError::Expired);
+        }
+        if now_ms > self.expires_at.saturating_add(SPK_MAX_CLOCK_SKEW_MS) {
             return Err(PreKeyError::Expired);
         }
         let payload = SignedPreKeyPayload {
@@ -701,11 +749,50 @@ mod tests {
         let identity = Identity::generate().unwrap();
         let spk = SignedPreKeyRecord::create(&identity, 1, 10, 20).unwrap();
         let doc = identity.document("Mei", None, 0, 10).unwrap();
-        assert!(
+        // Inside the documented 5-minute skew the key is still accepted.
+        spk.public
+            .verify(&doc.signing_public, identity.syna_id(), 0, 20)
+            .unwrap();
+        spk.public
+            .verify(
+                &doc.signing_public,
+                identity.syna_id(),
+                0,
+                20 + SPK_MAX_CLOCK_SKEW_MS,
+            )
+            .unwrap();
+        // One millisecond past the skew window it is rejected.
+        assert!(matches!(
+            spk.public.verify(
+                &doc.signing_public,
+                identity.syna_id(),
+                0,
+                20 + SPK_MAX_CLOCK_SKEW_MS + 1
+            ),
+            Err(PreKeyError::Expired)
+        ));
+    }
+
+    #[test]
+    fn signed_prekey_with_pathological_validity_rejected() {
+        let identity = Identity::generate().unwrap();
+        let doc = identity.document("Mei", None, 0, 10).unwrap();
+        // A key claiming to be valid for longer than the sanity bound would be
+        // an unbounded retention path; reject it rather than store it forever.
+        let spk =
+            SignedPreKeyRecord::create(&identity, 1, 10, 10 + SPK_MAX_VALIDITY_MS + 1).unwrap();
+        assert!(matches!(
             spk.public
-                .verify(&doc.signing_public, identity.syna_id(), 0, 20)
-                .is_err()
-        );
+                .verify(&doc.signing_public, identity.syna_id(), 0, 10),
+            Err(PreKeyError::Expired)
+        ));
+        // A zero-length validity window is equally invalid.
+        let spk = SignedPreKeyRecord::create(&identity, 2, 10, 10).unwrap();
+        assert!(matches!(
+            spk.public
+                .verify(&doc.signing_public, identity.syna_id(), 0, 10),
+            Err(PreKeyError::Expired)
+        ));
     }
 
     #[test]

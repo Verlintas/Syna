@@ -493,7 +493,8 @@ the event-channel handshake: it verifies the same challenge and may mint the sam
 it never carries envelope, group, blob, or admin requests. Prekey upload, signed-profile
 update, and revocation require an identity signature (device 0), not just a bearer token.
 The shipped `PUT /v1/devices/0/prekeys` body is `{bundle, nonce, signature,
-update_kind?, clear_one_time_prekey?}`. `nonce` is a fresh 64-hex server nonce from
+update_kind?, clear_one_time_prekey?, one_time_prekeys?}`. `nonce` is a fresh 64-hex server
+nonce from
 `GET /v1/server`; `signature` is 128 hex characters over
 `canonical_cbor({server_id, syna_id, device_id, nonce, update_kind, bundle_sha256,
 clear_opk})` under `DS("Syna/v0.1/prekey-update", …)`, where `update_kind` is `prekey`
@@ -501,8 +502,18 @@ clear_opk})` under `DS("Syna/v0.1/prekey-update", …)`, where `update_kind` is 
 is 0/1. The server consumes the nonce once and rejects a stale/equal profile version
 (with a rollback on any changed document), a decreasing signed-prekey or one-time-prekey
 id, and `Some(OPK) -> None` unless the signed `clear_one_time_prekey` flag is set.
+`one_time_prekeys?` is an additive batch of canonical `OneTimePreKey` values, each signed
+by the identity key; 0.1.7 clients omit it and the server stores the OPK embedded in
+`bundle`. The relay keeps at most 200 unused OPKs per device for 90 days and never makes a
+claimed id claimable again.
 Identity key rotation does not exist in v1; a new key is a new Syna ID. The update path
 is also served by the per-identity send bucket.
+
+`GET /v1/keys/{syna_id}` claims one OPK with a single `DELETE … RETURNING` transaction so
+two racing senders cannot receive the same key. The response adds `remaining_opks`,
+`replenish`, `spk_expires_at`, and `spk_rotation_due` beside `bundle`; 0.1.7 clients ignore
+the new fields. An empty pool yields `opk: null` and `remaining_opks: 0`; a caller may pass
+`?require_opk=true` to fail closed with `409 prekey_unavailable` instead.
 
 **Client API surface.** Canonical durable operations (JSON over HTTPS; binary encodings per
 §5):
@@ -1073,7 +1084,8 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Committed blob | 7 days from reservation (`BLOB_TTL_MS`); sweep deletes row, grants, and files |
 | Blob grant | inherits the blob `expires_at`; no per-grant `downloaded_at` in v0.1.2 |
 | Setup token | 15 min; row purged 24 h after claim/expiry |
-| One-time/signed prekey | 7 days after use / 30 days |
+| One-time prekey (server pool) | 90 days unused; claimed keys are deleted immediately; at most 200 per device |
+| Signed prekey (server mirror) | Current key only; rotation reported after 7 days, expiry accepted within 5-minute skew, claimed validity capped at 90 days |
 | Invite | 7-day TTL; bounded background pruning 30 days after expiry/revocation |
 | Group invite | 7-day default TTL (1..30); uses 1..100; pending requests expire with their link; rows pruned 30 days after expiry/revocation |
 | Group join request | pending expires with its link; decided rows pruned 30 days after decision time in bounded batches |

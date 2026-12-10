@@ -684,33 +684,33 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-01"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Atomic OPK claim pool — assign a phase and owner."
+status = "verified"
+owner = "protocol agent"
+evidence = ["server/src/store.rs", "server/src/api.rs", "core/src/prekey.rs", "docs/protocol.md", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --lib store::tests::concurrent_one_time_prekey_claims_are_unique", "cargo test --locked -p syna-server --test hardening prekey_", "cargo test --locked -p syna-server --lib store::tests::member_registration_and_opk_state"]
+notes = "Per-device one_time_prekeys pool is claimed by one DELETE ... RETURNING under BEGIN IMMEDIATE, so racing senders never share an OPK. GET /v1/keys/{id} adds remaining_opks/replenish/spk_expires_at/spk_rotation_due and honours require_opk=true with 409 prekey_unavailable; the plain response is an explicit opk:null. Unused OPKs expire after 90 days, the pool is capped at 200, and the opk_state max_claimed_id watermark stops a re-signed stale batch from making a claimed id claimable again. 0.1.7 clients keep the old schema and still work."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PRO-02"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "SPK rotation and retention — assign a phase and owner."
+status = "implemented"
+owner = "protocol agent"
+evidence = ["core/src/prekey.rs", "server/src/api.rs", "docs/protocol.md", "docs/server.md"]
+tests = ["cargo test --locked -p syna-core --lib prekey::tests::expired_signed_prekey_rejected", "cargo test --locked -p syna-core --lib prekey::tests::signed_prekey_with_pathological_validity_rejected"]
+notes = "Implemented, not yet verified: rotation is reported rather than force-expired server-side, so a lagging client can still use an old SPK until its signed expiry. The relay stores only the current SPK per identity (never a growing history) and reports spk_rotation_due at the 7-day interval. SPK verification accepts the documented 5-minute skew past expires_at, rejects an expired key beyond the skew, and rejects a claimed validity longer than SPK_MAX_VALIDITY_MS (200 years) or created_at >= expires_at. The deprecated 30-day old-SPK overlap was never implemented and is not needed because the wire format carries one SPK; retention is bounded to the current key."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PRO-03"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Key deletion and zeroization — assign a phase and owner."
+status = "in-progress"
+owner = "protocol agent"
+evidence = ["core/src/session.rs", "ffi/src/lib.rs", "core/src/crypto.rs", "docs/security-upgrade-checklist.md"]
+tests = ["cargo test --locked -p syna-ffi --lib secret_ffi_records_redact_debug_output", "cargo test --locked -p syna-core --lib crypto::tests::x25519_rejects_low_order_and_zero_public_keys"]
+notes = "Concrete fixes landed: used message keys/nonces and replaced chains are zeroized before being dropped, the session-state Drop wipes root/chain/skipped keys, the derived sk copy used for root folding is now Zeroizing, and the FFI IdentitySecrets/PreKeyMaterial records redact secrets in Debug. Remaining: a crash-dump/backtrace audit of the Android client and a process-kill recovery test harness, so the control stays in-progress."
 waiver_reason = ""
 waiver_expires = ""
 

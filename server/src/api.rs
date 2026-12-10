@@ -799,6 +799,9 @@ impl AppState {
             ),
             Err(error) => tracing::warn!(%error, "audit retention sweep failed"),
         }
+        if let Err(error) = store::sweep_expired_one_time_prekeys(&db, now) {
+            tracing::warn!(%error, "one-time prekey sweep failed");
+        }
         drop(db);
         store::harden_database_permissions(&self.database_path);
         harden_private_directory(&self.blob_dir);
@@ -2538,6 +2541,11 @@ struct AuthResponse {
 #[derive(Deserialize)]
 struct BundleUpdate {
     bundle: String,
+    /// Additive batch of extra one-time prekeys (base64url canonical
+    /// `OneTimePreKey`). 0.1.7 clients send only the OPK inside `bundle`; the
+    /// relay still accepts them and stores the single key.
+    #[serde(default)]
+    one_time_prekeys: Vec<String>,
     /// Single-use server nonce from `GET /v1/server`, as 64 hex characters.
     #[serde(default)]
     nonce: String,
@@ -2555,7 +2563,28 @@ struct BundleUpdate {
 
 #[derive(Serialize)]
 struct BundleResponse {
+    /// Canonical `PreKeyBundle` bytes; `opk` is present only while the pool has
+    /// an unclaimed key.
     bundle: String,
+    /// Unused, unexpired one-time prekeys remaining after this response.
+    ///
+    /// Additive field: 0.1.7 clients ignore it. A client should upload a fresh
+    /// batch when this drops below the documented threshold.
+    remaining_opks: u64,
+    /// Convenience flag mirroring `remaining_opks < OPK_REPLENISH_THRESHOLD`.
+    replenish: bool,
+    /// Signed-prekey expiry in Unix milliseconds.
+    spk_expires_at: u64,
+    /// Whether the signed prekey is at least the 7-day rotation interval old.
+    spk_rotation_due: bool,
+}
+
+#[derive(Deserialize)]
+struct BundleQuery {
+    /// When true, a request with no available one-time prekey fails closed with
+    /// `409 prekey_unavailable` instead of returning `opk: null`.
+    #[serde(default)]
+    require_opk: bool,
 }
 
 #[derive(Deserialize)]
@@ -3961,15 +3990,35 @@ async fn get_bundle(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(syna_id): Path<String>,
+    Query(query): Query<BundleQuery>,
 ) -> Result<Json<BundleResponse>, ApiError> {
     let _caller = authenticate_bearer(&state, &headers)?;
     let syna_id = parse_syna_id(&syna_id)?;
     let db = state.db()?;
-    let bundle = store::servable_bundle(&db, syna_id)
+    let now = now_ms();
+    let servable = store::servable_bundle(&db, syna_id, now)
         .map_err(ApiError::from_store)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown identity"))?;
+    if servable.one_time_prekey_id().is_none() && query.require_opk {
+        // Explicit fail-closed path for a caller whose local policy forbids an
+        // SPK-only handshake. The plain response still returns `opk: null` plus
+        // `remaining_opks: 0`, and clients honour that documented signal.
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "prekey_unavailable",
+            "no one-time prekey is available for this identity",
+        ));
+    }
     Ok(Json(BundleResponse {
-        bundle: encode_b64(&bundle),
+        bundle: encode_b64(&servable.bundle),
+        remaining_opks: servable.remaining_opks,
+        replenish: servable.remaining_opks < syna_core::prekey::OPK_REPLENISH_THRESHOLD,
+        spk_expires_at: servable.spk_expires_at,
+        spk_rotation_due: servable.spk_created_at != 0
+            && now
+                >= servable
+                    .spk_created_at
+                    .saturating_add(syna_core::prekey::SPK_ROTATION_INTERVAL_MS),
     }))
 }
 
@@ -4123,6 +4172,12 @@ async fn put_prekeys(
         // A profile-only update re-uploads the same bundle. Resetting OPK delivery
         // in that case would hand an already-used one-time prekey to a new sender.
         let opk_changed = existing.one_time_prekey != bundle.one_time_prekey;
+        let extra_opks = parse_one_time_prekey_batch(
+            &body.one_time_prekeys,
+            &new_doc,
+            caller,
+            bundle.device_id,
+        )?;
         let avatar = new_doc
             .avatar
             .map(|avatar| (hex_encode(&avatar.id), avatar.hash));
@@ -4138,10 +4193,56 @@ async fn put_prekeys(
         if opk_changed {
             store::reset_opk_served(&db, caller).map_err(ApiError::from_store)?;
         }
+        let mut batch =
+            Vec::with_capacity(extra_opks.len() + usize::from(bundle.one_time_prekey.is_some()));
+        if let Some(opk) = bundle.one_time_prekey.clone() {
+            batch.push(opk);
+        }
+        batch.extend(extra_opks);
+        store::store_one_time_prekeys(&db, caller, &batch, now).map_err(ApiError::from_store)?;
         removed_avatars
     };
     avatars::remove_avatar_files(&state.avatar_dir, &removed_avatars).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Verifies and decodes the optional additive `one_time_prekeys` batch.
+///
+/// Each entry is a canonical `OneTimePreKey` signed by the uploader's identity
+/// key. De-duplicating by id lets a 0.1.7 client resend the bundle OPK in the
+/// batch without a conflict.
+fn parse_one_time_prekey_batch(
+    encoded: &[String],
+    doc: &IdentityDoc,
+    caller: SynaId,
+    device_id: u16,
+) -> Result<Vec<syna_core::prekey::OneTimePreKey>, ApiError> {
+    if encoded.len() > syna_core::prekey::OPK_MAX_STORED {
+        return Err(ApiError::bad_request(
+            "invalid_bundle",
+            "one_time_prekeys exceeds the batch limit",
+        ));
+    }
+    let mut batch = Vec::with_capacity(encoded.len());
+    for item in encoded {
+        let bytes = decode_b64(item)?;
+        let value = syna_core::cbor::decode(&bytes)
+            .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid one-time prekey"))?;
+        let prekey = syna_core::prekey::OneTimePreKey::from_value(&value)
+            .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid one-time prekey"))?;
+        prekey
+            .verify(&doc.signing_public, caller, device_id)
+            .map_err(|_| {
+                ApiError::bad_request("invalid_bundle", "one-time prekey signature failed")
+            })?;
+        if !batch
+            .iter()
+            .any(|existing: &syna_core::prekey::OneTimePreKey| existing.id == prekey.id)
+        {
+            batch.push(prekey);
+        }
+    }
+    Ok(batch)
 }
 
 fn invalid_prekey_update_signature() -> ApiError {

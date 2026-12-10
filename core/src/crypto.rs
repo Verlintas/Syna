@@ -356,6 +356,32 @@ mod tests {
     }
 
     #[test]
+    fn x25519_rejects_low_order_and_zero_public_keys() {
+        let key = X25519KeyPair::generate().unwrap();
+        // The all-zero public key is the canonical low-order point: the shared
+        // secret is zero and must never be used as key material.
+        assert!(matches!(
+            key.diffie_hellman(&[0_u8; KEY_LEN]),
+            Err(CryptoError::InvalidSharedSecret)
+        ));
+        // A known low-order point (1) must also be rejected.
+        let mut low_order = [0_u8; KEY_LEN];
+        low_order[0] = 1;
+        assert!(matches!(
+            key.diffie_hellman(&low_order),
+            Err(CryptoError::InvalidSharedSecret)
+        ));
+    }
+
+    #[test]
+    fn random_bytes_are_not_all_zero() {
+        // A degraded RNG returning zeroes would be catastrophic; a single
+        // sample is a cheap canary for a completely broken source.
+        let value = random_bytes::<32>().unwrap();
+        assert!(value.iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
     fn ed25519_sign_and_verify() {
         let key = Ed25519KeyPair::generate().unwrap();
         let signature = key.sign(b"message");

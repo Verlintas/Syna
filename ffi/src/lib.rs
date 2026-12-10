@@ -81,7 +81,7 @@ impl FfiError {
 }
 
 /// Identity secrets for the client's encrypted local store.
-#[derive(Debug, Record)]
+#[derive(Record)]
 pub struct IdentitySecrets {
     /// Ed25519 signing seed.
     pub signing_seed: Vec<u8>,
@@ -89,6 +89,19 @@ pub struct IdentitySecrets {
     pub dh_secret: Vec<u8>,
     /// Canonical signed identity document.
     pub identity_doc: Vec<u8>,
+}
+
+impl std::fmt::Debug for IdentitySecrets {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print key material: a stray `{:?}` in a log or crash report
+        // must not leak the long-term identity secrets.
+        formatter
+            .debug_struct("IdentitySecrets")
+            .field("signing_seed", &"[redacted]")
+            .field("dh_secret", &"[redacted]")
+            .field("identity_doc_len", &self.identity_doc.len())
+            .finish()
+    }
 }
 
 /// Public information about a verified peer.
@@ -168,7 +181,7 @@ pub struct GroupChainEventFfi {
 }
 
 /// Generated prekeys and the exact secrets needed to accept initiations.
-#[derive(Debug, Record)]
+#[derive(Record)]
 pub struct PreKeyMaterial {
     /// Canonical prekey bundle for upload.
     pub bundle: Vec<u8>,
@@ -180,6 +193,24 @@ pub struct PreKeyMaterial {
     pub one_time_prekey_id: Option<u32>,
     /// Optional one-time prekey X25519 secret.
     pub one_time_prekey_secret: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for PreKeyMaterial {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Prekey secrets are handed to Kotlin deliberately; they must never
+        // appear in a `{:?}` debug dump.
+        formatter
+            .debug_struct("PreKeyMaterial")
+            .field("bundle_len", &self.bundle.len())
+            .field("signed_prekey_id", &self.signed_prekey_id)
+            .field("signed_prekey_secret", &"[redacted]")
+            .field("one_time_prekey_id", &self.one_time_prekey_id)
+            .field(
+                "one_time_prekey_secret",
+                &self.one_time_prekey_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
 }
 
 /// An encrypted attachment produced by the Rust core.
@@ -3142,6 +3173,44 @@ mod tests {
                 bundle_sha256.to_vec(),
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn secret_ffi_records_redact_debug_output() {
+        let seed = vec![0xAB_u8; 32];
+        let secrets = IdentitySecrets {
+            signing_seed: seed.clone(),
+            dh_secret: vec![0xCD_u8; 32],
+            identity_doc: vec![0x01_u8; 4],
+        };
+        let debug = format!("{secrets:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains("171"),
+            "seed bytes must not be printed: {debug}"
+        );
+        assert!(
+            !debug.contains("205"),
+            "DH bytes must not be printed: {debug}"
+        );
+
+        let material = PreKeyMaterial {
+            bundle: vec![0x02_u8; 8],
+            signed_prekey_id: 1,
+            signed_prekey_secret: seed,
+            one_time_prekey_id: Some(2),
+            one_time_prekey_secret: Some(vec![0xEF_u8; 32]),
+        };
+        let debug = format!("{material:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains("171"),
+            "prekey secret must not be printed: {debug}"
+        );
+        assert!(
+            !debug.contains("239"),
+            "OPK secret must not be printed: {debug}"
         );
     }
 
