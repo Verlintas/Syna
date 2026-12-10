@@ -17,5 +17,6 @@ pub mod api;
 pub mod backup;
 pub mod data_root;
 pub mod hardware;
+pub mod redact;
 pub mod setup_link;
 pub mod tls;
