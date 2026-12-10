@@ -153,6 +153,14 @@ server seed and a full-length digest; they remain in old databases, are
 meaningless for correlation, and are not migrated (a migration would have to
 retain the linking property to be useful).
 
+**Argon2id parameter storage.** Invite and group-invite verifiers record the
+cost (`kdf_memory_kib`, `kdf_iterations`, `kdf_parallelism`) they were created
+with, so a future cost bump still verifies codes issued before it. Verification
+uses the stored values and treats an out-of-range stored value as corruption
+rather than as a request for a cheap hash. The one-time owner setup code is
+regenerated at every startup with the current cost, so it needs no stored
+parameters and no rehash-on-verify path.
+
 **Subpoena and disclosure surface.** A server operator who receives a legal
 request can disclose, at most: registration identities and public keys, display
 names, group names and rosters, delivery metadata (sender/recipient mailbox,

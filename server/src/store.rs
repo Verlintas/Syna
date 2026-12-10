@@ -445,6 +445,9 @@ pub(crate) struct GroupInviteCandidate {
     invite_id: String,
     code_salt: Vec<u8>,
     code_hash: Vec<u8>,
+    kdf_memory_kib: Option<i64>,
+    kdf_iterations: Option<i64>,
+    kdf_parallelism: Option<i64>,
 }
 
 /// The join request created or reused by one redemption.
@@ -513,6 +516,9 @@ pub(crate) struct InviteCandidate {
     invite_id: String,
     code_salt: Vec<u8>,
     code_hash: Vec<u8>,
+    kdf_memory_kib: Option<i64>,
+    kdf_iterations: Option<i64>,
+    kdf_parallelism: Option<i64>,
 }
 
 /// Persisted verifier for the one-time owner setup code.
@@ -825,7 +831,13 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             expires_at INTEGER NOT NULL,
             max_uses INTEGER NOT NULL,
             uses INTEGER NOT NULL DEFAULT 0,
-            revoked_at INTEGER
+            revoked_at INTEGER,
+            -- Argon2id parameters this verifier was created with. Storing them
+            -- keeps a future parameter bump from invalidating live codes, and
+            -- makes the cost of each verifier auditable.
+            kdf_memory_kib INTEGER NOT NULL DEFAULT 65536,
+            kdf_iterations INTEGER NOT NULL DEFAULT 3,
+            kdf_parallelism INTEGER NOT NULL DEFAULT 1
         ) STRICT;
 
         CREATE INDEX IF NOT EXISTS invites_active
@@ -844,7 +856,10 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             expires_at INTEGER NOT NULL,
             max_uses INTEGER NOT NULL CHECK (max_uses BETWEEN 1 AND 100),
             uses INTEGER NOT NULL DEFAULT 0,
-            revoked_at INTEGER
+            revoked_at INTEGER,
+            kdf_memory_kib INTEGER NOT NULL DEFAULT 65536,
+            kdf_iterations INTEGER NOT NULL DEFAULT 3,
+            kdf_parallelism INTEGER NOT NULL DEFAULT 1
         ) STRICT;
 
         CREATE INDEX IF NOT EXISTS group_invites_group_active
@@ -1412,6 +1427,26 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         "DELETE FROM tokens WHERE length(token) != 64 OR token GLOB '*[^0-9a-f]*'",
         [],
     )?;
+    for table in ["invites", "group_invites"] {
+        ensure_column(
+            &connection,
+            table,
+            "kdf_memory_kib",
+            "INTEGER NOT NULL DEFAULT 65536",
+        )?;
+        ensure_column(
+            &connection,
+            table,
+            "kdf_iterations",
+            "INTEGER NOT NULL DEFAULT 3",
+        )?;
+        ensure_column(
+            &connection,
+            table,
+            "kdf_parallelism",
+            "INTEGER NOT NULL DEFAULT 1",
+        )?;
+    }
     ensure_column(&connection, "audit_log", "prev_hash", "BLOB")?;
     ensure_column(&connection, "audit_log", "entry_hash", "BLOB")?;
     ensure_audit_chain(&connection)?;
@@ -2517,8 +2552,8 @@ pub(crate) fn create_invite(
     transaction.execute(
         "INSERT INTO invites
             (invite_id, code_salt, code_hash, created_by, created_at, expires_at,
-             max_uses, uses, revoked_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, NULL)",
+             max_uses, uses, revoked_at, kdf_memory_kib, kdf_iterations, kdf_parallelism)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, NULL, ?8, ?9, ?10)",
         params![
             invite_id,
             salt.as_slice(),
@@ -2526,7 +2561,10 @@ pub(crate) fn create_invite(
             created_by.to_hex(),
             i64::try_from(created_at).unwrap_or(i64::MAX),
             i64::try_from(expires_at).unwrap_or(i64::MAX),
-            i64::from(max_uses)
+            i64::from(max_uses),
+            i64::from(KdfParams::CURRENT.memory_kib),
+            i64::from(KdfParams::CURRENT.iterations),
+            i64::from(KdfParams::CURRENT.parallelism)
         ],
     )?;
     insert_audit(
@@ -2655,7 +2693,18 @@ pub(crate) fn revoke_invite(
 pub(crate) fn matching_invite(candidates: &[InviteCandidate], code: &str) -> Option<String> {
     candidates
         .iter()
-        .find(|candidate| invite_code_matches(code, &candidate.code_salt, &candidate.code_hash))
+        .find(|candidate| {
+            invite_code_matches_with(
+                code,
+                &candidate.code_salt,
+                &candidate.code_hash,
+                KdfParams::from_stored(
+                    candidate.kdf_memory_kib,
+                    candidate.kdf_iterations,
+                    candidate.kdf_parallelism,
+                ),
+            )
+        })
         .map(|candidate| candidate.invite_id.clone())
 }
 
@@ -2706,7 +2755,8 @@ pub(crate) fn invite_candidates(
     let mut statement;
     let rows = if let Some(invite_id) = invite_id {
         statement = connection.prepare(
-            "SELECT invite_id, code_salt, code_hash FROM invites
+            "SELECT invite_id, code_salt, code_hash, kdf_memory_kib, kdf_iterations,
+                    kdf_parallelism FROM invites
              WHERE invite_id = ?1 AND revoked_at IS NULL AND expires_at > ?2
                AND uses < max_uses
              LIMIT 1",
@@ -2714,7 +2764,8 @@ pub(crate) fn invite_candidates(
         statement.query_map(params![invite_id, now_ms as i64], invite_candidate_row)?
     } else {
         statement = connection.prepare(
-            "SELECT invite_id, code_salt, code_hash FROM invites
+            "SELECT invite_id, code_salt, code_hash, kdf_memory_kib, kdf_iterations,
+                    kdf_parallelism FROM invites
              WHERE revoked_at IS NULL AND expires_at > ?1 AND uses < max_uses
              ORDER BY created_at DESC, invite_id ASC
              LIMIT ?2",
@@ -2733,26 +2784,76 @@ fn invite_candidate_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InviteCandi
         invite_id: row.get(0)?,
         code_salt: row.get(1)?,
         code_hash: row.get(2)?,
+        kdf_memory_kib: row.get(3)?,
+        kdf_iterations: row.get(4)?,
+        kdf_parallelism: row.get(5)?,
     })
+}
+
+/// The Argon2id cost a verifier was created with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KdfParams {
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+}
+
+impl KdfParams {
+    /// The cost new verifiers are created with.
+    const CURRENT: Self = Self {
+        memory_kib: CODE_ARGON2_MEMORY_KIB,
+        iterations: CODE_ARGON2_ITERATIONS,
+        parallelism: CODE_ARGON2_PARALLELISM,
+    };
+
+    /// Reads stored parameters, falling back to the current cost when a row
+    /// predates parameter storage.
+    fn from_stored(
+        memory_kib: Option<i64>,
+        iterations: Option<i64>,
+        parallelism: Option<i64>,
+    ) -> Self {
+        let clamp = |value: Option<i64>, fallback: u32, min: u32, max: u32| {
+            value
+                .and_then(|value| u32::try_from(value).ok())
+                .map(|value| value.clamp(min, max))
+                .unwrap_or(fallback)
+        };
+        Self {
+            // 8 MiB..=1 GiB, t=1..=10, p=1..=16: a stored value outside this
+            // range is treated as corruption, not as a cheap-verifier request.
+            memory_kib: clamp(memory_kib, CODE_ARGON2_MEMORY_KIB, 8 * 1024, 1024 * 1024),
+            iterations: clamp(iterations, CODE_ARGON2_ITERATIONS, 1, 10),
+            parallelism: clamp(parallelism, CODE_ARGON2_PARALLELISM, 1, 16),
+        }
+    }
+}
+
+fn code_hash_with(
+    code: &str,
+    salt: &[u8; CODE_SALT_BYTES],
+    params: KdfParams,
+) -> Result<[u8; CODE_HASH_BYTES], StoreError> {
+    let argon2 = Params::new(
+        params.memory_kib,
+        params.iterations,
+        params.parallelism,
+        Some(CODE_HASH_BYTES),
+    )
+    .map_err(|_| StoreError::CodeHash)?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon2);
+    let mut hash = [0_u8; CODE_HASH_BYTES];
+    argon2
+        .hash_password_into(code.as_bytes(), salt, &mut hash)
+        .map_err(|_| StoreError::CodeHash)?;
+    Ok(hash)
 }
 
 fn code_hash(
     code: &str,
     salt: &[u8; CODE_SALT_BYTES],
 ) -> Result<[u8; CODE_HASH_BYTES], StoreError> {
-    let params = Params::new(
-        CODE_ARGON2_MEMORY_KIB,
-        CODE_ARGON2_ITERATIONS,
-        CODE_ARGON2_PARALLELISM,
-        Some(CODE_HASH_BYTES),
-    )
-    .map_err(|_| StoreError::CodeHash)?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut hash = [0_u8; CODE_HASH_BYTES];
-    argon2
-        .hash_password_into(code.as_bytes(), salt, &mut hash)
-        .map_err(|_| StoreError::CodeHash)?;
-    Ok(hash)
+    code_hash_with(code, salt, KdfParams::CURRENT)
 }
 
 fn invite_code_hash(
@@ -2772,14 +2873,15 @@ fn normalize_invite_code(code: &str) -> String {
         .collect()
 }
 
-fn invite_code_matches(code: &str, salt: &[u8], hash: &[u8]) -> bool {
+fn invite_code_matches_with(code: &str, salt: &[u8], hash: &[u8], params: KdfParams) -> bool {
     let Ok(salt) = <[u8; CODE_SALT_BYTES]>::try_from(salt) else {
         return false;
     };
     let Ok(expected) = <[u8; CODE_HASH_BYTES]>::try_from(hash) else {
         return false;
     };
-    let Ok(actual) = invite_code_hash(code, &salt) else {
+    let normalized = normalize_invite_code(code);
+    let Ok(actual) = code_hash_with(&normalized, &salt, params) else {
         return false;
     };
     constant_time_eq(&actual, &expected)
@@ -2815,8 +2917,9 @@ pub(crate) fn create_group_invite(
     transaction.execute(
         "INSERT INTO group_invites
             (invite_id, group_id, code_salt, code_hash, created_by, created_at,
-             expires_at, max_uses, uses, revoked_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL)",
+             expires_at, max_uses, uses, revoked_at, kdf_memory_kib, kdf_iterations,
+             kdf_parallelism)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL, ?9, ?10, ?11)",
         params![
             invite_id,
             group_id_hex,
@@ -2825,7 +2928,10 @@ pub(crate) fn create_group_invite(
             created_by.to_hex(),
             i64::try_from(created_at).unwrap_or(i64::MAX),
             i64::try_from(expires_at).unwrap_or(i64::MAX),
-            i64::from(max_uses)
+            i64::from(max_uses),
+            i64::from(KdfParams::CURRENT.memory_kib),
+            i64::from(KdfParams::CURRENT.iterations),
+            i64::from(KdfParams::CURRENT.parallelism)
         ],
     )?;
     let metadata = format!("{{\"group_id\":\"{group_id_hex}\"}}");
@@ -2932,7 +3038,8 @@ pub(crate) fn group_invite_candidates(
     now_ms: u64,
 ) -> Result<Vec<GroupInviteCandidate>, StoreError> {
     let mut statement = connection.prepare(
-        "SELECT invite_id, code_salt, code_hash FROM group_invites
+        "SELECT invite_id, code_salt, code_hash, kdf_memory_kib, kdf_iterations,
+                kdf_parallelism FROM group_invites
          WHERE group_id = ?1 AND revoked_at IS NULL AND expires_at > ?2
            AND uses < max_uses
          ORDER BY created_at DESC, invite_id ASC
@@ -2949,6 +3056,9 @@ pub(crate) fn group_invite_candidates(
                 invite_id: row.get(0)?,
                 code_salt: row.get(1)?,
                 code_hash: row.get(2)?,
+                kdf_memory_kib: row.get(3)?,
+                kdf_iterations: row.get(4)?,
+                kdf_parallelism: row.get(5)?,
             })
         },
     )?;
@@ -2966,7 +3076,18 @@ pub(crate) fn matching_group_invite(
 ) -> Option<String> {
     candidates
         .iter()
-        .find(|candidate| invite_code_matches(code, &candidate.code_salt, &candidate.code_hash))
+        .find(|candidate| {
+            invite_code_matches_with(
+                code,
+                &candidate.code_salt,
+                &candidate.code_hash,
+                KdfParams::from_stored(
+                    candidate.kdf_memory_kib,
+                    candidate.kdf_iterations,
+                    candidate.kdf_parallelism,
+                ),
+            )
+        })
         .map(|candidate| candidate.invite_id.clone())
 }
 
@@ -10333,5 +10454,77 @@ mod audit_chain_tests {
         let report = verify_audit_chain(&connection).unwrap();
         assert_eq!(report.entries, 1);
         assert_eq!(report.head_id, 1);
+    }
+}
+
+#[cfg(test)]
+mod invite_kdf_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_invite_records_the_current_kdf_parameters() {
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([3_u8; 16]);
+        let invite_id =
+            create_invite(&connection, actor, "ABC12-DEF34", 1_000, 100_000, 1).unwrap();
+        let (memory, iterations, parallelism): (i64, i64, i64) = connection
+            .query_row(
+                "SELECT kdf_memory_kib, kdf_iterations, kdf_parallelism FROM invites
+                 WHERE invite_id = ?1",
+                params![invite_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(memory, i64::from(CODE_ARGON2_MEMORY_KIB));
+        assert_eq!(iterations, i64::from(CODE_ARGON2_ITERATIONS));
+        assert_eq!(parallelism, i64::from(CODE_ARGON2_PARALLELISM));
+    }
+
+    #[test]
+    fn verification_uses_the_stored_parameters_not_the_current_constants() {
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([4_u8; 16]);
+        let invite_id =
+            create_invite(&connection, actor, "GGGGG-HHHHH", 1_000, 100_000, 1).unwrap();
+        let candidates = invite_candidates(&connection, Some(&invite_id), 1_500).unwrap();
+        assert_eq!(
+            matching_invite(&candidates, "GGGGG-HHHHH").as_deref(),
+            Some(invite_id.as_str())
+        );
+
+        // Rewrite only the recorded cost. If verification ignored the stored
+        // parameters (the pre-SRV-12 behaviour) the code would still match.
+        connection
+            .execute(
+                "UPDATE invites SET kdf_memory_kib = 8192 WHERE invite_id = ?1",
+                params![invite_id],
+            )
+            .unwrap();
+        let candidates = invite_candidates(&connection, Some(&invite_id), 1_500).unwrap();
+        assert_eq!(matching_invite(&candidates, "GGGGG-HHHHH"), None);
+    }
+
+    #[test]
+    fn a_legacy_invite_with_migration_defaults_still_verifies() {
+        // `ALTER TABLE ... DEFAULT` gives pre-existing rows the current cost,
+        // and the `None` path is the defensive fallback for a row that somehow
+        // lost its parameters.
+        assert_eq!(KdfParams::from_stored(None, None, None), KdfParams::CURRENT);
+        let connection = open(":memory:").unwrap();
+        let actor = SynaId::from_bytes([5_u8; 16]);
+        let invite_id =
+            create_invite(&connection, actor, "JJJJJ-KKKKK", 1_000, 100_000, 1).unwrap();
+        connection
+            .execute(
+                "UPDATE invites SET kdf_memory_kib = 65536, kdf_iterations = 3,
+                    kdf_parallelism = 1 WHERE invite_id = ?1",
+                params![invite_id],
+            )
+            .unwrap();
+        let candidates = invite_candidates(&connection, Some(&invite_id), 1_500).unwrap();
+        assert_eq!(
+            matching_invite(&candidates, "JJJJJ-KKKKK").as_deref(),
+            Some(invite_id.as_str())
+        );
     }
 }

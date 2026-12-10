@@ -915,11 +915,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-12"
 phase = "P1"
-status = "planned"
-owner = "transport agent"
-evidence = ["server/src/store.rs"]
-tests = []
-notes = "Argon2 parameter migration — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["server/src/store.rs", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --lib invite_kdf", "cargo test --locked -p syna-server --lib argon2_setup_verifier_cost_is_benchmarked"]
+notes = "Invite and group-invite verifiers now record the Argon2id cost they were created with, so a future parameter bump still verifies live codes; a row whose recorded cost is rewritten stops matching, which proves the stored value is used. Legacy rows get the current cost from the ALTER TABLE default and a defensive fallback covers a missing value. Setup codes are regenerated at every startup with the current cost, so they need no stored parameters and no rehash-on-verify path."
 waiver_reason = ""
 waiver_expires = ""
 
