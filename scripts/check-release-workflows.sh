@@ -133,6 +133,8 @@ grep -q 'cargo install cargo-deny --locked' "$CI" \
     || fail "deny.toml is missing; cargo-deny has no policy"
 grep -q 'generate-sbom.py' "$CI" \
     || fail "ci.yml must regenerate the SBOM and check it is reproducible"
+grep -q 'verify-release-assets.sh --self-test' "$CI" \
+    || fail "ci.yml must self-test the release asset verifier"
 grep -q 'generate-sbom.py' "$ANDROID" \
     || fail "android-release.yml must attach the Rust SBOM to the signed stage"
 grep -q 'generate-sbom.py' "$DESKTOP" \

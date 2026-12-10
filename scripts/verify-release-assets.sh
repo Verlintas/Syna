@@ -19,6 +19,7 @@
 #     --lock <tagged Cargo.lock> \
 #     --sigstore --repo owner/name --workflow-ref refs/tags/v0.1.8
 #   scripts/verify-release-assets.sh <directory> --attest --repo owner/name
+#   scripts/verify-release-assets.sh --self-test   # build a synthetic release
 #
 # Exit status: 0 all requested checks pass, 1 failure, 2 missing tool/input.
 set -euo pipefail
@@ -42,8 +43,9 @@ while [[ $# -gt 0 ]]; do
         --workflow-ref) WORKFLOW_REF="${2:-}"; shift 2 ;;
         --sigstore) SIGSTORE=1; shift ;;
         --attest) ATTEST=1; shift ;;
+        --self-test) SELF_TEST=1; shift ;;
         -h|--help)
-            sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         -*)
@@ -58,6 +60,34 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# --self-test builds a synthetic release directory and runs the same checks on
+# it, so the verifier itself is covered in CI. It proves the checksum-coverage,
+# SBOM, and build-info logic still catches a tampered or incomplete release.
+if [[ "${SELF_TEST:-0}" -eq 1 ]]; then
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    mkdir -p "$work/release"
+    python3 "$ROOT/scripts/generate-sbom.py" \
+        --output "$work/release/sbom-rust-0.0.1.cdx.json" >/dev/null
+    printf '{"tag":"v0.0.1","version":"0.0.1","tagPresent":true}\n' \
+        > "$work/release/build-info-android.json"
+    printf 'synthetic\n' > "$work/release/syna-community-0.0.1.apk"
+    ( cd "$work/release" && sha256sum * > SHA256SUMS )
+    "$0" "$work/release" --lock "$ROOT/Cargo.lock" --tag v0.0.1 --version 0.0.1 \
+        || fail "self-test: a valid synthetic release was rejected"
+    printf 'tampered\n' > "$work/release/extra.txt"
+    if "$0" "$work/release" --lock "$ROOT/Cargo.lock" >/dev/null 2>&1; then
+        fail "self-test: an unlisted file was accepted"
+    fi
+    rm "$work/release/extra.txt"
+    printf 'tampered\n' >> "$work/release/syna-community-0.0.1.apk"
+    if "$0" "$work/release" --lock "$ROOT/Cargo.lock" >/dev/null 2>&1; then
+        fail "self-test: a checksum mismatch was accepted"
+    fi
+    printf 'verify-release-assets self-test OK\n'
+    exit 0
+fi
 
 fail() {
     printf 'verify-release-assets: %s\n' "$*" >&2

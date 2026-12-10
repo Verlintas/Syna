@@ -41,6 +41,7 @@ jobs:
           python3 scripts/supply-chain-policy.py --check
           python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json
           python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json
+          ./scripts/verify-release-assets.sh --self-test
 
       - name: Check shell script syntax
         run: |

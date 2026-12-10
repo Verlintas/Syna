@@ -995,8 +995,8 @@ phase = "P1"
 status = "implemented"
 owner = "supply-chain agent"
 evidence = ["scripts/verify-release-assets.sh", "docs/security/supply-chain.md", ".github/workflows/attach-release-assets.yml"]
-tests = ["./scripts/verify-release-assets.sh /tmp/fakerel --lock Cargo.lock --tag v0.1.8 --version 0.1.8"]
-notes = "One verifier checks SHA256SUMS coverage, the SBOM against the tagged lockfile, build-info tag/version, and optionally cosign and gh attestation. Docs state the Sigstore identity, issuer and the GitHub-account trust limit. Verified locally against a synthetic release directory; cosign/gh paths need real release assets."
+tests = ["./scripts/verify-release-assets.sh --self-test", "./scripts/check-release-workflows.sh"]
+notes = "One verifier checks SHA256SUMS coverage, the SBOM against the tagged lockfile, build-info tag/version, and optionally cosign and gh attestation. Its --self-test builds a synthetic release, accepts the valid one, and rejects both an unlisted file and a checksum mismatch; CI runs it. Docs state the Sigstore identity, issuer, and the GitHub-account trust limit. The cosign/gh paths still need real signed release assets, so this stays implemented rather than verified."
 waiver_reason = ""
 waiver_expires = ""
 
