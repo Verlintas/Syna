@@ -330,6 +330,12 @@ do not make an operator trustworthy.
       signed release, KAT/negative/fuzz/property/interop tests.
 - [ ] Claims: no-recovery, single-device, no key rotation, no audit/PQ/anonymity/metadata
       claim without evidence; panic wipe is not duress resistance.
+- [ ] Post-quantum: does the change claim PQ protection for a path that is still
+      classical (TLS, payload, identity, or ratchet)? See §16.
+- [ ] Metadata: does the change add a field the relay or local DB can link, and is
+      it in the §16 residual-risk list?
+- [ ] Backups: does the change imply backups are encrypted when §12/§16 say they
+      are plaintext by default?
 
 ## 15. Non-goals and residual risk
 
@@ -342,3 +348,118 @@ Server badges are signed attestations, not a security or moderation guarantee. A
 panic wipe destroys local data but provides no deniability. Self-hosting moves trust to the
 operator and network path; it does not remove it. These residual risks are accepted for v1
 and MUST be stated in user documentation.
+
+## 16. Programme status and residual risks (2026-12-10)
+
+This section records the security state that the
+[security programme](security-program.md) is closing. It is the reference for
+[BASE-02](security-upgrade-checklist.md), [DOC-01](security-upgrade-checklist.md),
+and [DOC-05](security-upgrade-checklist.md); the user-facing summary is
+[security-status.md](security-status.md). Nothing here is a new guarantee.
+
+### 16.1 Post-quantum status
+
+Three layers are separate, and only the first has any work planned soon. Do not
+collapse them into a "post-quantum" claim.
+
+| Layer | Today | What a future control would change | Claim allowed today |
+| --- | --- | --- | --- |
+| TLS transport | Classical X25519 key exchange. `rustls 0.23.46`; no `X25519MLKEM768` preference yet. | `PQ-08`/`SUP-13`: `rustls >=0.23.48`, explicit hybrid-first KX order, log the negotiated group. | No PQ claim. TLS hybrid would protect transport only. |
+| E2EE payload (1:1) | X3DH-style X25519 handshake and double ratchet; Ed25519 identity. | `PQ-02` (PQXDH with ML-KEM-768 prekeys), `PQ-04` (dual Ed25519 + ML-DSA-65 identity), `PQ-07` (PQ ratchet or enforced rekey). | No PQ claim, no PQ forward-secrecy claim. |
+| Groups (MLS) | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | `PQ-06` pilot of `MLS_128_MLKEM768X25519_...` after identity v2; provisional code points are not stable. | No PQ group claim. |
+
+**PQXDH is establishment-only.** Even after `PQ-02`, the first X25519 root
+ratchet replaces the PQ-derived secret; a future quantum adversary could derive
+later root/chain keys. A harvest-now-decrypt-later adversary is not stopped for
+message content until a PQ ratchet ships and is tested. `ml-kem 0.3.3` and the
+`libcrux*` crates are present in `Cargo.lock` for OpenMLS/HKDF internals; a
+resolved crate is not a protocol feature and not a claim.
+
+### 16.2 Metadata residual risks
+
+Metadata is not encrypted, and the programme does not try to make the relay
+metadata-free. The residual risks a reviewer must keep in view:
+
+- **Split-view / withholding.** A malicious relay can show different group
+  event logs or profiles to different members, or withhold events. `prev_hash`
+  detects inconsistency only within one client's chain. There is no transparency
+  log or gossip checkpoint yet (`MET-01`, `PRO-06`). Clients stop sending on a
+  detected fork but cannot prove consistency to a third party.
+- **Linkage at rest.** Envelope and group rows persist a stable sender identity;
+  a database dump can map ciphertext to a sender and build the graph
+  (`MET-03`). The Android state DB stores peer/group IDs, timestamps, direction,
+  kind, and expiry in clear, so a copied database reveals the social graph and
+  timing even without plaintext (§7.1, `MET-02`).
+- **Membership visibility.** MLS groups fan out through the relay, so the relay
+  sees the exact recipient set per message, the roster, group name/avatar, and
+  fan-out counts. Full membership hiding (unlinkable or credential-based
+  membership) or per-member fan-out is out of scope (`MET-09`).
+- **Push and presence.** The relay and a UnifiedPush distributor see wake timing
+  and frequency, the device endpoint, and connection patterns; the wake body is
+  opaque (`{"wake":true}`), not encrypted content. There is no cover traffic by
+  default, and adding it is not a v1 goal.
+- **Logs and IPs.** Default logs avoid content and names, but source IPs are
+  hashed and retained for a bounded audit window; the host operator and legal
+  process can still correlate (`MET-04`).
+- **Local network.** A passive observer sees TLS record sizes and timing;
+  padding buckets (512 B–1 MiB for 1:1, none for MLS yet) reduce but do not
+  remove size leakage (`MET-05`).
+
+### 16.3 Backup encryption status
+
+Server backups are **plaintext file trees** (SQLite database, blobs, avatars,
+TLS key/certificate, server identity seed, admin config, audit log) with
+owner-only permissions. `backup.json` records the schema, server ID, database
+hash, and per-file SHA-256/size, and the process fails closed on missing
+material — but there is no authenticated archive or passphrase layer (`BKP-01`
+is not shipped). Operators MUST encrypt the backup directory before moving it
+off-host. Restoring an old backup can resurrect deleted ciphertext and metadata,
+and the backup remains sensitive forever. Client backups are disabled; there is
+no app export. Do not describe Syna backups as encrypted by default.
+
+### 16.4 TLS exporter and channel-binding limits
+
+Authentication binds the signed identity transcript to a 32-byte value that is
+currently the pinned certificate fingerprint, and core uses zero bytes for local
+HTTP. It is **not** an RFC 9266 per-connection exporter, so it does not bind the
+auth signature to the specific TLS connection and does not survive a
+TLS-terminating proxy (`SRV-01`). Certificate pinning plus the signed
+`ServerHello` still authenticate the server identity and prevent silent
+impersonation; they do not make the channel binding equivalent to an exporter.
+The address-change preview uses a client-challenge extension because the
+no-challenge legacy transcript is replayable within its nonce window. Do not
+claim "channel binding" or "exporter-bound auth" until `SRV-01` ships with
+tests.
+
+### 16.5 Keystore security level and StrongBox limits
+
+At-rest keys are Keystore AES-GCM keys, but Syna does not require a hardware
+security level, does not attempt StrongBox, does not bind keys to user
+authentication (`setUserAuthenticationRequired`/`setUnlockedDeviceRequired` are
+absent), and does not verify key attestation. A device may therefore use a
+software-backed Keystore without the user knowing (`CLI-01`, `CLI-02`,
+`CLI-03`, `CLI-11`). The app trusts the locked, unrooted OS; a compromised OS can
+use keys even when it cannot extract them. A non-auth-bound wrapping key is
+retained deliberately so background sync still works. No "hardware-backed"
+claim is made for a specific device.
+
+### 16.6 What this programme does not cover
+
+The [security programme](security-program.md) deliberately does not:
+
+- perform or substitute for an external audit, certification, or penetration
+  test (the goal is audit-readiness, not assurance);
+- implement post-quantum protection, a PQ ratchet, key transparency, sealed
+  sender, an anonymity network, or traffic-analysis resistance;
+- hide group membership or sender identity from the relay;
+- make server backups encrypted by default (that is `BKP-01`, tracked
+  separately);
+- add multi-device, identity recovery, or key rotation;
+- harden the host OS, the operator's network, or the Android platform beyond
+  what the client can enforce;
+- promise that a control marked `verified` is free of defects: a test can be
+  weak, and the register records evidence, not proof.
+
+A gate closing means the listed controls have evidence and tests, not that Syna
+is "secure". External audit remains a prerequisite for any external security
+claim.
