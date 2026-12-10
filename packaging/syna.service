@@ -1,0 +1,51 @@
+[Unit]
+Description=Syna relay
+Documentation=https://github.com/Verlintas/Syna/blob/main/docs/self-hosting.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=syna
+Group=syna
+WorkingDirectory=/var/lib/syna
+Environment=SYNA_BIND=0.0.0.0:8443
+Environment=SYNA_TLS=1
+Environment=SYNA_DATA_ROOT=/var/lib/syna
+Environment=SYNA_ADVERTISE_URL=https://relay.example.net:8443
+Environment=RUST_LOG=syna_server=info
+ExecStart=/usr/local/bin/syna-server
+Restart=on-failure
+RestartSec=5
+
+# --- Privilege and filesystem confinement -------------------------------
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ReadWritePaths=/var/lib/syna
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+UMask=0077
+
+# --- Kernel and syscall surface ----------------------------------------
+# The relay has no JIT and no runtime code generation, so W^X is safe.
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @swap @obsolete @cpu-emulation @debug @raw-io @reboot @module
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Do not set RestrictFileSystems: operators legitimately run the data root on
+# ext4, xfs, btrfs, zfs, or an NFS/overlay mount; a narrow list would brick
+# valid deployments. Filesystem confinement is ProtectSystem=strict plus
+# ReadWritePaths=/var/lib/syna.
+
+[Install]
+WantedBy=multi-user.target

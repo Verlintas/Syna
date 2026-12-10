@@ -73,11 +73,19 @@ explicit variable overrides its root-derived default.
 `SYNA_ADVERTISE_URL` only controls the printed setup link/QR; it does not change
 the listener. The scheme must match TLS (`https` when TLS is on).
 
-### systemd example
+### systemd unit
 
+`packaging/syna.service` is the canonical hardened unit. It is quoted below by
+`scripts/check-systemd-hardening.sh`, so the copy an operator installs cannot
+drift from the file in the repository. Adjust `SYNA_BIND`,
+`SYNA_ADVERTISE_URL`, and `RUST_LOG` for the deployment; leave the sandboxing
+directives intact unless you understand what each one removes.
+
+<!-- BEGIN packaging/syna.service -->
 ```ini
 [Unit]
 Description=Syna relay
+Documentation=https://github.com/Verlintas/Syna/blob/main/docs/self-hosting.md
 After=network-online.target
 Wants=network-online.target
 
@@ -94,24 +102,85 @@ Environment=RUST_LOG=syna_server=info
 ExecStart=/usr/local/bin/syna-server
 Restart=on-failure
 RestartSec=5
+
+# --- Privilege and filesystem confinement -------------------------------
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
 ReadWritePaths=/var/lib/syna
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+UMask=0077
+
+# --- Kernel and syscall surface ----------------------------------------
+# The relay has no JIT and no runtime code generation, so W^X is safe.
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @swap @obsolete @cpu-emulation @debug @raw-io @reboot @module
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Do not set RestrictFileSystems: operators legitimately run the data root on
+# ext4, xfs, btrfs, zfs, or an NFS/overlay mount; a narrow list would brick
+# valid deployments. Filesystem confinement is ProtectSystem=strict plus
+# ReadWritePaths=/var/lib/syna.
 
 [Install]
 WantedBy=multi-user.target
 ```
+<!-- END packaging/syna.service -->
+
+Notes on the sandbox:
+
+- `MemoryDenyWriteExecute=true` is safe because the relay has no JIT and no
+  runtime code generation. If a future dependency needs W^X, add a narrowly
+  scoped exception rather than dropping the directive.
+- `SystemCallFilter=@system-service` plus the `~@...` denials removes mount,
+  swap, module, reboot, raw I/O, debug, and CPU-emulation syscalls. Audit denials
+  with `journalctl -u syna | grep -i seccomp` for a week before raising the
+  filter, not after an outage.
+- `CapabilityBoundingSet=` is empty: the relay binds a high port and never needs
+  a capability. Binding a port below 1024 requires an explicit exception.
+- `RestrictFileSystems` is intentionally not set. Operators run the data root on
+  ext4, xfs, btrfs, zfs, or an overlay/NFS mount, and a narrow allow-list would
+  turn a valid deployment into a boot failure. Filesystem confinement is
+  `ProtectSystem=strict` + `ReadWritePaths=/var/lib/syna`.
+- `systemd-analyze security syna.service` should report an exposure level at or
+  below 3.0 ("OK"); a regression is a review item, not a silent change.
 
 Then:
 
 ```sh
+sudo install -m 0644 packaging/syna.service /etc/systemd/system/syna.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now syna
 sudo journalctl -u syna -f
 curl --fail --silent https://relay.example.net:8443/healthz
 ```
+
+### Disk encryption and key custody
+
+The relay's data directory contains the Ed25519 server identity seed, the TLS
+private key, every queued ciphertext, and the SQLite database. A stolen disk is
+a stolen relay identity unless the data is encrypted at rest:
+
+- Put `/var/lib/syna` on LUKS2 (Linux), ZFS native encryption, or an equivalent
+  full-volume scheme. Prefer a detached header and a TPM2-bound key for
+  unattended boot, with a recovery passphrase stored separately.
+- Keep the TLS key and database on the encrypted volume; never on a world-
+  readable path or a synced folder.
+- `UMask=0077` in the unit plus the relay's own 0600/0700 checks keep files
+  private, but file permissions are not a substitute for volume encryption.
+- Backups must be sealed before they leave the host; see [backup](backup.md)
+  and BKP-01. A plaintext backup tree defeats disk encryption.
+- Record which host holds which key, and test a restore before you need it.
 
 If `SYNA_TLS=1` and the TLS directory is empty, the relay generates a
 self-signed certificate. The client trusts it only through the setup QR/pin or

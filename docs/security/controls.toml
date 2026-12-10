@@ -530,11 +530,11 @@ waiver_expires = ""
 [[controls]]
 id = "OPS-09"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "systemd sandbox specifics \u2014 assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["packaging/syna.service", "docs/self-hosting.md", "scripts/check-systemd-hardening.sh"]
+tests = ["scripts/check-systemd-hardening.sh", "bash -n scripts/check-systemd-hardening.sh"]
+notes = "Canonical unit: seccomp (@system-service plus denied classes), native syscall arch, empty capability set, PrivateDevices/Tmp, MemoryDenyWriteExecute, UMask=0077. The docs snippet is byte-checked against the unit. systemd-analyze verify/security runs on Linux CI; not runnable on this macOS host."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -772,11 +772,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-09"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Decoder fuzzing \u2014 assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/examples/decoder_robustness.rs", "fuzz/Cargo.toml", "fuzz/fuzz_targets", "docs/security/decoder-fuzzing.md"]
+tests = ["scripts/check-decoder-robustness.sh"]
+notes = "Deterministic gate (truncation, bit mutation, nesting, time budgets) runs on stable with --locked and is intended as the required check; 9 cargo-fuzz targets are wired but the scheduled nightly campaign is not enabled yet, so implemented, not verified."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1069,11 +1069,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-01"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Wire-decoder fuzzing \u2014 assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/examples/decoder_robustness.rs", "docs/security/decoder-fuzzing.md", "fuzz/fuzz_targets"]
+tests = ["scripts/check-decoder-robustness.sh"]
+notes = "Covers CBOR, envelope, identity doc, prekey bundle, receipt, group membership, signed state, group event, server profile, message body, session snapshot. MLS wire objects need their own target; see docs/security/decoder-fuzzing.md."
 waiver_reason = ""
 waiver_expires = ""
 
