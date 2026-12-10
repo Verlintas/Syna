@@ -128,6 +128,29 @@ existing pins; review the client's certificate-rotation flow before changing it.
 - The Android client uses HTTPS and a WebSocket; long-lived connections must not
   be buffered or timed out by an intermediary.
 
+### Disk and host hardening (SRV-07)
+
+The data root holds the SQLite database, blobs, avatars, TLS key/certificate,
+and the server identity seed. Treat the whole directory as secret material:
+
+- **Dedicated user, owner-only permissions.** Run as the non-root `syna` service
+  account created above; the data root is `0700` and the relay re-applies
+  `0600` to the database and TLS key on every start. Never run the relay as
+  root after the bind, and never place the data root in a world-readable path.
+- **Full-disk encryption.** Enable FDE (LUKS on Linux, FileVault on macOS,
+  BitLocker on Windows) for the volume that holds `SYNA_DATA_ROOT`, and for the
+  backup destination volume. Host or disk theft must not yield the database,
+  blobs, or the TLS/identity keys in cleartext. FDE does not protect a running,
+  unlocked host; combine it with the sandboxing below.
+- **Firewall.** Default-deny inbound except the relay port from the intended
+  networks; accept nothing else on the host. Keep the admin/GUI listener on
+  loopback (see [server](server.md) §12).
+- **systemd sandboxing.** The concrete `[Service]` unit hardening
+  (`SystemCallFilter`, `RestrictAddressFamilies`, `MemoryDenyWriteExecute`,
+  empty `CapabilityBoundingSet`, `UMask=0077`, etc.) is tracked as **OPS-09** and
+  maintained with the reference unit; keep this page's guidance in sync with
+  that unit rather than defining a second copy here.
+
 ## 5. Invites, members, and moderation
 
 - The server owner claims the relay; members join with an invite code.
@@ -158,6 +181,13 @@ The backup contains the database, blobs, avatars, TLS key/certificate, and
 `backup.json`. It is a **plaintext directory tree** with owner-only permissions;
 encrypt it before moving it off the host. Treat it exactly like the live server
 directory.
+
+> **SRV-10 / BKP-01.** The relay never moves a plaintext backup off-host on its
+> own: writing a plaintext backup tree elsewhere is the operator's explicit
+> action, and the encrypted off-host archive (age/Argon2id or envelope
+> encryption, separate key, manifest hash) is tracked as **BKP-01**. Do not move
+> a plaintext backup tree off the host; it contains the TLS and server identity
+> private keys and the full message ciphertext.
 
 Restore is file-level and needs a maintenance window:
 

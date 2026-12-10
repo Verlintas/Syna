@@ -794,55 +794,55 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-01"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "RFC 9266 TLS exporter binding \u2014 assign a phase and owner."
+status = "in-progress"
+owner = "transport agent"
+evidence = ["docs/transport.md", "core/src/auth.rs", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt"]
+tests = ["grep -n 'RFC 9266 exporter binding' docs/transport.md"]
+notes = "Documented the exact gap (fingerprint bytes in `tls_exporter`, not a per-connection exporter) and the two viable paths in docs/transport.md §11: move transport into the Rust core (preferred) or Java-side channel binding via a custom SSLSocket/Conscrypt provider. No server-side feature bit added: a 'require real exporter' mode cannot exist until a client can send one, and adding it would break 0.1.7 clients. Blocker: OkHttp does not expose the RFC 9266 exporter per connection; needs the Rust-transport milestone."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-02"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "TLS hardening \u2014 assign a phase and owner."
+status = "implemented"
+owner = "transport agent"
+evidence = ["server/tests/tls_hardening.rs", "docs/transport.md", "server/src/api.rs"]
+tests = ["cargo test -p syna-server --test tls_hardening"]
+notes = "In-memory rustls handshake tests assert TLS 1.3-only (a TLS 1.2-only client fails), 0-RTT early data disabled (max_early_data_size == 0), the negotiated key-exchange group stays visible for PQ-08, and the published certificate pin equals the SHA-256 of the served certificate DER. `tls.rs`/`Cargo.toml` are owned by the G1 worker and were NOT edited. Remaining SRV-02 checklist item — hybrid PQ key exchange (X25519MLKEM768) — is the G1 rustls bump and tracked as PQ-08; cert-rotation is documented in docs/transport.md §4."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-03"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Push SSRF/DNS rebinding \u2014 assign a phase and owner."
+status = "verified"
+owner = "transport agent"
+evidence = ["server/src/api/push_resolver.rs", "server/src/api.rs"]
+tests = ["cargo test -p syna-server --lib push_resolver::tests"]
+notes = "Added `push_resolver::PublicOnlyResolver`, installed via `reqwest::ClientBuilder::dns_resolver`, which re-validates every resolved address at connect time with the same public-IP predicate as registration and drops private/loopback/link-local/metadata/CGNAT/ULA results. Closes DNS rebinding the literal-host check cannot. Redirects remain disabled and https_only stays on. Unit tests cover IPv4/IPv6 filtering and a rebinding-style mixed answer that keeps only the public slice. Wake payloads stay the opaque `{\"wake\":true}` body (no content to sign); that is intended and tracked under MET-06."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-04"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Quotas, rate limits, and Argon2 \u2014 assign a phase and owner."
+status = "implemented"
+owner = "transport agent"
+evidence = ["server/src/store.rs", "server/src/api/blobs.rs", "server/src/api.rs", "server/tests/blobs.rs"]
+tests = ["cargo test -p syna-server --lib store::tests::argon2_setup_verifier_cost_is_benchmarked -- --nocapture", "cargo test -p syna-server --test blobs concurrent_legacy_uploads_are_bounded_per_identity", "cargo test -p syna-server --test blobs legacy_put_streams_body_frames_without_buffering"]
+notes = "Added a criterion-free Argon2id micro-benchmark test that prints the measured cost of the current 64 MiB/t=3/p=1 profile (~1.2 s/hash on the dev machine) and fails if params become trivially cheap or pathologically slow; the value is a sanity guard, not a precise perf gate — raising params is deferred until a representative host is measured. Legacy uploads already stream frame-by-frame (`write_blob_stream`) and the existing tests prove streaming and per-identity/global concurrent caps. No cap values were changed."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-05"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Token/session lifecycle \u2014 assign a phase and owner."
+status = "verified"
+owner = "transport agent"
+evidence = ["server/src/api.rs", "server/src/store.rs", "server/tests/owner_sessions.rs"]
+tests = ["cargo test -p syna-server --test owner_sessions", "cargo test -p syna-server --lib store::tests::revoke_all_sessions_keeps_only_the_caller_token_and_is_idempotent"]
+notes = "Added additive, owner-only, audited `POST /v1/owner/revoke-sessions` that deletes every bearer token except the caller's own, idempotently; tests cover owner-only enforcement, caller-token survival, other-session revocation, idempotency, and the `sessions.revoke` audit row. Tokens remain SHA-256 digests with 24 h TTL. Ban-vs-register and delete-vs-push races are covered by the existing in-transaction rechecks (`insert_identity` ban recheck, `ban_identity` token+endpoint delete) and their tests; WS revalidation observes revocation via the 30 s token recheck (unchanged). Endpoint is new, so 0.1.7 clients are unaffected."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -850,21 +850,21 @@ waiver_expires = ""
 id = "SRV-06"
 phase = "P1"
 status = "planned"
-owner = ""
-evidence = []
+owner = "transport agent"
+evidence = ["server/src/store.rs"]
 tests = []
-notes = "Audit log integrity \u2014 assign a phase and owner."
+notes = "Not implemented in this gate. Audit rows are bounded and identifier-only (docs/server.md) but there is no hash chain / append-only sink yet. Precise follow-up: prepend each row with `prev_hash = SHA-256(previous canonical row)` and store an owner-visible head hash, or ship to an append-only sink; document that host root can tamper. Deferred because it is P1 and touches the audit schema; leaving planned rather than overclaiming."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-07"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Host hardening \u2014 assign a phase and owner."
+status = "in-progress"
+owner = "transport agent"
+evidence = ["docs/self-hosting.md"]
+tests = ["grep -n 'SRV-07' docs/self-hosting.md"]
+notes = "Added host-hardening guidance text in docs/self-hosting.md (section 4, disk/host hardening): dedicated non-root user with 0700/0600 data-root permissions, full-disk-encryption requirement for data and backup volumes, and default-deny firewall guidance. The systemd sandbox unit itself (`SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `MemoryDenyWriteExecute`, empty `CapabilityBoundingSet`, `UMask=0077`, etc.) is owned by OPS-09 in the main worktree; this branch cross-references OPS-09 and does not define a competing unit file."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -872,10 +872,10 @@ waiver_expires = ""
 id = "SRV-08"
 phase = "P1"
 status = "planned"
-owner = ""
-evidence = []
+owner = "transport agent"
+evidence = ["docs/server.md"]
 tests = []
-notes = "Admin API and break-glass \u2014 assign a phase and owner."
+notes = "Not implemented in this gate. Admin authentication already separates the loopback GUI token from remote signed admin requests (docs/server.md §12) and admin endpoints are owner-only, but explicit CSRF/origin checks on admin routes and a documented break-glass recovery path are still outstanding. Precise follow-up: add Origin/Host validation middleware to admin routes, per-action rate limits, and a documented reset-owner/break-glass runbook. Left planned."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -883,32 +883,32 @@ waiver_expires = ""
 id = "SRV-09"
 phase = "P1"
 status = "planned"
-owner = ""
-evidence = []
+owner = "transport agent"
+evidence = ["docs/self-hosting.md", "server/src/tls.rs"]
 tests = []
-notes = "Server identity key protection \u2014 assign a phase and owner."
+notes = "Partially true today: the server Ed25519 identity seed lives in the SQLite DB and the TLS private key on disk is forced to 0600 (tls.rs, docs/self-hosting.md §4). Not done: moving the server signing key into an OS keychain/HSM or an encrypted file, and a documented rotation/compromise procedure. Precise follow-up: envelope-encrypt the seed at rest behind an operator key and document rotation; tls.rs key handling is owned by the G1 worker so this was not edited. Left planned."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-10"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Backup path encryption \u2014 assign a phase and owner."
+status = "in-progress"
+owner = "transport agent"
+evidence = ["docs/self-hosting.md", "server/src/backup.rs"]
+tests = ["grep -n 'SRV-10 / BKP-01' docs/self-hosting.md"]
+notes = "Mostly BKP-01 (owned by the backup workstream). In this branch: documented in docs/self-hosting.md §6 that a plaintext backup tree must not move off-host and that encrypted off-host archives are BKP-01. Blocker/dependency: BKP-01 (encrypted archive, separate key, signed manifest) has NOT landed in this branch (base 419f11a; BKP-01 lives on the sec/g2-backup branch), so this stays in-progress until that merges and the relay can refuse an unencrypted off-host destination."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SRV-11"
 phase = "P0"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "WebSocket auth placement \u2014 assign a phase and owner."
+status = "verified"
+owner = "transport agent"
+evidence = ["server/src/api.rs", "server/tests/owner_sessions.rs"]
+tests = ["cargo test -p syna-server --lib api::tests::event_socket_rejects_browser_origin_and_query_tokens", "cargo test -p syna-server --lib api::tests::event_socket_bounds_are_set_conservatively"]
+notes = "`GET /v1/events` keeps the bearer token in the `Authorization` header only: the handshake now rejects any non-empty `Origin` (403 origin_not_allowed) and rejects any query string (400 query_not_allowed) so a token can never ride in a URL; both are unit-tested via `check_event_handshake`. Added per-source-IP connection cap (MAX_WS_CONNECTIONS_PER_IP=16) alongside the existing per-identity (4) and global (1024) caps, frame/message size bounds (16 KiB / 64 KiB), and a server-driven ping/idle timeout (30 s ping, 75 s silence -> close). The native 0.1.7 client sends no Origin and no query, so it is unaffected. Existing per-IP + per-identity caps confirmed."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -916,10 +916,10 @@ waiver_expires = ""
 id = "SRV-12"
 phase = "P1"
 status = "planned"
-owner = ""
-evidence = []
+owner = "transport agent"
+evidence = ["server/src/store.rs"]
 tests = []
-notes = "Argon2 parameter migration \u2014 assign a phase and owner."
+notes = "Not implemented in this gate. The Argon2 semaphore (CODE_HASH_CONCURRENCY) is present and the current target 64 MiB/t=3/p=1 is benchmarked (SRV-04), but verifier parameters are compile-time constants rather than stored per-verifier, and there is no rehash-on-successful-verify migration. Precise follow-up: store the (m,t,p) tuple with each setup/invite verifier, verify with the stored params, and rehash to the current target when an older verifier verifies successfully. Left planned; the owner 'revoke all sessions' part of the SRV-12 line was implemented under SRV-05."
 waiver_reason = ""
 waiver_expires = ""
 
