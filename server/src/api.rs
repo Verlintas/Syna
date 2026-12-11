@@ -467,6 +467,24 @@ impl AppState {
         )
     }
 
+    /// Opens a server with an explicit TLS-channel-binding policy.
+    ///
+    /// Production reads `SYNA_REQUIRE_TLS_EXPORTER` in the constructor. Tests
+    /// and constrained deployments pass the policy directly so they never
+    /// mutate the process environment (which would race with every other auth
+    /// test).
+    pub fn new_with_dirs_and_binding_policy(
+        database_path: &str,
+        tls_fingerprint: Option<[u8; 32]>,
+        blob_dir: impl AsRef<std::path::Path>,
+        avatar_dir: impl AsRef<std::path::Path>,
+        binding_policy: syna_core::transport_binding::BindingPolicy,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let mut state = Self::new_with_dirs(database_path, tls_fingerprint, blob_dir, avatar_dir)?;
+        state.binding_policy = binding_policy;
+        Ok(state)
+    }
+
     /// Opens a server with explicit storage limits. Intended for tests and
     /// constrained deployments that configure limits programmatically.
     pub fn new_with_dirs_and_limits(

@@ -434,22 +434,17 @@ async fn rate_limited_auth_does_not_consume_nonce() {
 /// Rust, so an exporter-shaped value is accepted and the docs say so.
 #[tokio::test]
 async fn requiring_an_exporter_rejects_fingerprint_and_development_bindings() {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let previous = std::env::var_os("SYNA_REQUIRE_TLS_EXPORTER");
-    // SAFETY: the variable is process-global; this test serializes it.
-    unsafe { std::env::set_var("SYNA_REQUIRE_TLS_EXPORTER", "1") };
-
     let directory = tempfile::tempdir().expect("temporary server directory");
     let database_path = directory.path().join("syna.db");
     let database_path_string = database_path.to_str().expect("database path").to_owned();
     let fingerprint = [0x11_u8; 32];
     let state = Arc::new(
-        AppState::new_with_dirs(
+        AppState::new_with_dirs_and_binding_policy(
             &database_path_string,
             Some(fingerprint),
             directory.path().join("blobs"),
             directory.path().join("avatars"),
+            syna_core::transport_binding::BindingPolicy::RequireExporter,
         )
         .expect("file-backed server"),
     );
@@ -501,12 +496,4 @@ async fn requiring_an_exporter_rejects_fingerprint_and_development_bindings() {
             .as_str()
             .is_some_and(|token| !token.is_empty())
     );
-
-    // SAFETY: serialized by ENV_LOCK.
-    unsafe {
-        match previous {
-            Some(value) => std::env::set_var("SYNA_REQUIRE_TLS_EXPORTER", value),
-            None => std::env::remove_var("SYNA_REQUIRE_TLS_EXPORTER"),
-        }
-    }
 }
