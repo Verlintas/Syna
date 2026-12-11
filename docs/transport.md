@@ -17,6 +17,13 @@
 > 0-RTT-disabled and pin consistency are asserted by `server/tests/tls_hardening.rs`.
 > The SRV-01 exporter gap below is still open; see §11 for the exact gap and the
 > two viable implementation paths.
+>
+> **PQ-08 client-measurement note (2026-12-11).** The 0.1.x Android client on
+> API 30 (platform Conscrypt, provider `AndroidOpenSSL`) offers only `x25519`,
+> `secp256r1` and `secp384r1`; it never offers `X25519MLKEM768` and therefore
+> silently negotiates classical `X25519`. TLS 1.3 and certificate pinning pass.
+> Hybrid on Android needs a bundled Conscrypt (>=2.7.0); PQ-08 stays
+> `implemented`. Method and raw handshake lines: §3.1.
 
 # Transport Security Baseline
 
@@ -80,12 +87,16 @@ anonymity, or replace the E2EE protocol.
   therefore unsupported in M1; use TCP/TLS passthrough, port forwarding, or a VPN
   overlay until a proxy-aware transport binding is implemented.
 
-## 3.1 Post-quantum hybrid key exchange (server side)
+## 3.1 Post-quantum hybrid key exchange
 
-**Status (2026-12-10):** the Rust relay offers `X25519MLKEM768` first and is
-tested against a hybrid-only client and a classical-only client. This is
-**key exchange only**; client-side negotiation is not yet confirmed on Android
-and is tracked as outstanding work.
+**Status (2026-12-11).** The Rust relay offers and negotiates
+`X25519MLKEM768` first. The shipped 0.1.x Android client does **not**: on the
+tested API 30 baseline the platform Conscrypt offers only classical groups, so
+every Android connection falls back to `X25519` with no warning. Server-side
+hybrid is complete and tested; Android hybrid is a capability gap, and PQ-08
+stays `implemented` until a client bundles a Conscrypt that offers it.
+
+### Server offer
 
 - Offer order, most preferred first: `X25519MLKEM768` (draft-ietf-tls-ecdhe-mlkem),
   `X25519`, `secp256r1`. The order is pinned in `server/src/tls.rs`
@@ -95,31 +106,99 @@ and is tracked as outstanding work.
   on the aws-lc-rs defaults.
 - TLS 1.3 only. `TLS12` is never enabled and the negotiation tests assert the
   negotiated version is TLS 1.3.
-- The startup log prints the configured offer order (`TLS key exchange offer:
-  x25519mlkem768 > x25519 > secp256r1`). It does **not** log a per-connection
-  negotiated group: rustls 0.23 has no `ServerConfig` hook that observes the
-  selected group per connection without wrapping the acceptor. Treat the offer
+- The startup log prints the configured offer order:
+
+  ```
+  TLS key exchange offer: x25519mlkem768 > x25519 > secp256r1
+  ```
+
+  It does **not** log a per-connection negotiated group. rustls 0.23.48 exposes
+  `CommonState::negotiated_key_exchange_group()` after the handshake, but
+  `axum_server::bind_rustls` 0.9 does not hand the `ServerConnection` to Syna
+  code, so a per-connection server log needs a custom acceptor. Treat the offer
   line as configuration evidence, not proof of what a given client negotiated.
-- The operator can confirm the negotiated group from the client side (for
-  example `openssl s_client -groups X25519MLKEM768` or a packet capture
-  showing the 0x11ec key share) when a real hybrid peer is available.
+- Per-connection proof is collected at the client boundary: `openssl s_client
+  -groups X25519MLKEM768` negotiates `0x11ec`, and the tap below records the
+  actual ClientHello/ServerHello bytes.
 
-What hybrid key exchange does and does not guarantee:
+### Android client measurement (API 30, 2026-12-11)
 
-- **Does** protect the TLS handshake against a future quantum adversary that
-  records ciphertext today (recorded-now-decrypt-later) as long as the client
-  also offers the hybrid group.
-- **Does not** change Syna's end-to-end encryption. Message payloads keep their
-  own key schedule; PQXDH/PQ identity are separate controls (PQ-01..PQ-07).
-- **Fallback is silent.** A client that does not offer `X25519MLKEM768`
-  negotiates `X25519` with no warning to the user. Do not describe a connection
-  as post-quantum without checking the negotiated group.
-- **Client availability is not guaranteed.** Android OkHttp 4.12 delegates to
-  the platform Conscrypt provider, which may not offer the hybrid group; a
-  bundled Conscrypt and `SSLParameters.namedGroups` are required before the
-  Android client can claim hybrid. That work is tracked separately.
-- **Middleboxes** that drop unknown groups will cause a silent classical
-  fallback, not a hard failure. This is a deployment risk, not a Syna bug.
+Method:
+
+- Relay: `SYNA_DATA_ROOT=/tmp/syna-test SYNA_TLS=1 SYNA_BIND=127.0.0.1:9450`.
+- Transparent tap, no TLS termination:
+  `scripts/pq08-tls-tap.py --listen 127.0.0.1:9451 --upstream 127.0.0.1:9450`.
+  The emulator reaches the host as `10.0.2.2:9451`, so the client still pins the
+  relay's real certificate.
+- Device probe: `Pq08TlsProbeInstrumentedTest` (debug APK), run with
+  `scripts/android-pq08-probe.sh https://10.0.2.2:9451 <pin> <serial>`. It uses
+  the app's OkHttp 4.12 stack with `ConnectionSpec.MODERN_TLS` and the app's
+  pinned trust manager, plus one raw `SSLSocket` handshake for session
+  introspection.
+- Device: emulator `test30`, Android 11 (API 30), arm64, security provider
+  `AndroidOpenSSL` (`com.android.org.conscrypt.OpenSSLProvider`).
+
+Observed on all five Android connections (raw socket, OkHttp, first-use probe,
+pinned request, wrong-pin attempt), identical group offer:
+
+```
+CLIENT_HELLO offered_groups=[x25519(0x001d), secp256r1(0x0017), secp384r1(0x0018)] key_shares=[x25519(0x001d) share=32B] supported_versions=[0x0304, 0x0303] sni=None
+SERVER_HELLO version=0x0304 cipher=TLS_AES_128_GCM_SHA256 key_exchange_group=x25519(0x001d) compression=0x00
+```
+
+Control through the same tap, showing the relay is not the limitation:
+
+```
+openssl -groups X25519MLKEM768 -> offered [X25519MLKEM768(0x11ec) share=1216B]; SERVER_HELLO key_exchange_group=X25519MLKEM768(0x11ec)
+openssl -groups X25519        -> offered [x25519(0x001d) share=32B];                SERVER_HELLO key_exchange_group=x25519(0x001d)
+```
+
+End-to-end properties that did pass on the device:
+
+- TLS 1.3: OkHttp reported `TLS_1_3`; the tap saw ServerHello `0x0304`.
+- Pin: the probe's observed certificate SHA-256 equals the relay's pin, the
+  pinned `GET /v1/server` returned the same `tls_fingerprint`, and a request
+  with a wrong pin failed with `TlsPinMismatchException` before any request was
+  written.
+- No TLS 1.2: the relay is TLS 1.3-only and the client never negotiated below
+  it.
+
+Per-connection group reporting on this platform is unavailable. The
+`SSLSession` implementation (`com.android.org.conscrypt.Java8ExtendedSSLSession`)
+has no group method, `SSLParameters` has no named-group method, `org.conscrypt.Conscrypt`
+is absent (only the platform's `com.android.org.conscrypt.Conscrypt` exists and
+exposes no group API), and `NativeCrypto` only has `EC_GROUP_*` helpers for
+elliptic-curve arithmetic, not the negotiated TLS group. The provider reports
+version `1.0`; this image has no updatable Conscrypt package from which to read
+a standalone release number. Therefore the tap, not the client API, is the
+evidence for the group.
+
+What a user or operator can and cannot conclude:
+
+- **Can:** the connection used TLS 1.3, the pinned certificate matched, and the
+  key exchange was classical `X25519`. It is **not** post-quantum at the
+  key-exchange layer on this device.
+- **Cannot:** conclude that the Android client is PQ-protected, or that a
+  successful handshake implies hybrid. Fallback is silent: the user sees no
+  warning and the app does not fail.
+- Hybrid is **key exchange only**. It protects the TLS handshake against a
+  future quantum adversary that records ciphertext today. It does not make
+  authentication post-quantum: the TLS certificate signature remains ECDSA
+  P-256 and Syna's Ed25519 server identity is unchanged and classical. It does
+  not change Syna's end-to-end encryption, which keeps its own key schedule
+  (PQXDH/PQ identity are separate controls).
+- A middlebox that drops the unknown hybrid group produces the same silent
+  classical fallback. This is a deployment risk, not a Syna bug.
+- Never describe a connection as post-quantum without the negotiated group.
+
+Remaining work for Android hybrid (the exact PQ-08 gap): bundle a standalone
+Conscrypt that offers ML-KEM (release notes credit `conscrypt-android` 2.7.0+
+with X25519MLKEM768 by default, and 2.9.0 adds `Conscrypt.getGroupName`), install
+it at provider position 1 before any TLS client is constructed, configure
+`SSLParameters.namedGroups` (OkHttp 4.12 has no `ConnectionSpec` named-group
+knob, so the `SSLSocket`/`SSLSocketFactory` must be wrapped), log the negotiated
+group, and accept the added native-library size and update burden. Then re-run
+this probe and confirm `0x11ec`; only then can PQ-08 be verified for Android.
 
 ## 4. Server identity and rotation
 
