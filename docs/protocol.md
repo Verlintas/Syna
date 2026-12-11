@@ -890,6 +890,13 @@ not authoritative: clients verify signatures, role authorization, `epoch`, `prev
 and `mh`. A malicious server can withhold or partition events but cannot forge them. The
 server MUST NOT alter signed event bytes.
 
+**Capability and suite registry (PQ-01).** `core::capability` is the single
+registry for envelope suites and negotiated capabilities, including
+`group-checkpoint` (below) and the reserved PQ entries. The relay advertises
+only what it implements in `GET /v1/server` (`capabilities`), and negotiation is
+intersection-only with unknown tokens rejected. See
+[security/capabilities.md](security/capabilities.md).
+
 **Consistency checkpoint (MET-01).** A relay can serve two members different
 histories ("split view") or silently withhold a removal. `GROUP /v1/groups`
 includes `latest_event_hash`, the hash of the latest signed membership event the

@@ -29,6 +29,8 @@ because they are listed here.
 | [security/transparency.md](security/transparency.md) | Per-release SBOM, checksums, Sigstore bundle, build-info, and known-limitations checklist. |
 | [security/dependency-inventory.md](security/dependency-inventory.md) | Generated client/relay versions, toolchain pins, and resolved cryptographic crates. |
 | [security-program.md](security-program.md) | How the security programme runs: gates, control register, definition of done. |
+| [security/capabilities.md](security/capabilities.md) | Crypto-suite and capability registry: suite ids, negotiation rules, rollout checklist, and what a capability claim does not prove. |
+| [security/envelope-header-confidentiality.md](security/envelope-header-confidentiality.md) | MET-13 design: why the sender is visible today, three options, recommended recipient-wrapped header format, downgrade protection, and migration. |
 | [security/android-endpoint.md](security/android-endpoint.md) | G4 Android endpoint hardening: Keystore level, binding matrix, posture, clipboard/notification policy. |
 | [security/decoder-fuzzing.md](security/decoder-fuzzing.md) | Decoder fuzzing: deterministic gate, cargo-fuzz targets, and the scheduled campaign. |
 | [security/key-compromise-runbook.md](security/key-compromise-runbook.md) | What to do when a server seed, TLS key, owner/admin token, release signing key, Android signing key, or backup passphrase is compromised: detection, containment, rotation, notification, rollback. |

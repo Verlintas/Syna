@@ -442,11 +442,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-13"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
+status = "in-progress"
+owner = "security programme (main)"
+evidence = ["docs/security/envelope-header-confidentiality.md"]
 tests = []
-notes = "Protocol change: move sender-bearing header fields into the AEAD-protected content or wrap the header to the recipient, leaving only the routing minimum visible. Required before any claim that the relay cannot see who sent what. Split out of MET-03 on 2026-12-11 after finding the sender is inside the plaintext CBOR header of the stored envelope."
+notes = "Design proposal written: recipient-wrapped header (X25519 sealed box) with a plaintext routing prefix, gated by capability bit 5; alternatives (header inside AEAD, sealed sender) analysed; downgrade protection and migration defined; open questions (header forward secrecy, multi-device, idempotency, padding re-measurement) recorded. No code yet, so in-progress."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -563,11 +563,11 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-01"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Crypto suite registry and capability bits — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/capability.rs", "server/src/api.rs", "server/tests/hardening.rs", "docs/security/capabilities.md", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-core --lib capability", "cargo test --locked -p syna-server --test hardening server_info_advertises"]
+notes = "Stable suite ids (classic shipped; hybrid and hybrid-PQ-signatures defined but rejected by suite_supported) and capability bits with parse/render/negotiate/require semantics. Unknown or duplicate tokens are errors; negotiation is intersection-only; undefined bits are rejected. The relay advertises only pq-tls and group-checkpoint, pinned by a test. Remaining before verified: enforce the suite at envelope parse time (currently classic-only by construction), add the downgrade test where a peer claims a capability but omits the payload, and consume the capability set in the Android client."
 waiver_reason = ""
 waiver_expires = ""
 

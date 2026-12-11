@@ -817,3 +817,46 @@ async fn maintenance_collects_only_old_unreferenced_files() {
         "an avatar with a pending row must never be swept"
     );
 }
+
+/// PQ-01: the relay advertises only capabilities it actually implements, so a
+/// future negotiation cannot claim PQXDH, PQ signatures, or header
+/// confidentiality before those exist.
+#[tokio::test]
+async fn server_info_advertises_only_implemented_capabilities() {
+    let blob_dir = tempfile::tempdir().expect("blob dir");
+    let avatar_dir = tempfile::tempdir().expect("avatar dir");
+    let state = Arc::new(
+        AppState::new_with_dirs_and_limits(
+            ":memory:",
+            None,
+            blob_dir.path(),
+            avatar_dir.path(),
+            180,
+            StorageLimits::default(),
+        )
+        .expect("state"),
+    );
+
+    let (status, info, _) = call(
+        &state,
+        request("GET", "/v1/server", None, None::<&serde_json::Value>),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "server info failed: {info}");
+    let capabilities = info["capabilities"].as_str().expect("capabilities string");
+    let parsed = syna_core::capability::Capabilities::parse(capabilities)
+        .expect("capabilities are a known token list");
+    assert!(parsed.supports(syna_core::capability::CAPABILITY_PQ_TLS));
+    assert!(parsed.supports(syna_core::capability::CAPABILITY_GROUP_CHECKPOINT));
+    for unimplemented in [
+        syna_core::capability::CAPABILITY_PQXDH,
+        syna_core::capability::CAPABILITY_PQ_SIGNATURES,
+        syna_core::capability::CAPABILITY_MLS_PQ,
+        syna_core::capability::CAPABILITY_HEADER_CONFIDENTIALITY,
+    ] {
+        assert!(
+            !parsed.supports(unimplemented),
+            "relay must not advertise an unimplemented capability: {capabilities}"
+        );
+    }
+}

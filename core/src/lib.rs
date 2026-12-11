@@ -17,6 +17,7 @@
 pub mod admission;
 pub mod auth;
 pub mod blob;
+pub mod capability;
 pub mod cbor;
 pub mod consistency;
 pub mod crypto;

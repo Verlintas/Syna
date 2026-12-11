@@ -2362,6 +2362,9 @@ struct ServerResponse {
     claimed: bool,
     versions: Vec<u16>,
     suites: Vec<u16>,
+    /// Capabilities this relay offers (`core::capability` names). Additive:
+    /// old clients ignore it, and an empty string is the legacy set.
+    capabilities: String,
     setup_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_fingerprint: Option<String>,
@@ -2939,11 +2942,25 @@ async fn server_info(
         claimed,
         versions: vec![1],
         suites: vec![1],
+        capabilities: relay_capabilities().as_str(),
         setup_required: !claimed,
         tls_fingerprint: tls_fingerprint.map(|value| hex_encode(&value)),
         hello_sig,
         challenge: client_challenge.map(|value| hex_encode(&value)),
     }))
+}
+
+/// Capabilities this relay build offers (PQ-01).
+///
+/// Only what the relay itself performs: hybrid TLS is offered by the transport,
+/// and group consistency checkpoints are published. PQXDH, PQ signatures, MLS
+/// PQ ciphersuites, and header confidentiality are not implemented, so they
+/// must not appear here.
+fn relay_capabilities() -> syna_core::capability::Capabilities {
+    use syna_core::capability::{CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_TLS, Capabilities};
+    Capabilities::none()
+        .with(CAPABILITY_PQ_TLS)
+        .with(CAPABILITY_GROUP_CHECKPOINT)
 }
 
 /// Returns whether `syna_id` is registered with `role` and the exact bundle.
