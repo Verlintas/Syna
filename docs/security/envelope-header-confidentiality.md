@@ -79,7 +79,7 @@ clear. The recipient decrypts, parses, then runs the ratchet.
 
 ### C. Sealed sender (Signal-style)
 
-An anonymous sender certificate plus per-recipient delivery tokens.
+A sender-hiding certificate (Signal's sealed-sender design) plus per-recipient delivery tokens.
 
 - **Pro:** hides the sender from the relay entirely, including at send time.
 - **Con:** needs a sender-certificate distribution channel, delivery tokens,
