@@ -124,10 +124,10 @@ waiver_expires = ""
 id = "BKP-07"
 phase = "P2"
 status = "in-progress"
-owner = "backup agent"
-evidence = ["docs/backup.md"]
+owner = "backup agent + security programme (main)"
+evidence = ["docs/security/backup-recipients.md"]
 tests = []
-notes = "docs/backup.md records the evaluation: age v1.3+ PQ recipients (age1pq1) are the candidate path for long-lived off-host backups, but the relay must not shell out to age, the sealed format already gives Argon2id + AES-256-GCM, and a PQ recipient must never be the only copy without a tested restore path because the tooling and key material are still experimental. Decision for now: keep the built-in sealed format as the only supported backup, revisit PQ recipients when a library (not a CLI) can unseal in-process and a restore drill covers it."
+notes = "Evaluated `age` v1.3 PQ recipients vs an HPKE recipient mode. Recommendation: HPKE (hpke-rs already in the lock) with the existing chunked framing and manifest MAC, suite id `1 = X25519_HKDF_SHA256` and a later hybrid `X25519+ML-KEM-768`, passphrase mode kept as the default until key custody is tested. No code yet, so in-progress; acceptance and residual risks are written down."
 waiver_reason = ""
 waiver_expires = ""
 
