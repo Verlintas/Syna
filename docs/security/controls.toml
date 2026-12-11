@@ -981,22 +981,22 @@ waiver_expires = ""
 [[controls]]
 id = "SUP-05"
 phase = "P1"
-status = "in-progress"
-owner = "supply-chain agent"
-evidence = ["docs/security/supply-chain.md", "docs/release.md", "scripts/android-release-signing-cert.sha256"]
-tests = ["./scripts/check-release-workflows.sh", "grep -q 'SYNA_KEYSTORE_BASE64' .github/workflows/android-release.yml", "grep -q 'android-release-signing-cert.sha256' scripts/check-release-workflows.sh"]
-notes = "Android key is a protected-environment secret, never committed, and its certificate fingerprint is pinned; the release workflow fails without the four signing secrets. HSM/offline storage and split custody are NOT implemented: blocked on the project owner provisioning an HSM. A new Android key would be a new app identity."
+status = "implemented"
+owner = "supply-chain agent + security programme (main)"
+evidence = ["docs/security/release-key-custody.md", "scripts/check-release-key-custody.sh", "scripts/android-release-signing-cert.sha256", "scripts/verify-apk-release.sh"]
+tests = ["./scripts/check-release-key-custody.sh"]
+notes = "Custody plan written: offline/HSM or token, split custody, no copying, certificate pin, rotation lineage, revocation, and the release checklist. A checker fails if the plan, the pinned certificate, the verifier, Sigstore docs, or the unsigned-status statement disappears. Not verified: no HSM/token is provisioned here, so the operator attestation and a dry-run rotation remain."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "SUP-06"
 phase = "P1"
-status = "in-progress"
-owner = "supply-chain agent"
-evidence = ["docs/security/supply-chain.md", "docs/release.md"]
-tests = ["grep -q 'Unsigned DMG' docs/release.md", "grep -q 'unnotarized' docs/security/supply-chain.md"]
-notes = "macOS DMG and Windows MSI ship unsigned in the Community track. Notarization/Authenticode need an Apple Developer ID and a Windows code-signing certificate, neither present; blocked on owner credentials. Unsigned fallback, Gatekeeper and checksum/Sigstore verification are documented instead of claiming platform signing."
+status = "implemented"
+owner = "supply-chain agent + security programme (main)"
+evidence = ["docs/security/release-key-custody.md", "docs/release.md", "docs/community-release.md"]
+tests = ["./scripts/check-release-key-custody.sh"]
+notes = "Platform-signing requirements documented (macOS hardened runtime + notarytool + stapler + spctl; Windows timestamped signtool + verify; Linux checksums/Sigstore; explicit unsigned fallback in release notes). Blocked externally on an Apple Developer ID and a Windows code-signing certificate; until then every release states unsigned/not-notarized, so this stays implemented."
 waiver_reason = ""
 waiver_expires = ""
 

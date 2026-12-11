@@ -39,6 +39,7 @@ jobs:
           ./scripts/check-security-release-gate.sh G0
           ./scripts/check-ci-supply-chain-job.sh
           ./scripts/check-provenance.sh
+          ./scripts/check-release-key-custody.sh
           ./scripts/check-key-compromise-runbook.sh
           ./scripts/check-ops-runbooks.sh
 
