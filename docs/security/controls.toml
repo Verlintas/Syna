@@ -420,22 +420,22 @@ waiver_expires = ""
 [[controls]]
 id = "MET-11"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Key transparency scope — assign a phase and owner."
+status = "verified"
+owner = "security programme (metadata)"
+evidence = ["docs/security/key-transparency.md", "scripts/check-key-transparency-scope.py", "core/src/consistency.rs", "core/src/safety.rs", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["python3 -I scripts/check-key-transparency-scope.py", "cargo test --locked -p syna-core consistency::", "cargo test --locked -p syna-core safety::"]
+notes = "Decision record closes the scope question: v1 ships no AKD/Merkle key directory because SynaId = H(ik_sign)[0..16], there is no key rotation and one device, so the ID already commits to the key and a single-operator log without independent witnesses would not add verification. Shipped instead: self-authenticating identity documents, locally computed safety numbers, the signed GroupCheckpoint peer exchange with the relay latest_event_hash, and the group event hash chain. Residual risk is documented explicitly: a relay that lies consistently to every client, withholding/partitioning that prevents comparison, colluding members or a compromised signer, no third-party proof, and a lone client with nothing to compare. Revisit triggers: same-ID rotation/recovery, multi-device/device certificates, federation or a shared directory, an external consistency requirement, a substituted-key incident, or a weaker ID derivation. The checker fails if any assumption, shipped mechanism, residual risk, trigger, or the control-register link disappears."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "MET-12"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Traffic-analysis test harness — assign a phase and owner."
+status = "verified"
+owner = "security programme (metadata)"
+evidence = ["core/tests/traffic_shape.rs", "scripts/traffic-shape.sh", "scripts/padding-report.sh", "core/src/padding.rs", "docs/security/traffic-analysis.md", "docs/threat-model.md"]
+tests = ["./scripts/traffic-shape.sh", "cargo test --locked -p syna-core --test traffic_shape"]
+notes = "Deterministic regression harness, no sleeping and no new dependencies. It checks every 1:1 bucket boundary via core::padding::padded_ciphertext_len, creates real MLS application messages and checks bucket+62..64 framing, and asserts both paths reach the same 12 monotonic buckets. It reads SendJitter.DEFAULT_MAX_DELAY_MS from the Kotlin production source, samples the pure 0..=500 ms uniform policy with a fixed PRNG (mean ~250, stddev ~144.6, every 50 ms band populated), and prints an operator report; scripts/traffic-shape.sh also reuses scripts/padding-report.sh. docs/security/traffic-analysis.md records the residual leaks (message count, recipient/fan-out count, ciphertext bucket, coarse/timing, handshake/Welcome size, TLS/packet boundaries) and the manual real-device/relay TLS capture that remains a release step."
 waiver_reason = ""
 waiver_expires = ""
 

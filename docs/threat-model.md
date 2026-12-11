@@ -469,7 +469,9 @@ metadata-free. The residual risks a reviewer must keep in view:
   different history detect the fork and stop sending. There is still no
   transparency log or gossip network (`PRO-06`): a relay that partitions every
   client consistently, or blocks the peer exchange, is not detected, and a
-  client cannot prove consistency to a third party.
+  client cannot prove consistency to a third party. The v1 scope decision,
+  residual risks, and reopen triggers are in
+  `docs/security/key-transparency.md` (`MET-11`).
 - **Linkage at rest.** Envelope and group rows persist a stable sender identity;
   a database dump can map ciphertext to a sender and build the graph
   (`MET-03`). The Android state DB stores peer/group IDs, timestamps, direction,
@@ -501,7 +503,11 @@ metadata-free. The residual risks a reviewer must keep in view:
   that fall in the same bucket. Message-fetch pages are fixed at 50 envelopes
   and 100 MLS messages; the final page of a queue is short, and the 4 MiB byte
   cap can shorten a page of large ciphertexts. Padding reduces size leakage; it
-  does not remove it (`MET-05`).
+  does not remove it (`MET-05`). `core/tests/traffic_shape.rs` and
+  `./scripts/traffic-shape.sh` measure the deterministic size and jitter
+  distributions as a regression gate; `docs/security/traffic-analysis.md`
+  records the residual leaks (count, recipients, bucket, timing, TLS/packet
+  boundaries) and the manual device/relay capture that remains (`MET-12`).
 
 ### 16.3 Backup encryption status
 
