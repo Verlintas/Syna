@@ -146,7 +146,10 @@ lifetime. v1 has no key-change, key-rotation, or same-ID re-registration flow. A
 or wipe without recovery creates a new identity key and therefore a new Syna ID; contacts
 must add and verify the new ID. Because the ID commits to `ik_sign`, a document with a
 different `ik_sign` for the same ID is invalid and MUST be treated as an attack, not a key
-update. Clients MUST NOT offer a "same contact, new key" flow.
+update. Clients MUST NOT offer a "same contact, new key" flow. Because there is no key
+change to log and the ID already commits to the key, v1 does not ship an AKD/Merkle key
+directory; see `docs/security/key-transparency.md` for the scope decision, residual risks,
+and the rotation/multi-device/federation triggers that would reopen it.
 
 **Safety number.** `H(DS("Syna/v0.1/safety",
 canonical_cbor(sorted([(id_a, ik_a), (id_b, ik_b)]))))`, shown as 12 groups of five
@@ -695,7 +698,10 @@ uniform random 0–500 ms before the HTTP request. The same path covers group
 messages, receipts, typing indicators, and retries. The delay is cancellable
 with the calling coroutine. It is always on in production and replaced by a
 no-delay implementation in unit tests; it is a fixed metadata trade-off rather
-than a user setting.
+than a user setting. `core/tests/traffic_shape.rs` measures the uniform policy
+from a deterministic sample (no sleep) and `./scripts/traffic-shape.sh` prints
+the operator report; `docs/security/traffic-analysis.md` records what remains
+manual and what the relay still sees.
 
 **Message IDs.** `mid` is 16 random bytes unique per sender. For a 1:1 message (`t=2`,
 `gid=null`, tag 1), `hdr.mid` is the message ID. For a group message, `GroupMessage.mid`
@@ -979,7 +985,9 @@ It does not detect a relay that partitions every client consistently and
 prevents any comparison, and it cannot detect collusion or a compromised member
 key. It is not a transparency log, and a single client still has nothing to
 compare against. A missing or unverifiable checkpoint is never treated as a
-pass.
+pass. `docs/security/key-transparency.md` records why v1 ships this exchange
+rather than an AKD/Merkle log, the residual split-view/collusion/withholding
+risks, and the triggers that would reopen the decision.
 
 **Group message.**
 
