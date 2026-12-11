@@ -1,6 +1,6 @@
 # ADR 0005: Transport ownership — moving the client TLS/WS stack into Rust
 
-- **Status:** Proposed; not started
+- **Status:** Accepted; stage 1 shipped, stage 2 spike implemented behind `rust-transport`
 - **Date:** 2026-12-11
 - **Source of truth:** [../00-decisions.md](../00-decisions.md)
 - **Related controls:** SRV-01 (RFC 9266 exporter binding), SRV-02 (TLS hardening), PQ-08 (hybrid TLS), CLI-07 (network posture)
@@ -83,8 +83,10 @@ verifies the exporter on every authenticated request.
    - Expose one FFI call per request with streaming bodies and cancellation.
    - Run the full protocol test suite against both stacks (differential).
 3. **Exporter binding.**
-   - Client computes `export_keying_material(b"synа-tls-exporter", nonce, 32)`
-     and sends it as the binding.
+   - Client computes `export_keying_material(b"syna-tls-exporter", nonce, 32)`
+     and sends it as the binding. The canonical ASCII label lives in
+     `core::transport::EXPORTER_LABEL`; an earlier draft of this ADR contained
+     a Cyrillic `а` (U+0430) homoglyph, which is not used.
    - Relay verifies it on every authenticated request; mismatch is `401`.
    - Add capability `tls-exporter` only after both sides enforce it.
 4. **Default and sunset.**

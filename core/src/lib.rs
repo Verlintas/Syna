@@ -37,6 +37,7 @@ pub mod server_hello;
 pub mod server_identity;
 pub mod server_profile;
 pub mod session;
+pub mod transport;
 pub mod transport_binding;
 
 use std::fmt;

@@ -805,11 +805,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-01"
 phase = "P1"
-status = "in-progress"
+status = "implemented"
 owner = "security programme (main)"
-evidence = ["core/src/transport_binding.rs", "server/src/api.rs", "server/tests/auth.rs", "docs/transport.md", "docs/adr/0005-transport-ownership.md"]
-tests = ["cargo test --locked -p syna-core --lib transport_binding", "cargo test --locked -p syna-server --test auth requiring_an_exporter"]
-notes = "Step 1 shipped: core::transport_binding classifies development/fingerprint/exporter-shaped values, and SYNA_REQUIRE_TLS_EXPORTER=1 makes the relay fail closed (401 exporter_required) for development and fingerprint bindings, with tests. The relay still cannot recompute an exporter, so it does not advertise a tls-exporter capability. ADR 0005 defines the Rust-transport migration, stages, rollback, and acceptance. Remaining before verified: default Rust transport with a recomputed exporter verified on every authenticated request, plus a MITM integration test."
+evidence = ["core/src/transport_binding.rs", "core/src/transport.rs", "core/tests/rust_transport.rs", "ffi/src/lib.rs", "server/src/api.rs", "server/src/tls.rs", "server/tests/auth.rs", "server/tests/tls_exporter.rs", "docs/transport.md", "docs/adr/0005-transport-ownership.md"]
+tests = ["cargo test --locked -p syna-core --features rust-transport --test rust_transport", "cargo test --locked -p syna-server --test tls_exporter", "cargo test --locked -p syna-core --lib transport", "cargo test --locked -p syna-server --test auth requiring_an_exporter"]
+notes = "Step 1 shipped: core::transport_binding classifies development/fingerprint/exporter-shaped values, and SYNA_REQUIRE_TLS_EXPORTER=1 makes the relay fail closed (401 exporter_required) for development and fingerprint bindings. Step 2 spike: core::transport (behind --features rust-transport) terminates TLS 1.3 with rustls using the relay's X25519MLKEM768 > X25519 > P-256 order and a SHA-256 pinned ServerCertVerifier, keeps one HTTP/1.1 connection for GET /v1/server and POST /v1/auth, and exposes export_keying_material(b\"syna-tls-exporter\", server_nonce, 32). Differential tests prove exporter equality with ServerConnection::export_keying_material on the relay's real TLS config, hybrid negotiation, rejection of a wrong pin and a MITM certificate before any HTTP request, and interop with the real relay router over TLS. ffi::RustTransport exposes connect/exporter/get/post_json behind the feature. Remaining before verified: wire Android to this transport by default (with fallback), have the relay recompute the exporter from its own TLS session on every authenticated request and reject mismatches, then advertise the tls-exporter capability; Android wiring is not done and the relay still accepts an exporter-shaped value without verification."
 waiver_reason = ""
 waiver_expires = ""
 

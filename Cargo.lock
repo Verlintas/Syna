@@ -3261,8 +3261,12 @@ dependencies = [
  "openmls_rust_crypto",
  "openmls_traits",
  "rand_core 0.6.4",
+ "rcgen",
+ "rustls",
  "sha2 0.10.9",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
  "x25519-dalek 2.0.1",
  "zeroize",
 ]
@@ -3273,6 +3277,7 @@ version = "0.0.0"
 dependencies = [
  "syna-core",
  "thiserror",
+ "tokio",
  "uniffi",
  "zeroize",
 ]
@@ -3302,6 +3307,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tower",
  "tracing",
