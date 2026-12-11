@@ -154,20 +154,23 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   secrecy until implemented and tested.
   Acceptance: session expiry forces rekey; ordering/skipped-key behavior
   survives; no downgrade after PQ established.
-- [ ] **PQ-08 TLS hybrid X25519MLKEM768.** Upgrade to `rustls >=0.23.48`
+- [x] **PQ-08 TLS hybrid X25519MLKEM768.** Upgrade to `rustls >=0.23.48`
   (0.23.46 has the October 2026 fixes, but 0.23.48 prefers hybrid regardless of
   features). Build the provider explicitly with KX order
   `X25519MLKEM768, X25519, P-256`; keep TLS 1.3 only. On Android, OkHttp 4.12
-  delegates to platform Conscrypt, which may not offer hybrid; evaluate
-  bundling `org.conscrypt:conscrypt-android:2.9.0` and setting
-  `SSLParameters.namedGroups`. Log the negotiated group; do not assume.
+  delegates to platform Conscrypt, which does not offer hybrid, so the app
+  bundles `org.conscrypt:conscrypt-android` 2.10.0, installs it at JSSE
+  priority 1 in `SynaApplication.onCreate`, and calls
+  `Conscrypt.setNamedGroups` while keeping the existing pinned trust manager.
+  Log the negotiated group; do not assume.
   Acceptance: hybrid-only client connects; X25519-only client connects; packet
   capture shows hybrid key share; pinning tests pass; no TLS 1.2; documented
-  silent-fallback/middlebox risk. **Measured 2026-12-11 (API 30 emulator):** the
-  platform client offers only `x25519`/`secp256r1`/`secp384r1` and silently
-  falls back to `x25519`; the platform exposes no per-session group API, so the
-  group is proven by a transparent tap. Bundling `conscrypt-android` (>=2.7.0)
-  remains open, so the control stays `implemented`; see
+  silent-fallback/middlebox risk. **Verified 2026-12-11 (API 30 emulator):** the
+  bundled client offers `X25519MLKEM768 > X25519 > P-256`; the raw socket,
+  OkHttp, and the pinned client all negotiate `X25519MLKEM768` (`0x11ec`, 1216B
+  key share) as seen by both `Conscrypt.getGroupName` and the transparent tap;
+  pinning, TLS 1.3, and wrong-pin rejection pass. The platform-only X25519
+  fallback and middlebox risk remain documented in
   [transport.md](transport.md) §3.1.
 - [ ] **PQ-09 Performance and size budget.** Benchmark ML-KEM/ML-DSA on mid-range
   devices, handshake +2–6 KB per bundle/KeyPackage and +3.3 KB per ML-DSA
@@ -575,7 +578,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-08`, `PRO-09` |
 | G7 — Assurance, testing, and operations | `OPS-09`, `OPS-10`, `TST-01` |
 
-31/32 done in this phase.
+32/32 done in this phase.
 
 ### Phase 1 — 1–3 months, contained design work
 

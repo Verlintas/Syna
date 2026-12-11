@@ -395,7 +395,7 @@ collapse them into a "post-quantum" claim.
 
 | Layer | Today | What a future control would change | Claim allowed today |
 | --- | --- | --- | --- |
-| TLS transport | Classical X25519 key exchange. `rustls 0.23.46`; no `X25519MLKEM768` preference yet. | `PQ-08`/`SUP-13`: `rustls >=0.23.48`, explicit hybrid-first KX order, log the negotiated group. | No PQ claim. TLS hybrid would protect transport only. |
+| TLS transport | Hybrid `X25519MLKEM768` key exchange preferred, with classical `X25519` fallback. Relay `rustls 0.23.48`; Android bundles Conscrypt 2.10.0 and offers the hybrid group. | `PQ-08`/`SUP-13` closed 2026-12-11; future work is hybrid-required policy and middlebox detection. | Hybrid key exchange only, not PQ authentication or E2EE. |
 | E2EE payload (1:1) | X3DH-style X25519 handshake and double ratchet; Ed25519 identity. | `PQ-02` (PQXDH with ML-KEM-768 prekeys), `PQ-04` (dual Ed25519 + ML-DSA-65 identity), `PQ-07` (PQ ratchet or enforced rekey). | No PQ claim, no PQ forward-secrecy claim. |
 | Groups (MLS) | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | `PQ-06` pilot of `MLS_128_MLKEM768X25519_...` after identity v2; provisional code points are not stable. | No PQ group claim. |
 
