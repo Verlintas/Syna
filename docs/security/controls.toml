@@ -1102,11 +1102,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-03"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Interop matrix — assign a phase and owner."
+status = "implemented"
+owner = "security programme (G7 tests)"
+evidence = ["core/tests/interop.rs", "server/tests/interop.rs", "server/tests/tls_hardening.rs", "docs/compatibility.toml", "docs/security/interop-matrix.md"]
+tests = ["cargo test --locked -p syna-core --test interop", "cargo test --locked -p syna-server --test interop", "cargo test --locked -p syna-server --test tls_hardening"]
+notes = "The suite reads docs/compatibility.toml and pins envelope 1 / suite 1 for every release, the v0.1.2 prekey/SPK boundary (OPK unchanged; SPK-only requires responder identity DH5; bundle version is not the marker), envelope version/suite mismatch, unknown fields, non-canonical CBOR, TLS 1.2 rejection, TLS 1.3 acceptance without downgrade, 0-RTT off, pin == served DER, and the signed server hello (missing/invalid signature, changed server ID under an unchanged pin, changed server_pub, fresh-key substitution). A coverage test fails when a release pair marked supported/partial is not named. Remaining manual gap: actual v0.1.0/v0.1.1 binaries, Android client ↔ old relay pairs, PQ/classical session pairs, backup-manifest/ownership-transfer behaviour; recorded in docs/security/interop-matrix.md, so the control stays implemented rather than verified."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1190,10 +1190,10 @@ waiver_expires = ""
 [[controls]]
 id = "TST-11"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "TEE failure-class matrix — assign a phase and owner."
+status = "implemented"
+owner = "security programme (G7 tests)"
+evidence = ["android/app/src/main/java/com/syna/app/security/KeystoreFailureMatrix.kt", "android/app/src/test/java/com/syna/app/security/KeystoreFailureMatrixTest.kt", "android/app/src/test/java/com/syna/app/security/KeySecurityLevelTest.kt", "android/app/src/test/java/com/syna/app/security/KeyBindingMatrixTest.kt", "docs/security/android-endpoint.md", "scripts/check-tee-matrix.sh", ".github/workflows/ci.yml"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug", "bash scripts/check-tee-matrix.sh"]
+notes = "JVM tests cover TEE-only, StrongBox, software-backed, auth-bound, locked-device, key invalidation, StrongBoxUnavailable fallback, and legacy state.bin migration; KeystoreFailureMatrix never resets state, never re-keys on invalidation, and waits for unlock. docs/security/android-endpoint.md now maps each class to detection, user-visible result, what is not protected, and JVM/instrumented/manual coverage. scripts/check-tee-matrix.sh fails when a row or its test reference disappears and runs in CI release-metadata. Physical-device checks remain: a real StrongBox/TEE read, a locked-device use, a forced key invalidation (lock-screen/biometric change), and migration from an install that actually has state.bin. Because those are not recorded, the control stays implemented, not verified."
 waiver_reason = ""
 waiver_expires = ""

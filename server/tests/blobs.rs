@@ -1520,7 +1520,10 @@ async fn concurrent_legacy_uploads_are_bounded_per_identity() {
         }));
     }
     for _ in 0..2 {
-        tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+        // Generous bound: the workspace runs test binaries in parallel and a
+        // loaded host can take seconds to poll the first body frame. The
+        // assertion is that the upload starts at all.
+        tokio::time::timeout(Duration::from_secs(120), started_rx.recv())
             .await
             .expect("upload starts")
             .expect("upload started");

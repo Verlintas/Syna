@@ -235,3 +235,31 @@ ordered creation attempts (StrongBox+unlocked, StrongBox, unlocked, plain) and
 tested on the JVM (no device required) for TEE, StrongBox, software and
 auth-bound decisions. Instrumented hardware verification is not available on CI;
 the device-side read is the CLI-01 diagnostic row.
+
+## TST-11 TEE failure-class matrix
+
+The failure classes below are the ones Syna can distinguish without hardware.
+`KeystoreFailureMatrix` is the pure decision table; it never resets state and
+never turns key invalidation into a silent re-key. `KeySecurityLevel` reports
+the actual backing, and `KeyBindingMatrix` owns creation order and the
+auth-binding decision.
+
+<!-- BEGIN TEE-FAILURE-MATRIX -->
+| Failure class | Detected by | What the user sees | What is not protected | Coverage |
+| --- | --- | --- | --- | --- |
+| **TEE-only** | `KeyInfo.getSecurityLevel()` returns TEE on API 31+, or `isInsideSecureHardware()` is true below 31 (`KeySecurityLevel.TEE`). | Settings → Security: `Encryption: Hardware-backed (TEE)`. | A TEE firmware/OS compromise, a rooted unlocked device, or a malicious accessibility service can read what the app can read. TEE is not StrongBox. | JVM `KeySecurityLevelTest.teeOnlyDeviceReportsHardwareBackedTee`; instrumented/manual read on a TEE device. |
+| **StrongBox** | Security level STRONGBOX (`KeySecurityLevel.STRONGBOX`); only reported when the platform confirms it. | Settings → Security: `Encryption: Hardware-backed (StrongBox)`. | StrongBox firmware/OS compromise and physical side channels remain out of scope; the row is advisory. | JVM `KeySecurityLevelTest.strongBoxDeviceReportsTheStrongBoxClass`; instrumented/manual check on a StrongBox device. |
+| **software-backed** | Security level SOFTWARE, or the legacy flag is false (`KeySecurityLevel.SOFTWARE`). | Settings → Security: `Encryption: Software-backed`. The app continues to work; no lockout. | A compromised OS or app process can use the key while the device is unlocked. The key is still non-exportable and app-sandboxed, but there is no hardware boundary. | JVM `KeySecurityLevelTest.softwareBackedKeyIsReportedAsSoftware`; manual check on an emulator/old device. |
+| **auth-bound** | `KeyBindingMatrix.decideAuthBinding()`: requested, no background decryption needed, API 30+. | The device credential is required to use a key created with that decision. | The state and message-hash keys are deliberately **not** auth-bound, because background delivery decrypts while the UI lock is up; an unlocked device after the credential prompt is not protected. | JVM `KeyBindingMatrixTest.authBindingAppliesWhenNoBackgroundUseExists` and the background/API-level cases; no instrumented credential test in CI. |
+| **locked-device** | `setUnlockedDeviceRequired(true)` is attempted first (API 28+); use while locked raises `UserNotAuthenticatedException` (`KeystoreFailureClass.LOCKED_DEVICE`). | The state is not readable; the app must ask the user to unlock, and the key is not re-created (model message in `KeystoreFailureMatrix`). | If the device has no secure lock screen the parameter is dropped by the binding matrix; an unlocked device exposes the key to the app. | JVM `KeystoreFailureMatrixTest.lockedDeviceWaitsForUnlockInsteadOfRekeying`; manual lock/unlock check on a device with a secure lock. |
+| **key invalidation** | `KeyPermanentlyInvalidatedException` or `UnrecoverableKeyException` (`KeystoreFailureClass.KEY_INVALIDATED`, for example after a lock-screen or biometric change). | Fail closed: the state cannot be read and Syna says it will not reset automatically; only the explicit "Reset local data" action starts over. | The old ciphertext is unrecoverable and the identity is lost. The app cannot distinguish a hostile OS from a legitimate lock-screen change. | JVM `KeystoreFailureMatrixTest.keyInvalidationFailsClosedWithoutResettingState`; instrumented/manual invalidation by changing the lock screen is still required. |
+| **StrongBoxUnavailable fallback** | `StrongBoxUnavailableException` (or the parameter/provider rejection in `KeystoreKeys`) walks the ordered `KeyBindingMatrix.aesGcmAttempts`. | Settings → Security reports the level that actually succeeded (`TEE` or `Software-backed`); no failure dialog. | StrongBox-level isolation was not obtained. If every attempt fails, creation fails closed without deleting state. | JVM `KeystoreFailureMatrixTest.strongBoxUnavailableWalksToTheNextConfiguration` and `KeyBindingMatrixTest.unavailableStrongBoxFallsBackInsteadOfFailing`; instrumented check on a StrongBox-capable device. |
+| **migration from state.bin** | `decideStateStorageStart()` chooses `MIGRATE_LEGACY`; `SecureStateStore` opens the old file with the existing state key, saves to SQLite under the same key, and archives `state.bin` as `state.bin.migrated`. | Nothing on screen; the first launch after upgrade looks like a normal start. | The archived file remains ciphertext; a key invalidation before or during migration is unrecoverable, and the migration does not mint a replacement key. | JVM `KeystoreFailureMatrixTest.legacyStateMigrationKeepsTheExistingKey` and `StateStorageDecisionTest`; no instrumented migration test in CI, so a device run on a real legacy install remains manual. |
+<!-- END TEE-FAILURE-MATRIX -->
+
+**Physical-device gap.** The JVM tests pin the decision table, not the
+hardware. A real StrongBox/TEE read, a locked-device use, a forced key
+invalidation (change the lock screen or enroll a biometric), and a migration
+from an install that actually has `state.bin` still require an instrumented or
+manual device run. TST-11 therefore remains `implemented`, not `verified`, until
+that run is recorded.
