@@ -41,6 +41,9 @@ jobs:
           ./scripts/check-key-compromise-runbook.sh
           ./scripts/check-ops-runbooks.sh
 
+      - name: Check audit-readiness packet
+        run: ./scripts/check-audit-packet.sh
+
       - name: Check supply-chain policy and SBOM reproducibility
         run: |
           set -euo pipefail

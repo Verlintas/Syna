@@ -1124,11 +1124,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-05"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Metadata leakage tests — assign a phase and owner."
+status = "verified"
+owner = "security programme (G7 tests)"
+evidence = ["server/tests/metadata_leakage.rs", "server/tests/log_redaction.rs", "server/tests/audit.rs", "server/tests/ops_metrics.rs", "server/tests/push.rs", "scripts/scan-server-logs.sh", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --test metadata_leakage", "cargo test --locked -p syna-server --test log_redaction", "cargo test --locked -p syna-server --test audit", "cargo test --locked -p syna-server --test ops_metrics", "bash scripts/scan-server-logs.sh --self-test"]
+notes = "One suite sweeps a SQLite dump, a TRACE log capture across setup/invite/ban/push/group flows, every GET response, the fixed wake request, and the aggregate metrics document. Tokens are asserted to be SHA-256 digests only; the push capability must appear only in push_endpoints.endpoint and never in an API response; audit rows carry IDs but no invite code, bearer token, endpoint, message text/ciphertext, profile name, or ban reason; metrics contain no 16/32/64-hex run; the wake request has exactly content-type/ttl and the constant body. Known gaps are explicit and asserted present so a fix updates the record: envelopes.sender, group_messages.sender_id, and group_log_sender_usage.sender_id still store the raw sender Syna ID under MET-03/MET-13."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1168,22 +1168,22 @@ waiver_expires = ""
 [[controls]]
 id = "TST-09"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "DoS/load tests — assign a phase and owner."
+status = "verified"
+owner = "security programme (G7 tests)"
+evidence = ["server/tests/dos.rs", "server/tests/blobs.rs", "server/tests/auth.rs", "server/tests/invites.rs", "server/tests/push.rs", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --test dos", "cargo test --locked -p syna-server --test blobs", "cargo test --locked -p syna-server --test auth", "cargo test --locked -p syna-server --test invites", "cargo test --locked -p syna-server --test push"]
+notes = "Bounded in-process and loopback cases assert each documented cap: blob upload slots per identity (2) and globally (8) return 429 busy; invite redemption floods hit the global and named-invite buckets (30) with 429 rate_limited; a signed auth flood hits the global bucket (300) with a fresh identity also refused, and a per-IP flood refuses the 61st request while another source IP still gets 400; WebSocket caps refuse the 5th per identity, 17th per IP, and 1025th global (429/503 websocket_full) and release slots on close; an oversize envelope and malformed CBOR header are rejected under a 2 s bound; group-log byte and per-sender row quotas return 409 group_log_full / group_sender_quota. The full dos suite runs in about 6 s."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "TST-10"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Audit-readiness packet — assign a phase and owner."
+status = "verified"
+owner = "security programme (G7 tests)"
+evidence = ["docs/audit-packet.md", "scripts/check-audit-packet.sh", "scripts/security-program.py", ".github/workflows/ci.yml", "docs/security/controls.toml"]
+tests = ["bash scripts/check-audit-packet.sh", "python3 scripts/security-program.py --check"]
+notes = "The packet is dated 2026-12-11 and now covers the deterministic CycloneDX SBOM, SLSA build provenance, the verified byte-for-byte relay build, the hash-chained owner audit log, aggregate ops metrics, the relay-side push disable switch, and the raw-sender known gap (MET-03/MET-13). It adds a Reproduce the programme section pointing at scripts/security-program.py, the checkers, and scripts/check-security-release-gate.sh. scripts/check-audit-packet.sh fails when a current control/tool is dropped, a referenced path disappears, or a stale pre-change claim returns, and CI runs it in the release-metadata job."
 waiver_reason = ""
 waiver_expires = ""
 

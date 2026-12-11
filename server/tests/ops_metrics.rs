@@ -120,7 +120,15 @@ async fn metrics_programme_wide_counts_are_aggregate_only() {
             "metrics document must not mention {forbidden}: {text}"
         );
     }
-    assert!(!has_run_of_hex(&text, 32), "no 32-hex identifier: {text}");
+    // TST-05: no identifier-shaped value at any common digest width. A Syna ID
+    // is 32 hex, a SHA-256 digest is 64, and 16 hex is a truncated label or
+    // token fragment; none may reach an aggregate document.
+    for width in [16, 32, 64] {
+        assert!(
+            !has_run_of_hex(&text, width),
+            "metrics document contains a {width}-hex value: {text}"
+        );
+    }
 }
 
 fn has_run_of_hex(text: &str, length: usize) -> bool {
