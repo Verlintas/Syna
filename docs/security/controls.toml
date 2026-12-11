@@ -145,11 +145,11 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-02"
 phase = "P2"
-status = "planned"
+status = "not-applicable"
 owner = "android agent"
 evidence = ["docs/security/android-endpoint.md"]
 tests = []
-notes = "Key attestation — assign a phase and owner. Shippable only once a verifiable server trust root exists: a relay-side attestation verifier with a pinned Google root (or operator root bundle), a documented policy for what an attestation failure means for that server, and a client that sends the chain only to a server advertising support so older relays never see it. A local-only check is covered by CLI-01 reading the security level and is not enough to move this out of planned; details in android-endpoint.md (CLI-02)."
+notes = "Decision (2026-12-11): Android key attestation is not shipped. A self-hosted relay cannot verify Google's attestation roots, and a local-only check proves nothing to a remote peer. The testable minimum (detect downgrade to software-backed keys) is implemented under CLI-01 via KeySecurityLevel and surfaced in Settings -> Security. Revisit only with a verifiable server trust root."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -189,11 +189,11 @@ waiver_expires = ""
 [[controls]]
 id = "CLI-06"
 phase = "P2"
-status = "planned"
+status = "not-applicable"
 owner = "android agent"
 evidence = ["docs/security/android-endpoint.md"]
 tests = []
-notes = "Duress/panic wipe (optional) — assign a phase and owner. Shippable only as an explicit, non-hidden 'Wipe local data now' action (lock screen and settings, not a disguised gesture) with a typed confirmation, a documented statement that wiping the only key copy makes messages unrecoverable and that it does not defeat forensic recovery or coercion, and a tested path that also clears the Keystore aliases, attachment cache and notification/app-lock state; details in android-endpoint.md (CLI-06)."
+notes = "Decision (2026-12-11): no hidden panic wipe. It is not deniability, does not resist coercion, and an accidental trigger would destroy the only copy of an identity with no recovery. The explicit, confirmed Reset local data action is the supported path; docs state that losing the key copy is unrecoverable."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -882,11 +882,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-08"
 phase = "P1"
-status = "planned"
-owner = "transport agent"
-evidence = ["docs/server.md"]
+status = "not-applicable"
+owner = "security programme (main)"
+evidence = ["docs/server.md", "docs/security/key-compromise-runbook.md"]
 tests = []
-notes = "Admin API and break-glass — assign a phase and owner."
+notes = "Decision (2026-12-11): v1 has no remote admin API, so there is no admin token, CSRF surface, or break-glass endpoint to secure. Administrative actions are owner-authenticated API requests, audited and rate-limited by the same code paths. docs/server.md records the requirements a future admin API must meet."
 waiver_reason = ""
 waiver_expires = ""
 

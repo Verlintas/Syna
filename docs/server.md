@@ -1674,6 +1674,16 @@ is available on the client listener through `SYNA_BACKUP_DIR` (see
 There is no remote admin API, scheduled backup, restore endpoint, or server badge
 issuer in v1.
 
+**Admin API and break-glass (SRV-08) — not applicable in v1.** v1 ships no
+remote admin API: the Server GUI is a local supervisor, and every administrative
+action (claim, invite, ban, owner transfer, group management) is an
+authenticated owner request on the normal API, audited and rate-limited by the
+same code paths. There is therefore no separate admin token, CSRF surface, or
+break-glass endpoint to secure. If a remote admin API is ever added it must
+carry local-token scoping, `Origin` checks, per-token rate limits, an audit row
+per action, and the recovery procedure in
+[security/key-compromise-runbook.md](security/key-compromise-runbook.md).
+
 **Owner audit log (M1).** The shipped client listener exposes
 `GET /v1/audit?limit=50` to the server owner's bearer token. It returns the newest
 recorded owner and identity actions first:

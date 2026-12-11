@@ -80,7 +80,10 @@ server can verify Google's attestation roots, and a self-hosted operator who
 cannot verify the chain gains nothing. A local-only attestation check proves
 nothing to a remote peer. The downgrade-to-software case is covered by CLI-01
 reading the security level, which is the part that is genuinely testable on the
-device. Status stays `planned`; revisit only if a verifiable server trust root
+device. **Decision (2026-12-11): `not-applicable` for v1.** Android key
+attestation is not shipped; the testable minimum — detecting a downgrade to a
+software-backed key — is implemented under CLI-01 (`KeySecurityLevel`), and the
+diagnostic row reports it. Revisit only if a verifiable server trust root
 exists.
 
 What would make this shippable: a relay-side attestation verifier with a pinned
@@ -148,7 +151,10 @@ a hidden wipe gesture without UX review would let an accidental trigger destroy
 the only copy of an identity that has no recovery path. The existing
 "Reset local data" action is explicit and confirmed. Status stays `planned`; if
 this is revisited it needs a documented threat model and a reversible confirm,
-not a silent gesture.
+not a silent gesture. **Decision (2026-12-11): `not-applicable` for v1.** No
+panic wipe ships; the explicit, confirmed "Reset local data" action is the
+supported destructive path, and the product states that losing the only key copy
+is unrecoverable.
 
 What would make this shippable: an explicit, non-hidden "Wipe local data now"
 action in the lock screen and settings (not a disguised gesture) with a typed

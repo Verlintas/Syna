@@ -566,25 +566,24 @@ appears in exactly one phase below.
 | G0 — Baseline, claims, and documentation truth | `DOC-01`, `DOC-03`, `DOC-04`, `DOC-05` |
 | G1 — Supply chain and release integrity | `SUP-03`, `SUP-04`, `SUP-05`, `SUP-06`, `SUP-07`, `SUP-09`, `SUP-10`, `SUP-12` |
 | G2 — Data protection at rest: backup, keys, restore | `BKP-03`, `BKP-04`, `BKP-05`, `BKP-06` |
-| G3 — Transport and server identity | `SRV-01`, `SRV-06`, `SRV-07`, `SRV-08`, `SRV-09`, `SRV-12` |
+| G3 — Transport and server identity | `SRV-01`, `SRV-06`, `SRV-07`, `SRV-09`, `SRV-12` |
 | G4 — Android endpoint hardening | `CLI-08` |
 | G5 — Metadata and traffic-analysis privacy | `MET-01`, `MET-02`, `MET-03`, `MET-05`, `MET-08`, `MET-11`, `MET-12` |
 | G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
 | G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
 
-27/53 done in this phase.
+27/52 done in this phase.
 
 ### Phase 2 — 3–6 months, protocol/privacy migration
 
 | Gate | Controls |
 | --- | --- |
 | G2 — Data protection at rest: backup, keys, restore | `BKP-07` |
-| G4 — Android endpoint hardening | `CLI-02`, `CLI-06` |
 | G5 — Metadata and traffic-analysis privacy | `MET-07`, `MET-09`, `MET-13` |
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-0/20 done in this phase.
+0/18 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 
