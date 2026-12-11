@@ -121,16 +121,23 @@ fn envelope_version_and_suite_mismatch_are_rejected() {
         Err(EnvelopeError::UnsupportedVersion)
     ));
 
-    // A receiver must not treat a newer suite as the classic suite.
+    // A receiver parses suite 2 only as suite 2; it never treats it as classic.
+    // The PQ handshake tests in core/tests/pqxdh.rs prove the key schedule.
     let mut value = header().to_value().unwrap();
     *field_mut(&mut value, 3) = cbor::uint(u64::from(SUITE_HYBRID));
+    let parsed = Header::from_value(&value).expect("suite 2 ratchet header");
+    assert_eq!(parsed.suite, SUITE_HYBRID);
+    assert_ne!(parsed.suite, SUITE_CLASSIC);
+
+    // A reserved/unknown suite is rejected, not downgraded to classic.
+    *field_mut(&mut value, 3) = cbor::uint(3);
     assert!(matches!(
         Header::from_value(&value),
         Err(EnvelopeError::UnsupportedVersion)
     ));
     assert_eq!(SUITE_CLASSIC, ENVELOPE_SUITE_CLASSIC);
     assert!(suite_supported(SUITE_CLASSIC));
-    assert!(!suite_supported(SUITE_HYBRID));
+    assert!(suite_supported(SUITE_HYBRID));
 }
 
 #[test]

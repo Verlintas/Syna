@@ -46,6 +46,9 @@ pub enum CryptoError {
     /// X25519 produced the all-zero shared secret.
     #[error("invalid X25519 shared secret")]
     InvalidSharedSecret,
+    /// An ML-KEM key or ciphertext was malformed or failed FIPS 203 validation.
+    #[error("invalid ML-KEM key material")]
+    InvalidPqKey,
     /// The operating system random source failed.
     #[error("secure random source failed")]
     Random,

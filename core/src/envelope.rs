@@ -6,14 +6,20 @@
 
 use crate::cbor::{self, CborError};
 use crate::crypto::{self, CryptoError, ED25519_SIGNATURE_LEN, KEY_LEN};
+use crate::pq::MLKEM768_CT_LEN;
 use crate::{MESSAGE_ID_BYTES, MessageId, SYNA_ID_BYTES, SynaId};
 use ciborium::value::Value;
 use thiserror::Error;
 
 /// Current envelope version.
+///
+/// A new ciphersuite is a new `suite` value under envelope version 1, not a
+/// new envelope layout. Only an incompatible header/body layout may bump this.
 pub const ENVELOPE_VERSION: u16 = 1;
-/// v0.1 ciphersuite.
+/// Classic ciphersuite: X25519 + Ed25519 + AES-256-GCM.
 pub const SUITE_CLASSIC: u16 = 1;
+/// Hybrid PQXDH ciphersuite: X25519 + ML-KEM-768, Ed25519 signatures.
+pub const SUITE_HYBRID: u16 = 2;
 /// v1 device identifier.
 pub const V1_DEVICE_ID: u16 = 0;
 
@@ -21,7 +27,8 @@ pub const V1_DEVICE_ID: u16 = 0;
 const ENVELOPE_KEYS: &[u64] = &[1, 2, 3];
 const HEADER_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 const RATCHET_HEADER_KEYS: &[u64] = &[1, 2, 3];
-const HANDSHAKE_HEADER_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6];
+// Keys 7 and 8 are the additive PQXDH fields; they are absent in v1 headers.
+const HANDSHAKE_HEADER_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
 /// Envelope type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +86,12 @@ pub struct HandshakeHeader {
     pub init_nonce: [u8; 32],
     /// Initial ratchet public key.
     pub ratchet_public: [u8; KEY_LEN],
+    /// PQXDH `pq_prekey_id`: identifies the ML-KEM prekey that was encapsulated
+    /// to. Bit 31 distinguishes a one-time PQ prekey from the signed PQ prekey
+    /// (see [`crate::prekey::PQ_ONE_TIME_PREKEY_ID_FLAG`]). Absent in v1.
+    pub pq_prekey_id: Option<u32>,
+    /// PQXDH ML-KEM-768 ciphertext. Absent in v1.
+    pub pq_ciphertext: Option<Vec<u8>>,
 }
 
 /// Envelope routing header.
@@ -208,19 +221,30 @@ impl Header {
                 15,
                 match &self.handshake {
                     None => Value::Null,
-                    Some(handshake) => cbor::map(vec![
-                        (1, cbor::bytes(&handshake.identity_doc)),
-                        (2, cbor::bytes(&handshake.ephemeral_public)),
-                        (3, cbor::uint(u64::from(handshake.signed_prekey_id))),
-                        (
-                            4,
-                            handshake
-                                .one_time_prekey_id
-                                .map_or(Value::Null, |id| cbor::uint(u64::from(id))),
-                        ),
-                        (5, cbor::bytes(&handshake.init_nonce)),
-                        (6, cbor::bytes(&handshake.ratchet_public)),
-                    ])?,
+                    Some(handshake) => {
+                        let mut entries = vec![
+                            (1, cbor::bytes(&handshake.identity_doc)),
+                            (2, cbor::bytes(&handshake.ephemeral_public)),
+                            (3, cbor::uint(u64::from(handshake.signed_prekey_id))),
+                            (
+                                4,
+                                handshake
+                                    .one_time_prekey_id
+                                    .map_or(Value::Null, |id| cbor::uint(u64::from(id))),
+                            ),
+                            (5, cbor::bytes(&handshake.init_nonce)),
+                            (6, cbor::bytes(&handshake.ratchet_public)),
+                        ];
+                        match (&handshake.pq_ciphertext, handshake.pq_prekey_id) {
+                            (None, None) => {}
+                            (Some(ciphertext), Some(id)) => {
+                                entries.push((7, cbor::uint(u64::from(id))));
+                                entries.push((8, cbor::bytes(ciphertext)));
+                            }
+                            _ => return Err(EnvelopeError::InvalidCombination),
+                        }
+                        cbor::map(entries)?
+                    }
                 },
             ),
         ])?)
@@ -240,7 +264,9 @@ impl Header {
         if kind == EnvelopeType::GroupInvite {
             return Err(EnvelopeError::ReservedType);
         }
-        if cbor::require_uint(value, 3)? != u64::from(SUITE_CLASSIC) {
+        let suite = u16::try_from(cbor::require_uint(value, 3)?)
+            .map_err(|_| EnvelopeError::UnsupportedVersion)?;
+        if !matches!(suite, SUITE_CLASSIC | SUITE_HYBRID) {
             return Err(EnvelopeError::UnsupportedVersion);
         }
         cbor::require_allowed_keys(value, HEADER_KEYS)?;
@@ -310,13 +336,21 @@ impl Header {
                     ratchet_public: cbor::require_bytes(handshake, 6)?
                         .try_into()
                         .map_err(|_| EnvelopeError::InvalidField)?,
+                    pq_prekey_id: match cbor::get(handshake, 7) {
+                        None | Some(Value::Null) => None,
+                        Some(field) => Some(
+                            u32::try_from(cbor::integer(field).ok_or(EnvelopeError::InvalidField)?)
+                                .map_err(|_| EnvelopeError::InvalidField)?,
+                        ),
+                    },
+                    pq_ciphertext: cbor::optional_bytes(handshake, 8)?.map(<[u8]>::to_vec),
                 })
             }
         };
         let header = Self {
             version: ENVELOPE_VERSION,
             kind,
-            suite: SUITE_CLASSIC,
+            suite,
             sender: SynaId::from_bytes(sender),
             sender_device,
             recipient: SynaId::from_bytes(recipient),
@@ -342,7 +376,7 @@ impl Header {
         if self.kind == EnvelopeType::GroupInvite {
             return Err(EnvelopeError::ReservedType);
         }
-        if self.suite != SUITE_CLASSIC {
+        if !matches!(self.suite, SUITE_CLASSIC | SUITE_HYBRID) {
             return Err(EnvelopeError::UnsupportedVersion);
         }
         if self.sender_device != V1_DEVICE_ID || self.recipient_device != V1_DEVICE_ID {
@@ -357,8 +391,21 @@ impl Header {
         }
         match self.kind {
             EnvelopeType::Init => {
-                if self.handshake.is_none() || self.ratchet.is_some() || self.session_id.is_none() {
+                let Some(handshake) = &self.handshake else {
                     return Err(EnvelopeError::InvalidCombination);
+                };
+                if self.ratchet.is_some() || self.session_id.is_none() {
+                    return Err(EnvelopeError::InvalidCombination);
+                }
+                match (
+                    self.suite,
+                    handshake.pq_prekey_id,
+                    handshake.pq_ciphertext.as_deref(),
+                ) {
+                    (SUITE_CLASSIC, None, None) => {}
+                    (SUITE_HYBRID, Some(_), Some(ciphertext))
+                        if ciphertext.len() == MLKEM768_CT_LEN => {}
+                    _ => return Err(EnvelopeError::InvalidCombination),
                 }
             }
             EnvelopeType::Ratchet | EnvelopeType::Receipt | EnvelopeType::Typing => {
@@ -593,9 +640,11 @@ mod tests {
             one_time_prekey_id: None,
             init_nonce: [8_u8; 32],
             ratchet_public: [9_u8; 32],
+            pq_prekey_id: None,
+            pq_ciphertext: None,
         });
         let mut value = handshake_header.to_value().unwrap();
-        push_field(nested_mut(&mut value, 15), 7);
+        push_field(nested_mut(&mut value, 15), 9);
         assert!(matches!(
             Header::from_value(&value),
             Err(EnvelopeError::Cbor(CborError::UnknownField))

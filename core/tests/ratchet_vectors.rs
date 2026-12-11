@@ -601,6 +601,8 @@ fn x3dh_handshake_known_answer() {
         signed_prekey: spk.public.clone(),
         one_time_prekey: Some(opk.public.clone()),
         server_id: SERVER_ID,
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     bundle
         .verify(&SERVER_ID, 2)

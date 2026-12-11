@@ -7264,6 +7264,8 @@ mod tests {
             signed_prekey: spk.public.clone(),
             one_time_prekey: Some(opk.public.clone()),
             server_id: [9_u8; 16],
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
         };
         (bundle.to_bytes().unwrap(), identity)
     }

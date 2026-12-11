@@ -1906,6 +1906,8 @@ impl LocalIdentity {
             signed_prekey: signed_prekey.public.clone(),
             one_time_prekey: Some(one_time_prekey.public.clone()),
             server_id,
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
         };
         let mut signed_secret = signed_prekey.secret_bytes();
         let mut one_time_secret = one_time_prekey.secret_bytes();
