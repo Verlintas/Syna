@@ -137,6 +137,15 @@ struct GroupRouting {
     membership_hash: [u8; 32],
 }
 
+/// Appends one X25519 shared secret to a handshake key pool.
+///
+/// The shared secret is a temporary `[u8; 32]`; wrapping it in [`Zeroizing`]
+/// means the copy is wiped even when the pool later fails to be built.
+fn mix_shared_secret(pool: &mut Vec<u8>, shared: [u8; KEY_LEN]) {
+    let shared = Zeroizing::new(shared);
+    pool.extend_from_slice(shared.as_slice());
+}
+
 /// Pads a payload into the smallest protocol bucket.
 fn pad_payload(payload: &[u8]) -> Result<Vec<u8>, SessionError> {
     let needed = TAG_LEN
@@ -425,7 +434,7 @@ impl Session {
             let peer_ratchet = state
                 .recv_ratchet_pub
                 .ok_or(SessionError::MissingRatchetKey)?;
-            let shared = keypair.diffie_hellman(&peer_ratchet)?;
+            let shared = Zeroizing::new(keypair.diffie_hellman(&peer_ratchet)?);
             let (root, chain) = kdf_root(&state.root_key, &shared)?;
             state.root_key.zeroize();
             state.root_key = root;
@@ -547,7 +556,7 @@ impl Session {
                     .send_ratchet_priv
                     .as_ref()
                     .ok_or(SessionError::MissingRatchetKey)?;
-                let shared = send_priv.diffie_hellman(&ratchet.dh_public)?;
+                let shared = Zeroizing::new(send_priv.diffie_hellman(&ratchet.dh_public)?);
                 let (root, chain) = kdf_root(&state.root_key, &shared)?;
                 state.root_key.zeroize();
                 state.root_key = root;
@@ -976,16 +985,22 @@ pub fn initiate(
     let ephemeral = X25519KeyPair::generate()?;
     let ratchet = X25519KeyPair::generate()?;
     let mut ikm = Zeroizing::new(vec![0xff_u8; KEY_LEN]);
-    ikm.extend_from_slice(&ephemeral.diffie_hellman(&bundle.signed_prekey.public)?);
-    ikm.extend_from_slice(&identity.identity_dh(&bundle.signed_prekey.public)?);
+    mix_shared_secret(
+        &mut ikm,
+        ephemeral.diffie_hellman(&bundle.signed_prekey.public)?,
+    );
+    mix_shared_secret(
+        &mut ikm,
+        identity.identity_dh(&bundle.signed_prekey.public)?,
+    );
     if let Some(opk) = &bundle.one_time_prekey {
-        ikm.extend_from_slice(&ephemeral.diffie_hellman(&opk.public)?);
-        ikm.extend_from_slice(&identity.identity_dh(&opk.public)?);
+        mix_shared_secret(&mut ikm, ephemeral.diffie_hellman(&opk.public)?);
+        mix_shared_secret(&mut ikm, identity.identity_dh(&opk.public)?);
     } else {
         // SPK-only sessions have no one-time prekey contribution. Mix the
         // responder's identity DH so possession of the signed prekey alone
         // cannot reconstruct the session key.
-        ikm.extend_from_slice(&ephemeral.diffie_hellman(&peer_doc.dh_public)?);
+        mix_shared_secret(&mut ikm, ephemeral.diffie_hellman(&peer_doc.dh_public)?);
     }
 
     let init_nonce = random_bytes::<32>()?;
@@ -1128,13 +1143,16 @@ pub fn accept(
     }
 
     let mut ikm = Zeroizing::new(vec![0xff_u8; KEY_LEN]);
-    ikm.extend_from_slice(&signed_prekey.diffie_hellman(&handshake.ephemeral_public)?);
-    ikm.extend_from_slice(&signed_prekey.diffie_hellman(&peer_doc.dh_public)?);
+    mix_shared_secret(
+        &mut ikm,
+        signed_prekey.diffie_hellman(&handshake.ephemeral_public)?,
+    );
+    mix_shared_secret(&mut ikm, signed_prekey.diffie_hellman(&peer_doc.dh_public)?);
     if let Some(opk) = one_time_prekey {
-        ikm.extend_from_slice(&opk.diffie_hellman(&handshake.ephemeral_public)?);
-        ikm.extend_from_slice(&opk.diffie_hellman(&peer_doc.dh_public)?);
+        mix_shared_secret(&mut ikm, opk.diffie_hellman(&handshake.ephemeral_public)?);
+        mix_shared_secret(&mut ikm, opk.diffie_hellman(&peer_doc.dh_public)?);
     } else {
-        ikm.extend_from_slice(&identity.identity_dh(&handshake.ephemeral_public)?);
+        mix_shared_secret(&mut ikm, identity.identity_dh(&handshake.ephemeral_public)?);
     }
     let doc_b_bytes = identity_doc.to_bytes()?;
     let transcript = transcript_with_ephemeral(
@@ -1276,7 +1294,7 @@ fn kdf_root(
 fn kdf_chain(chain: &[u8; KEY_LEN]) -> Result<ChainStep, SessionError> {
     let message_key = hmac_sha256(chain, &[0x01])?;
     let next_chain = hmac_sha256(chain, &[0x02])?;
-    let nonce_full = hmac_sha256(chain, &[0x03])?;
+    let nonce_full = Zeroizing::new(hmac_sha256(chain, &[0x03])?);
     let mut nonce = [0_u8; NONCE_LEN];
     nonce.copy_from_slice(&nonce_full[..NONCE_LEN]);
     Ok((message_key, next_chain, nonce))

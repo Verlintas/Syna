@@ -221,10 +221,20 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
 - [ ] **PRO-04 Replay, ordering, and skipped-key bounds.** Property tests for
   out-of-order, replay, forged headers, and skipped-key eviction; keep the
   1,000/chain and 2,000 total bounds.
-- [ ] **PRO-05 Group revocation reality check.** Document that removal is
+- [x] **PRO-05 Group revocation reality check.** Document that removal is
   sender-enforced and old epoch secrets can decrypt old messages. Evaluate a
   cryptographic revocation/key-update design; add an explicit "removed member"
   warning if full revocation is not possible.
+  Landed: `docs/groups.md` has the full table (new messages no longer reach the
+  member; pre-removal messages remain decryptable; the relay re-checks the
+  mirror on every group endpoint). The removal dialog and the verified remove
+  system event both state "This member can still read messages sent before
+  their removal." Tests pin both directions: a removed member cannot decrypt
+  post-removal messages, an archived pre-removal state still decrypts old ones,
+  and the relay rejects the removed member's send. Full cryptographic
+  revocation/remote erasure is out of scope and recorded as such. The control
+  is `verified` as the reality check the acceptance criterion asks for; it is
+  not a claim that removal erases history.
 - [ ] **PRO-06 Key transparency / identity continuity.** Design an append-only
   identity-key log or gossip mechanism; integrate with safety-number UX and
   group event verification. See MET-07.
@@ -234,11 +244,26 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
 - [ ] **PRO-08 Constant-time and secret handling.** Keep `forbid(unsafe_code)`
   where possible; review scoped FFI; no secret-dependent branches in new PQ
   code; no secrets in `Debug`/logs; memory locking where practical.
+  Landed: `core/src` keeps `#![forbid(unsafe_code)]` and the FFI crate does too.
+  Handshake/root DH temporaries and the unused `kdf_chain` HMAC output are now
+  `Zeroizing`; the FFI session-state and blob/attachment records redact their
+  key material in `Debug`. `core/tests/secret_hygiene.rs` fails a new `Debug`
+  derive on a secret-bearing type and fails a secret field formatted into an
+  error. Remaining before `verified`: memory locking/allocator hygiene, a
+  formal secret-independent-branch review of the wrapper code, and the Android
+  crash-dump audit (PRO-03).
 - [ ] **PRO-09 Decoder fuzzing.** Add persistent fuzz targets for CBOR,
   envelope, message body, prekey bundle, identity doc, group event, and MLS
   wire objects; run a bounded corpus in CI.
-- [ ] **PRO-10 Protocol versioning.** Add explicit generation/feature bits and
+- [x] **PRO-10 Protocol versioning.** Add explicit generation/feature bits and
   tests for unknown fields, downgrade, and mixed-version behavior.
+  Landed: envelope version, generation, and capability bits are documented as
+  separate knobs in `docs/protocol.md` §1.1/§10. `core/tests/versioning.rs`
+  covers unknown envelope/header/body fields, unknown `MessageKind`, envelope
+  version and suite mismatch, version-2 group state/event rejection without
+  mutation, and a capability downgrade after negotiation. Unknown fields remain
+  ignored in four older document decoders (`GroupMembership`,
+  `SignedGroupState`, `Receipt`, `ServerProfile`); that gap is documented.
 
 ## C. Metadata and traffic-analysis privacy
 
@@ -598,7 +623,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
 | G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
 
-34/52 done in this phase.
+36/52 done in this phase.
 
 ### Phase 2 — 3–6 months, protocol/privacy migration
 
@@ -609,7 +634,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-0/18 done in this phase.
+1/18 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

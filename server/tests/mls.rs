@@ -2014,3 +2014,92 @@ async fn ownership_transfer_grants_admin_mls_commit_authority() {
         new_owner_welcome.1
     );
 }
+
+/// Applies the owner-signed membership remove transition that the relay mirror
+/// uses to authorize later requests.
+async fn remove_member(server: &TestServer, group: &TestGroup, owner: &Party, target: &Party) {
+    let uri = format!("/v1/groups/{}", group.group_id.to_hex());
+    let (status, response) = call(
+        &server.state,
+        request("GET", &uri, Some(owner.token()), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "group fetch failed: {response}");
+    let previous =
+        SignedGroupState::from_bytes(&decode_b64(response["state"].as_str().expect("state")))
+            .expect("stored state");
+    let current = &previous.membership;
+    let mut event = GroupEvent::remove(
+        group.group_id,
+        current.epoch + 1,
+        current.revision + 1,
+        owner.id(),
+        target.id(),
+        current.membership_hash().expect("membership hash"),
+        now_ms(),
+    )
+    .expect("remove event");
+    event.sign(&owner.identity).expect("signed remove event");
+    let updated = current
+        .verify_and_apply_event(&event, &owner.identity.signing_public())
+        .expect("applied remove event")
+        .sign(&owner.identity)
+        .expect("signed successor state");
+    let body = group_state_body(&updated, Some(&event));
+    let (status, response) = call(
+        &server.state,
+        request("PUT", &uri, Some(owner.token()), Some(&body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "remove failed: {response}");
+}
+
+#[tokio::test]
+async fn removed_member_cannot_send_or_fetch_after_removal() {
+    let server = TestServer::new();
+    let parties = onboard(&server, &["Owner", "Bob", "Carol"]).await;
+    let owner = &parties[0];
+    let bob = &parties[1];
+    let carol = &parties[2];
+    let group = create_group(&server, owner, "Removal Test", &[bob, carol]).await;
+
+    // Before removal Bob is an ordinary member and may append ciphertext.
+    let (status, response) = send_message(&server, &group, bob.token(), b"before", 0).await;
+    assert_eq!(status, StatusCode::OK, "member send failed: {response}");
+
+    remove_member(&server, &group, owner, bob).await;
+
+    // The relay re-checks the membership mirror, so the removed member can no
+    // longer append even though the old token is still valid.
+    let (status, response) = send_message(&server, &group, bob.token(), b"after", 1).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "removed member must not send: {response}"
+    );
+    let (status, response) = fetch_messages(&server, &group, bob.token(), None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "removed member must not read the log: {response}"
+    );
+    let (status, response) = call(
+        &server.state,
+        request(
+            "GET",
+            format!("/v1/groups/{}", group.group_id.to_hex()),
+            Some(bob.token()),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "removed member must not read state: {response}"
+    );
+
+    // A remaining member keeps working after the same transition.
+    let (status, response) = send_message(&server, &group, carol.token(), b"after", 1).await;
+    assert_eq!(status, StatusCode::OK, "member send failed: {response}");
+}

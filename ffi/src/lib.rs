@@ -162,12 +162,25 @@ pub struct EnvelopeInfo {
 /// Callers MUST persist `next_state` (or replace their stored session snapshot
 /// with it) before sending `envelope`. Retrying after a crash must resend the
 /// same envelope bytes, never encrypt the payload again.
-#[derive(Debug, Clone, Record)]
+#[derive(Clone, Record)]
 pub struct PreparedEnvelopeFfi {
     /// Canonical envelope bytes to send.
     pub envelope: Vec<u8>,
     /// Complete session snapshot after this encryption.
     pub next_state: Vec<u8>,
+}
+
+// `next_state` is serialized session state: root key, chains, and skipped
+// message keys. Printing it through a derived `Debug` would put key material
+// into a log or a crash report, so the field is redacted.
+impl std::fmt::Debug for PreparedEnvelopeFfi {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedEnvelopeFfi")
+            .field("envelope_len", &self.envelope.len())
+            .field("next_state", &"[redacted]")
+            .finish()
+    }
 }
 
 /// One signed event in a complete create-to-current group chain.
@@ -215,7 +228,7 @@ impl std::fmt::Debug for PreKeyMaterial {
 }
 
 /// An encrypted attachment produced by the Rust core.
-#[derive(Debug, Record)]
+#[derive(Record)]
 pub struct EncryptedBlobFfi {
     /// Random file key.
     pub key: Vec<u8>,
@@ -231,6 +244,22 @@ pub struct EncryptedBlobFfi {
     pub ciphertext_size: u64,
 }
 
+// The file key and nonce prefix decrypt the attachment; a derived `Debug`
+// would leak them into logs or crash dumps.
+impl std::fmt::Debug for EncryptedBlobFfi {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EncryptedBlobFfi")
+            .field("key", &"[redacted]")
+            .field("nonce_prefix", &"[redacted]")
+            .field("ciphertext_len", &self.ciphertext.len())
+            .field("plaintext_sha256", &self.plaintext_sha256)
+            .field("plaintext_size", &self.plaintext_size)
+            .field("ciphertext_size", &self.ciphertext_size)
+            .finish()
+    }
+}
+
 /// One ciphertext chunk emitted or consumed by a streaming session.
 #[derive(Debug, Record)]
 pub struct BlobChunkFfi {
@@ -241,7 +270,7 @@ pub struct BlobChunkFfi {
 }
 
 /// Completed streaming encryption material.
-#[derive(Debug, Record)]
+#[derive(Record)]
 pub struct BlobEncryptionFfi {
     /// Random file key.
     pub key: Vec<u8>,
@@ -257,8 +286,24 @@ pub struct BlobEncryptionFfi {
     pub final_chunk: Option<BlobChunkFfi>,
 }
 
+// The file key and nonce prefix decrypt the attachment; a derived `Debug`
+// would leak them into logs or crash dumps.
+impl std::fmt::Debug for BlobEncryptionFfi {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BlobEncryptionFfi")
+            .field("key", &"[redacted]")
+            .field("nonce_prefix", &"[redacted]")
+            .field("plaintext_sha256", &self.plaintext_sha256)
+            .field("plaintext_size", &self.plaintext_size)
+            .field("ciphertext_size", &self.ciphertext_size)
+            .field("final_chunk", &self.final_chunk)
+            .finish()
+    }
+}
+
 /// Attachment metadata decoded from an encrypted message body.
-#[derive(Debug, Record)]
+#[derive(Record)]
 pub struct AttachmentInfo {
     /// Server-issued blob identifier.
     pub blob_id: Vec<u8>,
@@ -278,6 +323,25 @@ pub struct AttachmentInfo {
     pub file_name: Option<String>,
     /// Optional voice duration in milliseconds.
     pub duration_ms: Option<u64>,
+}
+
+// The file key and nonce prefix decrypt the attachment; a derived `Debug`
+// would leak them into logs or crash dumps.
+impl std::fmt::Debug for AttachmentInfo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AttachmentInfo")
+            .field("blob_id", &self.blob_id)
+            .field("key", &"[redacted]")
+            .field("nonce_prefix", &"[redacted]")
+            .field("plaintext_size", &self.plaintext_size)
+            .field("ciphertext_size", &self.ciphertext_size)
+            .field("plaintext_sha256", &self.plaintext_sha256)
+            .field("mime", &self.mime)
+            .field("file_name", &self.file_name)
+            .field("duration_ms", &self.duration_ms)
+            .finish()
+    }
 }
 
 /// Decoded message body.
@@ -3300,6 +3364,65 @@ mod tests {
         assert!(
             !debug.contains("239"),
             "OPK secret must not be printed: {debug}"
+        );
+
+        let prepared = PreparedEnvelopeFfi {
+            envelope: vec![0x11_u8; 4],
+            next_state: vec![0x42_u8; 32],
+        };
+        let debug = format!("{prepared:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains("66"),
+            "session state must not be printed: {debug}"
+        );
+
+        let encrypted = EncryptedBlobFfi {
+            key: vec![0x33_u8; 32],
+            nonce_prefix: vec![0x44_u8; 4],
+            ciphertext: vec![0x55_u8; 8],
+            plaintext_sha256: vec![0x66_u8; 32],
+            plaintext_size: 1,
+            ciphertext_size: 9,
+        };
+        let debug = format!("{encrypted:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains("51") && !debug.contains("68"),
+            "blob key material must not be printed: {debug}"
+        );
+
+        let finish = BlobEncryptionFfi {
+            key: vec![0x77_u8; 32],
+            nonce_prefix: vec![0x88_u8; 4],
+            plaintext_sha256: vec![0x99_u8; 32],
+            plaintext_size: 1,
+            ciphertext_size: 9,
+            final_chunk: None,
+        };
+        let debug = format!("{finish:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains("119") && !debug.contains("136"),
+            "streaming blob keys must not be printed: {debug}"
+        );
+
+        let attachment = AttachmentInfo {
+            blob_id: vec![0x01_u8; 16],
+            key: vec![0xAA_u8; 32],
+            nonce_prefix: vec![0xBB_u8; 4],
+            plaintext_size: 1,
+            ciphertext_size: 9,
+            plaintext_sha256: vec![0xCC_u8; 32],
+            mime: "image/jpeg".to_owned(),
+            file_name: None,
+            duration_ms: None,
+        };
+        let debug = format!("{attachment:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains("170") && !debug.contains("187"),
+            "attachment key material must not be printed: {debug}"
         );
     }
 

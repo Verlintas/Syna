@@ -1070,3 +1070,65 @@ fn ordinary_member_commit_is_rejected_by_the_authorized_path() {
     ));
     assert_eq!(alice_client.epoch().unwrap(), epoch_before);
 }
+
+#[test]
+fn removed_member_keeps_read_access_to_pre_removal_epoch() {
+    // PRO-05: removal changes the epoch for new messages, but it is not
+    // cryptographic erasure. A removed member who kept their pre-removal state
+    // can still decrypt everything that was sent before the removal commit.
+    // This test pins that limitation so a future change cannot quietly turn it
+    // into an over-claim.
+    let alice = Identity::generate().unwrap();
+    let bob = Identity::generate().unwrap();
+    let charlie = Identity::generate().unwrap();
+    let group_id = [40_u8; 16];
+
+    let mut alice_client = MlsClient::new();
+    alice_client.create_group(&alice, group_id).unwrap();
+
+    let (mut bob_client, add) = add_member(&mut alice_client, &alice, &bob);
+    bob_client
+        .join_from_welcome(&bob, &add.welcome, add.group_id)
+        .unwrap();
+
+    let (mut charlie_client, add) = add_member(&mut alice_client, &alice, &charlie);
+    bob_client.process_message_unverified(&add.commit).unwrap();
+    charlie_client
+        .join_from_welcome(&charlie, &add.welcome, add.group_id)
+        .unwrap();
+    assert_eq!(alice_client.epoch().unwrap(), 2);
+
+    // A message sent while Bob is still a member. Bob archives his state before
+    // consuming it, which is exactly what a removed member can do.
+    let before = alice_client
+        .create_message(&alice, b"before removal")
+        .unwrap();
+    let bob_old_state = bob_client.export_state().unwrap();
+
+    let removal = alice_client
+        .remove_members(&alice, &[bob.syna_id().as_bytes().to_vec()])
+        .unwrap();
+    assert_eq!(alice_client.epoch().unwrap(), 3);
+    charlie_client
+        .process_message_unverified(&removal.commit)
+        .unwrap();
+    assert_eq!(member_ids(&alice_client), expected_ids(&[&alice, &charlie]));
+
+    // A post-removal message is encrypted to the new epoch. Neither the live
+    // removed client nor a restored pre-removal snapshot can decrypt it.
+    let after = alice_client
+        .create_message(&alice, b"after removal")
+        .unwrap();
+    assert!(bob_client.process_message_unverified(&after).is_err());
+    let mut restored_bob = MlsClient::import_state(&bob_old_state).unwrap();
+    assert!(restored_bob.process_message_unverified(&after).is_err());
+
+    // The archived pre-removal epoch still decrypts the older message. Removal
+    // is sender-enforced from the commit onward; it does not erase history.
+    let mut archived_bob = MlsClient::import_state(&bob_old_state).unwrap();
+    let processed = archived_bob.process_message_unverified(&before).unwrap();
+    assert_eq!(
+        processed.application.as_deref(),
+        Some(b"before removal".as_slice())
+    );
+}
