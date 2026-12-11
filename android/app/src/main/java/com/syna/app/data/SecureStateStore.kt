@@ -20,13 +20,15 @@ class SecureStoreException(message: String, cause: Throwable? = null) : Exceptio
  * Encrypts the complete client state at rest with an Android Keystore key.
  *
  * State lives in a SQLite database of AES-GCM rows: one meta row for the flat
- * fields, one row per server, and one row per message. Message ids, peer ids,
- * timestamps, direction, kind, and expiry are plaintext index metadata; the
- * [ChatMessage] JSON is encrypted. A separate non-exportable HMAC key
- * authenticates the clear index (`payload_hash`), so a database reader cannot
- * recompute it from guessed plaintext. Neither key leaves the device. There is
- * no user backup or recovery path by design. Losing the Keystore key loses the
- * identity, which is the same as reinstalling Syna.
+ * fields, one row per server, and one row per message. Message ids and a
+ * truncated per-server HMAC blind index for the conversation plus a six-hour
+ * bucket are the only clear message metadata; the peer/group id, exact
+ * timestamp, direction, kind, and expiry are encrypted inside the [ChatMessage]
+ * JSON. A separate non-exportable HMAC key authenticates the clear index
+ * (`payload_hash`), and a third HMAC key derives the conversation blind
+ * indexes. None of the keys leaves the device. There is no user backup or
+ * recovery path by design. Losing the Keystore key loses the identity, which is
+ * the same as reinstalling Syna.
  *
  * A legacy `state.bin`/`state.bin.prev` pair is migrated on first launch. The
  * old primary file is renamed to `state.bin.migrated` and the previous file is
@@ -44,6 +46,7 @@ class SecureStateStore(context: Context) {
         directory = directory,
         keyProvider = { stateKey() },
         hashKeyProvider = { messageHashKey() },
+        blindIndexKeyProvider = { blindIndexKey() },
     )
     private val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
@@ -51,6 +54,7 @@ class SecureStateStore(context: Context) {
     fun keySecurityLevels(): Map<String, KeySecurityLevel> = mapOf(
         KEY_ALIAS to KeystoreKeys.securityLevelOf(KEY_ALIAS),
         KEY_ALIAS_MESSAGE_HASH to KeystoreKeys.securityLevelOf(KEY_ALIAS_MESSAGE_HASH),
+        KEY_ALIAS_BLIND_INDEX to KeystoreKeys.securityLevelOf(KEY_ALIAS_BLIND_INDEX),
     )
 
     @Synchronized
@@ -150,6 +154,9 @@ class SecureStateStore(context: Context) {
         if (keyStore.containsAlias(KEY_ALIAS_MESSAGE_HASH)) {
             keyStore.deleteEntry(KEY_ALIAS_MESSAGE_HASH)
         }
+        if (keyStore.containsAlias(KEY_ALIAS_BLIND_INDEX)) {
+            keyStore.deleteEntry(KEY_ALIAS_BLIND_INDEX)
+        }
     }
 
     @VisibleForTesting
@@ -157,6 +164,47 @@ class SecureStateStore(context: Context) {
 
     @VisibleForTesting
     fun databaseFile(): File = database.databaseFile()
+
+    /**
+     * True only when the row tables have been migrated to blind indexes. The
+     * diagnostics row must not claim it for a legacy database or a failed
+     * migration.
+     */
+    fun localMetadataIndexBlindIndexed(): Boolean = runCatching {
+        database.blindIndexComplete()
+    }.getOrDefault(false)
+
+    /** Index-only chat-list summaries; decrypts at most one row per conversation. */
+    @Synchronized
+    fun conversationSummaries(
+        serverId: String,
+        conversationIds: Collection<String>,
+    ): List<StoredConversationSummary> =
+        database.conversationSummaries(serverId, conversationIds)
+
+    /** One conversation page ordered by six-hour bucket. */
+    @Synchronized
+    fun conversationWindow(
+        serverId: String,
+        conversationId: String,
+        beforeTimeBucket: Long? = null,
+        beforeMessageId: String? = null,
+        limit: Int = 60,
+    ): List<ChatMessage> = database.conversationWindow(
+        serverId = serverId,
+        conversationId = conversationId,
+        beforeTimeBucket = beforeTimeBucket,
+        beforeMessageId = beforeMessageId,
+        limit = limit,
+    )
+
+    /** Recent messages for the bounded global search window. */
+    @Synchronized
+    fun recentMessages(
+        serverId: String,
+        sinceTimestamp: Long,
+        limit: Int = 60,
+    ): List<ChatMessage> = database.recentMessages(serverId, sinceTimestamp, limit)
 
     private fun loadDatabaseState(): PersistedState? {
         // A batched save that did not reach its final marker may have committed
@@ -306,6 +354,15 @@ class SecureStateStore(context: Context) {
         KeystoreKeys.hmacSha256Key(appContext, KEY_ALIAS_MESSAGE_HASH)
 
     /**
+     * Separate non-exportable HMAC key for conversation blind indexes. It is
+     * never used for the row hash and is not derived from the data key, so a
+     * database copy cannot relate a blind index to sealed content without the
+     * Keystore key.
+     */
+    private fun blindIndexKey(): SecretKey =
+        KeystoreKeys.hmacSha256Key(appContext, KEY_ALIAS_BLIND_INDEX)
+
+    /**
      * Hardware protection of the two at-rest keys, read after creation/load.
      * Never triggers key creation: a missing alias reports UNKNOWN.
      */
@@ -316,6 +373,7 @@ class SecureStateStore(context: Context) {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "syna-state-v1"
         const val KEY_ALIAS_MESSAGE_HASH = "syna-state-message-hash-v1"
+        const val KEY_ALIAS_BLIND_INDEX = "syna-state-blind-index-v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val TAG_BITS = 128
         const val NONCE_LEN = 12

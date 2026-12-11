@@ -101,8 +101,8 @@ class StateStorageDecisionTest {
     }
 
     @Test
-    fun schemaThreeKeepsMessageCiphertextAadAtVersionTwo() {
-        assertEquals(3, STATE_DB_SCHEMA_VERSION)
+    fun schemaFourKeepsMessageCiphertextAadAtVersionTwo() {
+        assertEquals(4, STATE_DB_SCHEMA_VERSION)
         assertEquals(2, STATE_MESSAGE_AAD_VERSION)
         assertEquals(1, STATE_META_SERVER_AAD_VERSION)
     }

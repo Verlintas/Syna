@@ -193,15 +193,57 @@ future features MUST NOT inherit these claims without review.
 
 ### 7.1 Local state database metadata
 
-The Android encrypted state database seals message JSON with AES-GCM but stores
-`server_id`, `message_id`, `peer_id`/group id, timestamp, direction, kind,
-expiry, and the keyed payload hash in clear for indexing. Root, a copied
-database, a filesystem backup, or forensic access can recover the social graph,
-conversation counts, and timing even without message plaintext. The HMAC payload
-hash prevents offline confirmation of guessed message text from the stored hash;
-it does not hide the metadata. This is an accepted v1 tradeoff; a future lazy or
-more private index design may reduce it. The relay separately sees routing and
-group metadata described in section 7.
+Schema 4 blind-indexes the local message table (MET-02). Message JSON is still
+sealed with AES-GCM, and the exact `peer_id`/group id, timestamp, direction,
+kind, read state, and expiry now live only inside the sealed `ChatMessage`. The
+clear index contains:
+
+- `server_id` and `message_id` (needed for the row key and snapshot copies);
+- `peer_bidx = trunc64(HMAC-SHA256(serverSubkey, "peer" || peer_id))` and, for a
+  group row, `group_bidx = trunc64(HMAC-SHA256(serverSubkey, "group" ||
+  group_id))`, where `serverSubkey = HMAC-SHA256(indexKey, domain ||
+  server_id)`;
+- `time_bucket = floor(timestamp / 6 h) * 6 h`;
+- the keyed `payload_hash`.
+
+The index key is a separate non-exportable Keystore HMAC key
+(`syna-state-blind-index-v1`), not the data key and not the message-hash key.
+Because the subkey is bound to `server_id`, the same peer on two servers
+produces unrelated tags; two servers' rows cannot be joined by the local index.
+Truncation to 64 bits is intentional: two different ids collide with
+probability about `2^-64` per comparison, and a store with `n` conversations
+has a birthday collision probability near `n^2 / 2^65` (about `3e-15` for one
+million). A collision merges two local conversation buckets; it does not reveal
+either id.
+
+**What still leaks.** Equality and frequency remain visible. A copied database,
+root, filesystem backup, or forensic access can still see how many rows exist,
+which rows share a conversation (same `peer_bidx`/`group_bidx`), how many
+messages each conversation has, and how many fall in each six-hour bucket. It
+can therefore infer activity volume and approximate daily/nightly timing, but
+not exact timestamps, direction, kind, read state, expiry, or the raw peer/group
+id. The `server_id` itself is clear, so rows from the same store remain grouped
+by server. The HMAC `payload_hash` still prevents offline confirmation of
+guessed message text from the stored hash. Six-hour buckets also make ordering
+within a bucket approximate: the chat list uses the newest bucket (message id
+as a tie-breaker), and a conversation page can contain a few out-of-order
+messages from the same bucket. Dropped pre-v4 tables may remain in SQLite free
+pages on media that ignores overwrites; `secure_delete` is enabled and the
+normal Keystore/sandbox protections still apply, but a forensic copy taken
+before the pages are reused is outside the app's control.
+
+Conversations are listed by an index-only summary that decrypts at most the
+newest row per conversation. Opening a chat decrypts that conversation's window
+and pages by `(time_bucket, message_id)`. Search is not encrypted: the chat
+screen searches the open conversation, and global search is bounded to a recent
+30-day window rather than all history. No searchable-encryption scheme is
+claimed. The migration from v1-v3 is transactional: the upgrade renames the old
+message tables to staging names, decrypts and validates each row, writes live
+and snapshot rows with the blind index, verifies row counts, drops the staging
+tables, and only then writes the v4 marker. Any failure rolls back the whole
+transaction, including the last-good snapshot; a mixed legacy/v4 database is
+rejected rather than read, and a downgrade by an older build is refused. The
+relay separately sees routing and group metadata described in section 7.
 
 ## 8. Key lifecycle
 

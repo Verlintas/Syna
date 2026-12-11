@@ -121,8 +121,61 @@ class SynaRepository(context: Context) {
             stateKeyLevels = store.keySecurityLevels().values,
             attachmentLevel = localAttachments.keySecurityLevel()
                 .takeIf { it != com.syna.app.security.KeySecurityLevel.UNKNOWN },
+            localIndexBlindIndexed = store.localMetadataIndexBlindIndexed(),
         )
     }.getOrDefault(com.syna.app.security.SecurityDiagnosticsUi())
+
+    /**
+     * Chat-list summaries from the index-only query: one decrypted preview row
+     * per conversation, not the whole history. Unread counts stay in the
+     * in-memory state because direction and read state are sealed.
+     */
+    suspend fun conversationSummaries(): List<StoredConversationSummary> =
+        withContext(Dispatchers.IO) {
+            val serverId = current.serverIdHex.ifBlank { current.activeServerId }
+            if (serverId.isBlank()) return@withContext emptyList()
+            val ids = buildSet {
+                current.visibleContacts().forEach { add(it.synaIdHex) }
+                current.groups.filterNot { it.left }.forEach { add(it.groupIdHex) }
+                current.messages.forEach { add(it.peerIdHex) }
+            }.filter { it.isNotBlank() }
+            runCatching { store.conversationSummaries(serverId, ids) }
+                .getOrDefault(emptyList())
+        }
+
+    /** Opens one chat page without decrypting other conversations. */
+    suspend fun conversationWindow(
+        conversationId: String,
+        beforeTimeBucket: Long? = null,
+        beforeMessageId: String? = null,
+        limit: Int = 60,
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val serverId = current.serverIdHex.ifBlank { current.activeServerId }
+        if (serverId.isBlank() || conversationId.isBlank()) return@withContext emptyList()
+        store.conversationWindow(
+            serverId = serverId,
+            conversationId = conversationId,
+            beforeTimeBucket = beforeTimeBucket,
+            beforeMessageId = beforeMessageId,
+            limit = limit,
+        )
+    }
+
+    /**
+     * Global search is bounded to the open conversation (handled by the chat
+     * screen) or this recent window; there is no searchable encryption.
+     */
+    suspend fun searchRecent(
+        query: String,
+        sinceTimestamp: Long,
+        limit: Int = 50,
+    ): List<MessageSearchHit> = withContext(Dispatchers.IO) {
+        val serverId = current.serverIdHex.ifBlank { current.activeServerId }
+        if (serverId.isBlank()) return@withContext emptyList()
+        val messages = store.recentMessages(serverId, sinceTimestamp, max(limit * 4, 200))
+        searchMessages(messages, query, limit)
+    }
+
     private val avatarsDirectory = File(appContext.filesDir, "avatars").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()

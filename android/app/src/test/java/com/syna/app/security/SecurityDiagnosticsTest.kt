@@ -51,4 +51,16 @@ class SecurityDiagnosticsTest {
     fun unauditedIsTheDefaultSoTheUiCannotImplyAReview() {
         assertTrue(SecurityDiagnosticsUi().unaudited)
     }
+
+    @Test
+    fun blindIndexLineAppearsOnlyWhenTheLocalIndexIsMigrated() {
+        val legacy = SecurityDiagnosticsUi(keyProtection = "Hardware-backed")
+        assertFalse(legacy.summary().contains("blind-indexed"))
+
+        val migrated = SecurityDiagnosticsUi(
+            keyProtection = "Hardware-backed",
+            localIndexBlindIndexed = true,
+        )
+        assertTrue(migrated.summary().contains("local index: blind-indexed"))
+    }
 }

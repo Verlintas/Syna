@@ -8,7 +8,7 @@ import kotlinx.serialization.json.put
 import java.security.MessageDigest
 
 /** On-disk schema version of `secure/state.db`. Bumped with explicit migrations. */
-internal const val STATE_DB_SCHEMA_VERSION = 3
+internal const val STATE_DB_SCHEMA_VERSION = 4
 
 /**
  * AAD schema version of the meta and server rows.
