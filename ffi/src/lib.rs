@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::blob::{self, BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES};
+use syna_core::consistency::GroupCheckpoint;
 use syna_core::deletion::DeletionTranscript;
 use syna_core::envelope::Envelope;
 use syna_core::group::{
@@ -356,6 +357,25 @@ pub struct GroupUpdate {
     pub event: Vec<u8>,
     /// Verified membership information.
     pub info: GroupInfo,
+}
+
+/// A verified MET-01 group consistency checkpoint.
+///
+/// Returned only after the embedded signer matched the authenticated envelope
+/// or MLS sender, the checkpoint named the expected group, and its Ed25519
+/// signature verified against the signer's identity document.
+#[derive(Debug, Record)]
+pub struct GroupCheckpointInfo {
+    /// Group ID as lowercase hex.
+    pub group_id_hex: String,
+    /// Membership epoch the signer observed.
+    pub epoch: u64,
+    /// Membership revision the signer observed.
+    pub revision: u64,
+    /// Hash of the latest signed membership event as lowercase hex.
+    pub event_hash_hex: String,
+    /// Verified signer Syna ID as lowercase hex.
+    pub signer_id_hex: String,
 }
 
 /// Verified metadata for one historical group membership event.
@@ -1173,6 +1193,59 @@ pub fn group_event_hash(event_bytes: Vec<u8>) -> Result<String, FfiError> {
         .event_hash()
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     Ok(hex(&hash))
+}
+
+/// Encodes a signed MET-01 group consistency checkpoint control body.
+///
+/// The checkpoint is scoped to `group_id_hex` and signed by `identity`. The
+/// returned bytes are a canonical [`MessageBody`] of kind `checkpoint`; send
+/// them through the normal encrypted group channel so the relay learns nothing
+/// new. Receivers verify them with [`verify_group_checkpoint`].
+#[uniffi::export]
+pub fn encode_group_checkpoint(
+    identity: Arc<LocalIdentity>,
+    group_id_hex: String,
+    epoch: u64,
+    revision: u64,
+    event_hash_hex: String,
+) -> Result<Vec<u8>, FfiError> {
+    let group_id = parse_group_id(&group_id_hex)?;
+    let event_hash = fixed_array::<32>(&decode_hex(&event_hash_hex)?, "event hash")?;
+    let checkpoint = GroupCheckpoint::new(group_id, epoch, revision, event_hash);
+    MessageBody::checkpoint(&checkpoint, &identity.identity)
+        .map_err(|error| FfiError::protocol(error.to_string()))?
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))
+}
+
+/// Verifies a MET-01 group consistency checkpoint control body.
+///
+/// `expected_sender_id_hex` must be the authenticated envelope or MLS sender,
+/// never relay metadata. `signing_public` must be the Ed25519 identity key
+/// resolved from that sender's verified identity document or prekey bundle.
+/// The signer binding and signature are checked before any value is returned;
+/// the caller compares the returned group ID with the local group, so a
+/// checkpoint for another group is a divergence, not a crash.
+#[uniffi::export]
+pub fn verify_group_checkpoint(
+    body_bytes: Vec<u8>,
+    expected_sender_id_hex: String,
+    signing_public: Vec<u8>,
+) -> Result<GroupCheckpointInfo, FfiError> {
+    let sender = parse_syna_id(&expected_sender_id_hex)?;
+    let public = fixed_array::<32>(&signing_public, "checkpoint signer public key")?;
+    let body = MessageBody::from_bytes_for_sender(&body_bytes, sender)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let checkpoint = body
+        .verify_checkpoint(sender, &public)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(GroupCheckpointInfo {
+        group_id_hex: checkpoint.group_id.to_hex(),
+        epoch: checkpoint.epoch,
+        revision: checkpoint.revision,
+        event_hash_hex: hex(&checkpoint.event_hash),
+        signer_id_hex: sender.to_hex(),
+    })
 }
 
 /// Verifies one historical signed group event from the relay event history.

@@ -7,6 +7,7 @@ import com.syna.app.data.Appearance
 import com.syna.app.data.ChatMessage
 import com.syna.app.data.ChatWallpaper
 import com.syna.app.data.Contact
+import com.syna.app.data.GroupConsistency
 import com.syna.app.data.GroupEventAction
 import com.syna.app.data.GroupInviteSummary
 import com.syna.app.data.GroupPermissions
@@ -752,9 +753,7 @@ fun UiSnapshot.chatUiState(
             disabledReason = when {
                 blocked -> "You blocked this contact. Unblock them to send messages."
                 group?.consistencyDiverged == true ->
-                    "This group's history does not match the relay's checkpoint. " +
-                        "Syna paused sending so nothing is lost; compare safety " +
-                        "numbers with another member before continuing."
+                    GroupConsistency.warning(group.consistencyPeerIdHex)
                 group?.isReadOnly == true -> "This group is read-only for you."
                 else -> null
             },

@@ -317,6 +317,22 @@ data class StoredGroup(
      * later sync that agrees.
      */
     val consistencyDiverged: Boolean = false,
+    /**
+     * Peer that reported the current fork with a verified signed checkpoint,
+     * or blank when only the relay's own advertised hash mismatched. Surfaced
+     * in the warning so the user knows which safety number to compare.
+     */
+    val consistencyPeerIdHex: String = "",
+    /**
+     * Hash of the latest signed membership event this client verified for the
+     * group. It is the local half of the MET-01 checkpoint exchanged with
+     * peers; blank until the first verified group state sync.
+     */
+    val latestEventHashHex: String = "",
+    /** Event hash of the last peer checkpoint this client sent. */
+    val lastPeerCheckpointSentHashHex: String = "",
+    /** Wall-clock time of the last peer checkpoint attempt, for rate limiting. */
+    val lastPeerCheckpointSentAt: Long = 0,
 ) {
     /** True when [synaIdHex] is in the current signed member list. */
     fun hasMember(synaIdHex: String): Boolean =
