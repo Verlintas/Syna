@@ -160,7 +160,12 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   `SSLParameters.namedGroups`. Log the negotiated group; do not assume.
   Acceptance: hybrid-only client connects; X25519-only client connects; packet
   capture shows hybrid key share; pinning tests pass; no TLS 1.2; documented
-  silent-fallback/middlebox risk.
+  silent-fallback/middlebox risk. **Measured 2026-12-11 (API 30 emulator):** the
+  platform client offers only `x25519`/`secp256r1`/`secp384r1` and silently
+  falls back to `x25519`; the platform exposes no per-session group API, so the
+  group is proven by a transparent tap. Bundling `conscrypt-android` (>=2.7.0)
+  remains open, so the control stays `implemented`; see
+  [transport.md](transport.md) §3.1.
 - [ ] **PQ-09 Performance and size budget.** Benchmark ML-KEM/ML-DSA on mid-range
   devices, handshake +2–6 KB per bundle/KeyPackage and +3.3 KB per ML-DSA
   signature; set max sizes, padding buckets, and DoS limits. PQ must not become
