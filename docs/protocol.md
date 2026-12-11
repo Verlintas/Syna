@@ -907,16 +907,52 @@ observed without exchanging the log. `GroupCheckpoint::compare` returns `Match`,
 `Behind`, or `Diverged`; same epoch and revision with different hashes is
 `Diverged` and must be surfaced as a fork, not auto-resolved.
 
-The Android client does compare: after verifying a group state it computes the
-hash of the served event (`groupEventHash`, FFI) and compares it with the
-advertised `latest_event_hash`. A mismatch sets `StoredGroup.consistencyDiverged`,
-which makes the group read-only (composer disabled with an explicit warning and
-every send path refusing). A missing field cannot clear the flag; only a later
-positive match can.
+A checkpoint travels as an encrypted `MessageBody` control kind `checkpoint`
+(wire kind `7`, appended after `edit`; no existing number is reused):
 
-What it does not do yet: peers do not exchange signed checkpoints, so a relay
-that lies consistently to every client is still undetected. Do not claim
-split-view detection against a colluding relay before that exchange lands.
+```
+CheckpointBody = {
+  1: 1,                      ; MESSAGE_BODY_VERSION
+  2: 7,                      ; MessageKind::Checkpoint
+  3: null, 4: null, 5: null, ; text, attachment, profile
+  13: bstr,                  ; canonical GroupCheckpoint document, <= 256 bytes
+  14: bstr16,                ; signer Syna ID
+  15: bstr64                 ; Ed25519 signature over DS("group-checkpoint", 13)
+}
+GroupCheckpoint = {
+  1: 1,                      ; CHECKPOINT_VERSION
+  2: bstr16,                 ; group_id
+  3: u64,                    ; epoch
+  4: u64,                    ; revision
+  5: bstr32                  ; latest_event_hash
+}
+```
+
+The receiver decodes with the authenticated envelope or MLS sender
+(`from_bytes_for_sender`), rejects a body whose embedded signer differs,
+resolves the signer's Ed25519 identity document or prekey bundle, verifies the
+signature, and then compares group, epoch, revision, and event hash. A signature
+failure or missing value is "unverifiable": it cannot clear a warning.
+`Diverged` (including a checkpoint for another group) sets the same
+`consistencyDiverged` flag as a relay mismatch, names the peer in the warning,
+and blocks every send path; `Match` clears a fork reported by that same peer;
+`Behind` is informational only.
+
+**Rollout and capability gate.** The control kind is additive: an old client
+returns `UnsupportedKind` and drops the body as a control message instead of
+displaying its bytes. A sender emits checkpoints only for MLS-enabled groups,
+which require a checkpoint-capable build to create or join, and only when the
+build's conservative `PEER_CHECKPOINT_EXCHANGE_ENABLED` flag is on. Sending is
+rate-limited to one new checkpoint per group per five minutes and is skipped
+when the latest event hash was already sent.
+
+**Honesty.** Peer comparison detects a relay that shows different histories to
+different members, or rolls one back, once those members exchange checkpoints.
+It does not detect a relay that partitions every client consistently and
+prevents any comparison, and it cannot detect collusion or a compromised member
+key. It is not a transparency log, and a single client still has nothing to
+compare against. A missing or unverifiable checkpoint is never treated as a
+pass.
 
 **Group message.**
 

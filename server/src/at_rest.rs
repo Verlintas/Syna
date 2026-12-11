@@ -71,7 +71,8 @@ pub fn seal(plaintext: &[u8], passphrase: &[u8], label: &[u8]) -> Result<Vec<u8>
         return Err(AtRestError::EmptyPassphrase);
     }
     let salt = syna_core::crypto::random_bytes::<SALT_BYTES>().map_err(|_| AtRestError::Random)?;
-    let nonce = syna_core::crypto::random_bytes::<NONCE_BYTES>().map_err(|_| AtRestError::Random)?;
+    let nonce =
+        syna_core::crypto::random_bytes::<NONCE_BYTES>().map_err(|_| AtRestError::Random)?;
     let key = derive_key(passphrase, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| AtRestError::Kdf)?;
     let mut aad = Vec::with_capacity(MAGIC.len() + label.len() + 1);
@@ -96,7 +97,11 @@ pub fn seal(plaintext: &[u8], passphrase: &[u8], label: &[u8]) -> Result<Vec<u8>
 }
 
 /// Opens a sealed secret, verifying `label` and the authentication tag.
-pub fn open(sealed: &[u8], passphrase: &[u8], label: &[u8]) -> Result<Zeroizing<Vec<u8>>, AtRestError> {
+pub fn open(
+    sealed: &[u8],
+    passphrase: &[u8],
+    label: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, AtRestError> {
     if passphrase.is_empty() {
         return Err(AtRestError::EmptyPassphrase);
     }
@@ -127,8 +132,8 @@ pub fn open(sealed: &[u8], passphrase: &[u8], label: &[u8]) -> Result<Zeroizing<
 }
 
 fn derive_key(passphrase: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, AtRestError> {
-    let params = Params::new(MEMORY_KIB, ITERATIONS, PARALLELISM, Some(32))
-        .map_err(|_| AtRestError::Kdf)?;
+    let params =
+        Params::new(MEMORY_KIB, ITERATIONS, PARALLELISM, Some(32)).map_err(|_| AtRestError::Kdf)?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0_u8; 32]);
     argon2
@@ -147,7 +152,11 @@ mod tests {
     fn round_trips_and_hides_the_plaintext() {
         let secret = [0x42_u8; 32];
         let sealed = seal(&secret, b"correct horse battery staple", LABEL).unwrap();
-        assert!(!sealed.windows(4).any(|window| window == [0x42, 0x42, 0x42, 0x42]));
+        assert!(
+            !sealed
+                .windows(4)
+                .any(|window| window == [0x42, 0x42, 0x42, 0x42])
+        );
         assert_eq!(
             open(&sealed, b"correct horse battery staple", LABEL)
                 .unwrap()

@@ -763,6 +763,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_encode_edit_message(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_encode_group_checkpoint(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_encode_profile_update(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_encode_reaction_message(
@@ -820,6 +822,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_func_verify_group_admin_update(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_bootstrap_chain(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_group_checkpoint(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_group_event_chain(
     ): Int
@@ -1140,6 +1144,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_encode_edit_message(`target`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_encode_group_checkpoint(`identity`: Long,`groupIdHex`: RustBuffer.ByValue,`epoch`: Long,`revision`: Long,`eventHashHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_encode_profile_update(`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_encode_reaction_message(`target`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1197,6 +1203,8 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_func_verify_group_admin_update(`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`adminPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_group_bootstrap_chain(`groupIdHex`: RustBuffer.ByValue,`expectedOwnerIdHex`: RustBuffer.ByValue,`expectedOwnerPublic`: RustBuffer.ByValue,`events`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_verify_group_checkpoint(`bodyBytes`: RustBuffer.ByValue,`expectedSenderIdHex`: RustBuffer.ByValue,`signingPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_group_event_chain(`groupIdHex`: RustBuffer.ByValue,`events`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1377,6 +1385,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_encode_edit_message() and 0xFFFF) != 45904) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_encode_group_checkpoint() and 0xFFFF) != 35607) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_encode_profile_update() and 0xFFFF) != 59819) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1462,6 +1473,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_group_bootstrap_chain() and 0xFFFF) != 31697) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_group_checkpoint() and 0xFFFF) != 63206) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_group_event_chain() and 0xFFFF) != 51669) {
@@ -5383,6 +5397,81 @@ public object FfiConverterTypeGroupChainEventFfi: FfiConverterRustBuffer<GroupCh
 
 
 /**
+ * A verified MET-01 group consistency checkpoint.
+ *
+ * Returned only after the embedded signer matched the authenticated envelope
+ * or MLS sender, the checkpoint named the expected group, and its Ed25519
+ * signature verified against the signer's identity document.
+ */
+data class GroupCheckpointInfo (
+    /**
+     * Group ID as lowercase hex.
+     */
+    var `groupIdHex`: kotlin.String
+    ,
+    /**
+     * Membership epoch the signer observed.
+     */
+    var `epoch`: kotlin.ULong
+    ,
+    /**
+     * Membership revision the signer observed.
+     */
+    var `revision`: kotlin.ULong
+    ,
+    /**
+     * Hash of the latest signed membership event as lowercase hex.
+     */
+    var `eventHashHex`: kotlin.String
+    ,
+    /**
+     * Verified signer Syna ID as lowercase hex.
+     */
+    var `signerIdHex`: kotlin.String
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGroupCheckpointInfo: FfiConverterRustBuffer<GroupCheckpointInfo> {
+    override fun read(buf: ByteBuffer): GroupCheckpointInfo {
+        return GroupCheckpointInfo(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GroupCheckpointInfo) = (
+            FfiConverterString.allocationSize(value.`groupIdHex`) +
+            FfiConverterULong.allocationSize(value.`epoch`) +
+            FfiConverterULong.allocationSize(value.`revision`) +
+            FfiConverterString.allocationSize(value.`eventHashHex`) +
+            FfiConverterString.allocationSize(value.`signerIdHex`)
+    )
+
+    override fun write(value: GroupCheckpointInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`groupIdHex`, buf)
+            FfiConverterULong.write(value.`epoch`, buf)
+            FfiConverterULong.write(value.`revision`, buf)
+            FfiConverterString.write(value.`eventHashHex`, buf)
+            FfiConverterString.write(value.`signerIdHex`, buf)
+    }
+}
+
+
+
+/**
  * Verified metadata for one historical group membership event.
  *
  * Returned only after the event's Ed25519 signature, group binding, and the
@@ -7063,6 +7152,30 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Encodes a signed MET-01 group consistency checkpoint control body.
+         *
+         * The checkpoint is scoped to `group_id_hex` and signed by `identity`. The
+         * returned bytes are a canonical [`MessageBody`] of kind `checkpoint`; send
+         * them through the normal encrypted group channel so the relay learns nothing
+         * new. Receivers verify them with [`verify_group_checkpoint`].
+         */
+    @Throws(FfiException::class) fun `encodeGroupCheckpoint`(`identity`: LocalIdentity, `groupIdHex`: kotlin.String, `epoch`: kotlin.ULong, `revision`: kotlin.ULong, `eventHashHex`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_encode_group_checkpoint(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterString.lower(`groupIdHex`),
+        FfiConverterULong.lower(`epoch`),
+        FfiConverterULong.lower(`revision`),
+        FfiConverterString.lower(`eventHashHex`),_status)
+}
+    )
+    }
+
+
+        /**
          * Encodes a signed profile update.
          */
     @Throws(FfiException::class) fun `encodeProfileUpdate`(`identityDoc`: kotlin.ByteArray): kotlin.ByteArray {
@@ -7634,6 +7747,30 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterByteArray.lower(`expectedOwnerPublic`),
         FfiConverterSequenceTypeGroupChainEventFfi.lower(`events`),
         FfiConverterByteArray.lower(`state`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Verifies a MET-01 group consistency checkpoint control body.
+         *
+         * `expected_sender_id_hex` must be the authenticated envelope or MLS sender,
+         * never relay metadata. `signing_public` must be the Ed25519 identity key
+         * resolved from that sender's verified identity document or prekey bundle.
+         * The signer binding and signature are checked before any value is returned;
+         * the caller compares the returned group ID with the local group, so a
+         * checkpoint for another group is a divergence, not a crash.
+         */
+    @Throws(FfiException::class) fun `verifyGroupCheckpoint`(`bodyBytes`: kotlin.ByteArray, `expectedSenderIdHex`: kotlin.String, `signingPublic`: kotlin.ByteArray): GroupCheckpointInfo {
+            return FfiConverterTypeGroupCheckpointInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_group_checkpoint(
+
+
+        FfiConverterByteArray.lower(`bodyBytes`),
+        FfiConverterString.lower(`expectedSenderIdHex`),
+        FfiConverterByteArray.lower(`signingPublic`),_status)
 }
     )
     }

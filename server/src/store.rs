@@ -2010,10 +2010,7 @@ pub(crate) fn load_or_create_server_seed(connection: &Connection) -> Result<[u8;
         params![sealed.as_slice()],
     )?;
     // Remove the plaintext copy only after the sealed value is durable.
-    connection.execute(
-        "DELETE FROM server_meta WHERE key = 'server_seed'",
-        [],
-    )?;
+    connection.execute("DELETE FROM server_meta WHERE key = 'server_seed'", [])?;
     Ok(seed)
 }
 
@@ -10694,7 +10691,11 @@ mod seed_protection_tests {
         }
     }
 
-    fn write_passphrase(directory: &std::path::Path, name: &str, value: &str) -> std::path::PathBuf {
+    fn write_passphrase(
+        directory: &std::path::Path,
+        name: &str,
+        value: &str,
+    ) -> std::path::PathBuf {
         let path = directory.join(name);
         let mut file = std::fs::OpenOptions::new()
             .create(true)

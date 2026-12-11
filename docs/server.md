@@ -153,6 +153,16 @@ server seed and a full-length digest; they remain in old databases, are
 meaningless for correlation, and are not migrated (a migration would have to
 retain the linking property to be useful).
 
+**Server identity seed at rest (SRV-09).** With
+`SYNA_SERVER_SEED_PASSPHRASE_FILE` set, `server_meta.server_seed` is replaced by
+`server_seed_sealed` (Argon2id 64 MiB/t=3/p=1 → AES-256-GCM, label-bound AAD).
+The plaintext row is deleted only after the sealed value is durable, and a
+missing or wrong passphrase fails closed instead of regenerating the identity.
+A world-readable or foreign-owned passphrase file is rejected. This is
+defence against a stolen database file; a running relay holds the seed in
+memory, so volume encryption and an OS keychain/TPM remain the stronger
+options (tracked in the same control).
+
 **Argon2id parameter storage.** Invite and group-invite verifiers record the
 cost (`kdf_memory_kib`, `kdf_iterations`, `kdf_parallelism`) they were created
 with, so a future cost bump still verifies codes issued before it. Verification

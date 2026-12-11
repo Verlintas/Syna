@@ -650,7 +650,10 @@ fn start_upload(state: &Arc<AppState>, blob_id: String, upload_token: String) ->
 }
 
 async fn wait_started(upload: &mut HeldUpload) {
-    tokio::time::timeout(Duration::from_secs(5), upload.started.recv())
+    // Generous bound: the full workspace runs test binaries in parallel, so a
+    // loaded host can take seconds to poll the first body frame. The assertion
+    // is that the request starts at all, not that it starts within 5 s.
+    tokio::time::timeout(Duration::from_secs(30), upload.started.recv())
         .await
         .expect("upload did not start")
         .expect("upload start signal");

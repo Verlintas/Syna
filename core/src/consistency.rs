@@ -30,6 +30,20 @@ use thiserror::Error;
 
 /// Version of the checkpoint wire format.
 pub const CHECKPOINT_VERSION: u64 = 1;
+/// Maximum canonical checkpoint document size carried in a control message.
+///
+/// A checkpoint is a fixed-shape map well below this bound; the limit keeps a
+/// hostile peer from turning a control body into an allocation primitive.
+pub const MAX_CHECKPOINT_BYTES: usize = 256;
+/// Conservative rollout gate for peer checkpoint exchange.
+///
+/// Old clients decode an unknown message kind as
+/// [`crate::message_body::MessageBodyError::UnsupportedKind`] and drop the
+/// control body instead of displaying it, so the exchange is additive. A
+/// deployment still only emits checkpoints for MLS-enabled groups, where every
+/// member must run a build that understands MLS; this flag lets an operator
+/// turn the exchange off without a wire-format change.
+pub const PEER_CHECKPOINT_EXCHANGE_ENABLED: bool = true;
 /// Domain label for the checkpoint hash and signature.
 const CHECKPOINT_LABEL: &str = "group-checkpoint";
 const CHECKPOINT_KEYS: &[u64] = &[1, 2, 3, 4, 5];
@@ -102,11 +116,18 @@ impl GroupCheckpoint {
 
     /// Encodes the checkpoint as canonical CBOR.
     pub fn to_bytes(&self) -> Result<Vec<u8>, CheckpointError> {
-        Ok(cbor::encode(&self.to_value()?)?)
+        let bytes = cbor::encode(&self.to_value()?)?;
+        if bytes.len() > MAX_CHECKPOINT_BYTES {
+            return Err(CheckpointError::Malformed);
+        }
+        Ok(bytes)
     }
 
     /// Decodes a checkpoint from canonical CBOR.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CheckpointError> {
+        if bytes.len() > MAX_CHECKPOINT_BYTES {
+            return Err(CheckpointError::Malformed);
+        }
         let value = cbor::decode(bytes)?;
         if cbor::require_uint(&value, 1)? != CHECKPOINT_VERSION {
             return Err(CheckpointError::UnsupportedVersion);

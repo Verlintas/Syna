@@ -28,6 +28,7 @@ import com.syna.core.setGroupMemberRole
 import com.syna.core.transferGroupOwner
 import com.syna.core.updateGroupAvatar
 import com.syna.core.verifyGroupAdminUpdate
+import com.syna.core.verifyGroupCheckpoint
 import com.syna.core.verifyGroupTransferUpdate
 import com.syna.core.verifyGroupBootstrapChain
 import com.syna.core.verifyGroupEventChain
@@ -37,6 +38,7 @@ import com.syna.core.decodeMessageBodyForSender
 import com.syna.core.decodeGroupEventInfo
 import com.syna.core.encodeAttachmentMessage
 import com.syna.core.encodeEditMessage
+import com.syna.core.encodeGroupCheckpoint
 import com.syna.core.encodeProfileUpdate
 import com.syna.core.encodeReactionMessage
 import com.syna.core.encodeTextMessage
@@ -4703,10 +4705,12 @@ class SynaRepository(context: Context) {
 
     /**
      * Compares the relay's advertised checkpoint with the event it served
-     * (MET-01) and stores the verdict on the group.
+     * (MET-01), stores the local latest event hash, and applies the verdict.
      *
      * A mismatch means two relay answers disagree about group history. Syna
-     * pauses sending and keeps local history; it never picks a winner.
+     * pauses sending and keeps local history; it never picks a winner. A relay
+     * match must not clear a fork that a signed peer checkpoint reported, so a
+     * peer-origin flag survives until that peer's next checkpoint agrees.
      */
     private fun applyGroupConsistencyLocked(
         groupIdHex: String,
@@ -4719,15 +4723,254 @@ class SynaRepository(context: Context) {
                 runCatching { groupEventHash(encoded.base64UrlBytes()) }.getOrNull()
             }
         val group = current.groupFor(groupIdHex) ?: return
-        val updated = GroupConsistency.refresh(
-            current = group.consistencyDiverged,
-            comparison = GroupConsistency.matches(advertised, servedHash),
-        )
-        if (updated == group.consistencyDiverged) return
+        val comparison = GroupConsistency.matches(advertised, servedHash)
+        val relayDiverged = when (comparison) {
+            null -> group.consistencyDiverged
+            // A peer-reported fork stays until that peer's checkpoint agrees.
+            true -> group.consistencyDiverged && group.consistencyPeerIdHex.isNotBlank()
+            false -> true
+        }
+        val peerId = if (comparison == false) "" else group.consistencyPeerIdHex
+        val latestHash = servedHash ?: group.latestEventHashHex
+        if (relayDiverged == group.consistencyDiverged &&
+            peerId == group.consistencyPeerIdHex &&
+            latestHash == group.latestEventHashHex
+        ) {
+            return
+        }
         current = current.copy(
             groups = current.groups.map {
                 if (it.groupIdHex == group.groupIdHex) {
-                    it.copy(consistencyDiverged = updated)
+                    it.copy(
+                        consistencyDiverged = relayDiverged,
+                        consistencyPeerIdHex = peerId,
+                        latestEventHashHex = latestHash,
+                    )
+                } else {
+                    it
+                }
+            },
+        )
+        persistLocked()
+        publishLocked()
+        if (relayDiverged && BuildConfig.DEBUG) {
+            Log.w(TAG, "Group checkpoint mismatch; sending paused for $groupIdHex")
+        }
+    }
+
+    /**
+     * Exchanges a signed MET-01 checkpoint after a verified membership sync.
+     *
+     * The body is an encrypted group control message, so the relay learns
+     * nothing new. Sending is best-effort and rate-limited: at most one new
+     * checkpoint per group per five minutes, and never for a hash already sent.
+     * The group must be MLS-enabled, which implies the members run a build that
+     * understands the additive `checkpoint` message kind.
+     */
+    private suspend fun maybeSendPeerCheckpointLocked(
+        client: SynaApi,
+        identity: LocalIdentity,
+        groupIdHex: String,
+    ) {
+        if (!GroupConsistency.CHECKPOINT_EXCHANGE_ENABLED) return
+        val group = current.groupFor(groupIdHex) ?: return
+        if (group.left || group.isEnded || !group.mlsEnabled) return
+        val eventHash = group.latestEventHashHex
+        if (eventHash.isBlank() ||
+            eventHash.equals(group.lastPeerCheckpointSentHashHex, ignoreCase = true)
+        ) {
+            return
+        }
+        val now = nowMs()
+        if (group.lastPeerCheckpointSentAt > 0 &&
+            now - group.lastPeerCheckpointSentAt < GroupConsistency.CHECKPOINT_MIN_INTERVAL_MS
+        ) {
+            return
+        }
+        val bodyBytes = runCatching {
+            encodeGroupCheckpoint(
+                identity = identity,
+                groupIdHex = group.groupIdHex,
+                epoch = group.epoch.coerceAtLeast(0).toULong(),
+                revision = group.revision.coerceAtLeast(0).toULong(),
+                eventHashHex = eventHash,
+            )
+        }.getOrElse { failure ->
+            if (BuildConfig.DEBUG) {
+                Log.w(TAG, "Could not encode peer checkpoint for $groupIdHex", failure)
+            }
+            return
+        }
+        try {
+            sendGroupCheckpointLocked(
+                client = client,
+                identity = identity,
+                group = group,
+                bodyBytes = bodyBytes,
+            )
+        } finally {
+            bodyBytes.wipe()
+        }
+    }
+
+    /**
+     * Sends one checkpoint control body over MLS without adding a chat row.
+     *
+     * The MLS ratchet advances before the ciphertext leaves the device, so the
+     * state is persisted first, exactly like a normal group send. Failures are
+     * best-effort: the surrounding group sync is never failed because the
+     * relay refused an optional checkpoint.
+     */
+    private suspend fun sendGroupCheckpointLocked(
+        client: SynaApi,
+        identity: LocalIdentity,
+        group: StoredGroup,
+        bodyBytes: ByteArray,
+    ) {
+        val handle = mls ?: return
+        val sendServerId = current.serverIdHex
+        withBusyLocked {
+            try {
+                ensureAuthLocked(client, identity)
+                if (current.pendingMlsSends.any { it.groupIdHex == group.groupIdHex }) return@withBusyLocked
+                handle.selectGroup(group.groupIdHex.hexToBytes())
+                val ciphertext = try {
+                    handle.createMessage(identity, bodyBytes)
+                } finally {
+                    bodyBytes.wipe()
+                }
+                val protocolId = secureRandomBytes(16).toHex()
+                val epoch = handle.epoch().toLong()
+                val sentAt = nowMs()
+                current = current.copy(
+                    mlsState = captureMlsStateLocked(),
+                    groups = current.groups.map {
+                        if (it.groupIdHex == group.groupIdHex) {
+                            it.copy(
+                                mlsEpoch = epoch,
+                                lastPeerCheckpointSentHashHex = group.latestEventHashHex,
+                                lastPeerCheckpointSentAt = sentAt,
+                            )
+                        } else {
+                            it
+                        }
+                    },
+                )
+                persistLocked()
+                publishLocked()
+                val sendToken = current.token
+                mutex.unlock()
+                val result = try {
+                    client.sendGroupMlsMessage(
+                        groupIdHex = group.groupIdHex,
+                        ciphertext = ciphertext,
+                        epoch = epoch,
+                        kind = "application",
+                        messageId = protocolId,
+                        token = sendToken,
+                    )
+                } finally {
+                    withContext(NonCancellable) { mutex.lock() }
+                }
+                if (current.serverIdHex.equals(sendServerId, ignoreCase = true)) {
+                    current = current.copy(
+                        groups = current.groups.map {
+                            if (it.groupIdHex == group.groupIdHex) {
+                                it.copy(mlsLastSeq = maxOf(it.mlsLastSeq, result.seq))
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                    persistLocked()
+                    publishLocked()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!current.serverIdHex.equals(sendServerId, ignoreCase = true)) throw failure
+                // Record the attempt so a flapping relay cannot cause a
+                // checkpoint storm, but never fail the surrounding sync.
+                current = current.copy(
+                    groups = current.groups.map {
+                        if (it.groupIdHex == group.groupIdHex) {
+                            it.copy(lastPeerCheckpointSentAt = nowMs())
+                        } else {
+                            it
+                        }
+                    },
+                )
+                persistLocked()
+                publishLocked()
+                if (BuildConfig.DEBUG) {
+                    Log.w(TAG, "Peer checkpoint send failed for ${group.groupIdHex}", failure)
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies one peer checkpoint and compares it with local group state.
+     *
+     * The signer public key comes from the member's verified identity document
+     * or prekey bundle; the relay's labels are never trusted. A malformed or
+     * unverifiable body is ignored and cannot clear an existing warning.
+     */
+    private suspend fun applyPeerCheckpointLocked(
+        client: SynaApi,
+        groupIdHex: String,
+        senderIdHex: String,
+        plaintext: ByteArray,
+    ) {
+        val group = current.groupFor(groupIdHex) ?: return
+        val signerPublic = resolveGroupSignerPublicLocked(client, senderIdHex) ?: return
+        val peer = try {
+            verifyGroupCheckpoint(
+                bodyBytes = plaintext,
+                expectedSenderIdHex = senderIdHex,
+                signingPublic = signerPublic,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (BuildConfig.DEBUG) {
+                Log.w(TAG, "Peer checkpoint could not be verified for $groupIdHex", failure)
+            }
+            return
+        } finally {
+            signerPublic.wipe()
+        }
+        val peerEpoch = peer.epoch.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+        val peerRevision = peer.revision.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+        val verdict = GroupConsistency.peerVerdict(
+            localGroupIdHex = group.groupIdHex,
+            localEpoch = group.epoch,
+            localRevision = group.revision,
+            localEventHashHex = group.latestEventHashHex,
+            peerGroupIdHex = peer.groupIdHex,
+            peerEpoch = peerEpoch,
+            peerRevision = peerRevision,
+            peerEventHashHex = peer.eventHashHex,
+        )
+        val updated = GroupConsistency.refreshPeer(
+            current = group.consistencyDiverged,
+            currentPeerIdHex = group.consistencyPeerIdHex,
+            verdict = verdict,
+            signerIdHex = senderIdHex,
+        )
+        val peerId = when {
+            verdict == GroupConsistency.PeerVerdict.DIVERGED -> senderIdHex
+            verdict == GroupConsistency.PeerVerdict.MATCH && !updated -> ""
+            else -> group.consistencyPeerIdHex
+        }
+        if (updated == group.consistencyDiverged && peerId == group.consistencyPeerIdHex) return
+        current = current.copy(
+            groups = current.groups.map {
+                if (it.groupIdHex == group.groupIdHex) {
+                    it.copy(
+                        consistencyDiverged = updated,
+                        consistencyPeerIdHex = peerId,
+                    )
                 } else {
                     it
                 }
@@ -4736,16 +4979,48 @@ class SynaRepository(context: Context) {
         persistLocked()
         publishLocked()
         if (updated && BuildConfig.DEBUG) {
-            Log.w(TAG, "Group checkpoint mismatch; sending paused for $groupIdHex")
+            Log.w(
+                TAG,
+                "Peer checkpoint mismatch; sending paused for $groupIdHex (peer $senderIdHex)",
+            )
         }
     }
 
-    /** Refuses to send into a group whose history does not match the relay. */
+    /**
+     * Resolves a group member's Ed25519 signing key from a verified identity
+     * document or prekey bundle. Returns null when the key cannot be trusted.
+     */
+    private suspend fun resolveGroupSignerPublicLocked(
+        client: SynaApi,
+        senderIdHex: String,
+    ): ByteArray? {
+        val contactPublic = current.contactFor(senderIdHex)
+            ?.signingPublic
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { it.base64UrlBytes() }.getOrNull() }
+            ?.takeIf { it.size == 32 }
+        if (contactPublic != null) return contactPublic
+        return runCatching {
+            val bundle = client.fetchBundle(senderIdHex, current.token)
+            val peer = try {
+                verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+            } finally {
+                bundle.wipe()
+            }
+            if (!peer.synaIdHex.equals(senderIdHex, ignoreCase = true)) {
+                peer.signingPublic.wipe()
+                null
+            } else {
+                peer.signingPublic.takeIf { it.size == 32 }
+            }
+        }.getOrNull()
+    }
+
+    /** Refuses to send into a group whose history does not match a checkpoint. */
     private fun requireGroupConsistencyLocked(groupIdHex: String) {
         val group = current.groupFor(groupIdHex) ?: return
         check(!group.consistencyDiverged) {
-            "This group's history does not match the relay's checkpoint. " +
-                "Sending is paused until it is resolved."
+            GroupConsistency.warning(group.consistencyPeerIdHex)
         }
     }
 
@@ -9328,6 +9603,11 @@ class SynaRepository(context: Context) {
                     advertised = summary.latestEventHash,
                     servedEvent = response.event,
                 )
+                maybeSendPeerCheckpointLocked(
+                    client = client,
+                    identity = id,
+                    groupIdHex = effectiveInfo.groupIdHex,
+                )
                 if (effectiveInfo.ownerIdHex.equals(id.synaIdHex())) {
                     runCatching { reconcileMlsMembershipLocked(client, id, effectiveInfo.groupIdHex) }
                         .onFailure {
@@ -9787,7 +10067,7 @@ class SynaRepository(context: Context) {
             afterSeq = group.mlsLastSeq,
             releaseStateLock = releaseStateLock,
         ) ?: return
-        applyMlsMessagesLocked(id, groupIdHex, messages)
+        applyMlsMessagesLocked(client, id, groupIdHex, messages)
     }
 
     /**
@@ -9848,7 +10128,8 @@ class SynaRepository(context: Context) {
         }
     }
 
-    private fun applyMlsMessagesLocked(
+    private suspend fun applyMlsMessagesLocked(
+        client: SynaApi,
         id: LocalIdentity,
         groupIdHex: String,
         messages: List<GroupMessageDto>,
@@ -9943,7 +10224,14 @@ class SynaRepository(context: Context) {
                                         "Unsupported group message body.",
                                     )
                                 }
-                                if (decoded?.kind == "reaction") {
+                                if (decoded?.kind == "checkpoint") {
+                                    applyPeerCheckpointLocked(
+                                        client = client,
+                                        groupIdHex = groupIdHex,
+                                        senderIdHex = mlsSender,
+                                        plaintext = plaintext,
+                                    )
+                                } else if (decoded?.kind == "reaction") {
                                     if (applyIncomingReactionLocked(
                                             chatIdHex = groupIdHex,
                                             senderIdHex = mlsSender,

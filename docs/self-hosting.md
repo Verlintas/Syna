@@ -165,6 +165,32 @@ sudo journalctl -u syna -f
 curl --fail --silent https://relay.example.net:8443/healthz
 ```
 
+### Sealing the server identity seed
+
+The relay's Ed25519 seed lives in `syna.db` (`server_meta.server_seed`). To
+protect it from a stolen database file, backup, or VM snapshot, set
+`SYNA_SERVER_SEED_PASSPHRASE_FILE` to a passphrase file before the first start
+with that setting:
+
+```sh
+sudo install -m 0600 -o syna -g syna /dev/null /etc/syna/seed.pass
+sudo sh -c 'printf "%s\n" "$(openssl rand -base64 32)" > /etc/syna/seed.pass'
+sudo chmod 0600 /etc/syna/seed.pass
+```
+
+With the variable set, the relay seals the seed with
+Argon2id (64 MiB, t=3, p=1) and AES-256-GCM, verifies the passphrase file is a
+regular 0600 file owned by the relay user, and deletes the plaintext copy. On
+the next start the same passphrase is required: a missing or wrong passphrase
+**fails closed** rather than generating a new identity, because a new seed would
+break every client pin. Losing the passphrase loses the relay identity — store
+it with the same care as the backup passphrase, and never next to the database.
+
+This protects data at rest. It does not protect a running relay (the seed is in
+memory) and it is not a substitute for volume encryption or an OS keychain/TPM.
+The TLS private key is not sealed by this setting yet; keep it on an encrypted
+volume.
+
 ### Disk encryption and key custody
 
 The relay's data directory contains the Ed25519 server identity seed, the TLS

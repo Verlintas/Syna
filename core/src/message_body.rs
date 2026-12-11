@@ -7,6 +7,8 @@
 use crate::SynaId;
 use crate::blob::{BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES, MAX_BLOB_BYTES, ciphertext_size};
 use crate::cbor::{self, CborError};
+use crate::consistency::{GroupCheckpoint, MAX_CHECKPOINT_BYTES};
+use crate::crypto;
 use crate::identity::IdentityDoc;
 use ciborium::value::Value;
 use thiserror::Error;
@@ -14,6 +16,12 @@ use zeroize::Zeroize;
 
 /// Message body version.
 pub const MESSAGE_BODY_VERSION: u64 = 1;
+/// Maximum canonical message-body size.
+///
+/// Text bodies are bounded at 16 KiB; every control document is far smaller.
+/// The cap keeps a malicious body from allocating without bound before its
+/// kind-specific limits run.
+pub const MAX_MESSAGE_BODY_BYTES: usize = 64 * 1024;
 /// Maximum text message length in Unicode scalar values.
 pub const MAX_TEXT_SCALARS: usize = 8_000;
 /// Maximum text message length in UTF-8 bytes.
@@ -47,6 +55,9 @@ const BODY_BASE_KEYS: &[u64] = &[1, 2, 3, 4, 5];
 const BODY_CHAT_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 const BODY_REACTION_KEYS: &[u64] = &[1, 2, 3, 4, 5, 9, 10];
 const BODY_EDIT_KEYS: &[u64] = &[1, 2, 3, 4, 5, 11, 12];
+// Keys 13/14/15 carry the signed MET-01 checkpoint document, signer, and
+// signature. They are new; no earlier kind may reuse them.
+const BODY_CHECKPOINT_KEYS: &[u64] = &[1, 2, 3, 4, 5, 13, 14, 15];
 const ATTACHMENT_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 const REPLY_KEYS: &[u64] = &[1, 2];
 
@@ -58,6 +69,7 @@ fn allowed_body_keys(kind: MessageKind) -> &'static [u64] {
         MessageKind::Profile => BODY_BASE_KEYS,
         MessageKind::Reaction => BODY_REACTION_KEYS,
         MessageKind::Edit => BODY_EDIT_KEYS,
+        MessageKind::Checkpoint => BODY_CHECKPOINT_KEYS,
     }
 }
 
@@ -91,6 +103,8 @@ pub enum MessageKind {
     Reaction,
     /// Encrypted text-edit control message.
     Edit,
+    /// Signed group consistency checkpoint (MET-01).
+    Checkpoint,
 }
 
 impl MessageKind {
@@ -105,6 +119,7 @@ impl MessageKind {
             Self::Profile => 4,
             Self::Reaction => 5,
             Self::Edit => 6,
+            Self::Checkpoint => 7,
         }
     }
 
@@ -118,6 +133,7 @@ impl MessageKind {
             4 => Ok(Self::Profile),
             5 => Ok(Self::Reaction),
             6 => Ok(Self::Edit),
+            7 => Ok(Self::Checkpoint),
             _ => Err(MessageBodyError::UnsupportedKind),
         }
     }
@@ -133,6 +149,7 @@ impl MessageKind {
             Self::Profile => "profile",
             Self::Reaction => "reaction",
             Self::Edit => "edit",
+            Self::Checkpoint => "checkpoint",
         }
     }
 
@@ -146,6 +163,7 @@ impl MessageKind {
             "profile" => Ok(Self::Profile),
             "reaction" => Ok(Self::Reaction),
             "edit" => Ok(Self::Edit),
+            "checkpoint" => Ok(Self::Checkpoint),
             _ => Err(MessageBodyError::UnsupportedKind),
         }
     }
@@ -305,6 +323,12 @@ pub struct MessageBody {
     pub edit_target: Option<String>,
     /// Replacement text for edit control messages.
     pub edit_text: Option<String>,
+    /// Canonical [`GroupCheckpoint`] bytes for checkpoint control messages.
+    pub checkpoint: Option<Vec<u8>>,
+    /// Syna ID of the member that signed the checkpoint.
+    pub checkpoint_signer: Option<[u8; 16]>,
+    /// Ed25519 signature over the checkpoint document.
+    pub checkpoint_signature: Option<[u8; crypto::ED25519_SIGNATURE_LEN]>,
 }
 
 /// Message-body errors.
@@ -349,6 +373,12 @@ pub enum MessageBodyError {
     /// An edit target or replacement text was invalid.
     #[error("invalid edit")]
     InvalidEdit,
+    /// A consistency checkpoint document was malformed or unverifiable.
+    #[error("invalid consistency checkpoint")]
+    InvalidCheckpoint,
+    /// A checkpoint was signed by someone other than the authenticated sender.
+    #[error("checkpoint does not belong to the authenticated sender")]
+    CheckpointSenderMismatch,
 }
 
 impl MessageBody {
@@ -369,6 +399,9 @@ impl MessageBody {
             reaction_emoji: None,
             edit_target: None,
             edit_text: None,
+            checkpoint: None,
+            checkpoint_signer: None,
+            checkpoint_signature: None,
         })
     }
 
@@ -401,6 +434,9 @@ impl MessageBody {
             reaction_emoji: None,
             edit_target: None,
             edit_text: None,
+            checkpoint: None,
+            checkpoint_signer: None,
+            checkpoint_signature: None,
         })
     }
 
@@ -423,6 +459,9 @@ impl MessageBody {
             reaction_emoji: None,
             edit_target: None,
             edit_text: None,
+            checkpoint: None,
+            checkpoint_signer: None,
+            checkpoint_signature: None,
         })
     }
 
@@ -444,6 +483,9 @@ impl MessageBody {
             reaction_emoji: Some(emoji.to_owned()),
             edit_target: None,
             edit_text: None,
+            checkpoint: None,
+            checkpoint_signer: None,
+            checkpoint_signature: None,
         };
         body.validate()?;
         Ok(body)
@@ -469,16 +511,97 @@ impl MessageBody {
             reaction_emoji: None,
             edit_target: Some(target.to_owned()),
             edit_text: Some(text.to_owned()),
+            checkpoint: None,
+            checkpoint_signer: None,
+            checkpoint_signature: None,
         };
         body.validate()?;
         Ok(body)
+    }
+
+    /// Constructs a signed group consistency checkpoint control message.
+    ///
+    /// The checkpoint is group-scoped and signed by `identity`; the embedded
+    /// signer is the identity's Syna ID so a receiver can resolve the right
+    /// identity document or prekey bundle. Receivers MUST decode with
+    /// [`MessageBody::from_bytes_for_sender`] and then call
+    /// [`MessageBody::verify_checkpoint`] against the authenticated sender.
+    pub fn checkpoint(
+        checkpoint: &GroupCheckpoint,
+        identity: &crate::identity::Identity,
+    ) -> Result<Self, MessageBodyError> {
+        let (signature, signer) = checkpoint
+            .sign(identity)
+            .map_err(|_| MessageBodyError::InvalidCheckpoint)?;
+        let body = Self {
+            kind: MessageKind::Checkpoint,
+            text: None,
+            attachment: None,
+            profile: None,
+            expires_in_ms: None,
+            burn_after_read_ms: None,
+            reply: None,
+            reaction_target: None,
+            reaction_emoji: None,
+            edit_target: None,
+            edit_text: None,
+            checkpoint: Some(
+                checkpoint
+                    .to_bytes()
+                    .map_err(|_| MessageBodyError::InvalidCheckpoint)?,
+            ),
+            checkpoint_signer: Some(*signer.as_bytes()),
+            checkpoint_signature: Some(signature),
+        };
+        body.validate()?;
+        Ok(body)
+    }
+
+    /// Verifies a checkpoint control body against the authenticated sender and
+    /// the signer's Ed25519 public key.
+    ///
+    /// The envelope or MLS layer authenticates `expected_sender`; this method
+    /// additionally checks the embedded signer and the signature so the relay's
+    /// labels are never trusted. Group binding is the caller's comparison: a
+    /// checkpoint for another group is [`GroupCheckpoint::compare`] `Diverged`,
+    /// not a signature failure.
+    pub fn verify_checkpoint(
+        &self,
+        expected_sender: SynaId,
+        signing_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+    ) -> Result<GroupCheckpoint, MessageBodyError> {
+        if self.kind != MessageKind::Checkpoint {
+            return Err(MessageBodyError::InvalidCheckpoint);
+        }
+        let signer = self
+            .checkpoint_signer
+            .ok_or(MessageBodyError::InvalidCheckpoint)?;
+        if SynaId::from_bytes(signer) != expected_sender {
+            return Err(MessageBodyError::CheckpointSenderMismatch);
+        }
+        let checkpoint = GroupCheckpoint::from_bytes(
+            self.checkpoint
+                .as_deref()
+                .ok_or(MessageBodyError::InvalidCheckpoint)?,
+        )
+        .map_err(|_| MessageBodyError::InvalidCheckpoint)?;
+        let signature = self
+            .checkpoint_signature
+            .ok_or(MessageBodyError::InvalidCheckpoint)?;
+        checkpoint
+            .verify(signing_public, &signature)
+            .map_err(|_| MessageBodyError::InvalidCheckpoint)?;
+        Ok(checkpoint)
     }
 
     /// Applies or clears a disappearing-message lifetime.
     pub fn with_expiry(mut self, expires_in_ms: Option<u64>) -> Result<Self, MessageBodyError> {
         if matches!(
             self.kind,
-            MessageKind::Profile | MessageKind::Reaction | MessageKind::Edit
+            MessageKind::Profile
+                | MessageKind::Reaction
+                | MessageKind::Edit
+                | MessageKind::Checkpoint
         ) && expires_in_ms.is_some()
         {
             return Err(MessageBodyError::Invalid);
@@ -498,7 +621,10 @@ impl MessageBody {
     ) -> Result<Self, MessageBodyError> {
         if matches!(
             self.kind,
-            MessageKind::Profile | MessageKind::Reaction | MessageKind::Edit
+            MessageKind::Profile
+                | MessageKind::Reaction
+                | MessageKind::Edit
+                | MessageKind::Checkpoint
         ) && burn_after_read_ms.is_some()
         {
             return Err(MessageBodyError::Invalid);
@@ -515,7 +641,10 @@ impl MessageBody {
     pub fn with_reply(mut self, reply: Option<ReplyRef>) -> Result<Self, MessageBodyError> {
         if matches!(
             self.kind,
-            MessageKind::Profile | MessageKind::Reaction | MessageKind::Edit
+            MessageKind::Profile
+                | MessageKind::Reaction
+                | MessageKind::Edit
+                | MessageKind::Checkpoint
         ) && reply.is_some()
         {
             return Err(MessageBodyError::InvalidReply);
@@ -595,6 +724,15 @@ impl MessageBody {
         if let Some(text) = &self.edit_text {
             entries.push((12, cbor::text(text)));
         }
+        if let Some(checkpoint) = &self.checkpoint {
+            entries.push((13, cbor::bytes(checkpoint)));
+        }
+        if let Some(signer) = &self.checkpoint_signer {
+            entries.push((14, cbor::bytes(signer)));
+        }
+        if let Some(signature) = &self.checkpoint_signature {
+            entries.push((15, cbor::bytes(signature)));
+        }
         let mut value = cbor::map(entries)?;
         let encoded = cbor::encode(&value);
         // The attachment key is secret; wipe the CBOR value's copy even when
@@ -605,6 +743,9 @@ impl MessageBody {
 
     /// Decodes a canonical message body.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MessageBodyError> {
+        if bytes.len() > MAX_MESSAGE_BODY_BYTES {
+            return Err(MessageBodyError::TooLarge);
+        }
         let mut value = cbor::decode(bytes)?;
         let decoded = Self::from_value(&value);
         // The decoded value owns a copy of any attachment key. The returned
@@ -635,6 +776,14 @@ impl MessageBody {
                 IdentityDoc::from_bytes(document).map_err(|_| MessageBodyError::InvalidProfile)?;
             if document.syna_id() != expected_sender {
                 return Err(MessageBodyError::ProfileSenderMismatch);
+            }
+        }
+        if body.kind == MessageKind::Checkpoint {
+            let signer = body
+                .checkpoint_signer
+                .ok_or(MessageBodyError::InvalidCheckpoint)?;
+            if SynaId::from_bytes(signer) != expected_sender {
+                return Err(MessageBodyError::CheckpointSenderMismatch);
             }
         }
         Ok(body)
@@ -705,6 +854,31 @@ impl MessageBody {
         let reaction_emoji = cbor::optional_text(value, 10)?.map(str::to_owned);
         let edit_target = cbor::optional_text(value, 11)?.map(str::to_owned);
         let edit_text = cbor::optional_text(value, 12)?.map(str::to_owned);
+        let checkpoint = match cbor::get(value, 13) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bytes(bytes)) => Some(bytes.clone()),
+            Some(_) => return Err(MessageBodyError::InvalidCheckpoint),
+        };
+        let checkpoint_signer = match cbor::get(value, 14) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bytes(bytes)) => Some(
+                bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| MessageBodyError::InvalidCheckpoint)?,
+            ),
+            Some(_) => return Err(MessageBodyError::InvalidCheckpoint),
+        };
+        let checkpoint_signature = match cbor::get(value, 15) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bytes(bytes)) => Some(
+                bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| MessageBodyError::InvalidCheckpoint)?,
+            ),
+            Some(_) => return Err(MessageBodyError::InvalidCheckpoint),
+        };
         let body = Self {
             kind,
             text,
@@ -717,6 +891,9 @@ impl MessageBody {
             reaction_emoji,
             edit_target,
             edit_text,
+            checkpoint,
+            checkpoint_signer,
+            checkpoint_signature,
         };
         body.validate()?;
         Ok(body)
@@ -758,6 +935,13 @@ impl MessageBody {
             && (self.edit_target.is_some() || self.edit_text.is_some())
         {
             return Err(MessageBodyError::InvalidEdit);
+        }
+        if self.kind != MessageKind::Checkpoint
+            && (self.checkpoint.is_some()
+                || self.checkpoint_signer.is_some()
+                || self.checkpoint_signature.is_some())
+        {
+            return Err(MessageBodyError::InvalidCheckpoint);
         }
         match self.kind {
             MessageKind::Text => {
@@ -845,6 +1029,33 @@ impl MessageBody {
                     .ok_or(MessageBodyError::InvalidEdit)?;
                 if !text_within_limits(text) {
                     return Err(MessageBodyError::InvalidEdit);
+                }
+            }
+            MessageKind::Checkpoint => {
+                if self.text.is_some()
+                    || self.attachment.is_some()
+                    || self.profile.is_some()
+                    || self.expires_in_ms.is_some()
+                    || self.burn_after_read_ms.is_some()
+                    || self.reply.is_some()
+                    || self.reaction_target.is_some()
+                    || self.reaction_emoji.is_some()
+                    || self.edit_target.is_some()
+                    || self.edit_text.is_some()
+                {
+                    return Err(MessageBodyError::InvalidCheckpoint);
+                }
+                let bytes = self
+                    .checkpoint
+                    .as_deref()
+                    .ok_or(MessageBodyError::InvalidCheckpoint)?;
+                if bytes.is_empty() || bytes.len() > MAX_CHECKPOINT_BYTES {
+                    return Err(MessageBodyError::InvalidCheckpoint);
+                }
+                GroupCheckpoint::from_bytes(bytes)
+                    .map_err(|_| MessageBodyError::InvalidCheckpoint)?;
+                if self.checkpoint_signer.is_none() || self.checkpoint_signature.is_none() {
+                    return Err(MessageBodyError::InvalidCheckpoint);
                 }
             }
         }
@@ -1717,6 +1928,188 @@ mod tests {
         assert!(matches!(
             MessageBody::from_value(&value),
             Err(MessageBodyError::UnsupportedVersion)
+        ));
+    }
+
+    #[test]
+    fn checkpoint_round_trip_and_wire_fields() {
+        use crate::group::GroupId;
+        use crate::identity::Identity;
+
+        let identity = Identity::generate().unwrap();
+        let group_id = GroupId::from_bytes([3_u8; 16]);
+        let checkpoint = GroupCheckpoint::new(group_id, 4, 2, [0xAB_u8; 32]);
+        let body = MessageBody::checkpoint(&checkpoint, &identity).unwrap();
+        assert_eq!(body.kind, MessageKind::Checkpoint);
+        assert_eq!(MessageKind::Checkpoint.as_u64(), 7);
+        assert_eq!(MessageKind::Checkpoint.as_str(), "checkpoint");
+        assert_eq!(
+            MessageKind::parse("checkpoint").unwrap(),
+            MessageKind::Checkpoint
+        );
+
+        let encoded = body.to_bytes().unwrap();
+        assert!(encoded.len() < 512, "checkpoint control body stays small");
+        let decoded = MessageBody::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded.kind, MessageKind::Checkpoint);
+        assert_eq!(
+            decoded
+                .verify_checkpoint(identity.syna_id(), &identity.signing_public())
+                .unwrap(),
+            checkpoint
+        );
+
+        let value = cbor::decode(&encoded).unwrap();
+        assert_eq!(cbor::require_uint(&value, 2).unwrap(), 7);
+        assert_eq!(
+            cbor::require_bytes(&value, 13).unwrap().len(),
+            checkpoint.to_bytes().unwrap().len()
+        );
+        assert_eq!(cbor::require_bytes(&value, 14).unwrap().len(), 16);
+        assert_eq!(cbor::require_bytes(&value, 15).unwrap().len(), 64);
+        // Re-encoding is canonical.
+        assert_eq!(decoded.to_bytes().unwrap(), encoded);
+    }
+
+    #[test]
+    fn checkpoint_binds_sender_and_compares_groups() {
+        use crate::group::GroupId;
+        use crate::identity::Identity;
+
+        let alice = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        let group = GroupId::from_bytes([3_u8; 16]);
+        let other_group = GroupId::from_bytes([4_u8; 16]);
+        let checkpoint = GroupCheckpoint::new(group, 1, 1, [1_u8; 32]);
+        let encoded = MessageBody::checkpoint(&checkpoint, &alice)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+
+        let body = MessageBody::from_bytes_for_sender(&encoded, alice.syna_id()).unwrap();
+        let verified = body
+            .verify_checkpoint(alice.syna_id(), &alice.signing_public())
+            .unwrap();
+        assert_eq!(
+            verified.compare(&GroupCheckpoint::new(other_group, 1, 1, [1_u8; 32])),
+            crate::consistency::CheckpointVerdict::Diverged
+        );
+        assert!(matches!(
+            MessageBody::from_bytes_for_sender(&encoded, bob.syna_id()),
+            Err(MessageBodyError::CheckpointSenderMismatch)
+        ));
+        assert!(matches!(
+            body.verify_checkpoint(alice.syna_id(), &bob.signing_public()),
+            Err(MessageBodyError::InvalidCheckpoint)
+        ));
+    }
+
+    #[test]
+    fn checkpoint_rejects_tampered_document_and_signature() {
+        use crate::group::GroupId;
+        use crate::identity::Identity;
+
+        let identity = Identity::generate().unwrap();
+        let group = GroupId::from_bytes([5_u8; 16]);
+        let checkpoint = GroupCheckpoint::new(group, 2, 1, [0x22_u8; 32]);
+        let encoded = MessageBody::checkpoint(&checkpoint, &identity)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+
+        let mut tampered_document = MessageBody::from_bytes(&encoded).unwrap();
+        let mut document = tampered_document.checkpoint.clone().unwrap();
+        let last = document.len() - 1;
+        document[last] ^= 0x01;
+        tampered_document.checkpoint = Some(document);
+        assert!(matches!(
+            tampered_document.verify_checkpoint(identity.syna_id(), &identity.signing_public()),
+            Err(MessageBodyError::InvalidCheckpoint)
+        ));
+
+        let mut tampered_signature = MessageBody::from_bytes(&encoded).unwrap();
+        let mut signature = tampered_signature.checkpoint_signature.unwrap();
+        signature[0] ^= 0x01;
+        tampered_signature.checkpoint_signature = Some(signature);
+        assert!(matches!(
+            tampered_signature.verify_checkpoint(identity.syna_id(), &identity.signing_public()),
+            Err(MessageBodyError::InvalidCheckpoint)
+        ));
+
+        // A body whose checkpoint document outgrows the fixed bound is rejected
+        // before any signature work.
+        let mut oversized = MessageBody::from_bytes(&encoded).unwrap();
+        oversized.checkpoint = Some(vec![0_u8; MAX_CHECKPOINT_BYTES + 1]);
+        assert!(matches!(
+            oversized.validate(),
+            Err(MessageBodyError::InvalidCheckpoint)
+        ));
+    }
+
+    #[test]
+    fn a_forged_checkpoint_from_another_signer_never_verifies() {
+        use crate::group::GroupId;
+        use crate::identity::Identity;
+
+        let group = GroupId::from_bytes([9_u8; 16]);
+        for seed in 0..8_u8 {
+            let signer = Identity::generate().unwrap();
+            let attacker = Identity::generate().unwrap();
+            let checkpoint = GroupCheckpoint::new(group, u64::from(seed), 1, [seed; 32]);
+            let encoded = MessageBody::checkpoint(&checkpoint, &signer)
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            let body = MessageBody::from_bytes(&encoded).unwrap();
+            assert!(
+                body.verify_checkpoint(signer.syna_id(), &attacker.signing_public())
+                    .is_err()
+            );
+            assert!(
+                body.verify_checkpoint(attacker.syna_id(), &attacker.signing_public())
+                    .is_err()
+            );
+            assert!(
+                body.verify_checkpoint(signer.syna_id(), &signer.signing_public())
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn checkpoint_fields_are_rejected_on_other_kinds_and_new_kinds_fail_closed() {
+        use crate::group::GroupId;
+        use crate::identity::Identity;
+
+        let identity = Identity::generate().unwrap();
+        let checkpoint = GroupCheckpoint::new(GroupId::from_bytes([1_u8; 16]), 1, 1, [1_u8; 32]);
+        let body = MessageBody::checkpoint(&checkpoint, &identity).unwrap();
+
+        let mut text = MessageBody::text("hello").unwrap();
+        text.checkpoint = body.checkpoint.clone();
+        text.checkpoint_signer = body.checkpoint_signer;
+        text.checkpoint_signature = body.checkpoint_signature;
+        assert!(matches!(
+            text.validate(),
+            Err(MessageBodyError::InvalidCheckpoint)
+        ));
+
+        // Kind 8 and later remain unknown so an old or newer peer drops them.
+        assert!(matches!(
+            MessageKind::from_u64(8),
+            Err(MessageBodyError::UnsupportedKind)
+        ));
+        let value = cbor::map(vec![
+            (1, cbor::uint(MESSAGE_BODY_VERSION)),
+            (2, cbor::uint(8)),
+            (3, Value::Null),
+            (4, Value::Null),
+            (5, Value::Null),
+        ])
+        .unwrap();
+        assert!(matches!(
+            MessageBody::from_value(&value),
+            Err(MessageBodyError::UnsupportedKind)
         ));
     }
 }

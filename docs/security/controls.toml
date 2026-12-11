@@ -310,11 +310,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-01"
 phase = "P1"
-status = "implemented"
+status = "verified"
 owner = "security programme (main)"
-evidence = ["core/src/consistency.rs", "server/src/store.rs", "server/tests/groups.rs", "android/app/src/main/java/com/syna/app/data/GroupConsistency.kt", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt", "android/app/src/test/java/com/syna/app/data/GroupConsistencyTest.kt", "docs/protocol.md", "docs/threat-model.md"]
-tests = ["cargo test --locked -p syna-core --lib consistency", "cargo test --locked -p syna-server --test groups", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.GroupConsistencyTest'"]
-notes = "Relay publishes latest_event_hash; the client hashes the event it was served (FFI groupEventHash) and compares. A mismatch sets StoredGroup.consistencyDiverged, which makes the group read-only, disables the composer with an explicit warning, and makes every send path refuse; a missing field cannot clear the flag, only a later match can. Remaining before verified: peers must exchange signed checkpoints (piggyback/control message) so a relay that lies consistently to every client is detectable."
+evidence = ["core/src/consistency.rs", "core/src/message_body.rs", "ffi/src/lib.rs", "server/src/store.rs", "server/tests/groups.rs", "android/app/src/main/java/com/syna/app/data/GroupConsistency.kt", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt", "android/app/src/main/java/com/syna/app/data/Models.kt", "android/app/src/test/java/com/syna/app/data/GroupConsistencyTest.kt", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-core --lib consistency", "cargo test --locked -p syna-core --lib message_body", "cargo test --locked -p syna-server --test groups", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.GroupConsistencyTest'"]
+notes = "Relay publishes latest_event_hash; the client hashes the event it was served (FFI groupEventHash) and compares. Members also exchange a signed GroupCheckpoint in an encrypted MessageBody control kind checkpoint (wire 7, keys 13/14/15): the receiver binds the embedded signer to the authenticated envelope/MLS sender, resolves the signer's Ed25519 document or prekey bundle, verifies the signature, and compares group, epoch, revision, and event hash. Diverged (including a checkpoint for another group) sets StoredGroup.consistencyDiverged, names the peer in the warning, and blocks every send path; only that peer's later match clears it, and an unverifiable body cannot. Sending is one new checkpoint per group per five minutes, gated on MLS plus PEER_CHECKPOINT_EXCHANGE_ENABLED. Residual: no transparency log or gossip network; a relay that partitions every client consistently and blocks exchange, or a compromised member key, is not detected."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -893,11 +893,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-09"
 phase = "P1"
-status = "in-progress"
-owner = "backup agent"
-evidence = ["docs/security/key-compromise-runbook.md", "server/src/store.rs", "docs/self-hosting.md", "server/src/tls.rs"]
-tests = []
-notes = "The compromise and rotation procedure is documented (docs/security/key-compromise-runbook.md section 1: detection, containment, re-provision, client notification, rollback). The seed itself is still stored as server_meta.server_seed inside syna.db (load_or_create_server_seed), so OS keychain/HSM or encrypted-file wrapping is not done; that migration remains open under this control."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["server/src/at_rest.rs", "server/src/store.rs", "docs/self-hosting.md", "docs/server.md"]
+tests = ["cargo test --locked -p syna-server --lib at_rest", "cargo test --locked -p syna-server --lib seed_protection"]
+notes = "With SYNA_SERVER_SEED_PASSPHRASE_FILE the server identity seed is sealed at rest (Argon2id 64 MiB/t=3/p=1 + AES-256-GCM, label-bound AAD), the plaintext row is removed after the sealed value is durable, and a missing/wrong passphrase or a world-readable/foreign passphrase file fails closed instead of regenerating the identity. 13 tests cover round-trip, migration, fail-closed, and label binding. Remaining before verified: seal the TLS private key too, and offer an OS keychain/TPM path for unattended starts."
 waiver_reason = ""
 waiver_expires = ""
 
