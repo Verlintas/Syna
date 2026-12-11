@@ -254,7 +254,7 @@ lost, the backup passphrase and server identity key are the only recovery materi
 |---|---|---|
 | Forged add/remove/role event | Actor Ed25519 signature; role authorization against prior epoch; `prev_hash` chain; client verification | Compromised owner/admin key can forge |
 | Replay of old membership event | Monotonic epoch, previous-hash and membership-hash checks; duplicate epochs rejected | Server can withhold events and cause stale state |
-| Rollback/fork | One event per epoch; conflicting epoch marks group `FORKED` and stops sending | No transparency log; server can partition |
+| Rollback/fork | One event per epoch; conflicting epoch marks group `FORKED` and stops sending; the relay publishes a `latest_event_hash` checkpoint, and a signed `GroupCheckpoint` lets peers compare views | No transparency log; a relay that partitions every client consistently is undetected until clients exchange checkpoints |
 | Admin impersonation | Names are not authoritative; UI shows Syna ID/safety number; role badges only from verified events | Users may not verify; screenshots mislead |
 | Removed member reads future messages | Sender removes member before fan-out; pairwise encryption excludes them; no group key | Sender-enforced, not cryptographic revocation; past messages/file keys remain |
 | Fan-out metadata | Size buckets, optional delay, self-hosting | Server sees N envelopes per group/epoch, sizes, timing, recipients; infers size/activity |

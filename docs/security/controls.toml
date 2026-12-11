@@ -310,11 +310,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-01"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Signed consistency checkpoints for groups and profiles — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/consistency.rs", "server/src/store.rs", "server/tests/groups.rs", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-core --lib consistency", "cargo test --locked -p syna-server --test groups"]
+notes = "A signed GroupCheckpoint (group_id, epoch, revision, event_hash) with Match/Behind/Diverged comparison is implemented and tested, and the relay publishes latest_event_hash in /v1/groups with a test asserting it equals the stored signed event's hash. Remaining before verified: the Android client must compare it and surface Diverged as a fork, and peers must exchange signed checkpoints (piggyback/control message) so a consistently lying relay is detectable."
 waiver_reason = ""
 waiver_expires = ""
 

@@ -455,12 +455,22 @@ async fn signed_group_mirror_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "group list failed: {response}");
-    assert!(
-        response["groups"]
-            .as_array()
-            .expect("groups array")
-            .iter()
-            .any(|group| group["group_id"] == group_id.to_hex())
+    let listed = response["groups"]
+        .as_array()
+        .expect("groups array")
+        .iter()
+        .find(|group| group["group_id"] == group_id.to_hex())
+        .expect("listed group");
+    // MET-01: the summary carries a checkpoint equal to the hash of the latest
+    // signed event the member just verified, so a client can compare it with
+    // its own view and notice a split view.
+    let checkpoint = listed["latest_event_hash"]
+        .as_str()
+        .expect("latest_event_hash");
+    assert_eq!(
+        checkpoint,
+        encode_hex(&add.event_hash().expect("event hash")),
+        "relay checkpoint must equal the hash of the stored signed event"
     );
 
     // Group avatar upload/fetch is group-scoped and owner-only.

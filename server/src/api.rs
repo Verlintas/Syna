@@ -2881,6 +2881,10 @@ struct GroupSummaryResponse {
     epoch: u64,
     revision: u64,
     updated_at: u64,
+    /// Hash of the latest signed membership event (MET-01 checkpoint). Clients
+    /// compare it with the event they hold; a mismatch means split view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_event_hash: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -5201,6 +5205,7 @@ async fn list_groups(
                 epoch: group.epoch,
                 revision: group.revision,
                 updated_at: group.updated_at,
+                latest_event_hash: group.latest_event_hash,
             })
             .collect(),
     }))

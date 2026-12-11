@@ -890,6 +890,21 @@ not authoritative: clients verify signatures, role authorization, `epoch`, `prev
 and `mh`. A malicious server can withhold or partition events but cannot forge them. The
 server MUST NOT alter signed event bytes.
 
+**Consistency checkpoint (MET-01).** A relay can serve two members different
+histories ("split view") or silently withhold a removal. `GROUP /v1/groups`
+includes `latest_event_hash`, the hash of the latest signed membership event the
+relay holds (`GroupEvent::event_hash`, domain-separated over the unsigned bytes).
+`core::consistency::GroupCheckpoint` packages `(group_id, epoch, revision,
+event_hash)` and can be signed by a member, so peers can compare what they
+observed without exchanging the log. `GroupCheckpoint::compare` returns `Match`,
+`Behind`, or `Diverged`; same epoch and revision with different hashes is
+`Diverged` and must be surfaced as a fork, not auto-resolved.
+
+What it does not do yet: the Android client does not compare the value or
+exchange signed checkpoints with peers, so a relay that lies consistently to
+every client is still undetected. Do not claim split-view detection before that
+integration lands.
+
 **Group message.**
 
 ```

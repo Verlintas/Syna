@@ -539,6 +539,10 @@ pub(crate) struct GroupSummary {
     pub epoch: u64,
     pub revision: u64,
     pub updated_at: u64,
+    /// Hash of the latest signed membership event, as a consistency checkpoint
+    /// (MET-01). `None` only for a group whose event bytes do not decode, which
+    /// clients must treat as "cannot check" rather than "consistent".
+    pub latest_event_hash: Option<String>,
 }
 
 /// Avatar and blob identifiers whose backing files should be removed after an
@@ -6693,7 +6697,7 @@ pub(crate) fn list_groups(
     syna_id: SynaId,
 ) -> Result<Vec<GroupSummary>, StoreError> {
     let mut statement = connection.prepare(
-        "SELECT g.group_id, g.name, g.epoch, g.revision, g.updated_at
+        "SELECT g.group_id, g.name, g.epoch, g.revision, g.updated_at, g.event
          FROM groups g
          JOIN group_members m ON m.group_id = g.group_id
          WHERE m.syna_id = ?1 AND g.archived_at IS NULL
@@ -6707,17 +6711,25 @@ pub(crate) fn list_groups(
             row.get::<_, i64>(2)?,
             row.get::<_, i64>(3)?,
             row.get::<_, i64>(4)?,
+            row.get::<_, Option<Vec<u8>>>(5)?,
         ))
     })?;
     let mut groups = Vec::new();
     for row in rows {
-        let (group_id, name, epoch, revision, updated_at) = row?;
+        let (group_id, name, epoch, revision, updated_at, event) = row?;
+        let latest_event_hash = event.and_then(|bytes| {
+            syna_core::group::GroupEvent::from_bytes(&bytes)
+                .ok()
+                .and_then(|event| event.event_hash().ok())
+                .map(|hash| hex(&hash))
+        });
         groups.push(GroupSummary {
             group_id,
             name,
             epoch: u64::try_from(epoch).map_err(|_| StoreError::Conflict)?,
             revision: u64::try_from(revision).map_err(|_| StoreError::Conflict)?,
             updated_at: u64::try_from(updated_at).map_err(|_| StoreError::Conflict)?,
+            latest_event_hash,
         });
     }
     Ok(groups)
