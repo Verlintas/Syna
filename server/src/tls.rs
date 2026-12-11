@@ -18,6 +18,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use syna_core::crypto::sha256;
+use zeroize::Zeroizing;
 
 /// Server key-exchange offer order, most preferred first.
 ///
@@ -32,11 +33,20 @@ pub const KX_GROUP_ORDER: [&str; 3] = ["x25519mlkem768", "x25519", "secp256r1"];
 pub struct TlsMaterial {
     /// PEM certificate path.
     pub certificate: PathBuf,
-    /// PEM private-key path.
+    /// PEM (or sealed) private-key path.
     pub private_key: PathBuf,
+    /// Whether `private_key` is a sealed blob rather than a PEM file.
+    pub private_key_sealed: bool,
     /// SHA-256 of the certificate DER.
     pub fingerprint: [u8; 32],
 }
+
+/// Plaintext private-key file name.
+const KEY_FILE: &str = "key.pem";
+/// Sealed private-key file name (SRV-09).
+const SEALED_KEY_FILE: &str = "key.pem.sealed";
+/// Associated-data label for the sealed TLS key.
+const SEALED_KEY_LABEL: &[u8] = b"tls-private-key";
 
 /// Builds the aws-lc-rs crypto provider with Syna's key-exchange order.
 ///
@@ -60,7 +70,7 @@ pub fn server_config(
     if certificates.is_empty() {
         return Err("TLS certificate file contains no certificates".into());
     }
-    let private_key = read_private_key(&material.private_key)?;
+    let private_key = read_private_key(&material.private_key, material.private_key_sealed)?;
     let config =
         rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(crypto_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -85,25 +95,82 @@ fn read_certificates(
     Ok(CertificateDer::pem_file_iter(path)?.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Reads the first supported private key in a PEM file.
-fn read_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, Box<dyn Error + Send + Sync>> {
-    PrivateKeyDer::from_pem_file(path).map_err(|error| {
-        format!(
-            "TLS private-key file {} is unreadable: {error}",
-            path.display()
-        )
-        .into()
-    })
+/// Reads the first supported private key, from a PEM file or a sealed blob.
+fn read_private_key(
+    path: &Path,
+    sealed: bool,
+) -> Result<PrivateKeyDer<'static>, Box<dyn Error + Send + Sync>> {
+    if !sealed {
+        return PrivateKeyDer::from_pem_file(path).map_err(|error| {
+            format!(
+                "TLS private-key file {} is unreadable: {error}",
+                path.display()
+            )
+            .into()
+        });
+    }
+    let passphrase = crate::at_rest::operator_passphrase()
+        .map_err(|error| format!("TLS private-key passphrase: {error}"))?
+        .ok_or("sealed TLS key exists but no passphrase file is configured")?;
+    let blob = fs::read(path)?;
+    let pem = crate::at_rest::open(&blob, &passphrase, SEALED_KEY_LABEL)
+        .map_err(|error| format!("TLS private key could not be opened: {error}"))?;
+    PrivateKeyDer::from_pem_slice(&pem)
+        .map_err(|error| format!("TLS private key is malformed: {error}").into())
 }
 
 /// Loads or creates `cert.pem` and `key.pem` under `directory`.
+///
+/// With `SYNA_SERVER_SEED_PASSPHRASE_FILE` set, the private key is written as
+/// `key.pem.sealed` (Argon2id + AES-256-GCM) and any legacy `key.pem` is
+/// migrated and removed. Without a passphrase, the key stays a 0600 PEM file;
+/// a sealed key with no passphrase is an error, never a silent regeneration.
 pub fn ensure(directory: &Path) -> Result<TlsMaterial, Box<dyn Error + Send + Sync>> {
     create_private_directory(directory)?;
     let certificate = directory.join("cert.pem");
-    let private_key = directory.join("key.pem");
-    if !certificate.exists() || !private_key.exists() {
-        generate(directory, &certificate, &private_key)?;
-    }
+    let plaintext_key = directory.join(KEY_FILE);
+    let sealed_key = directory.join(SEALED_KEY_FILE);
+    let passphrase = crate::at_rest::operator_passphrase()
+        .map_err(|error| format!("TLS private-key passphrase: {error}"))?;
+
+    let private_key = match &passphrase {
+        Some(_) => {
+            if !sealed_key.exists() {
+                if plaintext_key.exists() {
+                    // Migrate: seal the existing PEM, then drop the plaintext.
+                    let pem = fs::read(&plaintext_key)?;
+                    let passphrase = passphrase
+                        .as_deref()
+                        .ok_or("cannot seal a TLS key without a passphrase file")?;
+                    let blob = crate::at_rest::seal(&pem, passphrase, SEALED_KEY_LABEL)
+                        .map_err(|error| format!("TLS private key could not be sealed: {error}"))?;
+                    fs::write(&sealed_key, &blob)?;
+                    restrict_file_permissions(&sealed_key)?;
+                    fs::remove_file(&plaintext_key)?;
+                } else if !certificate.exists() {
+                    generate(directory, &certificate, &sealed_key, true)?;
+                } else {
+                    return Err(
+                        "TLS certificate exists without a private key; restore key.pem or key.pem.sealed"
+                            .into(),
+                    );
+                }
+            }
+            sealed_key.clone()
+        }
+        None => {
+            if sealed_key.exists() {
+                return Err(
+                    "TLS private key is sealed but SYNA_SERVER_SEED_PASSPHRASE_FILE is not set"
+                        .into(),
+                );
+            }
+            if !certificate.exists() || !plaintext_key.exists() {
+                generate(directory, &certificate, &plaintext_key, false)?;
+            }
+            plaintext_key.clone()
+        }
+    };
     // Re-apply permissions on loaded material: an older build or an operator
     // copy may have left the TLS key group/world readable.
     restrict_file_permissions(&certificate)?;
@@ -112,6 +179,7 @@ pub fn ensure(directory: &Path) -> Result<TlsMaterial, Box<dyn Error + Send + Sy
     Ok(TlsMaterial {
         certificate,
         private_key,
+        private_key_sealed: passphrase.is_some(),
         fingerprint,
     })
 }
@@ -120,6 +188,7 @@ fn generate(
     directory: &Path,
     certificate: &Path,
     private_key: &Path,
+    sealed: bool,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     create_private_directory(directory)?;
     let key = KeyPair::generate()?;
@@ -129,7 +198,17 @@ fn generate(
     params.distinguished_name = name;
     let generated = params.self_signed(&key)?;
     fs::write(certificate, generated.pem())?;
-    fs::write(private_key, key.serialize_pem())?;
+    let pem = Zeroizing::new(key.serialize_pem());
+    if sealed {
+        let passphrase = crate::at_rest::operator_passphrase()
+            .map_err(|error| format!("TLS private-key passphrase: {error}"))?
+            .ok_or("cannot seal a new TLS key without a passphrase file")?;
+        let blob = crate::at_rest::seal(pem.as_bytes(), &passphrase, SEALED_KEY_LABEL)
+            .map_err(|error| format!("TLS private key could not be sealed: {error}"))?;
+        fs::write(private_key, blob)?;
+    } else {
+        fs::write(private_key, pem.as_bytes())?;
+    }
     restrict_file_permissions(certificate)?;
     restrict_file_permissions(private_key)?;
     Ok(())
@@ -175,6 +254,10 @@ fn fingerprint_from_pem(path: &Path) -> Result<[u8; 32], Box<dyn Error + Send + 
 
 #[cfg(test)]
 mod tests {
+    // `std::env::set_var` is unsafe in edition 2024; the scenarios are
+    // serialized by the shared passphrase test lock.
+    #![allow(unsafe_code)]
+
     use super::*;
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -193,6 +276,131 @@ mod tests {
         assert!(first.certificate.exists());
         assert!(first.private_key.exists());
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    struct PassphraseEnv {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for PassphraseEnv {
+        fn drop(&mut self) {
+            // SAFETY: `std::env::set_var` is unsafe in edition 2024; the
+            // scenario is serialized by the shared test lock.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => {
+                        std::env::set_var(crate::at_rest::PASSPHRASE_ENV, value);
+                    }
+                    None => std::env::remove_var(crate::at_rest::PASSPHRASE_ENV),
+                }
+            }
+        }
+    }
+
+    fn install_passphrase(path: &Path) -> PassphraseEnv {
+        let guard = crate::at_rest::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let previous = std::env::var_os(crate::at_rest::PASSPHRASE_ENV);
+        // SAFETY: see `PassphraseEnv`.
+        unsafe {
+            std::env::set_var(crate::at_rest::PASSPHRASE_ENV, path);
+        }
+        PassphraseEnv {
+            _guard: guard,
+            previous,
+        }
+    }
+
+    fn clear_passphrase() -> PassphraseEnv {
+        let guard = crate::at_rest::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let previous = std::env::var_os(crate::at_rest::PASSPHRASE_ENV);
+        // SAFETY: see `PassphraseEnv`.
+        unsafe {
+            std::env::remove_var(crate::at_rest::PASSPHRASE_ENV);
+        }
+        PassphraseEnv {
+            _guard: guard,
+            previous,
+        }
+    }
+
+    fn write_passphrase(directory: &Path, value: &str) -> PathBuf {
+        std::fs::create_dir_all(directory).expect("passphrase directory");
+        let path = directory.join("key.pass");
+        std::fs::write(&path, format!("{value}\n")).expect("passphrase file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("passphrase mode");
+        }
+        path
+    }
+
+    #[test]
+    fn a_passphrase_seals_the_key_and_leaves_no_plaintext() {
+        let directory = temp_directory("sealed");
+        let _ = fs::remove_dir_all(&directory);
+        let passphrase = write_passphrase(&temp_directory("sealed-pass"), "correct horse");
+        let _env = install_passphrase(&passphrase);
+
+        let material = ensure(&directory).unwrap();
+        assert!(material.private_key_sealed);
+        assert!(directory.join("key.pem.sealed").exists());
+        assert!(!directory.join("key.pem").exists(), "no plaintext key");
+        let sealed = fs::read(&material.private_key).unwrap();
+        assert!(
+            !sealed.windows(11).any(|window| window == b"BEGIN EC KEY"),
+            "the sealed blob must not contain PEM"
+        );
+        let config = server_config(&material).expect("sealed key loads");
+        assert_eq!(config.max_early_data_size, 0);
+
+        // Restart with the same passphrase: same identity.
+        let again = ensure(&directory).unwrap();
+        assert_eq!(again.fingerprint, material.fingerprint);
+        let _ = fs::remove_dir_all(&directory);
+        let _ = fs::remove_dir_all(passphrase.parent().unwrap());
+    }
+
+    #[test]
+    fn a_legacy_plaintext_key_is_migrated_and_removed() {
+        let directory = temp_directory("migrate");
+        let _ = fs::remove_dir_all(&directory);
+        let original_fingerprint = {
+            let _env = clear_passphrase();
+            let plaintext = ensure(&directory).unwrap();
+            assert!(!plaintext.private_key_sealed);
+            plaintext.fingerprint
+        };
+
+        let passphrase = write_passphrase(&temp_directory("migrate-pass"), "correct horse");
+        let _env = install_passphrase(&passphrase);
+        let migrated = ensure(&directory).unwrap();
+        assert!(migrated.private_key_sealed);
+        assert!(!directory.join("key.pem").exists());
+        assert_eq!(migrated.fingerprint, original_fingerprint);
+        let _ = fs::remove_dir_all(&directory);
+        let _ = fs::remove_dir_all(passphrase.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sealed_key_without_a_passphrase_fails_closed() {
+        let directory = temp_directory("sealed-nopass");
+        let _ = fs::remove_dir_all(&directory);
+        let passphrase = write_passphrase(&temp_directory("sealed-nopass-pass"), "correct horse");
+        {
+            let _env = install_passphrase(&passphrase);
+            ensure(&directory).unwrap();
+        }
+        let _env = clear_passphrase();
+        assert!(ensure(&directory).is_err());
+        let _ = fs::remove_dir_all(&directory);
+        let _ = fs::remove_dir_all(passphrase.parent().unwrap());
     }
 
     #[test]

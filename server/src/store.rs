@@ -2020,49 +2020,7 @@ pub(crate) fn load_or_create_server_seed(connection: &Connection) -> Result<[u8;
 /// non-empty first line. A malformed file is an error, never a silent fallback
 /// to plaintext.
 fn seed_passphrase() -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, StoreError> {
-    let Some(path) = std::env::var_os("SYNA_SERVER_SEED_PASSPHRASE_FILE")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-    else {
-        return Ok(None);
-    };
-    let metadata = std::fs::metadata(&path)?;
-    if !metadata.is_file() {
-        return Err(StoreError::SealedSecret);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.mode() & 0o077 != 0 {
-            return Err(StoreError::SealedSecret);
-        }
-        if metadata.uid() != process_euid() {
-            return Err(StoreError::SealedSecret);
-        }
-    }
-    let contents = std::fs::read_to_string(&path)?;
-    let first = contents.lines().next().unwrap_or("").trim();
-    if first.is_empty() {
-        return Err(StoreError::SealedSecret);
-    }
-    Ok(Some(zeroize::Zeroizing::new(first.as_bytes().to_vec())))
-}
-
-/// Returns the effective user id without pulling in a dependency.
-#[cfg(unix)]
-fn process_euid() -> u32 {
-    // `std` has no `geteuid`; reading `/proc/self/status` is not portable to
-    // macOS, so use the `id` command once at startup.
-    static EUID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *EUID.get_or_init(|| {
-        std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .ok()
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(u32::MAX)
-    })
+    crate::at_rest::operator_passphrase().map_err(|_| StoreError::SealedSecret)
 }
 
 /// Loads the persisted signed server profile bytes, if one has been created.
@@ -10643,9 +10601,7 @@ mod seed_protection_tests {
 
     use super::*;
     use std::io::Write;
-    use std::sync::{Mutex, MutexGuard};
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::MutexGuard;
 
     struct PassphraseEnv {
         _guard: MutexGuard<'static, ()>,
@@ -10653,7 +10609,9 @@ mod seed_protection_tests {
     }
 
     fn install(path: &std::path::Path) -> PassphraseEnv {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = crate::at_rest::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let previous = std::env::var_os("SYNA_SERVER_SEED_PASSPHRASE_FILE");
         // SAFETY: the environment is process-global; the scenario is serialized
         // by ENV_LOCK and no other test reads this variable.
@@ -10667,7 +10625,9 @@ mod seed_protection_tests {
     }
 
     fn clear() -> PassphraseEnv {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = crate::at_rest::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let previous = std::env::var_os("SYNA_SERVER_SEED_PASSPHRASE_FILE");
         // SAFETY: see `install`.
         unsafe {

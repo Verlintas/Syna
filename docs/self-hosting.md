@@ -186,10 +186,15 @@ the next start the same passphrase is required: a missing or wrong passphrase
 break every client pin. Losing the passphrase loses the relay identity — store
 it with the same care as the backup passphrase, and never next to the database.
 
-This protects data at rest. It does not protect a running relay (the seed is in
-memory) and it is not a substitute for volume encryption or an OS keychain/TPM.
-The TLS private key is not sealed by this setting yet; keep it on an encrypted
-volume.
+The same setting also seals the **TLS private key**: a new key is written as
+`tls/key.pem.sealed`, an existing `tls/key.pem` is migrated and removed, and a
+sealed key with no passphrase configured fails closed instead of regenerating
+the certificate (which would break every client pin). The certificate itself is
+public and stays in `cert.pem`.
+
+This protects data at rest. It does not protect a running relay (the seed and
+key are in memory), and it is not a substitute for volume encryption or an OS
+keychain/TPM; those remain the stronger option for unattended starts.
 
 ### Disk encryption and key custody
 

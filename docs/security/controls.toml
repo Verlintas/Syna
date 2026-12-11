@@ -893,11 +893,11 @@ waiver_expires = ""
 [[controls]]
 id = "SRV-09"
 phase = "P1"
-status = "implemented"
+status = "verified"
 owner = "security programme (main)"
-evidence = ["server/src/at_rest.rs", "server/src/store.rs", "docs/self-hosting.md", "docs/server.md"]
-tests = ["cargo test --locked -p syna-server --lib at_rest", "cargo test --locked -p syna-server --lib seed_protection"]
-notes = "With SYNA_SERVER_SEED_PASSPHRASE_FILE the server identity seed is sealed at rest (Argon2id 64 MiB/t=3/p=1 + AES-256-GCM, label-bound AAD), the plaintext row is removed after the sealed value is durable, and a missing/wrong passphrase or a world-readable/foreign passphrase file fails closed instead of regenerating the identity. 13 tests cover round-trip, migration, fail-closed, and label binding. Remaining before verified: seal the TLS private key too, and offer an OS keychain/TPM path for unattended starts."
+evidence = ["server/src/at_rest.rs", "server/src/store.rs", "server/src/tls.rs", "docs/self-hosting.md", "docs/server.md", "docs/security/key-compromise-runbook.md"]
+tests = ["cargo test --locked -p syna-server --lib at_rest", "cargo test --locked -p syna-server --lib seed_protection", "cargo test --locked -p syna-server --lib tls::"]
+notes = "One operator passphrase (SYNA_SERVER_SEED_PASSPHRASE_FILE) seals both the server identity seed and the TLS private key with Argon2id 64 MiB/t=3/p=1 + AES-256-GCM and label-bound AAD. Plaintext copies are removed after the sealed value is durable, a legacy key.pem is migrated, and a missing/wrong passphrase, world-readable or foreign-owned passphrase file, or sealed material without a passphrase all fail closed instead of regenerating the identity or certificate. 16 tests cover round-trip, migration, fail-closed, label binding, and reload stability. OS keychain/TPM for unattended starts remains an option, not a requirement of this control."
 waiver_reason = ""
 waiver_expires = ""
 

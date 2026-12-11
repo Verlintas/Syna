@@ -63,6 +63,71 @@ pub enum AtRestError {
     /// The randomness source failed.
     #[error("random source failed")]
     Random,
+    /// The operator passphrase file is missing, empty, or has unsafe permissions.
+    #[error("passphrase file is missing, empty, or not mode 0600 and owner-only")]
+    PassphraseFile,
+}
+
+/// Serializes tests that mutate the passphrase environment variable.
+///
+/// The variable is process-global and the store and TLS suites both use it, so
+/// they must share one lock rather than each keeping its own.
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Environment variable naming the operator passphrase file.
+///
+/// One passphrase covers both the server identity seed and the TLS private key;
+/// an operator has one secret to custody, not two.
+pub const PASSPHRASE_ENV: &str = "SYNA_SERVER_SEED_PASSPHRASE_FILE";
+
+/// Reads the optional operator passphrase (SRV-09).
+///
+/// Returns `None` when the variable is unset. A set-but-unusable file is an
+/// error, never a silent fallback to plaintext: the operator asked for
+/// encryption, and quietly not providing it is the failure this guards against.
+pub fn operator_passphrase() -> Result<Option<Zeroizing<Vec<u8>>>, AtRestError> {
+    let Some(path) = std::env::var_os(PASSPHRASE_ENV)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    let metadata = std::fs::metadata(&path).map_err(|_| AtRestError::PassphraseFile)?;
+    if !metadata.is_file() {
+        return Err(AtRestError::PassphraseFile);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 {
+            return Err(AtRestError::PassphraseFile);
+        }
+        if metadata.uid() != process_euid() {
+            return Err(AtRestError::PassphraseFile);
+        }
+    }
+    let contents = std::fs::read_to_string(&path).map_err(|_| AtRestError::PassphraseFile)?;
+    let first = contents.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return Err(AtRestError::PassphraseFile);
+    }
+    Ok(Some(Zeroizing::new(first.as_bytes().to_vec())))
+}
+
+/// Returns the effective user id without a dependency.
+#[cfg(unix)]
+fn process_euid() -> u32 {
+    static EUID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *EUID.get_or_init(|| {
+        std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(u32::MAX)
+    })
 }
 
 /// Seals `plaintext` under `passphrase`, binding `label` as associated data.

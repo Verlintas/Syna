@@ -596,9 +596,12 @@ pub fn verify_tls_material(tls: &Path) -> Result<[u8; 32], String> {
         return Err("tls/key.pem does not match the public key in tls/cert.pem".to_owned());
     }
     // The TLS stack is the final authority: it must accept this pair.
+    // Restore verifies a plaintext backup tree; a sealed key is not a valid
+    // backup key file, so the flag is false here.
     let material = crate::tls::TlsMaterial {
         certificate: cert_path,
         private_key: key_path,
+        private_key_sealed: false,
         fingerprint: syna_core::crypto::sha256(&certificate_der),
     };
     crate::tls::server_config(&material)
