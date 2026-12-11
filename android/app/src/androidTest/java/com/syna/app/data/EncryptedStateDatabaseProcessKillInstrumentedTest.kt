@@ -244,6 +244,7 @@ class EncryptedStateDatabaseProcessKillInstrumentedTest {
             directory = directory,
             keyProvider = { aesKey },
             hashKeyProvider = { hashKey },
+            blindIndexKeyProvider = { hashKey },
         ).also { openDatabases += it }
 
     private fun baselineState(): PersistedState = persistedState(

@@ -72,6 +72,23 @@ class SearchTest {
     }
 
     @Test
+    fun globalSearchWindowExcludesOlderMessages() {
+        val messages = listOf(
+            message("old", "alice", "dinner old", 10),
+            message("recent", "alice", "dinner recent", 30),
+        )
+        assertEquals(
+            listOf("recent"),
+            searchMessages(messages, "dinner", sinceTimestamp = 20).map { it.messageId },
+        )
+        // The in-chat path passes no window, so it still sees this conversation.
+        assertEquals(
+            listOf("recent", "old"),
+            searchMessages(messages, "dinner").map { it.messageId },
+        )
+    }
+
+    @Test
     fun snippetKeepsContextAroundMatch() {
         val long = "a".repeat(80) + "needle" + "b".repeat(80)
         val snippet = snippetAround(long, "needle")

@@ -1,5 +1,8 @@
 package com.syna.app.data
 
+/** Global search only scans this recent window (no searchable encryption). */
+const val GLOBAL_SEARCH_WINDOW_MS = 30L * 24L * 60L * 60L * 1000L
+
 /** One message matching a local search query. */
 data class MessageSearchHit(
     val peerIdHex: String,
@@ -15,15 +18,22 @@ data class MessageSearchHit(
  * Text and attachment file names are matched case-insensitively. The snippet
  * keeps a little context around the first match so the result row is useful
  * without opening every conversation.
+ *
+ * MET-02 note: the row index is a blind conversation id plus a six-hour bucket,
+ * so there is no searchable encryption. The chat screen searches only the open
+ * conversation; the global search passes a [sinceTimestamp] for a recent window
+ * instead of scanning all history.
  */
 fun searchMessages(
     messages: List<ChatMessage>,
     query: String,
     limit: Int = 50,
+    sinceTimestamp: Long = Long.MIN_VALUE,
 ): List<MessageSearchHit> {
     val needle = query.trim()
     if (needle.isEmpty() || limit <= 0) return emptyList()
     return messages.asSequence()
+        .filter { it.timestamp >= sinceTimestamp }
         .filterNot { it.isExpired() }
         .mapNotNull { message ->
             val source = when {

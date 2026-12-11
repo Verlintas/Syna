@@ -140,7 +140,7 @@ class EncryptedStateDatabaseInstrumentedTest {
         try {
             assertEquals(expected, second.loadCurrent())
             assertEquals(2, count("messages"))
-            assertEquals(3, userVersion())
+            assertEquals(4, userVersion())
         } finally {
             second.close()
         }
@@ -244,11 +244,12 @@ class EncryptedStateDatabaseInstrumentedTest {
         database.save(state(first))
         database.save(state(first, second))
 
-        assertEquals(3, userVersion())
-        assertEquals("3", storeMeta("schema_version"))
+        assertEquals(4, userVersion())
+        assertEquals("4", storeMeta("schema_version"))
         assertEquals("1", storeMeta("payload_hash_version"))
         assertEquals("1", storeMeta("snapshot_valid"))
         assertEquals("0", storeMeta("save_in_progress"))
+        assertEquals("1", storeMeta("blind_index_version"))
     }
 
     private fun openDatabase(): EncryptedStateDatabase =
@@ -257,6 +258,7 @@ class EncryptedStateDatabaseInstrumentedTest {
             directory = directory,
             keyProvider = { aesKey },
             hashKeyProvider = { hashKey },
+            blindIndexKeyProvider = { hashKey },
         ).also { openDatabases += it }
 
     private fun state(vararg messages: ChatMessage): PersistedState {

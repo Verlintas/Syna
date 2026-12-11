@@ -147,6 +147,7 @@ import com.syna.app.data.MessageSearchHit
 import com.syna.app.data.MessageStatus
 import com.syna.app.data.PersistedState
 import com.syna.app.data.isExpired
+import com.syna.app.data.GLOBAL_SEARCH_WINDOW_MS
 import com.syna.app.data.searchMessages
 import com.syna.app.data.Settings
 import com.syna.app.data.UiSnapshot
@@ -2706,7 +2707,11 @@ private fun SearchPage(
         }
     }
     val messageHits = remember(query, state.messages) {
-        searchMessages(state.messages, query)
+        searchMessages(
+            state.messages,
+            query,
+            sinceTimestamp = System.currentTimeMillis() - GLOBAL_SEARCH_WINDOW_MS,
+        )
     }
     val hasResults = nameMatches.isNotEmpty() || messageHits.isNotEmpty()
     Column(modifier = Modifier.fillMaxSize()) {

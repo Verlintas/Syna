@@ -115,6 +115,9 @@ class StateCrashWriterService : Service() {
         directory = directory,
         keyProvider = { aesKey },
         hashKeyProvider = { hashKey },
+        // Debug-only crash test: the throwaway HMAC key doubles as the blind
+        // index key. Production uses a separate Keystore alias.
+        blindIndexKeyProvider = { hashKey },
     )
 
     private fun baselineState(): PersistedState = persistedState(

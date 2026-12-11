@@ -11,17 +11,16 @@ import javax.crypto.Mac
 import javax.crypto.SecretKey
 
 /**
- * Plaintext metadata of one message row.
+ * Exact metadata of one message row, used to compute the keyed `payload_hash`.
  *
- * Only [ChatMessage] JSON is encrypted. These fields are stored in clear so
- * SQLite can index messages by conversation and expiry without decrypting the
- * complete history. They are the same ids and timestamps that already have to
- * be in memory for every message, but they are visible to anyone who can read
- * the database file (the application sandbox protects it at rest as a whole).
- * The `payload_hash` is an HMAC-SHA256 of the canonical row contents under a
- * non-exportable Keystore HMAC key and is also stored in clear. It binds a row
- * to its metadata but cannot be recomputed from the plaintext alone, so a DB
- * reader does not get an offline content-confirmation oracle.
+ * Schema 4 does not store these fields in clear. The database writes only
+ * `peer_bidx`, `group_bidx`, and `time_bucket` (see [StateBlindIndex]); the
+ * exact values below are reconstructed from the decrypted [ChatMessage] and
+ * checked against the index columns. The `payload_hash` is an HMAC-SHA256 of
+ * the canonical row contents under a non-exportable Keystore HMAC key and is
+ * stored in clear. It binds a row to its metadata but cannot be recomputed from
+ * the plaintext alone, so a DB reader does not get an offline
+ * content-confirmation oracle.
  */
 internal data class MessageRowMetadata(
     val serverId: String,
@@ -38,6 +37,8 @@ internal data class MessageRowWrite(
     val metadata: MessageRowMetadata,
     val json: String,
     val payloadHash: String,
+    /** Group id used for the group blind index; null for a 1:1 message. */
+    val groupIdHex: String? = null,
 )
 
 /**
@@ -228,6 +229,7 @@ internal object StateMessageRows {
                 metadata = metadata,
                 json = json,
                 payloadHash = hasher.hash(metadata, json),
+                groupIdHex = message.groupIdHex,
             )
         }
     }
@@ -418,6 +420,42 @@ internal object StateMessageRows {
         }
         return message
     }
+
+    /**
+     * Parses a row and checks the clear legacy metadata without checking the
+     * stored digest. The v2→v3 keyed-hash migration may run after the v4 blind
+     * index migration, so a pre-v3 unkeyed digest is still valid at this point.
+     */
+    fun decodeMessageIgnoringHash(
+        metadata: MessageRowMetadata,
+        json: String,
+        codec: Json = stateStorageCodec,
+    ): ChatMessage {
+        val message = try {
+            codec.decodeFromString(ChatMessage.serializer(), json)
+        } catch (failure: Exception) {
+            throw SecureStoreException("An encrypted Syna message row is not valid JSON.", failure)
+        }
+        if (message.id != metadata.messageId ||
+            message.peerIdHex != metadata.peerId ||
+            message.timestamp != metadata.timestamp ||
+            message.outgoing != metadata.outgoing ||
+            message.kind != metadata.kind ||
+            message.expiresAt != metadata.expiresAt
+        ) {
+            throw SecureStoreException(
+                "An encrypted Syna message row does not match its plaintext metadata.",
+            )
+        }
+        return message
+    }
+
+    /** Computes the index columns for a row from its exact, still-encrypted metadata. */
+    fun indexColumns(
+        metadata: MessageRowMetadata,
+        groupIdHex: String?,
+        index: ServerBlindIndex,
+    ): MessageIndexColumns = index.columns(metadata, groupIdHex)
 
     fun decodeMessages(element: JsonElement?, codec: Json = stateStorageCodec): List<ChatMessage> {
         if (element == null) return emptyList()

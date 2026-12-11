@@ -266,6 +266,11 @@ at rest**, and **traffic shape**—not key substitution.
   `Search.kt`, `Models.kt`.
   Acceptance: a copied DB does not reveal peer IDs or exact timing; migration
   rolls back to snapshot on failure; equality/frequency leakage is documented.
+  Status: schema 4, the transactional migration, and the index-only
+  summary/window queries are implemented and JVM-tested. Remaining: the
+  chat-list composables still read the fully hydrated in-memory state, and the
+  real SQLite migration plus a raw copied-file read need the instrumented
+  device test, so this control is `implemented`, not `verified`.
 - [ ] **MET-03 Remove sender linkage from relay indexes.** Envelope and group
   rows index the stable sender (`envelopes.sender`, `group_messages.sender_id`,
   `group_log_sender_usage`) for idempotency and quota. Replace the *indexing*

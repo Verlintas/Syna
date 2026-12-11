@@ -321,11 +321,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-02"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Blind-index local metadata — assign a phase and owner."
+status = "implemented"
+owner = "metadata agent"
+evidence = ["android/app/src/main/java/com/syna/app/data/StateBlindIndex.kt", "android/app/src/main/java/com/syna/app/data/EncryptedStateDatabase.kt", "android/app/src/main/java/com/syna/app/data/StateMessageRows.kt", "android/app/src/main/java/com/syna/app/data/SecureStateStore.kt", "android/app/src/main/java/com/syna/app/data/Search.kt", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt", "android/app/src/test/java/com/syna/app/data/StateBlindIndexTest.kt", "android/app/src/test/java/com/syna/app/data/SearchTest.kt", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "docs/threat-model.md"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.StateBlindIndexTest'", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.SearchTest'", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.SecurityDiagnosticsTest'", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest", "cd android && ./gradlew --no-daemon :app:lintDebug", "cd android && ./gradlew --no-daemon :app:assembleDebug"]
+notes = "Schema 4 stores peer_bidx = trunc64(HMAC-SHA256(per-server subkey, 'peer'||peer_id)) and group_bidx from 'group'||group_id, plus time_bucket = floor(ts/6h)*6h; the raw id, exact timestamp, direction, kind, read state, and expiry stay inside the AES-GCM ChatMessage. The index key is a separate Keystore HMAC alias (syna-state-blind-index-v1), and the subkey is bound to server_id so two servers' rows are not linkable. 64-bit truncation keeps equality/frequency leakage (row counts, conversation sizes, six-hour activity) but not exact timing; collision probability is about n^2/2^65. Migration v3->v4 renames the old tables to staging, decrypts and validates every live and snapshot row, writes both, verifies counts, drops staging, and writes the marker in one transaction; failure rolls back both tables, a mixed legacy/v4 database is rejected, and downgrade is already refused. Index-only conversation summaries decrypt at most one preview row per conversation; windows page by (time_bucket, message_id). Search remains plaintext over the open conversation or a 30-day global window; no searchable encryption is claimed. Diagnostics shows 'local index: blind-indexed' only when the v4 marker is committed. Remaining for verified: the chat-list composables still derive previews from the fully hydrated in-memory state (repository summary/window/searchRecent entry points are added but not yet wired into Home/NextHome), and the real SQLite migration transaction + raw file copy need the instrumented test that runs on a device."
 waiver_reason = ""
 waiver_expires = ""
 

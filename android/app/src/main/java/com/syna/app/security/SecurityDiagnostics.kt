@@ -24,6 +24,12 @@ data class SecurityDiagnosticsUi(
      * external review that has not happened.
      */
     val unaudited: Boolean = true,
+    /**
+     * True only when the local message table has been migrated to the v4
+     * blind-index layout. The settings row must not claim it for a legacy
+     * database or an incomplete migration.
+     */
+    val localIndexBlindIndexed: Boolean = false,
 ) {
     val hardwareBacked: Boolean get() = keySecurityLevel.hardwareBacked
 
@@ -41,6 +47,7 @@ data class SecurityDiagnosticsUi(
             append(if (warnings == 1) "1 posture warning" else "$warnings posture warnings")
         }
         if (patchBelowFloor) append(" · old security patch")
+        if (localIndexBlindIndexed) append(" · local index: blind-indexed")
     }
 }
 
@@ -54,6 +61,7 @@ object SecurityDiagnostics {
         context: Context,
         stateKeyLevels: Collection<KeySecurityLevel>,
         attachmentLevel: KeySecurityLevel? = null,
+        localIndexBlindIndexed: Boolean = false,
     ): SecurityDiagnosticsUi {
         val levels = stateKeyLevels.toMutableList()
         attachmentLevel?.let(levels::add)
@@ -69,6 +77,7 @@ object SecurityDiagnostics {
                 .map { it.title },
             securityPatch = android.os.Build.VERSION.SECURITY_PATCH.orEmpty(),
             patchBelowFloor = posture.patchBelowFloor,
+            localIndexBlindIndexed = localIndexBlindIndexed,
         )
     }
 
