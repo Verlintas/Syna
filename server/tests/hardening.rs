@@ -128,6 +128,8 @@ async fn test_env(limits: StorageLimits) -> TestEnv {
         signed_prekey: spk.public,
         one_time_prekey: Some(opk.public),
         server_id: state.server_id(),
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     let bundle_bytes = bundle.to_bytes().unwrap();
     let (_, info, _) = call(&state, request("GET", "/v1/server", None, None)).await;

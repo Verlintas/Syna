@@ -37,7 +37,9 @@ use syna_core::group::{
 use syna_core::identity::AvatarRef;
 use syna_core::identity::IdentityDoc;
 use syna_core::owner_transfer::OwnerTransferTranscript;
-use syna_core::prekey::{PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript};
+use syna_core::prekey::{
+    PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript,
+};
 use syna_core::server_hello::ServerHello;
 use syna_core::server_identity::ServerIdentity;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -4028,6 +4030,22 @@ async fn redeem(
 /// first-time admission, the admission code. The nonce is consumed only after
 /// the signature covers the exact server, mode, invite, and bundle hash, so
 /// malformed or forged requests cannot burn a legitimate client's nonce.
+/// Rejects PQXDH bundles until the relay implements PQ-03 storage/ordering.
+///
+/// The core can parse and use v2 bundles, but a relay that has not added PQ
+/// prekey ids, quotas, replenishment, and expiry MUST NOT store one: serving a
+/// v2 bundle it cannot manage would be partial PQ support. This guard keeps
+/// the server's `suites: [1]` / capability advertisement truthful.
+fn require_classic_prekey_bundle(bundle: &PreKeyBundle) -> Result<(), ApiError> {
+    if bundle.version != PREKEY_BUNDLE_VERSION {
+        return Err(ApiError::bad_request(
+            "unsupported_version",
+            "PQXDH prekey bundles are not supported by this relay yet",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_admission(
     state: &AppState,
     bundle: &PreKeyBundle,
@@ -4037,6 +4055,7 @@ fn verify_admission(
     nonce: &str,
     signature: &str,
 ) -> Result<(), ApiError> {
+    require_classic_prekey_bundle(bundle)?;
     let nonce = parse_array::<32>(nonce, "invalid_admission")?;
     let signature = parse_array::<64>(signature, "invalid_admission")?;
     let document =
@@ -4243,6 +4262,7 @@ async fn put_prekeys(
     let bundle_bytes = decode_b64(&body.bundle)?;
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid prekey bundle"))?;
+    require_classic_prekey_bundle(&bundle)?;
     if bundle.syna_id != caller {
         return Err(ApiError::forbidden("cannot update another identity"));
     }
@@ -6858,8 +6878,21 @@ mod tests {
             signed_prekey: spk.public.clone(),
             one_time_prekey: Some(opk.public.clone()),
             server_id,
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
         };
         (bundle, spk)
+    }
+
+    #[test]
+    fn relay_rejects_v2_bundles_until_pq03() {
+        let identity = Identity::generate().unwrap();
+        let doc = identity.document("Mei", None, 0, 1).unwrap();
+        let (mut bundle, _) = make_bundle(&identity, &doc, [9_u8; 16]);
+        bundle.version = PREKEY_BUNDLE_VERSION;
+        assert!(require_classic_prekey_bundle(&bundle).is_ok());
+        bundle.version = syna_core::prekey::PREKEY_BUNDLE_VERSION_V2;
+        assert!(require_classic_prekey_bundle(&bundle).is_err());
     }
 
     fn signed_admission(

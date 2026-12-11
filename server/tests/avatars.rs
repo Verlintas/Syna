@@ -81,6 +81,8 @@ impl Party {
             signed_prekey: signed_prekey.public.clone(),
             one_time_prekey: Some(one_time_prekey.public.clone()),
             server_id,
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
         };
         Self { identity, bundle }
     }
@@ -583,6 +585,8 @@ async fn commit_avatar(
         signed_prekey: server.alice.bundle.signed_prekey.clone(),
         one_time_prekey: server.alice.bundle.one_time_prekey.clone(),
         server_id: server.state.server_id(),
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     put_bundle(
         &server.state,
@@ -615,6 +619,8 @@ async fn profile_bundle_version_cannot_roll_back() {
         signed_prekey: signed_prekey.public.clone(),
         one_time_prekey: Some(one_time_prekey.public.clone()),
         server_id: server.state.server_id(),
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
 
     let (status, body) = put_bundle(

@@ -566,30 +566,30 @@ phase = "P2"
 status = "implemented"
 owner = "security programme (main)"
 evidence = ["core/src/capability.rs", "server/src/api.rs", "server/tests/hardening.rs", "docs/security/capabilities.md", "docs/protocol.md"]
-tests = ["cargo test --locked -p syna-core --lib capability", "cargo test --locked -p syna-server --test hardening server_info_advertises"]
-notes = "Stable suite ids (classic shipped; hybrid and hybrid-PQ-signatures defined but rejected by suite_supported) and capability bits with parse/render/negotiate/require semantics. Unknown or duplicate tokens are errors; negotiation is intersection-only; undefined bits are rejected. The relay advertises only pq-tls and group-checkpoint, pinned by a test. Remaining before verified: enforce the suite at envelope parse time (currently classic-only by construction), add the downgrade test where a peer claims a capability but omits the payload, and consume the capability set in the Android client."
+tests = ["cargo test --locked -p syna-core --lib capability", "cargo test --locked -p syna-core --test versioning", "cargo test --locked -p syna-server --test hardening server_info_advertises"]
+notes = "Stable suite ids and capability bits with parse/render/negotiate/require semantics. Unknown or duplicate tokens are errors; negotiation is intersection-only; undefined bits are rejected. Suite 2 is now parsed at envelope parse time as suite 2 (never as classic) and implemented behind the pqxdh capability in core; suite 3 remains reserved. The relay still advertises only pq-tls and group-checkpoint and rejects v2 bundles until PQ-03, pinned by a test. Remaining before verified: consume the negotiated suite/capability set in the Android client and wire the FFI selection entry point."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PQ-02"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "PQXDH 1:1 handshake (X25519 + ML-KEM-768) — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/pq.rs", "core/src/prekey.rs", "core/src/session.rs", "core/src/envelope.rs", "core/tests/pqxdh.rs", "core/tests/data/mlkem768-fips203-kat.txt", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-core --test pqxdh", "cargo test --locked -p syna-core --lib pq::tests", "cargo test --locked -p syna-core --lib prekey::tests"]
+notes = "Capability-gated PQXDH core spike: PreKeyBundle v2 with signed ML-KEM-768 PQSPK and optional PQ-OPK (identity-signed, joined to the Syna ID/device), suite 2 envelopes, IKM = F || DH1 || DH2 || DH3 || [DH4] || ss, HKDF salt = transcript hash and info = Syna/v2/pqxdh/sk || transcript hash, pq_prekey_id/pq_ciphertext in HandshakeHeader, KEM key and ciphertext hashed into the transcript and AAD, and session-suite binding with no silent downgrade. Tests cover official ACVP FIPS 203 keyGen/encaps/decaps KATs plus a cross-implementation vector, both-direction init, tamper/replace rejection, OPK and PQ-OPK exhaustion, last-resort rotation, the v1/v2 matrix, and downgrade. Remaining before verified: relay v2 storage/ordering and quotas (PQ-03), FFI/Android wiring, a real-device size/performance budget (PQ-09), and a PQ ratchet (PQ-07). PQXDH alone is not PQ forward secrecy."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PQ-03"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "PQ prekeys and server ordering — assign a phase and owner."
+status = "in-progress"
+owner = "security programme (main)"
+evidence = ["core/src/prekey.rs", "server/src/api.rs", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-server --lib relay_rejects_v2_bundles_until_pq03"]
+notes = "Core parses/encodes v2 bundles with signed PQSPK/PQ-OPK ids and signatures; the relay deliberately rejects v2 uploads with unsupported_version until it can manage them. Remaining: server-side v2 parse/store before clients ship, PQ prekey id/claim/rotation quotas, replenishment and expiry, atomic PQ-OPK claim alongside PRO-01, old-server/new-client and new-server/old-client tests, and a rollback that does not strand PQ sessions. No duplicate KEM implementation in the server: it must use core types."
 waiver_reason = ""
 waiver_expires = ""
 

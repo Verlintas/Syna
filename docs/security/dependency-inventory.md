@@ -88,9 +88,12 @@ version lists every resolved version. Compare this table across releases when
   with `rustls-pki-types` `PemObject`.
 - `openmls 0.9.2` is the patched release for GHSA-94v4-rg25-x625 and
   GHSA-p276-g3f3-wwgh; do not float it.
-- `ml-kem` is pulled in transitively; PQXDH/PQ identity are not implemented
-  (see `docs/protocol.md` and `docs/threat-model.md`). A resolved crate is
-  not a protocol feature and is not a post-quantum claim.
+- `ml-kem` is now a direct `syna-core` dependency for the capability-gated
+  PQXDH 1:1 spike (PQ-02) and is still pulled in by OpenMLS. The relay and
+  Android client do not use PQXDH yet, and PQ identity signatures and a PQ
+  ratchet are not implemented (see `docs/protocol.md`, `docs/security/
+  capabilities.md`, and `docs/threat-model.md`). A resolved crate is not a
+  deployed capability and is not a post-quantum claim.
 
 ## Release build info
 

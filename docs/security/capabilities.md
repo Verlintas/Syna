@@ -14,13 +14,15 @@ change it unnoticed.
 | ID | Name | Components | Status |
 | --- | --- | --- | --- |
 | 1 | `classic` | X25519 X3DH, Ed25519, AES-256-GCM, HKDF-SHA256 | shipped (0.1.x) |
-| 2 | `hybrid-x25519-mlkem768` | X25519 + ML-KEM-768 KEM, Ed25519 | defined, **not implemented** |
+| 2 | `hybrid-x25519-mlkem768` | X25519 + ML-KEM-768 KEM, Ed25519 | core spike (PQ-02), **not default**; relay/Android not wired |
 | 3 | `hybrid-pq-signatures` | suite 2 + ML-DSA-65 composite signatures | reserved |
 
-`suite_supported` is deliberately conservative: only `classic` returns true
-today. A build that cannot verify ML-DSA-65 must reject suite 3 rather than
-treat it as classic, and `suite_name` returns an error for any id the build does
-not know.
+`suite_supported` returns true for suites 1 and 2. Suite 2 is only reachable
+through `session::initiate_negotiated`/`initiate_pqxdh` after the `pqxdh`
+capability is negotiated and a v2 bundle is fetched; the classic `initiate`
+and `accept` APIs reject it. A build that cannot verify ML-DSA-65 must reject
+suite 3 rather than treat it as classic, and `suite_name` returns an error for
+any id the build does not know.
 
 ## Capabilities
 
@@ -32,7 +34,7 @@ mode), never a silent default.
 | Bit | Token | Meaning | Shipped |
 | --- | --- | --- | --- |
 | 0 | `pq-tls` | transport offers `X25519MLKEM768` | relay: yes; client: yes (bundled Conscrypt 2.10.0) |
-| 1 | `pqxdh` | PQXDH-style 1:1 handshake | no |
+| 1 | `pqxdh` | PQXDH-style 1:1 handshake (suite 2) | core spike only; relay does not advertise it |
 | 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | no |
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
@@ -45,6 +47,20 @@ not implement, so the advertisement cannot run ahead of the code.
 `pq-tls` means the transport offers the hybrid group; it says nothing about the
 E2EE payload, the identity signature (still Ed25519), or forward secrecy. See
 [transport](../transport.md) for what hybrid TLS does and does not protect.
+
+## PQXDH gating (suite 2)
+
+`session::initiate_negotiated` is the only selection point:
+
+- v2 bundle + `pqxdh` in the intersection → suite 2 (`initiate_pqxdh`).
+- v2 bundle + no `pqxdh` → `SessionError::PqxdhNotNegotiated`, unless the
+  caller passes `allow_legacy_override = true` (an explicit downgrade).
+- v1 bundle → suite 1, regardless of the peer's claim.
+- The classic `session::initiate` rejects a v2 bundle, so there is no accidental
+  suite-1 use of PQXDH material.
+- A live session stores its suite (session-state key 17). `decrypt` rejects a
+  different suite and `accept_replacing` refuses a v1 init while a v2 session
+  exists, so a peer cannot silently downgrade after PQXDH.
 
 ## Rules for callers
 

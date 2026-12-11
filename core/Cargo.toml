@@ -18,6 +18,9 @@ ciborium = "0.2"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hkdf = "0.12"
 hmac = "0.12"
+# FIPS 203 ML-KEM-768, used only by the capability-gated PQXDH spike (PQ-02).
+# Pinned to the version already in Cargo.lock through OpenMLS.
+ml-kem = { version = "=0.3.3", features = ["zeroize"] }
 openmls = "=0.9.2"
 openmls_basic_credential = { version = "=0.6.0", features = ["clonable"] }
 openmls_rust_crypto = "=0.6.0"

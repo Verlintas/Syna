@@ -202,11 +202,14 @@ pub fn suite_name(suite: u16) -> Result<&'static str, CapabilityError> {
 
 /// Whether this build can process an envelope with `suite`.
 ///
-/// `SUITE_HYBRID_PQ_SIGNATURES` is reserved: a build that cannot verify
-/// ML-DSA-65 must reject it rather than treat it as classic.
+/// Suite 2 is implemented by the capability-gated PQXDH spike (PQ-02). It is
+/// **not** enabled by default on the wire: the caller must negotiate
+/// [`CAPABILITY_PQXDH`] before initiating a v2 session. `SUITE_HYBRID_PQ_SIGNATURES`
+/// remains reserved: a build that cannot verify ML-DSA-65 must reject it rather
+/// than treat it as classic.
 #[must_use]
 pub fn suite_supported(suite: u16) -> bool {
-    matches!(suite, SUITE_CLASSIC)
+    matches!(suite, SUITE_CLASSIC | SUITE_HYBRID)
 }
 
 #[cfg(test)]
@@ -278,9 +281,9 @@ mod tests {
             suite_name(0),
             Err(CapabilityError::UnknownSuite(0))
         ));
-        // This build implements classic only; the hybrid suite is defined but
-        // not yet usable, so it must be rejected rather than silently accepted.
-        assert!(!suite_supported(SUITE_HYBRID));
+        // Suite 2 is implemented behind the PQXDH capability (PQ-02); suite 3
+        // is still reserved and must be rejected rather than treated as classic.
+        assert!(suite_supported(SUITE_HYBRID));
         assert!(!suite_supported(SUITE_HYBRID_PQ_SIGNATURES));
     }
 

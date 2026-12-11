@@ -47,8 +47,10 @@ to add unnegotiated. `GroupEvent` rejects unknown keys.
 | AEAD | AES-256-GCM (SP 800-38D) | 256-bit key, 96-bit nonce, 128-bit tag |
 | Hash | SHA-256 (FIPS 180-4) | 32-byte output |
 
-Suite `0x0002` is reserved for future XChaCha20-Poly1305 (not implemented in v1).
-No other suite is valid. A receiver MUST reject unoffered suites.
+Suite `0x0002` — `SYNA_HYBRID_1` — is X25519 + ML-KEM-768 with Ed25519
+signatures (the capability-gated PQXDH spike, §4.1; not a default). Suite
+`0x0003` is reserved for hybrid plus ML-DSA-65 and is rejected until
+implemented. No other suite is valid. A receiver MUST reject unoffered suites.
 
 ### 1.1 Envelope version and protocol generation
 
@@ -58,8 +60,10 @@ of the same facts.
 
 | Concept | Value | What it means | Where it lives |
 | --- | --- | --- | --- |
-| Envelope version | `1` | The outer `Header.v` / `Envelope` wire layout. It has been `1` since v0.1.0 and did not change at v0.1.2. | `ENVELOPE_VERSION` in `core/src/envelope.rs` |
-| Classic ciphersuite | `1` (`SYNA_CLASSIC_1`, `0x0001`) | The only suite a v1 receiver accepts: X25519, Ed25519, HKDF-SHA256, AES-256-GCM, SHA-256. | `SUITE_CLASSIC` in `core/src/envelope.rs` |
+| Envelope version | `1` | The outer `Header.v` / `Envelope` wire layout. It has been `1` since v0.1.0 and did not change at v0.1.2 or for PQXDH. | `ENVELOPE_VERSION` in `core/src/envelope.rs` |
+| Classic ciphersuite | `1` (`SYNA_CLASSIC_1`, `0x0001`) | The v1 suite: X25519, Ed25519, HKDF-SHA256, AES-256-GCM, SHA-256. | `SUITE_CLASSIC` in `core/src/envelope.rs` |
+| PQXDH ciphersuite | `2` (`SYNA_HYBRID_1`, `0x0002`) | X25519 + ML-KEM-768 KEM, Ed25519 signatures. Capability-gated spike; not a default. | `SUITE_HYBRID` in `core/src/envelope.rs` |
+| Reserved suite | `3` | Hybrid KEM plus ML-DSA-65 composite signatures. Rejected until implemented. | `SUITE_HYBRID_PQ_SIGNATURES` in `core/src/capability.rs` |
 | Protocol generation | `v0.1.2` | A prekey/SPK behaviour boundary, not a new envelope. | `current_generation` in `docs/compatibility.toml` |
 
 The **v0.1.2 generation boundary** changed prekey semantics without changing the
@@ -195,6 +199,60 @@ and `server_id` matches the pinned server. SPK IDs and OPK IDs MUST NOT be reuse
 `device_id` MUST be 0 and the device key is `ik_sign`; a server that returns a non-zero
 device in a v1 bundle is faulty.
 
+### 3.1 PQXDH prekey bundle v2 (additive)
+
+Version 2 keeps keys 1-7 byte-for-byte identical and adds a signed ML-KEM-768
+encapsulation key plus an optional one-time PQ prekey:
+
+```
+PqSignedPreKey = {
+  1: id: u32, 2: ek: bstr .size 1184, 3: created_at: u64,
+  4: expires_at: u64, 5: sig: bstr .size 64
+}
+PqOneTimePreKey = { 1: id: u32, 2: ek: bstr .size 1184, 3: sig: bstr .size 64 }
+PreKeyBundleV2 = {
+  1: version: 2,
+  2: syna_id: bstr .size 16, 3: device_id: u16,
+  4: identity_doc: bstr, 5: spk: SignedPreKey,
+  6: opk: OneTimePreKey / null, 7: server_id: bstr .size 16,
+  8: pq_spk: PqSignedPreKey,
+  9: pq_opk: PqOneTimePreKey / null
+}
+```
+
+Signatures bind the KEM key to the Syna ID and device:
+
+```
+pqspk.sig = Ed25519.Sign(ik_sign, DS("Syna/v0.1/pqspk",
+  canonical_cbor({1: syna_id, 2: device_id, 3: id,
+                  4: ek, 5: created_at, 6: expires_at})))
+pqopk.sig = Ed25519.Sign(ik_sign, DS("Syna/v0.1/pqopk",
+  canonical_cbor({1: syna_id, 2: device_id, 3: id, 4: ek})))
+```
+
+Rules:
+
+- A v1 bundle MUST omit keys 8 and 9. A v1 decoder rejects `version = 2` before
+  reading any other field, so an old client fails closed with
+  `unsupported_version`; it never interprets the PQ keys as classical material.
+- A v2 bundle MUST carry key 8. Key 9 is optional. `device_id` remains `0`;
+  PQXDH does not introduce multi-device.
+- The PQ signed prekey uses the same 5-minute clock skew and pathological
+  validity bound as the classical SPK. It is the **last resort**: the initiator
+  uses the one-time PQ prekey when key 9 is present, otherwise the signed PQ
+  prekey.
+- PQ signed and one-time prekey ids share one field in the handshake, so their
+  id spaces are disjoint: signed ids have bit 31 clear; one-time ids have bit 31
+  set (`PQ_ONE_TIME_PREKEY_ID_FLAG = 0x8000_0000`). A verifier rejects a signed
+  id with the bit set, a one-time id without it, and any wrong-length KEM key.
+- ML-KEM-768 sizes are fixed by FIPS 203: `ek = 1184` bytes,
+  `ciphertext = 1088` bytes, `shared secret = 32` bytes, seed (`d || z`) = 64
+  bytes.
+- **Server ordering (not yet implemented, PQ-03).** The shipped relay accepts
+  only v1 bundles and advertises `suites: [1]`; it rejects a v2 upload with
+  `unsupported_version`. Core support alone does not make PQXDH available to
+  clients. See [security-upgrade-checklist.md](security-upgrade-checklist.md).
+
 **Rotation and consumption.** The SPK rotates every 7 days; the client should publish a
 fresh signed prekey when the relay reports `spk_rotation_due`, and the relay keeps only the
 current SPK per identity (it never accumulates old SPK rows). An SPK is accepted with up
@@ -312,6 +370,108 @@ message; A times out, re-fetches, and starts a new handshake with fresh EK/`init
 never reusing SK. A retransmitted SESSION_INIT MUST be byte-identical to the original,
 including `ct`; a duplicate with the same `session_id` and identical bytes is idempotent,
 while the same IDs with different bytes or a different transcript are a conflict.
+
+### 4.1 PQXDH v2 handshake (capability-gated spike)
+
+This is **not** a default. A v2 session is initiated only when:
+
+1. the responder's fetched bundle is v2,
+2. this build implements PQXDH (`core/src/pq.rs::supported()`), and
+3. the peer advertised the `pqxdh` capability, so the negotiated intersection
+   contains `CAPABILITY_PQXDH`.
+
+A v2 bundle without the peer capability is an error, not a fallback. A v1 bundle
+always uses the classic path. An explicit caller override
+(`initiate_negotiated(..., allow_legacy_override = true)`) is the only way to
+use suite 1 with a v2 bundle, and it is visible in the returned session.
+
+**KEM and IKM.** With `(pq_ek, pq_dk)` from the responder's PQ prekey:
+
+```
+(pq_ct, ss) = ML-KEM-768.Encaps(pq_ek)
+IKM = F || DH1 || DH2 || DH3 || [ || DH4 ] || ss
+F   = 0xFF repeated 32 times
+```
+
+`DH1..DH4` are exactly the classical v1 values in §4 (same order, same
+SPK-only `DH5` term at the DH3 position when no OPK is present). `ss` is 32
+bytes appended after the DH terms. ML-KEM decapsulation uses implicit
+rejection; a substituted ciphertext therefore yields a different `ss`, a
+different transcript/session id, and an AEAD failure.
+
+**Transcript.** `T_v2` is canonical CBOR:
+
+```
+T_v2 = {
+  1:  "Syna/v2/pqxdh/init",
+  2:  suite = 2,
+  3:  id_a: bstr16, 4: device_a: u16, 5: idoc_a.version: u64,
+  6:  H(idoc_a): bstr32,
+  7:  id_b: bstr16, 8: device_b: u16, 9: idoc_b.version: u64,
+  10: H(idoc_b): bstr32,
+  11: ek_a_pub: bstr32,
+  12: spk_id: u32, 13: spk_pub: bstr32,
+  14: opk_id: u32 / null, 15: opk_pub: bstr32 / null,
+  16: server_id: bstr16, 17: init_nonce: bstr32, 18: rk_a0_pub: bstr32,
+  19: bundle_version = 2,
+  20: pqspk_id: u32,
+  21: H(pqspk_ek): bstr32,
+  22: pq_prekey_id: u32,          ; OPK id when used, else pqspk_id
+  23: H(pq_prekey_ek): bstr32,    ; the ek actually encapsulated to
+  24: H(pq_ct): bstr32
+}
+TH = H(DS("Syna/v0.1/transcript", canonical_cbor(T_v2)))
+```
+
+Both KEM public keys and the ciphertext are hashed into the transcript, and the
+ciphertext is also inside the envelope header AAD. Substituting either KEM key
+also breaks the Ed25519 signature over `pqspk`/`pqopk` (the signature binds
+`syna_id`, `device_id`, id, `ek`, and lifetime).
+
+**Key derivation.** The v2 schedule does not reuse the v1 salt label:
+
+```
+PRK = HKDF-Extract(salt = TH, IKM)
+SK  = HKDF-Expand(PRK, info = "Syna/v2/pqxdh/sk" || TH, 32)
+session_id = H(DS("Syna/v0.1/session-id", SK || TH))[0..16]
+```
+
+**SESSION_INIT v2.** The envelope has `suite = 2`, `t = 1`, the same `hdr.ses`,
+`hdr.hs` keys 1-6, and the additive handshake fields:
+
+```
+HandshakeHeader keys 7: pq_prekey_id: u32
+                    8: pq_ciphertext: bstr .size 1088
+```
+
+The AEAD is `AES-256-GCM(SK, nonce = HKDF-Expand(SK,
+DS("Syna/v0.1/init-nonce", init_nonce), 12), AAD =
+DS("Syna/v0.1/envelope-aad", canonical_cbor(hdr)))`, with
+
+```
+InitPayload_v2 = {1: "Syna/v2/init-payload", 2: created_at: u64,
+                  3: device_id: u16, 4: bundle_version: 2}
+```
+
+The first ratchet message and all later messages for a v2 session carry
+`suite = 2` and the same classical ratchet construction. A session is bound to
+its suite for life: `encrypt` emits that suite and `decrypt` rejects another
+one. A v2 session therefore never accepts a v1 envelope, and
+`accept_replacing` rejects a v1 init while a v2 session exists.
+
+**Test vectors.** `core/tests/data/mlkem768-fips203-kat.txt` contains official
+NIST ACVP ML-KEM-768 FIPS 203 vectors (vsId 42: keyGen tcId 26, encapsulation
+tcId 26, decapsulation tcId 86) plus a cross-implementation seed/encaps vector
+checked byte-for-byte against OpenSSL 4.1.0, libcrux-ml-kem 0.0.10, and the
+`ml-kem` 0.3.3 implementation used by core. `core/tests/pqxdh.rs` runs them plus
+the v1/v2 matrix, tamper, exhaustion, and downgrade tests.
+
+**What this does not provide.** PQXDH protects session establishment. The
+Double-Ratchet-like root/chain ratchet is still classical, so a future quantum
+adversary can derive later root keys after the first ratchet; PQXDH alone is
+**not** PQ forward secrecy. PQ identity signatures (ML-DSA-65), server PQ
+prekey storage, Android wiring, and a PQ ratchet remain separate controls
+(PQ-03/PQ-04/PQ-07/PQ-10).
 
 ## 5. Ratchet
 
@@ -451,12 +611,19 @@ Header = {
 
 HandshakeHeader = {
   1: idoc: bstr, 2: ek_pub: bstr32, 3: spk_id: u32,
-  4: opk_id: u32 / null, 5: init_nonce: bstr32, 6: rk_pub: bstr32
+  4: opk_id: u32 / null, 5: init_nonce: bstr32, 6: rk_pub: bstr32,
+  ; Additive PQXDH fields, present only on a suite-2 init:
+  7: pq_prekey_id: u32,        ; absent in v1 headers
+  8: pq_ciphertext: bstr .size 1088
 }
 ```
 
 Rules: group fields are all null or all set. `rh` and `hs` are mutually exclusive; init
 sets `hs`; ratchet/receipt/typing set `rh`; the reserved group-invite type sets neither.
+Keys 7 and 8 are emitted only when present, so v1 `HandshakeHeader` bytes are unchanged;
+a v1 decoder rejects them as unknown fields. `suite = 2` on an init requires both fields
+and an exactly 1088-byte ciphertext; `suite = 1` forbids them. `suite = 3` is reserved and
+rejected.
 `ses` is null only for the reserved group-invite type. In v1, `sig` MUST be null; a
 non-null `sig` is valid only for the reserved type 5 (v1.1). `mid` MUST NOT be reused by a
 sender for different plaintext. The server-visible idempotency key is `envelope_id` (§9),
@@ -2075,7 +2242,11 @@ The three version-like numbers are deliberately independent (also §1.1):
 
 - A v1 client receiving a future envelope (`Header.v != 1`) rejects it with
   `UnsupportedVersion`; it does not decode the rest of the map first. The same
-  happens for an unknown suite, so a newer suite cannot be treated as classic.
+  happens for suite 3 or an unknown suite, so a newer suite cannot be treated as
+  classic. Suite 2 is parsed only as PQXDH: it is never interpreted with the v1
+  key schedule, and a v2 bundle/init is rejected by the classic APIs (see §3.1
+  and §4.1). A relay that has not implemented PQ-03 rejects a v2 bundle upload
+  with `unsupported_version`.
 - An unknown envelope field, unknown nested header field, unknown `MessageBody`
   field, or an unknown `MessageKind` is rejected. There is no "ignore and
   continue" path on the message decoders.
@@ -2099,9 +2270,10 @@ Tests for this policy live in `core/tests/versioning.rs`; the capability parser
 has its own unit tests in `core/src/capability.rs`.
 
 **Agility.** New suites require a registry value, transcript, vectors, and audit. A
-session never changes suite mid-stream. A future X25519+ML-KEM suite uses a new
-ID and hybrid transcript; v1 makes no post-quantum claim. No home-grown primitive or
-unauthenticated encryption.
+session never changes suite mid-stream. Suite 2 is the X25519+ML-KEM-768 PQXDH
+spike; it has its own transcript and is capability-gated off by default. It is
+not a PQ ratchet and does not by itself justify a post-quantum secrecy claim.
+No home-grown primitive or unauthenticated encryption.
 
 ## 11. Test-vector plan
 

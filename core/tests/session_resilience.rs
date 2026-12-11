@@ -36,6 +36,8 @@ fn session_pair() -> (Session, Session) {
         signed_prekey: spk.public.clone(),
         one_time_prekey: Some(opk.public.clone()),
         server_id: SERVER,
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
     let bob_session = accept(
@@ -75,6 +77,8 @@ impl InitFixture {
             signed_prekey: signed_prekey.public.clone(),
             one_time_prekey: None,
             server_id: SERVER,
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
         };
         Self {
             alice,
@@ -163,6 +167,8 @@ fn spk_only_session_binds_the_responder_identity_dh() {
         signed_prekey: spk.public.clone(),
         one_time_prekey: None,
         server_id: SERVER,
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     let initiation = initiate(&alice, &alice_doc, &altered_bundle, &SERVER, 2).unwrap();
     // The real responder identity DH was mixed into the SPK-only session, so
@@ -181,6 +187,8 @@ fn spk_only_session_binds_the_responder_identity_dh() {
         signed_prekey: spk.public.clone(),
         one_time_prekey: None,
         server_id: SERVER,
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     let mut control = initiate(&alice, &alice_doc, &control_bundle, &SERVER, 4).unwrap();
     let mut control_session =

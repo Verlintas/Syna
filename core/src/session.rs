@@ -5,6 +5,7 @@
 //! same pairwise ratchet with group routing fields in the authenticated header;
 //! there is no group key or group ratchet.
 
+use crate::capability::{CAPABILITY_PQXDH, Capabilities};
 use crate::cbor::{self, CborError};
 use crate::crypto::{
     self, AeadKey, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN, X25519KeyPair, domain_separator,
@@ -13,11 +14,16 @@ use crate::crypto::{
 use crate::encoding::EncodingError;
 use crate::envelope::{
     ENVELOPE_VERSION, Envelope, EnvelopeError, EnvelopeType, HandshakeHeader, Header,
-    RatchetHeader, SUITE_CLASSIC, V1_DEVICE_ID,
+    RatchetHeader, SUITE_CLASSIC, SUITE_HYBRID, V1_DEVICE_ID,
 };
 use crate::identity::{Identity, IdentityDoc, IdentityError};
 use crate::padding::{PAD_BUCKETS, PAD_LEN_BYTES};
-use crate::prekey::{OneTimePreKeyRecord, PreKeyBundle, PreKeyError, SignedPreKeyRecord};
+use crate::pq::{self, MLKEM768_CT_LEN, MLKEM768_EK_LEN};
+use crate::prekey::{
+    OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION,
+    PREKEY_BUNDLE_VERSION_V2, PqOneTimePreKeyRecord, PqSignedPreKeyRecord, PreKeyBundle,
+    PreKeyError, SignedPreKeyRecord,
+};
 use crate::{MessageId, SynaId};
 use ciborium::value::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -93,6 +99,16 @@ pub enum SessionError {
     /// The decrypted padding suffix is malformed.
     #[error("invalid message padding")]
     InvalidPadding,
+    /// The envelope suite does not match the established session suite.
+    ///
+    /// This is the no-silent-downgrade boundary: a v2 session never accepts a
+    /// v1 envelope in either direction.
+    #[error("envelope suite does not match the session suite")]
+    SuiteMismatch,
+    /// A v2 session or bundle was requested without both sides' PQXDH
+    /// capability.
+    #[error("PQXDH is not negotiated for this peer")]
+    PqxdhNotNegotiated,
 }
 
 /// A newly initiated session and its SESSION_INIT envelope.
@@ -261,6 +277,8 @@ pub struct Session {
     session_id: [u8; 16],
     self_id: SynaId,
     peer_id: SynaId,
+    /// Wire suite this session was established with (1 classic, 2 PQXDH).
+    suite: u16,
     send_ratchet_priv: Option<X25519KeyPair>,
     state: SessionState,
     accepted_init: Option<AcceptedInit>,
@@ -271,6 +289,15 @@ impl Session {
     #[must_use]
     pub fn session_id(&self) -> [u8; 16] {
         self.session_id
+    }
+
+    /// Returns the ciphersuite this session is bound to.
+    ///
+    /// A session never changes suite: `encrypt` emits this value and `decrypt`
+    /// rejects any envelope carrying another one.
+    #[must_use]
+    pub const fn suite(&self) -> u16 {
+        self.suite
     }
 
     /// Returns the peer Syna ID.
@@ -292,6 +319,9 @@ impl Session {
     pub fn check_init_replay(&self, initiation: &Envelope) -> Result<(), SessionError> {
         if initiation.header.kind != EnvelopeType::Init {
             return Err(SessionError::InvalidHandshake);
+        }
+        if self.suite == SUITE_HYBRID && initiation.header.suite != SUITE_HYBRID {
+            return Err(SessionError::SuiteMismatch);
         }
         let handshake = initiation
             .header
@@ -456,7 +486,7 @@ impl Session {
         let header = Header {
             version: ENVELOPE_VERSION,
             kind,
-            suite: SUITE_CLASSIC,
+            suite: self.suite,
             sender: self.self_id,
             sender_device: V1_DEVICE_ID,
             recipient: self.peer_id,
@@ -525,6 +555,9 @@ impl Session {
             || header.recipient != self.self_id
         {
             return Err(SessionError::PartyMismatch);
+        }
+        if header.suite != self.suite {
+            return Err(SessionError::SuiteMismatch);
         }
         let ratchet = header.ratchet.ok_or(SessionError::InvalidHandshake)?;
         let aad = domain_separator("envelope-aad", &header.to_bytes()?);
@@ -689,6 +722,11 @@ impl Session {
                 ])?,
             ));
         }
+        // Key 17 is additive. Classic states omit it so the v1 serialization is
+        // byte-for-byte unchanged; a v2 state must carry it.
+        if self.suite != SUITE_CLASSIC {
+            entries.push((17, cbor::uint(u64::from(self.suite))));
+        }
         let mut value = cbor::map(entries)?;
         let encoded = cbor::encode(&value);
         // The canonical value holds copies of the root, chain, skipped, and
@@ -789,10 +827,22 @@ impl Session {
                 })
             }
         };
+        // Legacy states omit key 17 and are classic by definition.
+        let suite = match cbor::get(&state, 17) {
+            None | Some(Value::Null) => SUITE_CLASSIC,
+            Some(field) => {
+                u16::try_from(cbor::integer(field).ok_or(SessionError::InvalidHandshake)?)
+                    .map_err(|_| SessionError::InvalidHandshake)?
+            }
+        };
+        if !matches!(suite, SUITE_CLASSIC | SUITE_HYBRID) {
+            return Err(SessionError::InvalidHandshake);
+        }
         Ok(Self {
             session_id,
             self_id,
             peer_id,
+            suite,
             send_ratchet_priv,
             state: SessionState {
                 root_key,
@@ -973,6 +1023,12 @@ pub fn initiate(
     server_id: &[u8; 16],
     now_ms: u64,
 ) -> Result<Initiation, SessionError> {
+    // `initiate` is the classic v1 path. A v2 bundle requires the explicit
+    // `initiate_pqxdh`/`initiate_negotiated` call, so a v2 bundle cannot be
+    // silently used as v1 here.
+    if bundle.version != PREKEY_BUNDLE_VERSION {
+        return Err(SessionError::PreKey(PreKeyError::UnsupportedVersion));
+    }
     identity_doc.verify()?;
     if identity_doc.syna_id() != identity.syna_id() {
         return Err(SessionError::InvalidHandshake);
@@ -1054,6 +1110,8 @@ pub fn initiate(
             one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|key| key.id),
             init_nonce,
             ratchet_public: ratchet.public_bytes(),
+            pq_prekey_id: None,
+            pq_ciphertext: None,
         }),
     };
     let aad = domain_separator("envelope-aad", &header.to_bytes()?);
@@ -1074,6 +1132,7 @@ pub fn initiate(
             session_id,
             self_id: identity.syna_id(),
             peer_id: bundle.syna_id,
+            suite: SUITE_CLASSIC,
             send_ratchet_priv: Some(ratchet),
             state: SessionState {
                 root_key: root,
@@ -1117,6 +1176,11 @@ pub fn accept(
     }
     if initiation.header.kind != EnvelopeType::Init {
         return Err(SessionError::InvalidHandshake);
+    }
+    // `accept` is the classic v1 path; a PQXDH init is rejected rather than
+    // interpreted with the v1 key schedule.
+    if initiation.header.suite != SUITE_CLASSIC {
+        return Err(SessionError::SuiteMismatch);
     }
     let handshake = initiation
         .header
@@ -1198,6 +1262,7 @@ pub fn accept(
         session_id,
         self_id: identity.syna_id(),
         peer_id: peer_doc.syna_id(),
+        suite: SUITE_CLASSIC,
         send_ratchet_priv: None,
         state: SessionState {
             root_key: root,
@@ -1217,6 +1282,366 @@ pub fn accept(
             timestamp: initiation.header.timestamp,
         }),
     })
+}
+
+/// Initiates a PQXDH 1:1 session from a verified v2 prekey bundle.
+///
+/// This is the suite-2 path: `(pq_ciphertext, ss) =
+/// ML-KEM-768.Encaps(pq_ek)`, then
+/// `IKM = F || DH1 || DH2 || DH3 || [DH4] || ss`, and
+/// `SK = HKDF-SHA256(salt = transcript_hash,
+/// info = "Syna/v2/pqxdh/sk" || transcript_hash)`.
+///
+/// Callers MUST have negotiated [`CAPABILITY_PQXDH`] with the peer first; use
+/// [`initiate_negotiated`] for the capability-gated entry point.
+pub fn initiate_pqxdh(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+) -> Result<Initiation, SessionError> {
+    if bundle.version != PREKEY_BUNDLE_VERSION_V2 {
+        return Err(SessionError::PreKey(PreKeyError::UnsupportedVersion));
+    }
+    identity_doc.verify()?;
+    if identity_doc.syna_id() != identity.syna_id() {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let peer_doc = bundle.verify(server_id, now_ms)?;
+    if peer_doc.syna_id() != bundle.syna_id {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let pq_signed = bundle
+        .pq_signed_prekey
+        .as_ref()
+        .ok_or(SessionError::PreKey(PreKeyError::MissingPqPreKey))?;
+    let (pq_prekey_id, pq_prekey_public) = bundle
+        .pq_encapsulation_prekey()
+        .ok_or(SessionError::PreKey(PreKeyError::MissingPqPreKey))?;
+
+    let ephemeral = X25519KeyPair::generate()?;
+    let ratchet = X25519KeyPair::generate()?;
+    let mut ikm = Zeroizing::new(vec![0xff_u8; KEY_LEN]);
+    mix_shared_secret(
+        &mut ikm,
+        ephemeral.diffie_hellman(&bundle.signed_prekey.public)?,
+    );
+    mix_shared_secret(
+        &mut ikm,
+        identity.identity_dh(&bundle.signed_prekey.public)?,
+    );
+    if let Some(opk) = &bundle.one_time_prekey {
+        mix_shared_secret(&mut ikm, ephemeral.diffie_hellman(&opk.public)?);
+        mix_shared_secret(&mut ikm, identity.identity_dh(&opk.public)?);
+    } else {
+        mix_shared_secret(&mut ikm, ephemeral.diffie_hellman(&peer_doc.dh_public)?);
+    }
+    let (pq_ciphertext, pq_shared) = pq::encapsulate(pq_prekey_public)?;
+    {
+        let pq_shared = Zeroizing::new(pq_shared);
+        ikm.extend_from_slice(pq_shared.as_slice());
+    }
+
+    let init_nonce = random_bytes::<32>()?;
+    let doc_a_bytes = identity_doc.to_bytes()?;
+    let doc_b_bytes = bundle.identity_doc.clone();
+    let transcript = transcript_v2(
+        identity_doc,
+        &peer_doc,
+        &doc_a_bytes,
+        &doc_b_bytes,
+        &ephemeral.public_bytes(),
+        &bundle.signed_prekey,
+        bundle.one_time_prekey.as_ref().map(|key| key.id),
+        bundle.one_time_prekey.as_ref(),
+        server_id,
+        &init_nonce,
+        &ratchet.public_bytes(),
+        pq_signed.id,
+        &pq_signed.public,
+        pq_prekey_id,
+        pq_prekey_public,
+        &pq_ciphertext,
+        bundle.version,
+    )?;
+    let transcript_hash = crypto::hash_labeled("transcript", &transcript);
+    let sk = derive_v2_sk(&ikm, &transcript_hash)?;
+    let session_id = session_id(&sk, &transcript_hash);
+    let init_nonce_bytes = init_nonce_for_aead(&sk, &init_nonce)?;
+    let init_payload = cbor::encode(&cbor::map(vec![
+        (1, cbor::text("Syna/v2/init-payload")),
+        (2, cbor::uint(now_ms)),
+        (3, cbor::uint(u64::from(V1_DEVICE_ID))),
+        (4, cbor::uint(bundle.version)),
+    ])?)?;
+    let header = Header {
+        version: ENVELOPE_VERSION,
+        kind: EnvelopeType::Init,
+        suite: SUITE_HYBRID,
+        sender: identity.syna_id(),
+        sender_device: V1_DEVICE_ID,
+        recipient: bundle.syna_id,
+        recipient_device: V1_DEVICE_ID,
+        message_id: MessageId::generate()?,
+        timestamp: now_ms,
+        group_id: None,
+        group_epoch: None,
+        membership_hash: None,
+        session_id: Some(session_id),
+        ratchet: None,
+        handshake: Some(HandshakeHeader {
+            identity_doc: doc_a_bytes,
+            ephemeral_public: ephemeral.public_bytes(),
+            signed_prekey_id: bundle.signed_prekey.id,
+            one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|key| key.id),
+            init_nonce,
+            ratchet_public: ratchet.public_bytes(),
+            pq_prekey_id: Some(pq_prekey_id),
+            pq_ciphertext: Some(pq_ciphertext.to_vec()),
+        }),
+    };
+    let aad = domain_separator("envelope-aad", &header.to_bytes()?);
+    let key = AeadKey::from_slice(&sk)?;
+    let ciphertext = key
+        .seal(&init_nonce_bytes, &aad, &init_payload)
+        .map_err(|_| SessionError::Authentication)?;
+    let shared = Zeroizing::new(ratchet.diffie_hellman(&bundle.signed_prekey.public)?);
+    let ratchet_public = ratchet.public_bytes();
+    let sk_key = Zeroizing::new(
+        <[u8; KEY_LEN]>::try_from(sk.as_slice()).map_err(|_| SessionError::InvalidHandshake)?,
+    );
+    let (root, send_chain) = kdf_root(&sk_key, &shared)?;
+
+    Ok(Initiation {
+        session: Session {
+            session_id,
+            self_id: identity.syna_id(),
+            peer_id: bundle.syna_id,
+            suite: SUITE_HYBRID,
+            send_ratchet_priv: Some(ratchet),
+            state: SessionState {
+                root_key: root,
+                send_chain: Some(send_chain),
+                recv_chain: None,
+                send_n: 0,
+                recv_n: 0,
+                previous_send_n: 0,
+                send_ratchet_pub: Some(ratchet_public),
+                recv_ratchet_pub: Some(bundle.signed_prekey.public),
+                skipped: BTreeMap::new(),
+                used_ratchet_pubs: VecDeque::from([bundle.signed_prekey.public]),
+            },
+            accepted_init: Some(AcceptedInit {
+                session_id,
+                init_nonce,
+                timestamp: now_ms,
+            }),
+        },
+        envelope: Envelope {
+            header,
+            ciphertext,
+            signature: None,
+        },
+    })
+}
+
+/// Accepts a PQXDH SESSION_INIT and establishes the responder session.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_pqxdh(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    pq_signed_prekey: &PqSignedPreKeyRecord,
+    pq_one_time_prekey: Option<&PqOneTimePreKeyRecord>,
+    initiation: &Envelope,
+    server_id: &[u8; 16],
+    now_ms: u64,
+) -> Result<Session, SessionError> {
+    identity_doc.verify()?;
+    if identity_doc.syna_id() != identity.syna_id() {
+        return Err(SessionError::InvalidHandshake);
+    }
+    if initiation.header.kind != EnvelopeType::Init {
+        return Err(SessionError::InvalidHandshake);
+    }
+    if initiation.header.suite != SUITE_HYBRID {
+        return Err(SessionError::SuiteMismatch);
+    }
+    let handshake = initiation
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    if initiation.header.sender_device != V1_DEVICE_ID
+        || initiation.header.recipient_device != V1_DEVICE_ID
+        || initiation.header.recipient != identity.syna_id()
+    {
+        return Err(SessionError::PartyMismatch);
+    }
+    let peer_doc = IdentityDoc::from_bytes(&handshake.identity_doc)?;
+    peer_doc.verify()?;
+    if peer_doc.syna_id() != initiation.header.sender
+        || signed_prekey.public.id != handshake.signed_prekey_id
+    {
+        return Err(SessionError::InvalidHandshake);
+    }
+    match (handshake.one_time_prekey_id, one_time_prekey) {
+        (None, None) => {}
+        (Some(id), Some(record)) if record.public.id == id => {}
+        _ => return Err(SessionError::InvalidHandshake),
+    }
+
+    let pq_prekey_id = handshake
+        .pq_prekey_id
+        .ok_or(SessionError::InvalidHandshake)?;
+    let pq_ciphertext: &[u8; MLKEM768_CT_LEN] = handshake
+        .pq_ciphertext
+        .as_deref()
+        .ok_or(SessionError::InvalidHandshake)?
+        .try_into()
+        .map_err(|_| SessionError::InvalidHandshake)?;
+
+    // The high bit selects the one-time PQ prekey; otherwise the signed PQ
+    // prekey must match. A missing or wrong record is a hard failure, never a
+    // fallback to the other prekey.
+    let (pq_shared, pq_prekey_public, pq_signed_public) =
+        if pq_prekey_id & PQ_ONE_TIME_PREKEY_ID_FLAG != 0 {
+            let record = pq_one_time_prekey.ok_or(SessionError::InvalidHandshake)?;
+            if record.public.id != pq_prekey_id {
+                return Err(SessionError::InvalidHandshake);
+            }
+            (
+                record.decapsulate(pq_ciphertext)?,
+                &record.public.public,
+                &pq_signed_prekey.public.public,
+            )
+        } else {
+            if pq_signed_prekey.public.id != pq_prekey_id {
+                return Err(SessionError::InvalidHandshake);
+            }
+            (
+                pq_signed_prekey.decapsulate(pq_ciphertext)?,
+                &pq_signed_prekey.public.public,
+                &pq_signed_prekey.public.public,
+            )
+        };
+
+    let mut ikm = Zeroizing::new(vec![0xff_u8; KEY_LEN]);
+    mix_shared_secret(
+        &mut ikm,
+        signed_prekey.diffie_hellman(&handshake.ephemeral_public)?,
+    );
+    mix_shared_secret(&mut ikm, signed_prekey.diffie_hellman(&peer_doc.dh_public)?);
+    if let Some(opk) = one_time_prekey {
+        mix_shared_secret(&mut ikm, opk.diffie_hellman(&handshake.ephemeral_public)?);
+        mix_shared_secret(&mut ikm, opk.diffie_hellman(&peer_doc.dh_public)?);
+    } else {
+        mix_shared_secret(&mut ikm, identity.identity_dh(&handshake.ephemeral_public)?);
+    }
+    {
+        let pq_shared = Zeroizing::new(pq_shared);
+        ikm.extend_from_slice(pq_shared.as_slice());
+    }
+
+    let doc_b_bytes = identity_doc.to_bytes()?;
+    let transcript = transcript_v2(
+        &peer_doc,
+        identity_doc,
+        &handshake.identity_doc,
+        &doc_b_bytes,
+        &handshake.ephemeral_public,
+        &signed_prekey.public,
+        handshake.one_time_prekey_id,
+        one_time_prekey.map(|record| &record.public),
+        server_id,
+        &handshake.init_nonce,
+        &handshake.ratchet_public,
+        pq_signed_prekey.public.id,
+        pq_signed_public,
+        pq_prekey_id,
+        pq_prekey_public,
+        pq_ciphertext,
+        PREKEY_BUNDLE_VERSION_V2,
+    )?;
+    let transcript_hash = crypto::hash_labeled("transcript", &transcript);
+    let sk = derive_v2_sk(&ikm, &transcript_hash)?;
+    let session_id = session_id(&sk, &transcript_hash);
+    if initiation.header.session_id != Some(session_id) {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let nonce = init_nonce_for_aead(&sk, &handshake.init_nonce)?;
+    let aad = domain_separator("envelope-aad", &initiation.header.to_bytes()?);
+    let key = AeadKey::from_slice(&sk)?;
+    let _payload = key
+        .open(&nonce, &aad, &initiation.ciphertext)
+        .map_err(|_| SessionError::Authentication)?;
+    let shared = Zeroizing::new(signed_prekey.diffie_hellman(&handshake.ratchet_public)?);
+    let sk_key = Zeroizing::new(
+        <[u8; KEY_LEN]>::try_from(sk.as_slice()).map_err(|_| SessionError::InvalidHandshake)?,
+    );
+    let (root, recv_chain) = kdf_root(&sk_key, &shared)?;
+
+    let _ = now_ms;
+    Ok(Session {
+        session_id,
+        self_id: identity.syna_id(),
+        peer_id: peer_doc.syna_id(),
+        suite: SUITE_HYBRID,
+        send_ratchet_priv: None,
+        state: SessionState {
+            root_key: root,
+            send_chain: None,
+            recv_chain: Some(recv_chain),
+            send_n: 0,
+            recv_n: 0,
+            previous_send_n: 0,
+            send_ratchet_pub: None,
+            recv_ratchet_pub: Some(handshake.ratchet_public),
+            skipped: BTreeMap::new(),
+            used_ratchet_pubs: VecDeque::from([handshake.ratchet_public]),
+        },
+        accepted_init: Some(AcceptedInit {
+            session_id,
+            init_nonce: handshake.init_nonce,
+            timestamp: initiation.header.timestamp,
+        }),
+    })
+}
+
+/// Initiates a session with capability negotiation.
+///
+/// A v2 bundle is used with PQXDH only when this build supports it and the
+/// peer advertised [`CAPABILITY_PQXDH`]. If the peer did not advertise it, the
+/// call fails with [`SessionError::PqxdhNotNegotiated`] unless the caller passes
+/// `allow_legacy_override = true`, which is an explicit downgrade decision. A
+/// v1 bundle always uses the classic path.
+pub fn initiate_negotiated(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    peer_capabilities: Capabilities,
+    allow_legacy_override: bool,
+) -> Result<Initiation, SessionError> {
+    if bundle.version == PREKEY_BUNDLE_VERSION_V2 {
+        if pq::supported() && peer_capabilities.supports(CAPABILITY_PQXDH) {
+            return initiate_pqxdh(identity, identity_doc, bundle, server_id, now_ms);
+        }
+        if !allow_legacy_override {
+            return Err(SessionError::PqxdhNotNegotiated);
+        }
+        // Explicit legacy override: use only the classical prekey fields of the
+        // v2 bundle. The caller has accepted that this session is not PQXDH.
+        let mut legacy = bundle.clone();
+        legacy.version = PREKEY_BUNDLE_VERSION;
+        legacy.pq_signed_prekey = None;
+        legacy.pq_one_time_prekey = None;
+        return initiate(identity, identity_doc, &legacy, server_id, now_ms);
+    }
+    initiate(identity, identity_doc, bundle, server_id, now_ms)
 }
 
 /// Accepts a SESSION_INIT for a peer that already has a session.
@@ -1368,6 +1793,82 @@ fn transcript(
     )
 }
 
+/// Domain-separated PQXDH transcript. Every field that selects key material or
+/// a prekey is hashed into this structure, including both KEM public keys and
+/// the KEM ciphertext.
+#[allow(clippy::too_many_arguments)]
+fn transcript_v2(
+    doc_a: &IdentityDoc,
+    doc_b: &IdentityDoc,
+    doc_a_bytes: &[u8],
+    doc_b_bytes: &[u8],
+    ephemeral_public: &[u8; KEY_LEN],
+    signed_prekey: &crate::prekey::SignedPreKey,
+    one_time_prekey_id: Option<u32>,
+    one_time_prekey: Option<&crate::prekey::OneTimePreKey>,
+    server_id: &[u8; 16],
+    init_nonce: &[u8; 32],
+    ratchet_public: &[u8; KEY_LEN],
+    pq_signed_prekey_id: u32,
+    pq_signed_prekey_public: &[u8; MLKEM768_EK_LEN],
+    pq_prekey_id: u32,
+    pq_prekey_public: &[u8; MLKEM768_EK_LEN],
+    pq_ciphertext: &[u8],
+    bundle_version: u64,
+) -> Result<Vec<u8>, SessionError> {
+    let transcript = cbor::map(vec![
+        (1, cbor::text("Syna/v2/pqxdh/init")),
+        (2, cbor::uint(u64::from(SUITE_HYBRID))),
+        (3, cbor::bytes(doc_a.syna_id().as_bytes())),
+        (4, cbor::uint(u64::from(doc_a.device_id))),
+        (5, cbor::uint(doc_a.version)),
+        (6, cbor::bytes(&sha256(doc_a_bytes))),
+        (7, cbor::bytes(doc_b.syna_id().as_bytes())),
+        (8, cbor::uint(u64::from(doc_b.device_id))),
+        (9, cbor::uint(doc_b.version)),
+        (10, cbor::bytes(&sha256(doc_b_bytes))),
+        (11, cbor::bytes(ephemeral_public)),
+        (12, cbor::uint(u64::from(signed_prekey.id))),
+        (13, cbor::bytes(&signed_prekey.public)),
+        (
+            14,
+            one_time_prekey_id.map_or(Value::Null, |id| cbor::uint(u64::from(id))),
+        ),
+        (
+            15,
+            one_time_prekey.map_or(Value::Null, |key| cbor::bytes(&key.public)),
+        ),
+        (16, cbor::bytes(server_id)),
+        (17, cbor::bytes(init_nonce)),
+        (18, cbor::bytes(ratchet_public)),
+        (19, cbor::uint(bundle_version)),
+        (20, cbor::uint(u64::from(pq_signed_prekey_id))),
+        (21, cbor::bytes(&pq::key_hash(pq_signed_prekey_public))),
+        (22, cbor::uint(u64::from(pq_prekey_id))),
+        (23, cbor::bytes(&pq::key_hash(pq_prekey_public))),
+        (24, cbor::bytes(&pq::ciphertext_hash(pq_ciphertext))),
+    ])?;
+    Ok(cbor::encode(&transcript)?)
+}
+
+/// PQXDH session-key schedule:
+/// `HKDF(salt = transcript_hash, ikm = IKM,
+/// info = "Syna/v2/pqxdh/sk" || transcript_hash)`.
+fn derive_v2_sk(
+    ikm: &[u8],
+    transcript_hash: &[u8; 32],
+) -> Result<Zeroizing<Vec<u8>>, SessionError> {
+    let mut info = Vec::with_capacity(16 + transcript_hash.len());
+    info.extend_from_slice(b"Syna/v2/pqxdh/sk");
+    info.extend_from_slice(transcript_hash);
+    Ok(Zeroizing::new(hkdf_sha256(
+        Some(transcript_hash),
+        ikm,
+        &info,
+        32,
+    )?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1401,6 +1902,8 @@ mod tests {
             signed_prekey: spk.public.clone(),
             one_time_prekey: Some(opk.public.clone()),
             server_id: SERVER,
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
         };
         (alice, alice_doc, bob, bob_doc, bundle, spk, opk)
     }

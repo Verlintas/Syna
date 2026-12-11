@@ -525,7 +525,9 @@ fn envelope_version_mismatch_is_rejected() {
 fn envelope_suite_mismatch_is_rejected() {
     let mut value = ratchet_envelope().to_value().expect("envelope value");
     let header = map_entry_mut(&mut value, 1).expect("header");
-    *map_entry_mut(header, 3).expect("suite") = cbor::uint(u64::from(SUITE_CLASSIC) + 1);
+    // Suite 2 is the implemented PQXDH suite (covered by core/tests/pqxdh.rs).
+    // Suite 3 remains reserved and must be rejected.
+    *map_entry_mut(header, 3).expect("suite") = cbor::uint(u64::from(SUITE_CLASSIC) + 2);
     let bytes = cbor::encode(&value).expect("encode");
     assert!(matches!(
         Envelope::from_bytes(&bytes),
@@ -594,6 +596,8 @@ fn bundle(party: &Party, doc_bytes: Vec<u8>, opk: Option<&OneTimePreKeyRecord>) 
         signed_prekey: party.spk.public.clone(),
         one_time_prekey: opk.map(|record| record.public.clone()),
         server_id: SERVER,
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     }
 }
 
@@ -694,8 +698,10 @@ fn legacy_bundle_wire_version_is_not_a_generation_marker() {
 
     // Docs/compatibility.toml: v0.1.2 is not a prekey-bundle version bump, so a
     // different version is a real format error, not the legacy boundary.
+    // Version 2 is the additive PQXDH bundle (covered by core/tests/pqxdh.rs);
+    // an unknown future version is still a real format error.
     let mut value = bob_bundle.to_value().expect("bundle value");
-    *map_entry_mut(&mut value, 1).expect("version") = cbor::uint(PREKEY_BUNDLE_VERSION + 1);
+    *map_entry_mut(&mut value, 1).expect("version") = cbor::uint(PREKEY_BUNDLE_VERSION + 2);
     let bytes = cbor::encode(&value).expect("encode");
     assert!(matches!(
         PreKeyBundle::from_bytes(&bytes),

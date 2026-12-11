@@ -136,6 +136,8 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
         signed_prekey: spk.public.clone(),
         one_time_prekey: Some(opk.public.clone()),
         server_id: SERVER,
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
     };
     let header = Header {
         version: ENVELOPE_VERSION,
