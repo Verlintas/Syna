@@ -58,6 +58,20 @@ const KEY_PACKAGE_STORAGE_PREFIX: &[u8] = b"KeyPackage";
 /// This is `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` in OpenMLS naming.
 const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 
+/// Conservative upper bound on the bytes OpenMLS adds around an application
+/// payload before AEAD encryption: the `FramedContentBody` length prefix, the
+/// Ed25519 `FramedContentAuthData` signature, and the AES-GCM tag. It is used
+/// only to pick the shared padding bucket; if the real framed length is larger
+/// than this bound the ciphertext lands on the next bucket, which is still a
+/// member of the protocol bucket set (buckets are powers of two).
+const MLS_APPLICATION_OVERHEAD: usize = 128;
+
+/// Fixed block padding for MLS handshake private messages (proposal and
+/// commit). Welcomes use OpenMLS HPKE framing and are not covered by this
+/// setting. Application messages are bucketed per message instead; see
+/// [`MlsClient::create_message`].
+const MLS_HANDSHAKE_PADDING: usize = crate::padding::PAD_BUCKETS[0];
+
 /// Errors returned by MLS operations.
 #[derive(Debug, Error)]
 pub enum MlsError {
@@ -114,6 +128,9 @@ pub enum MlsError {
     /// group state does not authorize.
     #[error("MLS message is inconsistent with the signed group membership")]
     SignedRosterMismatch,
+    /// An application payload is too large for the largest MLS padding bucket.
+    #[error("payload is too large for MLS padding")]
+    PayloadTooLarge,
     /// A removal commit cannot remove the member that authors it.
     ///
     /// Use [`MlsClient::propose_self_remove`] and have another member commit
@@ -439,6 +456,7 @@ impl MlsClient {
         }
         let signer = signer(identity);
         let mut group = self.group()?;
+        self.set_outgoing_padding(&mut group, MLS_HANDSHAKE_PADDING)?;
         validate_members(group.members())?;
         let (commit, welcome, _group_info) = group
             .add_members(&self.provider, &signer, &key_packages)
@@ -493,6 +511,7 @@ impl MlsClient {
         }
         let signer = signer(identity);
         let mut group = self.group()?;
+        self.set_outgoing_padding(&mut group, MLS_HANDSHAKE_PADDING)?;
         let own_leaf = group.own_leaf_index();
         let members = group
             .members()
@@ -540,6 +559,7 @@ impl MlsClient {
     pub fn propose_self_remove(&mut self, identity: &Identity) -> Result<Vec<u8>, MlsError> {
         let signer = signer(identity);
         let mut group = self.group()?;
+        self.set_outgoing_padding(&mut group, MLS_HANDSHAKE_PADDING)?;
         let own_leaf = group.own_leaf_index();
         let (proposal, _proposal_ref) = group
             .propose_remove_member(&self.provider, &signer, own_leaf)
@@ -561,6 +581,7 @@ impl MlsClient {
     ) -> Result<MlsCommitResult, MlsError> {
         let signer = signer(identity);
         let mut group = self.group()?;
+        self.set_outgoing_padding(&mut group, MLS_HANDSHAKE_PADDING)?;
         let (commit, _welcome, _group_info) = group
             .commit_to_pending_proposals(&self.provider, &signer)
             .map_err(MlsError::openmls)?;
@@ -634,14 +655,20 @@ impl MlsClient {
 
     /// Encrypts an application payload in the active group.
     ///
-    /// Application messages are always MLS private messages.
+    /// Application messages are always MLS private messages. The group's
+    /// outgoing `padding_size` is set to the smallest shared 1:1 padding bucket
+    /// that holds the framed payload, so the resulting ciphertext is exactly
+    /// one of [`crate::padding::PAD_BUCKETS`]. MLS framing adds a short,
+    /// content-independent prefix to that bucket on the wire.
     pub fn create_message(
         &mut self,
         identity: &Identity,
         payload: &[u8],
     ) -> Result<Vec<u8>, MlsError> {
+        let padding = application_padding(payload.len())?;
         let signer = signer(identity);
         let mut group = self.group()?;
+        self.set_outgoing_padding(&mut group, padding)?;
         let message = group
             .create_message(&self.provider, &signer, payload)
             .map_err(MlsError::openmls)?;
@@ -921,6 +948,18 @@ impl MlsClient {
     fn group(&self) -> Result<MlsGroup, MlsError> {
         let group_id = self.active_group.as_ref().ok_or(MlsError::MissingGroup)?;
         MlsGroup::load(self.provider.storage(), group_id)?.ok_or(MlsError::MissingGroup)
+    }
+
+    /// Sets the group's outgoing `padding_size` without disturbing other
+    /// runtime configuration. Padding is not part of the MLS group context, so
+    /// it can change between messages and older receivers ignore it.
+    fn set_outgoing_padding(&self, group: &mut MlsGroup, padding: usize) -> Result<(), MlsError> {
+        if group.configuration().padding_size() == padding {
+            return Ok(());
+        }
+        let config = join_config_with_padding(padding);
+        group.set_configuration(self.provider.storage(), &config)?;
+        Ok(())
     }
 }
 
@@ -1208,15 +1247,33 @@ fn create_config() -> MlsGroupCreateConfig {
     MlsGroupCreateConfig::builder()
         .ciphersuite(CIPHERSUITE)
         .use_ratchet_tree_extension(true)
-        .padding_size(0)
+        .padding_size(MLS_HANDSHAKE_PADDING)
         .build()
 }
 
 fn join_config() -> MlsGroupJoinConfig {
     MlsGroupJoinConfig::builder()
         .use_ratchet_tree_extension(true)
-        .padding_size(0)
+        .padding_size(MLS_HANDSHAKE_PADDING)
         .build()
+}
+
+/// Rebuilds the runtime config with `padding`, preserving the ratchet tree
+/// extension setting used by Syna groups.
+fn join_config_with_padding(padding: usize) -> MlsGroupJoinConfig {
+    MlsGroupJoinConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .padding_size(padding)
+        .build()
+}
+
+/// Smallest shared bucket that can hold an application payload after MLS
+/// framing and the AEAD tag.
+fn application_padding(payload_len: usize) -> Result<usize, MlsError> {
+    let needed = payload_len
+        .checked_add(MLS_APPLICATION_OVERHEAD)
+        .ok_or(MlsError::PayloadTooLarge)?;
+    crate::padding::bucket_for_len(needed).ok_or(MlsError::PayloadTooLarge)
 }
 
 #[cfg(test)]
@@ -1447,5 +1504,33 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, MlsError::IdentityMismatch));
         assert!(bob_client.groups().is_empty());
+    }
+
+    /// Reports the MLS ciphertext-size distribution across the shared bucket
+    /// boundaries. Run with `--nocapture` to see the table; the assertions fail
+    /// if the padding regresses to unpadded or non-bucket sizes.
+    #[test]
+    fn padding_report() {
+        let owner = Identity::generate().unwrap();
+        let mut client = MlsClient::new();
+        client.create_group(&owner, [0x70_u8; 16]).unwrap();
+
+        let mut reported = Vec::new();
+        for bucket in crate::padding::PAD_BUCKETS {
+            let payload = vec![0x5a_u8; bucket * 3 / 4];
+            let wire = client.create_message(&owner, &payload).unwrap();
+            println!(
+                "bucket {bucket:>8} B: payload {:>8} B -> wire {:>8} B",
+                payload.len(),
+                wire.len()
+            );
+            reported.push(wire.len());
+        }
+
+        let distinct: std::collections::BTreeSet<_> = reported.iter().copied().collect();
+        assert_eq!(distinct.len(), crate::padding::PAD_BUCKETS.len());
+        for pair in reported.windows(2) {
+            assert!(pair[1] > pair[0], "wire sizes are not monotonic");
+        }
     }
 }

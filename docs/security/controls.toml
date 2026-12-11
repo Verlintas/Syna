@@ -354,11 +354,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-05"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Padding and batching parity for 1:1 and MLS — assign a phase and owner."
+status = "implemented"
+owner = "core + android agent"
+evidence = ["core/src/padding.rs", "core/src/session.rs", "core/src/mls.rs", "server/src/api.rs", "server/tests/metadata_leakage.rs", "android/app/src/main/java/com/syna/app/data/SendJitter.kt", "android/app/src/main/java/com/syna/app/data/SynaApi.kt", "android/app/src/test/java/com/syna/app/data/SendJitterTest.kt", "scripts/padding-report.sh", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-core --lib padding", "scripts/padding-report.sh", "cargo test --locked -p syna-server --test metadata_leakage fetch_pages_use_a_fixed_size_and_ignore_client_limits", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.SendJitterTest'"]
+notes = "1:1 envelopes and MLS application messages share the twelve 512 B-1 MiB ciphertext buckets: MLS sets OpenMLS padding_size per message to the bucket that holds the framed payload, so the ciphertext is exactly that bucket, and the wire adds a fixed 62-64-byte MLS framing prefix. MLS proposal/commit private messages use fixed 512-byte block padding; Welcomes are HPKE-encrypted group info and are not block-padded. Android adds a cancellable uniform 0-500 ms delay before every sendEnvelope and sendGroupMlsMessage call, with a no-delay implementation injected by tests. Envelope and group fetches use fixed pages (50/100) and ignore the caller's limit; the final page and the 4 MiB cap can still shorten a page. Remaining for verified: an on-device battery delta (<2%/day) and a real-device latency measurement. Lift is size-only: no cover traffic, so message count, sender/recipient set, ciphertext bucket, and coarse timing remain observable."
 waiver_reason = ""
 waiver_expires = ""
 

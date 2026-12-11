@@ -16,6 +16,7 @@ use crate::envelope::{
     RatchetHeader, SUITE_CLASSIC, V1_DEVICE_ID,
 };
 use crate::identity::{Identity, IdentityDoc, IdentityError};
+use crate::padding::{PAD_BUCKETS, PAD_LEN_BYTES};
 use crate::prekey::{OneTimePreKeyRecord, PreKeyBundle, PreKeyError, SignedPreKeyRecord};
 use crate::{MessageId, SynaId};
 use ciborium::value::Value;
@@ -135,13 +136,6 @@ struct GroupRouting {
     epoch: u64,
     membership_hash: [u8; 32],
 }
-
-/// Protocol padding buckets. The resulting ciphertext length (plaintext plus
-/// GCM tag) is exactly the chosen bucket.
-const PAD_BUCKETS: [usize; 12] = [
-    512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576,
-];
-const PAD_LEN_BYTES: usize = 4;
 
 /// Pads a payload into the smallest protocol bucket.
 fn pad_payload(payload: &[u8]) -> Result<Vec<u8>, SessionError> {
@@ -1693,5 +1687,90 @@ mod tests {
             pad_payload(&vec![0_u8; max_payload + 1]),
             Err(SessionError::PayloadTooLarge)
         ));
+    }
+
+    /// Encodes the same plaintexts through the 1:1 ratchet and through MLS and
+    /// compares the bucket each path lands in. The MLS wire size is measured
+    /// relative to a per-bucket probe, so no MLS framing constant is guessed.
+    #[test]
+    fn mls_and_direct_share_padding_buckets() {
+        use crate::mls::MlsClient;
+
+        let (alice, alice_doc, _, _, bundle, _spk, _opk) = setup();
+        let initiation = initiate(&alice, &alice_doc, &bundle, &SERVER, 2).unwrap();
+        let mut direct = initiation.session;
+
+        let owner = Identity::generate().unwrap();
+        let member = Identity::generate().unwrap();
+        let group_id = [0x71_u8; 16];
+        let mut mls = MlsClient::new();
+        mls.create_group(&owner, group_id).unwrap();
+        let mut member_mls = MlsClient::new();
+        let package = member_mls.create_key_package(&member).unwrap();
+        let added = mls
+            .add_members(&owner, &[package], &[member.syna_id().as_bytes().to_vec()])
+            .unwrap();
+        member_mls
+            .join_from_welcome(&member, &added.welcome, group_id)
+            .unwrap();
+
+        // Probe: a payload at 3/4 of each bucket stays below the bucket in both
+        // paths, so the wire size identifies the ciphertext bucket.
+        let mut wire_to_bucket = std::collections::BTreeMap::new();
+        for bucket in PAD_BUCKETS {
+            let payload = vec![0x5a_u8; bucket * 3 / 4];
+            let wire = mls.create_message(&owner, &payload).unwrap();
+            assert!(
+                wire_to_bucket.insert(wire.len(), bucket).is_none(),
+                "two buckets produced the same MLS wire size"
+            );
+        }
+
+        let mut timestamp = 3_u64;
+        for bucket in PAD_BUCKETS {
+            let payload = vec![0x5a_u8; bucket * 3 / 4];
+            let envelope = direct.encrypt(&payload, timestamp).unwrap();
+            timestamp += 1;
+            assert_eq!(envelope.ciphertext.len(), bucket);
+            let wire = mls.create_message(&owner, &payload).unwrap();
+            let mls_bucket = wire_to_bucket
+                .get(&wire.len())
+                .copied()
+                .expect("MLS wire size is not a protocol bucket");
+            assert_eq!(mls_bucket, bucket);
+        }
+
+        // A wider sweep: MLS framing can push a payload that sits within
+        // `MLS_APPLICATION_OVERHEAD` of a boundary into the next bucket, but it
+        // never skips a bucket and never leaves the shared set.
+        let mut observed = std::collections::BTreeSet::new();
+        for payload_len in [
+            0usize, 1, 100, 300, 700, 1_400, 2_800, 5_600, 11_000, 22_000, 44_000, 88_000, 176_000,
+            352_000, 700_000, 1_000_000,
+        ] {
+            let payload = vec![0x5a_u8; payload_len];
+            let envelope = direct.encrypt(&payload, timestamp).unwrap();
+            timestamp += 1;
+            let direct_bucket = envelope.ciphertext.len();
+            let wire = mls.create_message(&owner, &payload).unwrap();
+            let mls_bucket = wire_to_bucket
+                .get(&wire.len())
+                .copied()
+                .expect("MLS wire size is not a protocol bucket");
+            let direct_index = PAD_BUCKETS
+                .iter()
+                .position(|bucket| *bucket == direct_bucket)
+                .expect("1:1 ciphertext is not a bucket");
+            let mls_index = PAD_BUCKETS
+                .iter()
+                .position(|bucket| *bucket == mls_bucket)
+                .expect("MLS ciphertext is not a bucket");
+            assert!(
+                mls_index == direct_index || mls_index == direct_index + 1,
+                "payload {payload_len}: 1:1 bucket {direct_index}, MLS bucket {mls_index}"
+            );
+            observed.insert(wire.len());
+        }
+        assert_eq!(observed.len(), PAD_BUCKETS.len());
     }
 }

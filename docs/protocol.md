@@ -670,6 +670,29 @@ CBOR for the expected payload type. A length that is not a bucket is invalid. He
 capped at 16 KiB; the total envelope at 1 MiB + 16 KiB. SESSION_INIT uses 512 or 1024
 bytes; group copies SHOULD share a bucket (Proposed).
 
+**MLS padding.** MLS application messages use the same twelve buckets. Before
+encrypting, the client sets the group's outgoing OpenMLS `padding_size` to the
+smallest bucket `B` such that `B >= len(MessageBody) + 128`, a conservative
+bound on MLS content framing, the Ed25519 signature, and the AEAD tag. OpenMLS
+pads the encrypted content to the next multiple of `B`, so the ciphertext is
+exactly `B`. The serialized MLS message is that bucket plus 62–64 bytes of MLS
+version, wire format, group ID, epoch, sender-data, and length fields; the fixed
+overhead is content-independent and observable. Padding is inside the
+ciphertext and is not part of the MLS group context, so it may vary per message
+and receivers ignore it. MLS handshake private messages (proposal and commit)
+are padded to a fixed 512-byte block instead and can land on multiples such as
+1536 bytes that are outside the twelve-bucket set. Welcomes are HPKE-encrypted
+group info and are not covered by this block padding, so Welcome size still
+tracks the group state. The 128-byte framing bound makes the largest MLS
+application payload 1 MiB − 128 B; larger bodies must use attachments.
+
+**Send jitter.** Clients delay every outgoing 1:1 envelope and MLS message by a
+uniform random 0–500 ms before the HTTP request. The same path covers group
+messages, receipts, typing indicators, and retries. The delay is cancellable
+with the calling coroutine. It is always on in production and replaced by a
+no-delay implementation in unit tests; it is a fixed metadata trade-off rather
+than a user setting.
+
 **Message IDs.** `mid` is 16 random bytes unique per sender. For a 1:1 message (`t=2`,
 `gid=null`, tag 1), `hdr.mid` is the message ID. For a group message, `GroupMessage.mid`
 (§7) is the logical group message ID shared by every fan-out copy, while `hdr.mid` is the
@@ -1533,11 +1556,13 @@ GET    /v1/profiles/{syna_id}
 POST   /v1/avatars                   (JPEG/PNG/WebP <=2 MiB; avatar_id/hash)
 GET    /v1/avatars/{id}              (authenticated; no grant)
 POST   /v1/envelopes                 (batch, <=100)
-GET    /v1/mailboxes/{id}/envelopes  (after_seq, limit <=50)
+GET    /v1/mailboxes/{id}/envelopes  (after_seq; fixed page 50)
 POST   /v1/mailboxes/{id}/acks       (up_to_seq)
 GET    /v1/envelopes/{id}/status
 POST   /v1/groups
 GET    /v1/groups/{gid}/events       (after_event_seq)
+GET    /v1/groups/{gid}/messages     (after_seq; fixed page 100)
+POST   /v1/groups/{gid}/messages     (MLS application/commit/proposal/welcome)
 POST   /v1/groups/{gid}/events       (signed add/remove/role/leave/rename)
 PUT    /v1/groups/{gid}/profile      (signed GroupProfile; owner/admin)
 GET    /v1/groups/{gid}/profile
@@ -1548,6 +1573,12 @@ GET    /v1/blobs/{id}/status
 GET    /v1/blobs/{id}                (Range; requires grant)
 WSS    /v1/events
 ```
+
+Both message-fetch endpoints use a fixed page (50 envelopes, 100 MLS
+messages). The `limit` parameter is still accepted for older clients but is
+ignored, so the page shape depends only on the queue, not on caller policy. A
+full page can be shortened by the 4 MiB response cap, and the last page of a
+queue is short.
 
 Account lifecycle adds:
 
@@ -1869,8 +1900,12 @@ GET /v1/envelopes/{envelope_id}/status
 ```
 
 Fetch and ack require the authenticated mailbox to match `{id}`. Fetch returns ascending
-`seq` and is limited to 50 envelopes or 4 MiB per response, whichever comes first; the
-cursor is `after_seq`. Acks are contiguous and monotonic: `up_to_seq` acknowledges every
+`seq` and uses a fixed page of 50 envelopes, capped at 4 MiB per response. A
+client-supplied `limit` is accepted for compatibility but ignored, so the page
+shape cannot mirror a caller-chosen batching window. The 4 MiB byte cap can end
+a page before 50 entries when individual envelopes are large, and the final
+page of a queue is short because the queue ended; neither can be padded without
+changing the response framing. The cursor is `after_seq`. Acks are contiguous and monotonic: `up_to_seq` acknowledges every
 `seq <= up_to_seq`, is idempotent, and is sent only after durable local commit. A duplicate
 ack is `200`, not a `replay` error. Ack does not delete blob grants; the server may delete
 acked envelopes. Status is per recipient envelope and is visible only to the sender: a

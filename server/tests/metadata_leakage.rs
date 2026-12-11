@@ -42,7 +42,7 @@ use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
 };
 use syna_core::{MessageId, SynaId};
-use syna_server::api::{AppState, app};
+use syna_server::api::{AppState, ENVELOPE_FETCH_PAGE, GROUP_MESSAGE_FETCH_PAGE, app};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -659,6 +659,152 @@ async fn known_sender_leaks_are_explicit_not_silently_passed() {
             "known gap no longer reproduces; remove it from known_gaps and update MET-03: {gap}"
         );
     }
+}
+
+#[tokio::test]
+async fn fetch_pages_use_a_fixed_size_and_ignore_client_limits() {
+    let server = test_server().await;
+    let envelope = Envelope {
+        header: Header {
+            version: 1,
+            kind: EnvelopeType::Typing,
+            suite: 1,
+            sender: server.owner.id(),
+            sender_device: 0,
+            recipient: server.member.id(),
+            recipient_device: 0,
+            message_id: MessageId::from_bytes([4_u8; 16]),
+            timestamp: now_ms(),
+            group_id: None,
+            group_epoch: None,
+            membership_hash: None,
+            session_id: Some([5_u8; 16]),
+            ratchet: Some(RatchetHeader {
+                dh_public: [6_u8; 32],
+                previous_chain_length: 0,
+                message_number: 0,
+            }),
+            handshake: None,
+        },
+        ciphertext: ENVELOPE_TEXT.as_bytes().to_vec(),
+        signature: None,
+    };
+    let envelope_b64 = encode_b64(&envelope.to_bytes().expect("envelope bytes"));
+    // The fixture queued one envelope; fill the first page plus a short tail.
+    for index in 0..(ENVELOPE_FETCH_PAGE - 1 + 5) {
+        let body = json!({
+            "envelope_id": format!("{index:032x}"),
+            "mailbox_id": server.member.id_hex(),
+            "envelope": envelope_b64,
+        });
+        let (status, response) = call(
+            &server.state,
+            request(
+                "POST",
+                "/v1/envelopes",
+                Some(&server.owner_token),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "envelope send failed: {response}");
+    }
+
+    // The fixture also queued one group message; fill the first group page and
+    // leave a short tail.
+    for index in 0..(GROUP_MESSAGE_FETCH_PAGE - 1 + 5) {
+        let body = json!({
+            "ciphertext": encode_b64(&[index as u8; 16]),
+            "epoch": 0,
+        });
+        let (status, response) = call(
+            &server.state,
+            request(
+                "POST",
+                format!("/v1/groups/{}/messages", server.group_id.to_hex()),
+                Some(&server.owner_token),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "group send failed: {response}");
+    }
+
+    // A caller asking for one entry still receives a full fixed page. The
+    // relay must not mirror a client-chosen batching window.
+    let uri = format!(
+        "/v1/mailboxes/{}/envelopes?after_seq=0&limit=1",
+        server.member.id_hex()
+    );
+    let (status, response) = call(
+        &server.state,
+        request("GET", uri, Some(&server.member_token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "envelope fetch failed: {response}");
+    let page = response["envelopes"].as_array().expect("envelopes");
+    assert_eq!(page.len(), ENVELOPE_FETCH_PAGE as usize);
+    let last_seq = page
+        .last()
+        .expect("page")
+        .get("seq")
+        .and_then(Value::as_u64)
+        .expect("seq");
+
+    // The final page is short only because the queue ended; the count, not the
+    // caller's limit, decides the size.
+    let uri = format!(
+        "/v1/mailboxes/{}/envelopes?after_seq={last_seq}&limit=1",
+        server.member.id_hex()
+    );
+    let (status, response) = call(
+        &server.state,
+        request("GET", uri, Some(&server.member_token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "envelope fetch failed: {response}");
+    assert_eq!(
+        response["envelopes"].as_array().expect("envelopes").len(),
+        5,
+        "the short last page reflects the remaining queue, not the limit"
+    );
+
+    let uri = format!(
+        "/v1/groups/{}/messages?after_seq=0&limit=1",
+        server.group_id.to_hex()
+    );
+    let (status, response) = call(
+        &server.state,
+        request("GET", uri, Some(&server.owner_token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "group fetch failed: {response}");
+    assert_eq!(
+        response["messages"].as_array().expect("messages").len(),
+        GROUP_MESSAGE_FETCH_PAGE as usize
+    );
+    let last_seq = response["messages"]
+        .as_array()
+        .expect("messages")
+        .last()
+        .and_then(|message| message.get("seq"))
+        .and_then(Value::as_u64)
+        .expect("seq");
+    let uri = format!(
+        "/v1/groups/{}/messages?after_seq={last_seq}&limit=1",
+        server.group_id.to_hex()
+    );
+    let (status, response) = call(
+        &server.state,
+        request("GET", uri, Some(&server.owner_token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "group fetch failed: {response}");
+    assert_eq!(
+        response["messages"].as_array().expect("messages").len(),
+        5,
+        "the short last page reflects the remaining queue, not the limit"
+    );
 }
 
 #[test]
