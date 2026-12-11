@@ -12,7 +12,9 @@ import com.syna.app.data.GroupEventAction
 import com.syna.app.data.GroupInviteSummary
 import com.syna.app.data.GroupPermissions
 import com.syna.app.data.GroupSystemEvent
+import com.syna.app.data.GLOBAL_SEARCH_WINDOW_MS
 import com.syna.app.data.MUTE_UNTIL_ALWAYS
+import com.syna.app.data.MessageSearchHit
 import com.syna.app.data.MessageStatus
 import com.syna.app.data.PersistedState
 import com.syna.app.data.Settings
@@ -26,7 +28,6 @@ import com.syna.app.data.groupFor
 import com.syna.app.data.isConversationPinned
 import com.syna.app.data.isExpired
 import com.syna.app.data.isMutedNow
-import com.syna.app.data.lastMessageFor
 import com.syna.app.data.nicknameFor
 import com.syna.app.data.pinnedMessageIdsFor
 import com.syna.app.data.reactionChipsFor
@@ -286,15 +287,20 @@ fun inviteStatusLabel(raw: String): String = when (raw.trim().lowercase(Locale.R
 fun UiSnapshot.conversationSummaries(): List<ChatSummary> {
     val state = state
     val serverId = state.serverIdHex
+    val previews = conversationPreviews
     val ids = LinkedHashSet<String>()
     state.visibleContacts().forEach { ids += it.synaIdHex }
     state.groups.filterNot { it.left }.forEach { ids += it.groupIdHex }
     state.messages.map { it.peerIdHex }.forEach { id ->
         if (id.isNotBlank()) ids += id
     }
+    // Preview order comes from the blind index: newest six-hour bucket first,
+    // message id as a tie-breaker inside the bucket, then display name. Rows
+    // without a message fall to the end. Pinned conversations stay first.
     val sortedIds = ids.sortedWith(
         compareByDescending<String> { state.settings.isConversationPinned(serverId, it) }
-            .thenByDescending { state.lastMessageFor(it)?.timestamp ?: 0L }
+            .thenByDescending { previews[it]?.latestTimeBucket ?: Long.MIN_VALUE }
+            .thenByDescending { previews[it]?.latestMessage?.id.orEmpty() }
             .thenBy { state.displayNameFor(it).lowercase(Locale.ROOT) },
     )
     return sortedIds.mapNotNull { id ->
@@ -304,7 +310,10 @@ fun UiSnapshot.conversationSummaries(): List<ChatSummary> {
         if (group == null && contact?.hidden == true && state.messages.none { it.peerIdHex == id }) {
             return@mapNotNull null
         }
-        val last = state.lastMessageFor(id)
+        // The newest message is the one row the index query decrypted; the
+        // unread count still comes from sealed state because direction and
+        // read state are not indexed.
+        val last = previews[id]?.latestMessage
         val draft = state.draftsByPeer[id].orEmpty()
         val draftPreview = draftPreviewFor(draft)
         val name = state.displayNameFor(id)
@@ -531,6 +540,12 @@ fun UiSnapshot.searchScreenState(
     scope: SearchScope,
     recentQueries: List<String>,
     status: SearchStatus,
+    /**
+     * Hits from [SynaRepository.searchRecent] over the bounded 30-day window.
+     * Null keeps the in-memory scan for previews and tests.
+     */
+    recentMessageHits: List<MessageSearchHit>? = null,
+    nowMs: Long = System.currentTimeMillis(),
 ): SearchScreenState {
     val state = state
     val needle = query.trim()
@@ -565,42 +580,70 @@ fun UiSnapshot.searchScreenState(
                 avatarPath = contact.avatarPath,
             )
         }
-    val messages = state.messages
-        .asSequence()
-        .filterNot { it.isExpired() }
-        .mapNotNull { message ->
-            val haystack = buildString {
-                append(message.text)
-                message.attachment?.fileName?.let { append(' ').append(it) }
-            }
-            if (!haystack.contains(needle, ignoreCase = true)) return@mapNotNull null
+    val windowStart = nowMs - GLOBAL_SEARCH_WINDOW_MS
+    val messages = if (recentMessageHits != null) {
+        recentMessageHits.mapNotNull { hit ->
+            val message = state.messages.firstOrNull { it.id == hit.messageId }
             SearchMessageUi(
-                id = message.id,
-                chatId = message.peerIdHex,
-                chatTitle = state.displayNameFor(message.peerIdHex),
-                initials = initialsFor(state.displayNameFor(message.peerIdHex)),
-                snippet = snippet(message.text.ifBlank {
-                    message.attachment?.fileName.orEmpty()
-                }, needle),
-                timeLabel = messageTimeLabel(message.timestamp),
-                outgoing = message.outgoing,
-                group = state.groupFor(message.peerIdHex) != null,
-                senderName = if (message.outgoing) {
+                id = hit.messageId,
+                chatId = hit.peerIdHex,
+                chatTitle = state.displayNameFor(hit.peerIdHex),
+                initials = initialsFor(state.displayNameFor(hit.peerIdHex)),
+                snippet = hit.snippet,
+                timeLabel = messageTimeLabel(hit.timestamp),
+                outgoing = hit.outgoing,
+                group = state.groupFor(hit.peerIdHex) != null,
+                senderName = if (hit.outgoing) {
                     identityName
                 } else {
                     state.replySenderNameFor(
-                        message.senderIdHex ?: message.peerIdHex,
+                        message?.senderIdHex ?: hit.peerIdHex,
                         identityHex,
                         identityName,
                     )
                 },
             )
         }
-        .sortedByDescending { messageTimestamp(state, it.id) }
-        .take(60)
-        .toList()
+    } else {
+        state.messages
+            .asSequence()
+            .filterNot { it.isExpired() }
+            .filter { it.timestamp >= windowStart }
+            .mapNotNull { message ->
+                val haystack = buildString {
+                    append(message.text)
+                    message.attachment?.fileName?.let { append(' ').append(it) }
+                }
+                if (!haystack.contains(needle, ignoreCase = true)) return@mapNotNull null
+                SearchMessageUi(
+                    id = message.id,
+                    chatId = message.peerIdHex,
+                    chatTitle = state.displayNameFor(message.peerIdHex),
+                    initials = initialsFor(state.displayNameFor(message.peerIdHex)),
+                    snippet = snippet(message.text.ifBlank {
+                        message.attachment?.fileName.orEmpty()
+                    }, needle),
+                    timeLabel = messageTimeLabel(message.timestamp),
+                    outgoing = message.outgoing,
+                    group = state.groupFor(message.peerIdHex) != null,
+                    senderName = if (message.outgoing) {
+                        identityName
+                    } else {
+                        state.replySenderNameFor(
+                            message.senderIdHex ?: message.peerIdHex,
+                            identityHex,
+                            identityName,
+                        )
+                    },
+                )
+            }
+            .sortedByDescending { messageTimestamp(state, it.id) }
+            .take(60)
+            .toList()
+    }
     val files = state.messages
         .asSequence()
+        .filter { it.timestamp >= windowStart }
         .mapNotNull { message ->
             val attachment = message.attachment ?: return@mapNotNull null
             val name = attachment.fileName ?: when (message.kind) {
@@ -681,14 +724,22 @@ fun UiSnapshot.chatUiState(
     recording: com.syna.app.ui.next.state.chat.VoiceRecordingUi?,
     searchOpen: Boolean,
     searchQuery: String,
+    /**
+     * The rows already loaded through
+     * [SynaRepository.conversationWindow], newest page plus any older pages.
+     * Null keeps the in-memory list for previews and tests; the app always
+     * passes a window so the screen renders only decrypted pages.
+     */
+    windowMessages: List<ChatMessage>? = null,
+    hasMoreOlder: Boolean = false,
 ): ChatUiState {
     val state = state
     val isGroup = state.groupFor(peerIdHex) != null
     val name = state.displayNameFor(peerIdHex)
     val contact = state.contactFor(peerIdHex)
     val group = state.groupFor(peerIdHex)
-    val messages = state.messages
-        .filter { it.peerIdHex == peerIdHex && !it.isExpired() }
+    val messages = (windowMessages ?: state.messages.filter { it.peerIdHex == peerIdHex })
+        .filterNot { it.isExpired() }
         .sortedBy { it.timestamp }
         .map { it.toChatMessageUi(state, identityHex, identityName, peerIdHex, isGroup) }
     val pinnedMessages = state.resolvePinnedMessages(peerIdHex)
@@ -782,6 +833,7 @@ fun UiSnapshot.chatUiState(
             isArchived = archived,
         ),
         empty = null,
+        hasMoreOlder = hasMoreOlder,
     )
 }
 
@@ -957,6 +1009,8 @@ fun UiSnapshot.groupUiState(
     searchOpen: Boolean,
     searchQuery: String,
     invites: List<GroupInviteUi>,
+    windowMessages: List<ChatMessage>? = null,
+    hasMoreOlder: Boolean = false,
 ): GroupUiState? {
     val group = state.groupFor(groupIdHex) ?: return null
     val chat = chatUiState(
@@ -967,6 +1021,8 @@ fun UiSnapshot.groupUiState(
         recording = recording,
         searchOpen = searchOpen,
         searchQuery = searchQuery,
+        windowMessages = windowMessages,
+        hasMoreOlder = hasMoreOlder,
     )
     val selfId = state.identity?.let { identityHex }
         ?: identityHex

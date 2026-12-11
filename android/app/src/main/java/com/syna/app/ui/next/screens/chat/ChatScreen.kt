@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.syna.app.ui.next.layout.SynaScaffold
@@ -35,6 +36,7 @@ import com.syna.app.ui.next.theme.LocalSynaColors
 import com.syna.app.ui.next.theme.LocalSynaSizes
 import com.syna.app.ui.next.theme.LocalSynaSpacing
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -114,6 +116,14 @@ fun ChatScreen(
         if (index >= 0) listState.animateScrollToItem(index)
         delay(2_600)
         highlightedId = null
+    }
+    // MET-02: reaching the top of the loaded window asks the route for the next
+    // older page, keyed by the oldest (time_bucket, message_id).
+    LaunchedEffect(state.conversationId, state.hasMoreOlder, timeline.size, listState) {
+        if (!state.hasMoreOlder) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { index -> if (index <= 1) actions.onLoadOlder() }
     }
 
     fun openSearch() {

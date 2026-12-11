@@ -183,6 +183,8 @@ data class ChatUiState(
     val unreadAfterMessageId: String? = null,
     val capabilities: ChatCapabilities = ChatCapabilities(),
     val empty: ChatEmptyUi? = null,
+    /** True when older rows exist beyond the loaded conversation window. */
+    val hasMoreOlder: Boolean = false,
 ) {
     val isEmpty: Boolean get() = messages.isEmpty() && systemEvents.isEmpty()
 
@@ -248,6 +250,8 @@ data class ChatActions(
     val onVoiceSend: (durationMs: Long) -> Unit = {},
     val onJumpToLatest: () -> Unit = {},
     val onOpenPinned: () -> Unit = {},
+    /** Load one older page of the open conversation, by (bucket, message id). */
+    val onLoadOlder: () -> Unit = {},
     val onSetBurnAfterRead: (Long) -> Unit = {},
     val onClearChat: () -> Unit = {},
     val onExportChat: () -> Unit = {},

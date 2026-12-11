@@ -182,6 +182,18 @@ class SynaRepository(context: Context) {
     private val _snapshot = MutableStateFlow(UiSnapshot())
     val snapshot: StateFlow<UiSnapshot> = _snapshot.asStateFlow()
 
+    /** Index-only chat-list previews, tagged with the server they describe. */
+    private data class ConversationPreviewCache(
+        val serverId: String,
+        val previews: Map<String, StoredConversationSummary>,
+    )
+
+    @Volatile
+    private var conversationPreviewCache: ConversationPreviewCache =
+        ConversationPreviewCache("", emptyMap())
+    @Volatile
+    private var conversationPreviewRefreshRunning: Boolean = false
+
     private var current = PersistedState()
     private var identity: LocalIdentity? = null
     private var mls: MlsHandle? = null
@@ -11128,7 +11140,60 @@ class SynaRepository(context: Context) {
                 .orEmpty(),
             typingPeers = typingPeers.filterValues { it > nowMs() }.keys.toSet(),
             pinRotation = pinRotation,
+            conversationPreviews = conversationPreviewCache
+                .takeIf {
+                    it.serverId == (current.serverIdHex.ifBlank { current.activeServerId })
+                }
+                ?.previews
+                .orEmpty(),
         )
+        scheduleConversationPreviewRefresh()
+    }
+
+    /**
+     * Rebuilds the index-only chat-list previews off the mutex.
+     *
+     * The query reads blind-index columns and decrypts at most the newest row
+     * per conversation. It is coalesced: a publish during the query keeps the
+     * loop running until the previews match the latest message list, so a burst
+     * of snapshots cannot leave a stale preview behind.
+     */
+    private fun scheduleConversationPreviewRefresh() {
+        if (conversationPreviewRefreshRunning) return
+        conversationPreviewRefreshRunning = true
+        scope.launch {
+            try {
+                while (true) {
+                    val started = _snapshot.value
+                    val state = started.state
+                    val serverId = state.serverIdHex.ifBlank { state.activeServerId }
+                    val ids = buildSet {
+                        state.visibleContacts().forEach { add(it.synaIdHex) }
+                        state.groups.filterNot { it.left }.forEach { add(it.groupIdHex) }
+                        state.messages.forEach { add(it.peerIdHex) }
+                    }.filter { it.isNotBlank() }
+                    val summaries = if (serverId.isBlank() || ids.isEmpty()) {
+                        emptyList()
+                    } else {
+                        runCatching { store.conversationSummaries(serverId, ids) }
+                            .getOrDefault(emptyList())
+                    }
+                    val previews = summaries.associateBy { it.conversationId }
+                    conversationPreviewCache = ConversationPreviewCache(serverId, previews)
+                    val latest = _snapshot.value
+                    val latestServerId =
+                        latest.state.serverIdHex.ifBlank { latest.state.activeServerId }
+                    val settled = latestServerId == serverId &&
+                        latest.state.messages === state.messages
+                    if (settled) {
+                        _snapshot.value = latest.copy(conversationPreviews = previews)
+                        return@launch
+                    }
+                }
+            } finally {
+                conversationPreviewRefreshRunning = false
+            }
+        }
     }
 
     private fun publish() {
