@@ -22,7 +22,8 @@
 //! binding, and the TLS marker.
 
 use crate::fsutil::{restrict_directory, restrict_file, sync_directory};
-use crate::seal::{self, SealError};
+use crate::recipient::{self, RecipientPrivateKey};
+use crate::seal::{self, ArchiveKind, SealError};
 use rusqlite::OptionalExtension;
 use std::fs;
 use std::io::{Read, Write};
@@ -242,16 +243,50 @@ pub fn source_kind(source: &Path) -> SourceKind {
     SourceKind::Unknown
 }
 
-/// Opens `archive` with `passphrase`, extracts the plaintext tree into a
-/// scratch directory, and authenticates the extracted manifest against the
-/// archive's manifest MAC.
-pub fn unseal_to_tree(archive: &Path, passphrase: &[u8]) -> Result<TempTree, RestoreError> {
+/// Opens `archive` with whichever key matches its recorded sealing mode,
+/// extracts the plaintext tree into a scratch directory, and authenticates the
+/// extracted manifest against the archive's manifest MAC.
+///
+/// The mode comes from the archive header, never from which key was supplied:
+/// a passphrase archive with only a recipient key (or the reverse) is an error,
+/// not a fallback.
+pub fn unseal_to_tree(
+    archive: &Path,
+    passphrase: Option<&[u8]>,
+    recipient_key: Option<&RecipientPrivateKey>,
+) -> Result<TempTree, RestoreError> {
+    let kind = {
+        let mut prefix = fs::File::open(archive)?;
+        seal::archive_kind(&mut prefix)?
+    };
     let tar_path = TempTree::create("stream")?;
     let stream_path = tar_path.path().join("tree.stream");
     let mut input = fs::File::open(archive)?;
     let mut stream = fs::File::create(&stream_path)?;
     restrict_file(&stream_path)?;
-    let (opened, verifier) = seal::open_reader(&mut input, &mut stream, passphrase)?;
+    let (opened, verifier) = match kind {
+        ArchiveKind::Passphrase => {
+            let passphrase = match (passphrase, recipient_key) {
+                (Some(passphrase), _) => passphrase,
+                (None, Some(_)) => return Err(SealError::PassphraseArchive.into()),
+                (None, None) => return Err(SealError::InvalidPassphrase.into()),
+            };
+            seal::open_reader(&mut input, &mut stream, passphrase)?
+        }
+        ArchiveKind::Recipient => {
+            let recipient_key = match (recipient_key, passphrase) {
+                (Some(key), _) => key,
+                (None, Some(_)) => return Err(SealError::RecipientArchive.into()),
+                (None, None) => {
+                    return Err(SealError::InvalidRecipientKey(
+                        "this archive needs a recipient private key".to_owned(),
+                    )
+                    .into());
+                }
+            };
+            recipient::open_reader(&mut input, &mut stream, recipient_key)?
+        }
+    };
     stream.sync_all()?;
     drop(stream);
 
@@ -919,11 +954,12 @@ fn count_files(directory: &Path, depth: usize) -> Result<usize, RestoreError> {
 /// Opens any backup source and verifies it, returning a scratch tree that the
 /// caller restores from.
 ///
-/// `passphrase` is required for a sealed archive and ignored for a plaintext
-/// tree, which is only accepted when `allow_plaintext` is set.
+/// A sealed archive needs the key for its recorded mode (passphrase or
+/// recipient); a plaintext tree is only accepted when `allow_plaintext` is set.
 pub fn open_and_verify(
     source: &Path,
     passphrase: Option<&[u8]>,
+    recipient_key: Option<&RecipientPrivateKey>,
     allow_plaintext: bool,
 ) -> Result<VerifiedBackup, RestoreError> {
     match source_kind(source) {
@@ -933,8 +969,7 @@ pub fn open_and_verify(
             } else {
                 source.to_path_buf()
             };
-            let passphrase = passphrase.ok_or(RestoreError::Seal(SealError::InvalidPassphrase))?;
-            let tree = unseal_to_tree(&archive, passphrase)?;
+            let tree = unseal_to_tree(&archive, passphrase, recipient_key)?;
             let (manifest, identity, tls_fingerprint, warnings) = verify_tree(tree.path(), true)?;
             Ok(VerifiedBackup {
                 tree,
@@ -1037,7 +1072,7 @@ mod tests {
             &blobs,
             &avatars,
             BackupMode::Sealed,
-            Some(passphrase),
+            Some(backup::BackupSecret::Passphrase(passphrase)),
         )
         .unwrap();
         destination.join(backup::SEALED_FILE_NAME)
@@ -1048,7 +1083,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let passphrase = BackupPassphrase::from_secret(b"drill passphrase");
         let archive = sealed_backup(root.path(), true, &passphrase);
-        let verified = open_and_verify(&archive, Some(passphrase.secret()), false).unwrap();
+        let verified = open_and_verify(&archive, Some(passphrase.secret()), None, false).unwrap();
         assert!(verified.sealed);
         assert_eq!(
             hex_bytes(&verified.identity.server_id),
@@ -1075,9 +1110,9 @@ mod tests {
             None,
         )
         .unwrap();
-        let error = open_and_verify(&destination, None, false).unwrap_err();
+        let error = open_and_verify(&destination, None, None, false).unwrap_err();
         assert!(matches!(error, RestoreError::PlaintextNotAcknowledged));
-        let verified = open_and_verify(&destination, None, true).unwrap();
+        let verified = open_and_verify(&destination, None, None, true).unwrap();
         assert!(!verified.sealed);
     }
 
@@ -1090,7 +1125,7 @@ mod tests {
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
         fs::write(&archive, &bytes).unwrap();
-        let error = open_and_verify(&archive, Some(passphrase.secret()), false).unwrap_err();
+        let error = open_and_verify(&archive, Some(passphrase.secret()), None, false).unwrap_err();
         assert!(matches!(error, RestoreError::Seal(SealError::Damaged)));
     }
 
@@ -1118,7 +1153,7 @@ mod tests {
             serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
-        let error = open_and_verify(&destination, None, true).unwrap_err();
+        let error = open_and_verify(&destination, None, None, true).unwrap_err();
         let RestoreError::Verification(problems) = error else {
             panic!("expected verification failure, got {error}");
         };
@@ -1152,7 +1187,7 @@ mod tests {
             serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
-        let error = open_and_verify(&destination, None, true).unwrap_err();
+        let error = open_and_verify(&destination, None, None, true).unwrap_err();
         assert!(
             matches!(&error, RestoreError::Verification(problems)
                 if problems.iter().any(|line| line.contains("newer than this relay"))),
@@ -1201,7 +1236,7 @@ mod tests {
         )
         .unwrap();
         fs::write(destination.join("blobs").join("injected"), b"x").unwrap();
-        let error = open_and_verify(&destination, None, true).unwrap_err();
+        let error = open_and_verify(&destination, None, None, true).unwrap_err();
         let RestoreError::Verification(problems) = error else {
             panic!("expected verification failure, got {error}");
         };

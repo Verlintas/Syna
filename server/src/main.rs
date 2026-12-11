@@ -11,6 +11,7 @@ use syna_server::audit;
 use syna_server::backup;
 use syna_server::data_root::DataPaths;
 use syna_server::hardware;
+use syna_server::recipient;
 use syna_server::restore;
 use syna_server::setup_link::build_setup_link;
 use syna_server::tls;
@@ -19,12 +20,20 @@ use tracing_subscriber::EnvFilter;
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     init_tracing();
     match Command::from_args()? {
-        Command::Backup { destination } => return run_backup(&destination),
+        Command::Backup {
+            destination,
+            recipient,
+        } => return run_backup(&destination, recipient.as_deref()),
         Command::Restore {
             source,
             destination,
-        } => return run_restore(&source, destination.as_deref()),
-        Command::Verify { source } => return run_verify(&source),
+            recipient_key,
+        } => return run_restore(&source, destination.as_deref(), recipient_key.as_deref()),
+        Command::Verify {
+            source,
+            recipient_key,
+        } => return run_verify(&source, recipient_key.as_deref()),
+        Command::BackupKeygen { key_file } => return run_backup_keygen(&key_file),
         Command::VerifyAudit => return run_audit_verify(),
         Command::Serve => {}
     }
@@ -46,6 +55,8 @@ enum Command {
     Backup {
         /// Directory the sealed archive is written to.
         destination: PathBuf,
+        /// Recipient public key as hex, when sealing to a public key.
+        recipient: Option<String>,
     },
     /// Verify and unseal a backup, optionally writing the plaintext tree.
     Restore {
@@ -53,11 +64,20 @@ enum Command {
         source: PathBuf,
         /// Where the plaintext tree is written; `None` verifies only.
         destination: Option<PathBuf>,
+        /// Recipient private key file, when the archive is recipient-sealed.
+        recipient_key: Option<PathBuf>,
     },
     /// Verify a backup without writing anything.
     Verify {
         /// Sealed archive or plaintext backup directory.
         source: PathBuf,
+        /// Recipient private key file, when the archive is recipient-sealed.
+        recipient_key: Option<PathBuf>,
+    },
+    /// Generate an X25519 recipient key pair for public-key sealed backups.
+    BackupKeygen {
+        /// New owner-only file that receives the private key.
+        key_file: PathBuf,
     },
     /// Verify the owner-audit hash chain in the live database.
     VerifyAudit,
@@ -77,17 +97,30 @@ impl Command {
         let mut mode: Option<&'static str> = None;
         let mut source: Option<PathBuf> = None;
         let mut destination: Option<PathBuf> = None;
+        let mut recipient: Option<String> = None;
+        let mut recipient_key: Option<PathBuf> = None;
+        let mut key_file: Option<PathBuf> = None;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--backup" => mode = Some("backup"),
                 "--restore" => mode = Some("restore"),
                 "--verify" => mode = Some("verify"),
                 "--verify-audit" => mode = Some("verify-audit"),
+                "--backup-keygen" => mode = Some("backup-keygen"),
                 "--from" | "--source" => {
                     source = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
                 }
                 "--dir" | "--to" => {
                     destination = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
+                }
+                "--recipient" => {
+                    recipient = Some(next_value(&mut arguments, &argument)?);
+                }
+                "--recipient-key" => {
+                    recipient_key = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
+                }
+                "--key-file" => {
+                    key_file = Some(PathBuf::from(next_value(&mut arguments, &argument)?));
                 }
                 "--help" | "-h" => {
                     print_usage();
@@ -122,21 +155,36 @@ impl Command {
                 let destination = destination
                     .or_else(|| env_path("SYNA_BACKUP_DIR"))
                     .ok_or("backup mode needs --dir or SYNA_BACKUP_DIR")?;
-                Ok(Self::Backup { destination })
+                Ok(Self::Backup {
+                    destination,
+                    recipient,
+                })
             }
             "restore" | "verify" => {
                 let source = source
                     .or_else(|| env_path("SYNA_RESTORE_FROM"))
                     .ok_or("restore mode needs --from or SYNA_RESTORE_FROM")?;
                 let destination = destination.or_else(|| env_path("SYNA_RESTORE_DIR"));
+                let recipient_key =
+                    recipient_key.or_else(|| env_path("SYNA_BACKUP_RECIPIENT_KEY_FILE"));
                 if mode == "verify" && destination.is_none() {
-                    Ok(Self::Verify { source })
+                    Ok(Self::Verify {
+                        source,
+                        recipient_key,
+                    })
                 } else {
                     Ok(Self::Restore {
                         source,
                         destination,
+                        recipient_key,
                     })
                 }
+            }
+            "backup-keygen" => {
+                let key_file = key_file
+                    .or_else(|| env_path("SYNA_BACKUP_KEY_FILE"))
+                    .ok_or("--backup-keygen needs --key-file (or SYNA_BACKUP_KEY_FILE)")?;
+                Ok(Self::BackupKeygen { key_file })
             }
             "verify-audit" => Ok(Self::VerifyAudit),
             _ => Ok(Self::Serve),
@@ -176,23 +224,30 @@ fn print_usage() {
          Usage:\n\
          \x20 syna-server                     start the relay\n\
          \x20 syna-server --backup --dir DIR   write a sealed hot backup to DIR\n\
-         \x20 syna-server --restore --from SRC [--dir DIR]\n\
+         \x20   [--recipient HEX]              seal to an X25519 public key (suite 1)\n\
+         \x20 syna-server --backup-keygen --key-file FILE\n\
+         \x20                                create a recipient key pair (loud warning)\n\
+         \x20 syna-server --restore --from SRC [--dir DIR] [--recipient-key FILE]\n\
          \x20                                verify and unseal SRC into DIR\n\
-         \x20 syna-server --verify --from SRC verify a backup without writing\n\
+         \x20 syna-server --verify --from SRC [--recipient-key FILE]\n\
+         \x20                                verify a backup without writing\n\
          \x20 syna-server --verify-audit      verify the owner-audit hash chain\n\
          \n\
          Backup environment:\n\
          \x20 SYNA_BACKUP_DIR                 destination (same as --dir)\n\
          \x20 SYNA_BACKUP_PASSPHRASE_FILE     passphrase file, first line, mode 0600\n\
+         \x20 SYNA_BACKUP_RECIPIENT_FILE      public key file, hex line, mode 0600\n\
          \x20 SYNA_BACKUP_UNENCRYPTED=1       keep a plaintext tree (loud warning)\n\
          \n\
          Restore environment:\n\
          \x20 SYNA_RESTORE_FROM               sealed archive or backup directory\n\
          \x20 SYNA_RESTORE_DIR                where the plaintext tree is written\n\
+         \x20 SYNA_BACKUP_RECIPIENT_KEY_FILE  private key file, mode 0600\n\
          \x20 SYNA_RESTORE_UNENCRYPTED=1      allow restoring a plaintext backup\n\
          \n\
-         Backups are encrypted by default. A backup without a passphrase fails\n\
-         closed; there is no silent plaintext off-host backup."
+         Backups are encrypted by default, with a passphrase or a recipient\n\
+         public key. A backup without either fails closed; there is no silent\n\
+         plaintext off-host backup."
     );
 }
 
@@ -212,10 +267,14 @@ fn init_tracing() {
 /// Backup mode used by the Server GUI and by operators. It does not start the
 /// HTTP server or open SQLite for writing.
 ///
-/// Encryption is the default and the passphrase comes from
-/// `SYNA_BACKUP_PASSPHRASE_FILE`. A plaintext backup requires
+/// Encryption is the default. The passphrase comes from
+/// `SYNA_BACKUP_PASSPHRASE_FILE`, or the archive is sealed to the public key in
+/// `--recipient`/`SYNA_BACKUP_RECIPIENT_FILE`. A plaintext backup requires
 /// `SYNA_BACKUP_UNENCRYPTED=1` and prints a warning that names the risk.
-fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_backup(
+    destination: &Path,
+    recipient_hex: Option<&str>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let paths = DataPaths::resolve();
     let tls_enabled = tls_enabled();
     let unencrypted = matches!(
@@ -227,23 +286,48 @@ fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
         Some(path) => Some(backup::BackupPassphrase::from_file(path)?),
         None => None,
     };
-    let (mode, passphrase) = if unencrypted {
+    let recipient = match recipient_hex {
+        Some(hex) => Some(backup::BackupRecipient::from_hex(hex)?),
+        None => match env_path("SYNA_BACKUP_RECIPIENT_FILE") {
+            Some(path) => Some(backup::BackupRecipient::from_file(&path)?),
+            None => None,
+        },
+    };
+    if !unencrypted && recipient.is_some() && passphrase_file.is_some() {
+        return Err(
+            "refusing an ambiguous backup: set a passphrase file or a recipient public key, \
+             not both"
+                .into(),
+        );
+    }
+    let (mode, secret) = if unencrypted {
         println!(
             "WARNING: SYNA_BACKUP_UNENCRYPTED=1 — this backup is PLAINTEXT. It contains the\n\
              server identity seed and the TLS private key. Never move it off this host or\n\
              store it on shared media. Delete it after use."
         );
-        if passphrase.is_some() {
-            println!("WARNING: a passphrase file was given but is ignored in plaintext mode.");
+        if passphrase.is_some() || recipient.is_some() {
+            println!(
+                "WARNING: a passphrase or recipient was given but is ignored in plaintext mode."
+            );
         }
         (backup::BackupMode::Unencrypted, None)
+    } else if let Some(recipient) = recipient.as_ref() {
+        (
+            backup::BackupMode::Sealed,
+            Some(backup::BackupSecret::Recipient(recipient)),
+        )
     } else {
-        let passphrase = passphrase.ok_or(
+        let passphrase = passphrase.as_ref().ok_or(
             "refusing to write an unencrypted backup: set SYNA_BACKUP_PASSPHRASE_FILE to a \
-             mode-0600 file whose first line is the backup passphrase, or acknowledge plaintext \
+             mode-0600 file whose first line is the backup passphrase, set --recipient (or \
+             SYNA_BACKUP_RECIPIENT_FILE) to a recipient public key, or acknowledge plaintext \
              with SYNA_BACKUP_UNENCRYPTED=1",
         )?;
-        (backup::BackupMode::Sealed, Some(passphrase))
+        (
+            backup::BackupMode::Sealed,
+            Some(backup::BackupSecret::Passphrase(passphrase)),
+        )
     };
     let report = backup::create_backup(
         destination,
@@ -256,7 +340,7 @@ fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
         &paths.blobs,
         &paths.avatars,
         mode,
-        passphrase.as_ref(),
+        secret,
     )?;
     println!("Backup written to {}", report.destination.display());
     println!(
@@ -264,6 +348,13 @@ fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
         report.blobs, report.avatars, report.included_tls
     );
     match report.sealed_archive.as_deref() {
+        Some(archive) if recipient.is_some() => println!(
+            "Sealed archive: {} ({} bytes, HPKE X25519_HKDF_SHA256 suite 1, AES-256-GCM).\n\
+             The recipient private key is required to restore it; keep it offline and separate \
+             from the archive.",
+            archive.display(),
+            report.sealed_bytes
+        ),
         Some(archive) => println!(
             "Sealed archive: {} ({} bytes, AES-256-GCM, Argon2id 64 MiB/t=3/p=1).\n\
              The passphrase is required to restore it; store it separately from the archive.",
@@ -291,6 +382,7 @@ fn run_backup(destination: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
 fn run_restore(
     source: &Path,
     destination: Option<&Path>,
+    recipient_key_file: Option<&Path>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let allow_plaintext = matches!(
         std::env::var("SYNA_RESTORE_UNENCRYPTED").as_deref(),
@@ -300,15 +392,22 @@ fn run_restore(
         Some(path) => Some(backup::BackupPassphrase::from_file(&path)?),
         None => None,
     };
+    let recipient_key = match recipient_key_file {
+        Some(path) => Some(recipient::RecipientPrivateKey::from_file(path)?),
+        None => None,
+    };
     if restore::source_kind(source) == restore::SourceKind::Plaintext && !allow_plaintext {
         println!(
             "The source is an unencrypted backup directory. Set SYNA_RESTORE_UNENCRYPTED=1 only \
              if you are sure it was never stored off-host in the clear."
         );
     }
+    // The archive header selects the key: a passphrase archive is never opened
+    // with a recipient key, and a recipient archive never with a passphrase.
     let verified = restore::open_and_verify(
         source,
         passphrase.as_ref().map(backup::BackupPassphrase::secret),
+        recipient_key.as_ref(),
         allow_plaintext,
     )?;
     for warning in &verified.warnings {
@@ -356,8 +455,38 @@ fn run_restore(
 }
 
 /// Verifies a backup without writing a tree.
-fn run_verify(source: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
-    run_restore(source, None)
+fn run_verify(
+    source: &Path,
+    recipient_key_file: Option<&Path>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    run_restore(source, None, recipient_key_file)
+}
+
+/// Generates an X25519 recipient key pair. The private key goes to a new
+/// owner-only file; only the public key is printed.
+fn run_backup_keygen(key_file: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if key_file.exists() {
+        return Err(format!(
+            "{} already exists; refusing to overwrite a recipient key",
+            key_file.display()
+        )
+        .into());
+    }
+    let (private, public) = recipient::generate_keypair()?;
+    private.write_new(key_file)?;
+    println!(
+        "WARNING: the private key in {} decrypts EVERY backup sealed to this recipient.\n\
+         WARNING: store it offline, mode 0600, separately from the archives. A stolen key\n\
+         plus a stolen archive is a stolen backup. Rotate by generating a new pair and\n\
+         re-sealing; there is no forward secrecy and no re-keying of old archives.",
+        key_file.display()
+    );
+    println!("Recipient public key (hex): {public}");
+    println!(
+        "Use it with --backup --recipient <hex> or a mode-0600 file named by \
+         SYNA_BACKUP_RECIPIENT_FILE."
+    );
+    Ok(())
 }
 
 async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {

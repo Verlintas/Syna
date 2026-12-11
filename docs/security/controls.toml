@@ -123,11 +123,11 @@ waiver_expires = ""
 [[controls]]
 id = "BKP-07"
 phase = "P2"
-status = "in-progress"
+status = "verified"
 owner = "backup agent + security programme (main)"
-evidence = ["docs/security/backup-recipients.md"]
-tests = []
-notes = "Evaluated `age` v1.3 PQ recipients vs an HPKE recipient mode. Recommendation: HPKE (hpke-rs already in the lock) with the existing chunked framing and manifest MAC, suite id `1 = X25519_HKDF_SHA256` and a later hybrid `X25519+ML-KEM-768`, passphrase mode kept as the default until key custody is tested. No code yet, so in-progress; acceptance and residual risks are written down."
+evidence = ["docs/security/backup-recipients.md", "docs/backup.md", "server/src/recipient.rs", "server/src/seal.rs", "server/src/backup.rs", "server/src/restore.rs", "server/src/main.rs", "scripts/restore-drill.sh"]
+tests = ["cargo test --locked -p syna-server --lib recipient::", "cargo test --locked -p syna-server --lib backup::", "cargo test --locked -p syna-server --lib restore::", "bash scripts/restore-drill.sh"]
+notes = "Verified. Public-key recipient mode is shipped as archive version 2, suite id 1 = X25519_HKDF_SHA256 (HPKE base mode, DHKEM(X25519, HKDF-SHA256) + HKDF-SHA256 + AES-256-GCM) via hpke-rs 0.7 (RustCrypto backend, already in the lock through OpenMLS; no new external crate). The existing 1 MiB chunked framing, nonce/index AAD, 40-byte end frame, and manifest MAC are kept with version-2 labels; the HPKE export is split by HKDF into the encryption key and the manifest key. Commands: --backup-keygen --key-file (0600 private key, public hex only on stdout, refuses overwrite), --backup --recipient HEX or SYNA_BACKUP_RECIPIENT_FILE, --restore --recipient-key FILE or SYNA_BACKUP_RECIPIENT_KEY_FILE. Key files use the passphrase-file rules (regular, 0600, current owner, <=64 KiB, one hex line). Fail closed: wrong key is checked against the header recipient_public before key agreement; tampered header/frame, truncation, trailing data, unknown suite (checked before key agreement), passphrase/recipient key-type mismatch, and missing key all error with distinct messages; there is no plaintext fallback. KATs pin the key schedule, chunk AAD, and manifest MAC; the suite-2 downgrade is simulated by writing the header directly and rejected by this suite-1-only build. The restore drill now runs both modes against a live TLS relay, including wrong key, tamper, key-type mismatch, ambiguity refusal, and booting the recipient-restored tree with the same server ID and TLS fingerprint. Passphrase mode stays the default; version-1 archives are unchanged and still restore. Residual risk documented: a stolen private key decrypts every archive sealed to it and re-sealing is the only rotation. Remaining out of scope: hybrid X25519+ML-KEM-768 suite id 2 and a GUI recipient field."
 waiver_reason = ""
 waiver_expires = ""
 

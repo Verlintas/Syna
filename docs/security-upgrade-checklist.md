@@ -634,7 +634,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-1/18 done in this phase.
+2/18 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

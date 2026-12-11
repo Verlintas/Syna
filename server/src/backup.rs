@@ -19,6 +19,7 @@
 //! without an explicit acknowledgement. See `docs/backup.md`.
 
 use crate::fsutil::{restrict_directory, restrict_file, sync_directory, sync_file};
+use crate::recipient::{self, RecipientPublicKey};
 use crate::seal::{self, SealError};
 use rusqlite::OptionalExtension;
 use std::fs;
@@ -188,6 +189,55 @@ fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
+/// A backup recipient: the X25519 public key an archive is sealed to.
+///
+/// A public key is not a secret, so this value is not zeroized. The matching
+/// private key stays offline and is only read by restore.
+#[derive(Debug, Clone, Copy)]
+pub struct BackupRecipient {
+    key: RecipientPublicKey,
+}
+
+impl BackupRecipient {
+    /// Reads a recipient public key (one line of hex) from an owner-only file.
+    ///
+    /// The file rules are the same as the passphrase file: a regular file (not
+    /// a symlink), mode `0600`, owned by the current user, at most 64 KiB.
+    pub fn from_file(path: &Path) -> Result<Self, SealError> {
+        Ok(Self {
+            key: RecipientPublicKey::from_file(path)?,
+        })
+    }
+
+    /// Parses a recipient public key from 64 hex characters.
+    pub fn from_hex(text: &str) -> Result<Self, SealError> {
+        Ok(Self {
+            key: RecipientPublicKey::from_hex(text)?,
+        })
+    }
+
+    /// The public key as lower-case hex.
+    #[must_use]
+    pub fn public_hex(&self) -> String {
+        self.key.to_hex()
+    }
+
+    /// The key used by the sealer.
+    #[must_use]
+    pub fn key(&self) -> &RecipientPublicKey {
+        &self.key
+    }
+}
+
+/// How a sealed backup is encrypted.
+#[derive(Clone, Copy)]
+pub enum BackupSecret<'a> {
+    /// Passphrase mode (archive version 1, the default).
+    Passphrase(&'a BackupPassphrase),
+    /// Public-key recipient mode (archive version 2, BKP-07).
+    Recipient(&'a BackupRecipient),
+}
+
 /// A completed backup.
 #[derive(Debug)]
 pub struct BackupReport {
@@ -285,8 +335,8 @@ pub enum BackupError {
 /// avatar files are immutable once committed, so copying them while the relay
 /// runs is safe; TLS material is immutable after startup.
 ///
-/// `passphrase` is required for [`BackupMode::Sealed`]; plaintext mode ignores
-/// it. On success and in sealed mode the destination contains
+/// `secret` is required for [`BackupMode::Sealed`]; plaintext mode ignores it.
+/// On success and in sealed mode the destination contains
 /// `backup.syna-backup` and nothing else.
 pub fn create_backup(
     destination: &Path,
@@ -295,7 +345,7 @@ pub fn create_backup(
     blobs_dir: &Path,
     avatars_dir: &Path,
     mode: BackupMode,
-    passphrase: Option<&BackupPassphrase>,
+    secret: Option<BackupSecret<'_>>,
 ) -> Result<BackupReport, BackupError> {
     let destination_preexisting = destination.exists();
     if destination_preexisting {
@@ -337,7 +387,7 @@ pub fn create_backup(
     if inspection.avatar_rows > 0 && !avatars_dir.is_dir() {
         return Err(BackupError::MissingAvatarTree);
     }
-    if mode == BackupMode::Sealed && passphrase.is_none() {
+    if mode == BackupMode::Sealed && secret.is_none() {
         return Err(BackupError::Seal(SealError::InvalidPassphrase));
     }
 
@@ -366,7 +416,7 @@ pub fn create_backup(
         avatars_dir,
         &inspection,
         mode,
-        passphrase,
+        secret,
     );
     if result.is_err() {
         // Never leave a directory that looks like a successful backup. If the
@@ -459,7 +509,7 @@ fn write_backup(
     avatars_dir: &Path,
     inspection: &DatabaseInspection,
     mode: BackupMode,
-    passphrase: Option<&BackupPassphrase>,
+    secret: Option<BackupSecret<'_>>,
 ) -> Result<BackupReport, BackupError> {
     let database = destination.join("syna.db");
     let connection = rusqlite::Connection::open(database_path)?;
@@ -533,6 +583,13 @@ fn write_backup(
         },
         "stream_format": STREAM_FORMAT,
     });
+    // Record the recipient mode in the public manifest (it holds no secret) so
+    // an operator knows which key to fetch. Passphrase archives keep their
+    // existing manifest bytes exactly.
+    let mut manifest = manifest;
+    if matches!(secret, Some(BackupSecret::Recipient(_))) {
+        manifest["seal_mode"] = serde_json::Value::String("recipient".to_owned());
+    }
     let manifest_path = destination.join("backup.json");
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     fs::write(&manifest_path, &manifest_bytes)?;
@@ -544,8 +601,8 @@ fn write_backup(
     let mut sealed_bytes = 0;
     let mut plaintext_retained = mode == BackupMode::Unencrypted;
     if mode == BackupMode::Sealed {
-        let passphrase = passphrase.ok_or(BackupError::Seal(SealError::InvalidPassphrase))?;
-        sealed_bytes = seal_tree(destination, &manifest_bytes, passphrase)?;
+        let secret = secret.ok_or(BackupError::Seal(SealError::InvalidPassphrase))?;
+        sealed_bytes = seal_tree(destination, &manifest_bytes, secret)?;
         sealed_archive = Some(destination.join(SEALED_FILE_NAME));
         // Remove every plaintext copy: the archive is the backup.
         remove_staging(destination)?;
@@ -583,7 +640,7 @@ fn write_backup(
 fn seal_tree(
     destination: &Path,
     manifest_bytes: &[u8],
-    passphrase: &BackupPassphrase,
+    secret: BackupSecret<'_>,
 ) -> Result<u64, BackupError> {
     let archive = destination.join(SEALED_FILE_NAME);
     let result = (|| -> Result<u64, BackupError> {
@@ -603,17 +660,28 @@ fn seal_tree(
         }
         let mut archive_file = fs::File::create(&archive)?;
         restrict_file(&archive)?;
-        // Draw the salt first so the manifest MAC can be bound to it.
-        let salt = seal::random_salt()?;
-        let mac = seal::manifest_mac(passphrase.secret(), &salt, manifest_bytes);
-        let report = seal::seal_reader_with_salt(
-            &mut stream.as_slice(),
-            &mut archive_file,
-            passphrase.secret(),
-            mac,
-            salt,
-            seal::DEFAULT_CHUNK_BYTES,
-        )?;
+        let report = match secret {
+            BackupSecret::Passphrase(passphrase) => {
+                // Draw the salt first so the manifest MAC can be bound to it.
+                let salt = seal::random_salt()?;
+                let mac = seal::manifest_mac(passphrase.secret(), &salt, manifest_bytes);
+                seal::seal_reader_with_salt(
+                    &mut stream.as_slice(),
+                    &mut archive_file,
+                    passphrase.secret(),
+                    mac,
+                    salt,
+                    seal::DEFAULT_CHUNK_BYTES,
+                )?
+            }
+            BackupSecret::Recipient(recipient) => recipient::seal_reader_with_manifest(
+                &mut stream.as_slice(),
+                &mut archive_file,
+                recipient.key(),
+                manifest_bytes,
+                seal::DEFAULT_CHUNK_BYTES,
+            )?,
+        };
         archive_file.sync_all()?;
         drop(archive_file);
         Ok(report.archive_bytes)
@@ -871,7 +939,7 @@ mod tests {
             &blobs,
             &avatars,
             BackupMode::Sealed,
-            Some(&passphrase),
+            Some(BackupSecret::Passphrase(&passphrase)),
         )
         .unwrap();
         assert_eq!(report.blobs, 1);
@@ -918,11 +986,11 @@ mod tests {
             &blobs,
             &avatars,
             BackupMode::Sealed,
-            Some(&passphrase),
+            Some(BackupSecret::Passphrase(&passphrase)),
         )
         .unwrap();
         let verified =
-            crate::restore::open_and_verify(&destination, Some(passphrase.secret()), false)
+            crate::restore::open_and_verify(&destination, Some(passphrase.secret()), None, false)
                 .unwrap();
         assert!(verified.sealed);
         assert_eq!(verified.manifest.server_id.len(), 32);
@@ -948,11 +1016,11 @@ mod tests {
             &blobs,
             &avatars,
             BackupMode::Sealed,
-            Some(&passphrase),
+            Some(BackupSecret::Passphrase(&passphrase)),
         )
         .unwrap();
         let error =
-            crate::restore::open_and_verify(&destination, Some(b"wrong"), false).unwrap_err();
+            crate::restore::open_and_verify(&destination, Some(b"wrong"), None, false).unwrap_err();
         assert!(matches!(
             error,
             crate::restore::RestoreError::Seal(SealError::WrongPassphraseOrHeader)
@@ -1203,5 +1271,180 @@ mod tests {
         let text = format!("{passphrase:?}");
         assert!(!text.contains("hunter2"));
         assert!(text.contains("<hidden>"));
+    }
+
+    fn recipient_pair() -> (BackupRecipient, crate::recipient::RecipientPrivateKey) {
+        let (private, public) = crate::recipient::generate_keypair().unwrap();
+        (
+            BackupRecipient::from_hex(&public.to_hex()).unwrap(),
+            private,
+        )
+    }
+
+    fn recipient_backup(root: &Path, recipient: &BackupRecipient) -> PathBuf {
+        let (database, blobs, avatars, _tls) = plaintext(root, false);
+        let destination = root.join("backup");
+        create_backup(
+            &destination,
+            &database,
+            None,
+            &blobs,
+            &avatars,
+            BackupMode::Sealed,
+            Some(BackupSecret::Recipient(recipient)),
+        )
+        .unwrap();
+        destination
+    }
+
+    #[test]
+    fn recipient_backup_round_trips_through_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let (recipient, private) = recipient_pair();
+        let destination = recipient_backup(root.path(), &recipient);
+        let verified =
+            crate::restore::open_and_verify(&destination, None, Some(&private), false).unwrap();
+        assert!(verified.sealed);
+        let restored_db = verified.tree.path().join("syna.db");
+        let connection = rusqlite::Connection::open(&restored_db).unwrap();
+        let value: String = connection
+            .query_row("SELECT v FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "one");
+        assert!(verified.tree.path().join("blobs/b1").is_file());
+        // The public manifest names the mode but holds no key material.
+        let public_manifest = fs::read_to_string(destination.join("backup.json")).unwrap();
+        assert!(public_manifest.contains("\"seal_mode\": \"recipient\""));
+        assert!(!public_manifest.contains(&private.public_key().unwrap().to_hex()));
+    }
+
+    #[test]
+    fn recipient_archive_is_version_two_with_suite_one() {
+        let root = tempfile::tempdir().unwrap();
+        let (recipient, _private) = recipient_pair();
+        let destination = recipient_backup(root.path(), &recipient);
+        let bytes = fs::read(destination.join(SEALED_FILE_NAME)).unwrap();
+        assert_eq!(&bytes[..8], b"SYNABKP\0");
+        assert_eq!(&bytes[8..10], &2_u16.to_be_bytes());
+        assert_eq!(&bytes[10..12], &1_u16.to_be_bytes());
+    }
+
+    #[test]
+    fn passphrase_archive_keeps_version_one_and_refuses_a_recipient_key() {
+        let root = tempfile::tempdir().unwrap();
+        let (database, blobs, avatars, _tls) = plaintext(root.path(), false);
+        let destination = root.path().join("backup");
+        let passphrase = BackupPassphrase::from_secret(b"keep version one");
+        create_backup(
+            &destination,
+            &database,
+            None,
+            &blobs,
+            &avatars,
+            BackupMode::Sealed,
+            Some(BackupSecret::Passphrase(&passphrase)),
+        )
+        .unwrap();
+        let bytes = fs::read(destination.join(SEALED_FILE_NAME)).unwrap();
+        assert_eq!(&bytes[8..10], &1_u16.to_be_bytes());
+        // And the archive still restores with the passphrase.
+        crate::restore::open_and_verify(&destination, Some(passphrase.secret()), None, false)
+            .unwrap();
+        // A recipient key is the wrong key type for a version-1 archive.
+        let (_recipient, private) = recipient_pair();
+        let error =
+            crate::restore::open_and_verify(&destination, None, Some(&private), false).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::restore::RestoreError::Seal(SealError::PassphraseArchive)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn wrong_recipient_key_cannot_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let (recipient, _private) = recipient_pair();
+        let destination = recipient_backup(root.path(), &recipient);
+        let (_, wrong) = recipient_pair();
+        let error =
+            crate::restore::open_and_verify(&destination, None, Some(&wrong), false).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::restore::RestoreError::Seal(SealError::WrongRecipientKey)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn recipient_archive_is_refused_with_a_passphrase() {
+        let root = tempfile::tempdir().unwrap();
+        let (recipient, _private) = recipient_pair();
+        let destination = recipient_backup(root.path(), &recipient);
+        let error =
+            crate::restore::open_and_verify(&destination, Some(b"a passphrase"), None, false)
+                .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::restore::RestoreError::Seal(SealError::RecipientArchive)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn recipient_archive_without_any_key_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (recipient, _private) = recipient_pair();
+        let destination = recipient_backup(root.path(), &recipient);
+        let error = crate::restore::open_and_verify(&destination, None, None, false).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::restore::RestoreError::Seal(SealError::InvalidRecipientKey(_))
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn tampered_recipient_archive_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let (recipient, private) = recipient_pair();
+        let destination = recipient_backup(root.path(), &recipient);
+        let archive = destination.join(SEALED_FILE_NAME);
+        let mut bytes = fs::read(&archive).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(&archive, &bytes).unwrap();
+        let error =
+            crate::restore::open_and_verify(&archive, None, Some(&private), false).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::restore::RestoreError::Seal(SealError::Damaged | SealError::Integrity)
+            ),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recipient_public_key_file_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let (_, public) = crate::recipient::generate_keypair().unwrap();
+        let path = root.path().join("recipient.pub");
+        fs::write(&path, format!("{}\n", public.to_hex())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(BackupRecipient::from_file(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let recipient = BackupRecipient::from_file(&path).unwrap();
+        assert_eq!(recipient.public_hex(), public.to_hex());
     }
 }

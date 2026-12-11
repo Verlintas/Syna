@@ -16,6 +16,8 @@ base64 = "0.22"
 futures-util = "0.3"
 hkdf = "0.12"
 hmac = "0.12"
+hpke-rs = { version = "0.7", features = ["rustcrypto", "std"] }
+hpke-rs-crypto = { version = "0.7", default-features = false }
 rcgen = { version = "0.14", features = ["x509-parser"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
