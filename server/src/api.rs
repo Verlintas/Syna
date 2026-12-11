@@ -2122,6 +2122,9 @@ impl ApiError {
             StoreError::Db(_) => Self::internal("database error"),
             StoreError::Io(_) => Self::internal("database file error"),
             StoreError::Crypto(_) => Self::internal("random source failed"),
+            StoreError::SealedSecret => Self::internal(
+                "server secret is sealed and the passphrase file is missing or unreadable",
+            ),
             StoreError::AuditChainBroken { .. } => {
                 Self::internal("owner-audit hash chain is inconsistent")
             }

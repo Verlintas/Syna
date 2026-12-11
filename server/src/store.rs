@@ -573,6 +573,8 @@ pub(crate) enum StoreError {
     StorageQuotaExceeded,
     #[error("relay storage is below the free-space watermark")]
     RelayStorageFull,
+    #[error("sealed server secret is missing or could not be opened")]
+    SealedSecret,
     #[error("owner-audit hash chain is broken at entry {id}")]
     AuditChainBroken {
         /// Id of the first entry that does not verify.
@@ -1953,22 +1955,117 @@ pub(crate) fn identity_role(
 /// The server identity must survive restarts: clients pin the server ID and
 /// reject a new identity without an explicit rotation proof.
 pub(crate) fn load_or_create_server_seed(connection: &Connection) -> Result<[u8; 32], StoreError> {
-    let existing: Option<Vec<u8>> = connection
+    const SEED_LABEL: &[u8] = b"server-seed";
+    let sealed: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = 'server_seed_sealed'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let raw: Option<Vec<u8>> = connection
         .query_row(
             "SELECT value FROM server_meta WHERE key = 'server_seed'",
             [],
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(seed) = existing {
-        return seed.try_into().map_err(|_| StoreError::Conflict);
+
+    let Some(passphrase) = seed_passphrase()? else {
+        // Without a passphrase a sealed seed must not be silently downgraded to
+        // "generate a new identity": that would break every client pin.
+        if sealed.is_some() {
+            return Err(StoreError::SealedSecret);
+        }
+        if let Some(seed) = raw {
+            return seed.try_into().map_err(|_| StoreError::Conflict);
+        }
+        let seed = random_bytes::<32>()?;
+        connection.execute(
+            "INSERT OR IGNORE INTO server_meta (key, value) VALUES ('server_seed', ?1)",
+            params![seed.as_slice()],
+        )?;
+        return load_or_create_server_seed(connection);
+    };
+
+    if let Some(sealed) = sealed {
+        let plaintext = crate::at_rest::open(&sealed, &passphrase, SEED_LABEL)
+            .map_err(|_| StoreError::SealedSecret)?;
+        return plaintext
+            .as_slice()
+            .try_into()
+            .map_err(|_| StoreError::SealedSecret);
     }
-    let seed = random_bytes::<32>()?;
+
+    // First run with a passphrase: seal the existing seed, or create one.
+    let seed: [u8; 32] = match raw {
+        Some(seed) => seed.try_into().map_err(|_| StoreError::Conflict)?,
+        None => random_bytes::<32>()?,
+    };
+    let sealed = crate::at_rest::seal(&seed, &passphrase, SEED_LABEL)
+        .map_err(|_| StoreError::SealedSecret)?;
     connection.execute(
-        "INSERT OR IGNORE INTO server_meta (key, value) VALUES ('server_seed', ?1)",
-        params![seed.as_slice()],
+        "INSERT INTO server_meta (key, value) VALUES ('server_seed_sealed', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![sealed.as_slice()],
     )?;
-    load_or_create_server_seed(connection)
+    // Remove the plaintext copy only after the sealed value is durable.
+    connection.execute(
+        "DELETE FROM server_meta WHERE key = 'server_seed'",
+        [],
+    )?;
+    Ok(seed)
+}
+
+/// Reads the optional seed passphrase file (SRV-09).
+///
+/// The file must be a regular file, mode 0600, owned by the relay user, with a
+/// non-empty first line. A malformed file is an error, never a silent fallback
+/// to plaintext.
+fn seed_passphrase() -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, StoreError> {
+    let Some(path) = std::env::var_os("SYNA_SERVER_SEED_PASSPHRASE_FILE")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    let metadata = std::fs::metadata(&path)?;
+    if !metadata.is_file() {
+        return Err(StoreError::SealedSecret);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 {
+            return Err(StoreError::SealedSecret);
+        }
+        if metadata.uid() != process_euid() {
+            return Err(StoreError::SealedSecret);
+        }
+    }
+    let contents = std::fs::read_to_string(&path)?;
+    let first = contents.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return Err(StoreError::SealedSecret);
+    }
+    Ok(Some(zeroize::Zeroizing::new(first.as_bytes().to_vec())))
+}
+
+/// Returns the effective user id without pulling in a dependency.
+#[cfg(unix)]
+fn process_euid() -> u32 {
+    // `std` has no `geteuid`; reading `/proc/self/status` is not portable to
+    // macOS, so use the `id` command once at startup.
+    static EUID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *EUID.get_or_init(|| {
+        std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(u32::MAX)
+    })
 }
 
 /// Loads the persisted signed server profile bytes, if one has been created.
@@ -10538,5 +10635,193 @@ mod invite_kdf_tests {
             matching_invite(&candidates, "JJJJJ-KKKKK").as_deref(),
             Some(invite_id.as_str())
         );
+    }
+}
+
+#[cfg(test)]
+mod seed_protection_tests {
+    // `std::env::set_var` is unsafe in edition 2024; the scenarios are
+    // serialized by ENV_LOCK and no other test reads the variable.
+    #![allow(unsafe_code)]
+
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct PassphraseEnv {
+        _guard: MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    fn install(path: &std::path::Path) -> PassphraseEnv {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let previous = std::env::var_os("SYNA_SERVER_SEED_PASSPHRASE_FILE");
+        // SAFETY: the environment is process-global; the scenario is serialized
+        // by ENV_LOCK and no other test reads this variable.
+        unsafe {
+            std::env::set_var("SYNA_SERVER_SEED_PASSPHRASE_FILE", path);
+        }
+        PassphraseEnv {
+            _guard: guard,
+            previous,
+        }
+    }
+
+    fn clear() -> PassphraseEnv {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let previous = std::env::var_os("SYNA_SERVER_SEED_PASSPHRASE_FILE");
+        // SAFETY: see `install`.
+        unsafe {
+            std::env::remove_var("SYNA_SERVER_SEED_PASSPHRASE_FILE");
+        }
+        PassphraseEnv {
+            _guard: guard,
+            previous,
+        }
+    }
+
+    impl Drop for PassphraseEnv {
+        fn drop(&mut self) {
+            // SAFETY: see `install`.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var("SYNA_SERVER_SEED_PASSPHRASE_FILE", value),
+                    None => std::env::remove_var("SYNA_SERVER_SEED_PASSPHRASE_FILE"),
+                }
+            }
+        }
+    }
+
+    fn write_passphrase(directory: &std::path::Path, name: &str, value: &str) -> std::path::PathBuf {
+        let path = directory.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&path)
+            .expect("passphrase file");
+        writeln!(file, "{value}").expect("write passphrase");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("passphrase mode");
+        }
+        path
+    }
+
+    #[test]
+    fn without_a_passphrase_the_seed_stays_plaintext() {
+        let _env = clear();
+        let connection = open(":memory:").unwrap();
+        let seed = load_or_create_server_seed(&connection).unwrap();
+        let stored: Vec<u8> = connection
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'server_seed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, seed);
+    }
+
+    #[test]
+    fn a_passphrase_seals_the_seed_and_reloads_the_same_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("syna.db");
+        let database = database.to_string_lossy().into_owned();
+        let path = write_passphrase(directory.path(), "seed.pass", "correct horse");
+        let _env = install(&path);
+
+        let connection = open(&database).unwrap();
+        let seed = load_or_create_server_seed(&connection).unwrap();
+        let sealed: Vec<u8> = connection
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'server_seed_sealed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(sealed, seed, "the sealed value must not be the raw seed");
+        let raw: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'server_seed'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(raw.is_none(), "the plaintext copy is removed after sealing");
+        drop(connection);
+
+        let reopened = open(&database).unwrap();
+        assert_eq!(load_or_create_server_seed(&reopened).unwrap(), seed);
+    }
+
+    #[test]
+    fn a_wrong_passphrase_fails_closed_instead_of_regenerating() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("syna.db");
+        let database = database.to_string_lossy().into_owned();
+        let good = write_passphrase(directory.path(), "good.pass", "correct horse");
+        let bad = write_passphrase(directory.path(), "bad.pass", "wrong horse");
+
+        let seed = {
+            let _env = install(&good);
+            let connection = open(&database).unwrap();
+            load_or_create_server_seed(&connection).unwrap()
+        };
+
+        {
+            let _env = install(&bad);
+            let connection = open(&database).unwrap();
+            assert!(matches!(
+                load_or_create_server_seed(&connection),
+                Err(StoreError::SealedSecret)
+            ));
+        }
+        // The stored sealed value is untouched, so the identity is recoverable
+        // with the right passphrase.
+        let _env = install(&good);
+        let connection = open(&database).unwrap();
+        assert_eq!(load_or_create_server_seed(&connection).unwrap(), seed);
+    }
+
+    #[test]
+    fn a_sealed_seed_without_a_passphrase_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("syna.db");
+        let database = database.to_string_lossy().into_owned();
+        let path = write_passphrase(directory.path(), "seed.pass", "correct horse");
+        {
+            let _env = install(&path);
+            let connection = open(&database).unwrap();
+            load_or_create_server_seed(&connection).unwrap();
+        }
+        let _env = clear();
+        let connection = open(&database).unwrap();
+        assert!(matches!(
+            load_or_create_server_seed(&connection),
+            Err(StoreError::SealedSecret)
+        ));
+    }
+
+    #[test]
+    fn a_world_readable_passphrase_file_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write_passphrase(directory.path(), "seed.pass", "correct horse");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let _env = install(&path);
+        let connection = open(":memory:").unwrap();
+        assert!(matches!(
+            load_or_create_server_seed(&connection),
+            Err(StoreError::SealedSecret)
+        ));
     }
 }

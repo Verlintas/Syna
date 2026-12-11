@@ -15,6 +15,7 @@ mod fsutil;
 mod store;
 
 pub mod api;
+pub mod at_rest;
 pub mod audit;
 pub mod backup;
 pub mod data_root;
