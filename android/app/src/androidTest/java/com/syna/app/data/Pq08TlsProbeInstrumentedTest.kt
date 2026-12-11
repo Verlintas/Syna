@@ -43,13 +43,14 @@ import org.junit.runner.RunWith
  *   -e class com.syna.app.data.Pq08TlsProbeInstrumentedTest \
  *   -e pq08ServerUrl https://10.0.2.2:9451 \
  *   -e pq08Pin <sha256-of-served-cert-der> \
- *   com.syna.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+ *   com.syna.app.glass.test/androidx.test.runner.AndroidJUnitRunner
  * ```
  *
  * Without the arguments it is skipped, so the normal instrumented suite is
- * unaffected. It never fabricates a result: the negotiated group is reported
- * only when the platform exposes it, and the end-to-end observation of the
- * group comes from the relay-side tap described in docs/transport.md.
+ * unaffected. It never fabricates a result: the negotiated group is asserted
+ * through Conscrypt.getGroupName when the bundled provider is active, and the
+ * end-to-end wire observation comes from the relay-side tap described in
+ * docs/transport.md.
  */
 @RunWith(AndroidJUnit4::class)
 class Pq08TlsProbeInstrumentedTest {
@@ -67,9 +68,13 @@ class Pq08TlsProbeInstrumentedTest {
         val pin = expectedPin!!
 
         reportPlatform()
+        assertTrue(
+            "The bundled Conscrypt provider must be active for PQ-08",
+            SynaTls.bundledProviderActive,
+        )
 
-        // 1. Raw platform handshake, so the SSLSession is reachable and any
-        // group-reporting API can be probed directly instead of guessed.
+        // 1. Raw socket handshake, so the Conscrypt socket is reachable and
+        // the negotiated group can be read directly instead of guessed.
         val rawSession = rawHandshake(url.removePrefix("https://"), pin)
         assertEquals("TLSv1.3", rawSession.protocol)
         reportNegotiatedGroup(rawSession)
@@ -79,9 +84,14 @@ class Pq08TlsProbeInstrumentedTest {
         val trust = PinOnlyTrustManager(pin)
         val context = SSLContext.getInstance("TLS")
         context.init(null, arrayOf<X509TrustManager>(trust), SecureRandom())
+        assertTrue(
+            "The OkHttp probe must use the bundled Conscrypt socket factory",
+            SynaTls.configureNamedGroups(context.socketFactory),
+        )
+        val trackingFactory = SynaTls.trackingSocketFactory(context.socketFactory)
         val client = OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
-            .sslSocketFactory(context.socketFactory, trust)
+            .sslSocketFactory(trackingFactory, trust)
             .hostnameVerifier { _, _ -> true }
             .callTimeout(20, TimeUnit.SECONDS)
             .eventListener(object : EventListener() {
@@ -109,6 +119,9 @@ class Pq08TlsProbeInstrumentedTest {
                 assertEquals(pin, peerCertificates.first())
             }
         }
+        val okhttpGroup = trackingFactory.lastNegotiatedGroup
+        Log.i(TAG, "OKHTTP_GROUP=$okhttpGroup")
+        assertEquals("X25519MLKEM768", okhttpGroup)
 
         // 3. The app's first-use probe: an unpinned client still reports the
         // certificate it saw, which the caller compares with the signed hello.
@@ -123,8 +136,10 @@ class Pq08TlsProbeInstrumentedTest {
         assertEquals(pin, info.tlsFingerprint?.lowercase())
         Log.i(
             TAG,
-            "PINNED_SERVER_INFO id=${info.serverId} tls_fingerprint=${info.tlsFingerprint}",
+            "PINNED_SERVER_INFO id=${info.serverId} tls_fingerprint=${info.tlsFingerprint} " +
+                "negotiated_group=${pinned.lastNegotiatedTlsGroup}",
         )
+        assertEquals("X25519MLKEM768", pinned.lastNegotiatedTlsGroup)
 
         // 5. Wrong pin: the handshake must be rejected before any request is sent.
         val wrongPin = "00".repeat(32)
@@ -157,6 +172,13 @@ class Pq08TlsProbeInstrumentedTest {
                         "class=${provider.javaClass.name} info=${provider.info}",
                 )
             }
+        Log.i(
+            TAG,
+            "BUNDLED_TLS active=${SynaTls.bundledProviderActive} " +
+                "version=${SynaTls.bundledProviderVersion} " +
+                "offer=${PqTlsGroups.ORDER.joinToString(" > ")} " +
+                "top_provider=${Security.getProviders().firstOrNull()?.name}",
+        )
         val context = SSLContext.getInstance("TLS")
         context.init(null, null, null)
         val supported = context.supportedSSLParameters
@@ -213,16 +235,24 @@ class Pq08TlsProbeInstrumentedTest {
         val trust = PinOnlyTrustManager(pin)
         val context = SSLContext.getInstance("TLS")
         context.init(null, arrayOf<X509TrustManager>(trust), SecureRandom())
+        assertTrue(
+            "The raw probe must use the bundled Conscrypt socket factory",
+            SynaTls.configureNamedGroups(context.socketFactory),
+        )
         val socket = context.socketFactory.createSocket(host, port) as SSLSocket
         socket.use {
             it.sslParameters = it.sslParameters.apply {
                 protocols = arrayOf("TLSv1.3")
                 endpointIdentificationAlgorithm = null
             }
+            // Re-apply after replacing SSLParameters so the offer order is not
+            // dependent on the provider copying named groups through that path.
+            SynaTls.configureNamedGroups(it)
             it.soTimeout = 20_000
             it.startHandshake()
             assertEquals(pin, trust.observedFingerprint)
             val session = it.session
+            val group = SynaTls.negotiatedGroup(it)
             val peerPins = try {
                 session.peerCertificates.map { certificate -> sha256Hex(certificate.encoded) }
             } catch (failure: Throwable) {
@@ -231,8 +261,10 @@ class Pq08TlsProbeInstrumentedTest {
             Log.i(
                 TAG,
                 "RAW_HANDSHAKE protocol=${session.protocol} cipher=${session.cipherSuite} " +
-                    "session_class=${session.javaClass.name} peer_certificates=$peerPins",
+                    "session_class=${session.javaClass.name} negotiated_group=$group " +
+                    "peer_certificates=$peerPins",
             )
+            assertEquals("X25519MLKEM768", group)
             return session
         }
     }
@@ -267,8 +299,8 @@ class Pq08TlsProbeInstrumentedTest {
         if (!found) {
             Log.i(
                 TAG,
-                "SESSION_GROUP_NOT_EXPOSED platform offers no public per-session " +
-                    "key-exchange-group API",
+                "SESSION_GROUP_NOT_EXPOSED SSLSession has no group method; " +
+                    "Conscrypt.getGroupName on the socket is the group evidence",
             )
         }
     }

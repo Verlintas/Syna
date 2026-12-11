@@ -412,6 +412,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    // PQ-08: the platform Conscrypt on supported API levels offers no hybrid
+    // key-exchange group. This standalone provider supplies X25519MLKEM768 and
+    // Conscrypt.setNamedGroups/getGroupName, and is installed at JSSE priority
+    // 1 in SynaApplication before any TLS client is created.
+    implementation(libs.conscrypt.android)
     implementation("org.unifiedpush.android:connector:3.1.0")
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
     implementation(libs.zxing.core)

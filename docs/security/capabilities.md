@@ -31,7 +31,7 @@ mode), never a silent default.
 
 | Bit | Token | Meaning | Shipped |
 | --- | --- | --- | --- |
-| 0 | `pq-tls` | transport offers `X25519MLKEM768` | relay: yes; client: platform-dependent |
+| 0 | `pq-tls` | transport offers `X25519MLKEM768` | relay: yes; client: yes (bundled Conscrypt 2.10.0) |
 | 1 | `pqxdh` | PQXDH-style 1:1 handshake | no |
 | 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | no |
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |

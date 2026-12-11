@@ -330,6 +330,15 @@ class SynaApi(
     val certificateFingerprint: String?
         get() = tlsTrustManager?.lastFingerprint
 
+    /**
+     * Key-exchange group of the most recent completed TLS handshake, when the
+     * bundled Conscrypt provider exposes it. Null on the platform provider.
+     */
+    val lastNegotiatedTlsGroup: String?
+        get() = tlsSocketFactory?.lastNegotiatedGroup
+
+    private var tlsSocketFactory: SynaTls.TrackingSocketFactory? = null
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -351,7 +360,15 @@ class SynaApi(
             val trust = tlsTrustManager ?: return@apply
             val context = SSLContext.getInstance("TLS")
             context.init(null, arrayOf(trust), SecureRandom())
-            sslSocketFactory(context.socketFactory, trust)
+            // PQ-08: request X25519MLKEM768 > X25519 > P-256 from the bundled
+            // Conscrypt provider. This returns false and leaves the platform
+            // provider's classical offer unchanged when Conscrypt is absent or
+            // rejects the hybrid name; the fallback stays visible in the docs
+            // and in the probe log rather than being presented as hybrid.
+            SynaTls.configureNamedGroups(context.socketFactory)
+            val tracking = SynaTls.trackingSocketFactory(context.socketFactory)
+            tlsSocketFactory = tracking
+            sslSocketFactory(tracking, trust)
             hostnameVerifier { hostname, session ->
                 val certificate = session.peerCertificates.firstOrNull() as? X509Certificate
                     ?: return@hostnameVerifier false
