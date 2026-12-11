@@ -12,12 +12,17 @@ external review, paid audit, or Apple notarization has happened.
 - **Release integrity:** Android artifacts are self-signed/unsigned as described
   in [docs/release.md](release.md); macOS Server GUI packages are unsigned and
   **not notarized by Apple**. The free publishing path is
-  [the community release checklist](community-release.md). The project does not
-  claim bit-for-bit reproducible builds.
-- **Packet date:** 2026-12-02. Freeze and record the exact tree before a review:
-  the audit-3 snapshot was commit `8d71bce` plus an uncommitted working tree. Run
-  `git rev-parse HEAD`, `git status --porcelain`, and archive the tree or record
-  a tree hash in the audit engagement.
+  [the community release checklist](community-release.md). The Rust relay
+  builds byte-for-byte reproducibly today
+  ([`scripts/verify-reproducible-relay.sh`](../scripts/verify-reproducible-relay.sh),
+  verified 2026-12-11); APKs and desktop installers are not yet bit-for-bit
+  reproducible. Each release ships a deterministic CycloneDX SBOM,
+  `build-info.json`, checksums, a Sigstore signature, and SLSA build provenance;
+  see [release.md §11](release.md#11-sbom-provenance-and-reproducible-builds).
+- **Packet date:** 2026-12-11. Freeze and record the exact tree before a review:
+  run `git rev-parse HEAD`, `git status --porcelain`, `git describe --tags
+  --always`, record `sha256sum Cargo.lock`, and archive the tree or record a
+  tree hash in the audit engagement.
 
 This packet is written for an external auditor or a skilled reviewer who knows
 Rust, Kotlin/Android, TLS, and messaging protocols but has not read Syna. It
@@ -32,8 +37,9 @@ mistaken for solved properties.
 2. Freeze the tree and build it using [section 6](#6-build-and-test). Record
    toolchain, dependency, and artifact hashes.
 3. Run [`scripts/security-review.sh`](../scripts/security-review.sh) for the
-   reproducible local baseline. Treat a green run as a starting point, not as
-   audit evidence.
+   reproducible local baseline, then reproduce the control programme itself with
+   [section 6.6](#66-reproduce-the-programme). Treat a green run as a starting
+   point, not as audit evidence.
 4. Review the [suggested targets](#10-suggested-review-targets) and the
    [previous remediation record](#8-previous-internal-reviews-and-remediation-status).
 5. Report findings in the [deliverable format](#11-deliverable-format), using
@@ -78,9 +84,9 @@ signal, not message content.
 | Android client | [`android/`](../android/) | Compose UI, networking, local state, notifications, push registration | UI makes no cryptographic/authorization decisions; core enforces them. Local state and attachments are encrypted; message-index metadata is partly plaintext. |
 | Rust core | [`core/src/`](../core/src/) | Identity, prekeys, 1:1 session/ratchet, MLS, envelopes, message bodies, blob crypto, safety numbers | `#![forbid(unsafe_code)]`; cryptographic primitives come from Rust crates; protocol decoders are strict. |
 | UniFFI bridge | [`ffi/src/lib.rs`](../ffi/src/lib.rs) | Kotlin-to-Rust API | Must not expose raw private keys to Kotlin; review boundary conversions and error behavior. |
-| Relay | [`server/src/`](../server/src/) | Axum HTTP/WebSocket relay, SQLite WAL, blobs, avatars, invites, bans, admin API, backup | Holds ciphertext and metadata; admin API must never decrypt or expose client keys. |
+| Relay | [`server/src/`](../server/src/) | Axum HTTP/WebSocket relay, SQLite WAL, blobs, avatars, invites, bans, admin API, backup | Holds ciphertext and metadata; admin API must never decrypt or expose client keys. Structured logs use per-boot labels, the owner audit log is hash-chained and bounded, and `/v1/ops/metrics` is aggregate-only (`failed_admissions_per_min` and peers; inert unless `SYNA_OPS_METRICS=1`). |
 | Server GUI | [`server-gui/`](../server-gui/) | Compose Desktop supervisor, setup wizard, logs, local backup/restore, DMG/MSI/DEB packaging | Local admin token, loopback supervision, no owner credentials or message content. Packages are unsigned. |
-| UnifiedPush path | [`android/.../UnifiedPushRegistration.kt`](../android/app/src/main/java/com/syna/app/UnifiedPushRegistration.kt), [`server/src/api.rs`](../server/src/api.rs) | Optional wake delivery through a user-installed distributor | Distributor sees endpoint, timing, and wake frequency; wake body is opaque. No encrypted Web Push payload support in v1. |
+| UnifiedPush path | [`android/.../UnifiedPushRegistration.kt`](../android/app/src/main/java/com/syna/app/UnifiedPushRegistration.kt), [`server/src/api.rs`](../server/src/api.rs) | Optional wake delivery through a user-installed distributor | Distributor sees endpoint, timing, and wake frequency; wake body is a fixed opaque constant and the request carries only `content-type`/`ttl`. `DELETE /v1/push` is the relay-side disable switch; the endpoint is never returned by an API. No encrypted Web Push payload support in v1. |
 | Build/release | [`.github/workflows/`](../.github/workflows/), [`android/app/build.gradle.kts`](../android/app/build.gradle.kts), [`docs/release.md`](release.md) | CI, signing, checksums, SBOM notes | Build/release is inside the integrity trusted base and outside the E2EE claim. |
 
 ### 2.2 Trust boundaries
@@ -231,10 +237,11 @@ cargo test --workspace
 ```
 
 For a frozen review, add `--locked` to `clippy` and `test` so Cargo cannot update
-[`Cargo.lock`](../Cargo.lock). The last internal record (2026-12-02) reports 487
-Rust tests, 433 Android JVM tests, and 98 server-GUI tests passing; re-run the
-commands rather than relying on those counts. See
-[`docs/m1-status.md`](m1-status.md#verification-performed).
+[`Cargo.lock`](../Cargo.lock). Do not rely on test counts recorded in this packet
+or in `m1-status.md`; run the commands on the frozen tree and archive the
+output. The security programme's per-control commands are in
+[`docs/security/controls.toml`](security/controls.toml) and can be listed with
+`python3 scripts/security-program.py`.
 
 ### 6.3 Android client
 
@@ -352,6 +359,43 @@ even though
 before calling the tree lint-clean; the script records the failure and exits
 non-zero rather than hiding it.
 
+### 6.6 Reproduce the programme
+
+The security programme is executable, not just prose. `controls.toml` is the
+single source of truth for phase, status, owner, evidence, tests, and waivers;
+the phased plan in the checklist is generated from it. Run these from the
+repository root and archive the output with the review record:
+
+```sh
+python3 scripts/security-program.py                 # gate/status report
+python3 scripts/security-program.py --check         # CI: ids, evidence, waivers, generated plan
+python3 scripts/security-program.py --gate G7       # refuse to ship while a claimed gate is open
+python3 scripts/security-inventory.py --check       # dependency inventory matches the locked tree
+python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json
+python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json
+./scripts/check-security-release-gate.sh G0 G1 G2 G3 G4 G5
+./scripts/check-audit-packet.sh                     # this packet still names the current controls/tooling
+./scripts/check-ops-runbooks.sh
+./scripts/check-supply-chain-docs.sh
+python3 scripts/supply-chain-policy.py --check
+./scripts/supply-chain-audit.sh                     # cargo audit + cargo deny, required in CI
+./scripts/scan-server-logs.sh --self-test           # log-leak detector fixtures
+bash scripts/restore-drill.sh                       # encrypted backup/restore drill
+./scripts/verify-reproducible-relay.sh              # relay builds byte-for-byte
+cargo test --locked -p syna-server --test metadata_leakage
+cargo test --locked -p syna-server --test log_redaction
+cargo test --locked -p syna-server --test audit
+cargo test --locked -p syna-server --test ops_metrics
+cargo test --locked -p syna-server --test push
+cargo test --locked -p syna-server --test dos
+```
+
+`docs/security-program.md` explains the gate/waiver rules. The release-facing
+form is `scripts/check-security-release-gate.sh` (or `--gate`); CI runs the
+checker set in the `release-metadata` job. A control marked `verified` without
+an existing evidence path, a test command, or a met acceptance criterion fails
+`--check`, so the packet cannot silently outrun the tree.
+
 ## 7. Repository map for reviewers
 
 | Path | Contents |
@@ -407,6 +451,7 @@ finding can focus on whether the implementation exceeds or misstates it.
 | 6 | UnifiedPush distributor and encrypted-payload limits | A user-installed distributor sees the endpoint, timing, and wake frequency. The wake body is opaque, but distributors that require RFC 8291 encrypted Web Push payloads are unsupported. Push endpoint validation is literal-host based; DNS rebinding is an accepted v1 limitation (egress/resolution-time checks are future work). | [m1-status.md](m1-status.md#deviations-from-the-design), [server.md](server.md), `server/src/api.rs`, `server/tests/push.rs`, `UnifiedPushRegistration.kt`, `SynaPushService.kt` |
 | 7 | Accessibility and localization are incomplete | Real-device TalkBack, large-font/layout verification, and Android string extraction remain. This is a release/UX gap, not a cryptographic boundary. | [m1-status.md](m1-status.md#before-v1-community-is-complete), [accessibility review](reviews/2026-12-01-accessibility-review.md) |
 | 8 | No external audit | There is no independent assurance, no paid audit, and no Apple notarization. Internal reviews and tests must not be presented as an audit. | [SECURITY.md](../SECURITY.md), [roadmap](roadmap.md#m5--hardened-release-v11-optional) |
+| 9 | Raw sender IDs at rest in the relay database | `envelopes.sender`, `group_messages.sender_id`, and `group_log_sender_usage.sender_id` store the sender Syna ID as stable text. A database dump or backup therefore reveals who sent what to the relay even though message content is ciphertext. MET-03 (keyed tags) and MET-13 (sender-bearing header inside the plaintext envelope) track the fix; `server/tests/metadata_leakage.rs` asserts the gap is present so it cannot be mistaken for solved. | [server.md](server.md), [security/controls.toml](security/controls.toml), `server/tests/metadata_leakage.rs` |
 
 Accepted design limits that are **not** vulnerabilities by themselves: single
 device, no identity recovery/rotation, no multi-device, no federation, no calls,
@@ -430,6 +475,7 @@ reviewer can distinguish “tested” from “proven.”
 | State DB migrations/HMAC | Crash consistency, snapshot rollback/resurrection, AAD, keyed hash, schema migration, plaintext metadata | `EncryptedStateDatabase.kt`, `EncryptedStateRows.kt`, `StateMessageRows.kt`, `SecureStateStore.kt`, `StateMigrations.kt`; `androidTest/.../EncryptedStateDatabaseInstrumentedTest.kt`, `androidTest/.../EncryptedStateDatabaseProcessKillInstrumentedTest.kt` | First/incremental save, delete-without-resurrection, corrupt-live-row promotion, stuck marker, schema markers, and separate-process SIGKILL recovery; add a v2→v3 keyed-hash fixture, tamper/rollback, and metadata-minimization tests |
 | Push SSRF and lifecycle | Blind internal probing, redirects, DNS rebinding, endpoint leakage, ban/delete races, wake metadata | `server/src/api.rs` push routes and validator, `server/tests/push.rs`, `UnifiedPushRegistration.kt`, `SynaPushService.kt` | Literal-host rejection is tested; add resolution-time checks/egress assumptions, redirects, endpoint retirement, ban/delete race, opaque wake body, no stable mailbox/group ID, registration rate limit |
 | Admin and invite authorization | Privilege escalation, token theft/replay, setup/invite abuse, break-glass, audit gaps | `server/src/api.rs`, `server/src/store.rs`, `core/src/admission.rs`, `group.rs`; `server/tests/auth.rs`, `invites.rs`, `group_invites.rs`, `bans.rs`, `audit.rs`, `owner_transfer.rs` | Nonce replay/TTL, token hashing/rotation, role checks inside the same transaction, Argon2 invite/setup paths, audit redaction, local-only break-glass, owner-transfer preconditions |
+| Metadata and load assurance | What a database dump, log, push request, or metrics scrape exposes; whether the documented rate/concurrency caps hold under a flood | `server/tests/metadata_leakage.rs`, `server/tests/log_redaction.rs`, `server/tests/dos.rs`, `server/tests/ops_metrics.rs`, `scripts/scan-server-logs.sh` | Token digests only, capability URL never returned, audit rows carry IDs but no content, raw sender IDs recorded as a known MET-03/MET-13 gap; blob/invite/auth/WebSocket caps and group-log quota return the documented 4xx/5xx in bounded time |
 | Server GUI | Local token handling, process spawning, backup/restore path traversal/symlinks, packaged binary resolution, unsigned artifacts | `server-gui/src/main/kotlin/dev/syna/servergui/core/`, `ui/`, `server-gui/build.gradle.kts` | `server-gui/src/test/` covers config, supervisor, backup/restore, reachability, QR, localization, contrast; add adversarial path/symlink cases, token/log leakage checks, packaged-artifact inspection |
 
 ## 11. Deliverable format
@@ -478,18 +524,59 @@ The policy is a placeholder: a monitored security contact and, if practical, a
 public key must be published before the first public release. Until then, the
 private build channel is the only contact path stated by the project.
 
-## 12. Dependency, SBOM, and supply-chain evidence
+## 12. Dependency, SBOM, provenance, and supply-chain evidence
 
-`Cargo.lock` is authoritative for the Rust workspace; the Gradle wrappers and
-version catalogs/build files pin the JVM inputs. No SBOM is committed. Generate
-an inventory from the locked inputs and attach it to the review record:
+The machine state is [`security/controls.toml`](security/controls.toml)
+(SUP-01..SUP-13); the written policy is
+[docs/security/supply-chain.md](security/supply-chain.md). Unlike the older draft
+of this packet, these checks are **required CI jobs**, not optional local tools.
+
+- **Inventory.** `Cargo.lock` is authoritative for the Rust workspace;
+  [`security/dependency-inventory.md`](security/dependency-inventory.md) is
+  generated by `scripts/security-inventory.py` and `--check` fails when the lock
+  changes without it. The Gradle wrappers and build files pin the JVM inputs.
+- **Advisory and license policy.** [`deny.toml`](../deny.toml) is committed and
+  enforced by `cargo deny check`; accepted advisories live only in
+  [`security/advisory-exceptions.toml`](security/advisory-exceptions.toml), with
+  owner, mitigation, and an expiry date. `scripts/supply-chain-audit.sh` runs
+  `cargo audit` and `cargo deny`; `scripts/supply-chain-policy.py --check`
+  rejects a stale exception or a hand-edited deny block. A missing tool or
+  advisory database is a failure, not a silent pass.
+- **SBOM.** `scripts/generate-sbom.py` emits a deterministic CycloneDX 1.5
+  document from `Cargo.lock`. CI runs `--check`; the attach workflow runs
+  `--verify` against the tagged lock, publishes `sbom-rust-<version>.cdx.json`,
+  lists it in `SHA256SUMS`, and covers it with the Sigstore signature. The
+  Android/native component list is still a Gradle dependency dump, recorded as a
+  SUP-02 gap rather than presented as a complete SBOM.
+- **Provenance (SUP-12).** The attach workflow publishes SLSA build provenance
+  with `actions/attest-build-provenance` for every staged asset and verifies its
+  own attestation with `gh attestation verify` before creating the draft. To
+  verify a downloaded asset:
+
+  ```sh
+  gh attestation verify <asset> --repo <owner>/<repo>
+  ```
+
+- **Reproducible builds.** The Rust relay is verified byte-for-byte on
+  macOS/aarch64 with Rust 1.91.0 by
+  [`scripts/verify-reproducible-relay.sh`](../scripts/verify-reproducible-relay.sh);
+  `.github/workflows/reproducible.yml` re-runs it weekly and on `release/**`.
+  APKs and desktop installers are **not** reproducible yet because packaging
+  embeds timestamps/signing blocks and `aws-lc-rs` compiles host C/assembly; do
+  not claim otherwise. `scripts/generate-build-info.sh` records the lock hash,
+  versions, and toolchain inputs, and the attach workflow re-checks them.
+
+Reproduction commands:
 
 ```sh
-# Rust workspace (Cargo.lock is authoritative)
-cargo metadata --locked --format-version 1 > syna-cargo-metadata.json
-cargo tree --workspace --locked > syna-cargo-tree.txt
+# Rust inventory, policy, and SBOM (all required in CI)
+./scripts/supply-chain-audit.sh
+python3 scripts/supply-chain-policy.py --check
+python3 scripts/security-inventory.py --check
+python3 scripts/generate-sbom.py --output build/sbom/syna-rust.cdx.json
+python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json
 
-# Android release dependency graph
+# Android release dependency graph (inventory input, not a CycloneDX SBOM yet)
 cd android
 ./gradlew :app:dependencies --configuration releaseRuntimeClasspath \
   > ../syna-android-dependencies.txt
@@ -500,40 +587,8 @@ cd ../server-gui
   > ../syna-server-gui-dependencies.txt
 ```
 
-Optional machine-readable SBOM, only if the tool is already installed (verify
-the flags with `cargo cyclonedx --help`; do not add a build dependency just for
-the audit):
-
-```sh
-cargo cyclonedx --format json
-```
-
-`cargo audit` and `cargo deny` are optional local tools, not CI requirements in
-this packet. `scripts/security-review.sh` runs `cargo audit --no-fetch` only when
-it is installed and a local advisory database exists, and runs `cargo deny check`
-only when `cargo-deny` is installed and a `deny.toml` exists. A missing local
-advisory database is reported as a skip, not a pass; `cargo-deny` advisory-source
-behavior depends on the installed tool and its configuration. There is currently
-no committed `deny.toml`; dependency-license/bans policy is therefore not
-machine-enforced in the tree.
-
-**Reproducible-build notes.** Syna does not claim bit-for-bit reproducible APKs
-or DMGs. To make a rebuild comparable:
-
-- build from a clean checkout at the frozen commit/tag, not a dirty tree;
-- use the locked Rust toolchain and JDK 17;
-- rebuild native libraries with the same NDK and `./android/scripts/build-rust.sh`;
-- use `--no-build-cache --rerun-tasks` for the release build;
-- record `syna.versionCode`, `syna.versionName`, NDK version, JDK vendor/version,
-  Gradle wrapper version, and the `Cargo.lock` SHA-256;
-- archive the R8 mapping file with the release;
-- compare rebuilds with `apksigner verify --print-certs`, `aapt dump badging`,
-  and a functional smoke test. Equal SHA-256 is a bonus, not a guarantee.
-
-Artifact verification commands and the checksum/signature publication flow are
-in [docs/release.md §6–§7 and §11](release.md#6-verifying-artifacts). The macOS
-DMG/MSI/DEB workflow does not sign or notarize; see
-[docs/release.md §9](release.md#9-ci-workflows).
+Artifact verification, checksum/signature publication, and installer limits are
+in [docs/release.md §6–§7 and §11](release.md#6-verifying-artifacts).
 
 ## 13. Audit logistics and checklist
 
@@ -543,6 +598,8 @@ DMG/MSI/DEB workflow does not sign or notarize; see
 - [ ] Build the Rust workspace, Android debug app, and server GUI from the
       frozen tree; record any deviations.
 - [ ] Run `scripts/security-review.sh`; archive its report and logs.
+- [ ] Run `python3 scripts/security-program.py --check` and the release gate
+      (`scripts/check-security-release-gate.sh`); archive the output.
 - [ ] Map each threat-model invariant to code and at least one test or manual
       check; note gaps rather than assuming coverage.
 - [ ] Review the targets in [section 10](#10-suggested-review-targets), then
