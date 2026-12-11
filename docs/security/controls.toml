@@ -312,9 +312,9 @@ id = "MET-01"
 phase = "P1"
 status = "implemented"
 owner = "security programme (main)"
-evidence = ["core/src/consistency.rs", "server/src/store.rs", "server/tests/groups.rs", "docs/protocol.md", "docs/threat-model.md"]
-tests = ["cargo test --locked -p syna-core --lib consistency", "cargo test --locked -p syna-server --test groups"]
-notes = "A signed GroupCheckpoint (group_id, epoch, revision, event_hash) with Match/Behind/Diverged comparison is implemented and tested, and the relay publishes latest_event_hash in /v1/groups with a test asserting it equals the stored signed event's hash. Remaining before verified: the Android client must compare it and surface Diverged as a fork, and peers must exchange signed checkpoints (piggyback/control message) so a consistently lying relay is detectable."
+evidence = ["core/src/consistency.rs", "server/src/store.rs", "server/tests/groups.rs", "android/app/src/main/java/com/syna/app/data/GroupConsistency.kt", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt", "android/app/src/test/java/com/syna/app/data/GroupConsistencyTest.kt", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-core --lib consistency", "cargo test --locked -p syna-server --test groups", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.data.GroupConsistencyTest'"]
+notes = "Relay publishes latest_event_hash; the client hashes the event it was served (FFI groupEventHash) and compares. A mismatch sets StoredGroup.consistencyDiverged, which makes the group read-only, disables the composer with an explicit warning, and makes every send path refuse; a missing field cannot clear the flag, only a later match can. Remaining before verified: peers must exchange signed checkpoints (piggyback/control message) so a relay that lies consistently to every client is detectable."
 waiver_reason = ""
 waiver_expires = ""
 

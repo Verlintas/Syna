@@ -310,6 +310,13 @@ data class StoredGroup(
     val mlsEpoch: Long = 0,
     val mlsLastSeq: Long = 0,
     val mlsChecked: Boolean = false,
+    /**
+     * The relay advertised a `latest_event_hash` that does not match the event
+     * it served (MET-01). Treat the group as forked: sending is paused and
+     * history is preserved until the operator resolves it. Cleared only by a
+     * later sync that agrees.
+     */
+    val consistencyDiverged: Boolean = false,
 ) {
     /** True when [synaIdHex] is in the current signed member list. */
     fun hasMember(synaIdHex: String): Boolean =
@@ -327,7 +334,7 @@ data class StoredGroup(
     val isEnded: Boolean get() = members.isEmpty() && ownerIdHex.isBlank()
 
     /** True when no new message or membership change may be sent. */
-    val isReadOnly: Boolean get() = left || isEnded
+    val isReadOnly: Boolean get() = left || isEnded || consistencyDiverged
 }
 
 /**

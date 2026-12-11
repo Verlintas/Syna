@@ -49,6 +49,7 @@ import com.syna.core.normalizeSynaId
 import com.syna.core.restoreLocalIdentity
 import com.syna.core.synaIdHuman
 import com.syna.core.verifyPrekeyBundle
+import com.syna.core.groupEventHash
 import com.syna.core.groupStateOwnerId
 import com.syna.core.signAdmission
 import com.syna.core.signOwnerTransfer
@@ -3699,6 +3700,7 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
         expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireGroupConsistencyLocked(groupIdHex)
         requireServerScopeLocked(
             expectedServerId,
             "This group belongs to another server.",
@@ -3735,6 +3737,7 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
         expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireGroupConsistencyLocked(groupIdHex)
         requireServerScopeLocked(
             expectedServerId,
             "This group belongs to another server.",
@@ -3764,6 +3767,7 @@ class SynaRepository(context: Context) {
         reply: ReplyTo? = null,
         expectedServerId: String? = null,
     ) = mutex.withLock {
+        requireGroupConsistencyLocked(groupIdHex)
         requireServerScopeLocked(
             expectedServerId,
             "This group belongs to another server.",
@@ -4695,6 +4699,54 @@ class SynaRepository(context: Context) {
             fileName = fileName,
             deleteOnCleanup = false,
         )
+    }
+
+    /**
+     * Compares the relay's advertised checkpoint with the event it served
+     * (MET-01) and stores the verdict on the group.
+     *
+     * A mismatch means two relay answers disagree about group history. Syna
+     * pauses sending and keeps local history; it never picks a winner.
+     */
+    private fun applyGroupConsistencyLocked(
+        groupIdHex: String,
+        advertised: String?,
+        servedEvent: String?,
+    ) {
+        val servedHash = servedEvent
+            ?.takeIf { it.isNotBlank() }
+            ?.let { encoded ->
+                runCatching { groupEventHash(encoded.base64UrlBytes()) }.getOrNull()
+            }
+        val group = current.groupFor(groupIdHex) ?: return
+        val updated = GroupConsistency.refresh(
+            current = group.consistencyDiverged,
+            comparison = GroupConsistency.matches(advertised, servedHash),
+        )
+        if (updated == group.consistencyDiverged) return
+        current = current.copy(
+            groups = current.groups.map {
+                if (it.groupIdHex == group.groupIdHex) {
+                    it.copy(consistencyDiverged = updated)
+                } else {
+                    it
+                }
+            },
+        )
+        persistLocked()
+        publishLocked()
+        if (updated && BuildConfig.DEBUG) {
+            Log.w(TAG, "Group checkpoint mismatch; sending paused for $groupIdHex")
+        }
+    }
+
+    /** Refuses to send into a group whose history does not match the relay. */
+    private fun requireGroupConsistencyLocked(groupIdHex: String) {
+        val group = current.groupFor(groupIdHex) ?: return
+        check(!group.consistencyDiverged) {
+            "This group's history does not match the relay's checkpoint. " +
+                "Sending is paused until it is resolved."
+        }
     }
 
     private suspend fun fanOutGroupBodyLocked(
@@ -6917,6 +6969,7 @@ class SynaRepository(context: Context) {
         targetRef: String,
         emoji: String,
     ) {
+        requireGroupConsistencyLocked(group.groupIdHex)
         val client = api ?: throw IllegalStateException("Connect to a server first.")
         val id = identity ?: throw IllegalStateException("Create your identity first.")
         val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
@@ -7095,6 +7148,7 @@ class SynaRepository(context: Context) {
         targetRef: String,
         text: String,
     ) {
+        requireGroupConsistencyLocked(group.groupIdHex)
         val client = api ?: throw IllegalStateException("Connect to a server first.")
         val id = identity ?: throw IllegalStateException("Create your identity first.")
         val handle = mls ?: throw IllegalStateException("MLS state is unavailable.")
@@ -9269,6 +9323,11 @@ class SynaRepository(context: Context) {
                     current.groupFor(effectiveInfo.groupIdHex),
                 )
                 upsertGroupLocked(effectiveInfo, effectiveState, avatarPath)
+                applyGroupConsistencyLocked(
+                    groupIdHex = summary.groupId,
+                    advertised = summary.latestEventHash,
+                    servedEvent = response.event,
+                )
                 if (effectiveInfo.ownerIdHex.equals(id.synaIdHex())) {
                     runCatching { reconcileMlsMembershipLocked(client, id, effectiveInfo.groupIdHex) }
                         .onFailure {

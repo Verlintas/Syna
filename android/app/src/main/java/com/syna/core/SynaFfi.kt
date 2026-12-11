@@ -773,6 +773,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_encrypt_blob_chunk(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_group_event_hash(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_group_state_owner_id(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_hex_decode(
@@ -1148,6 +1150,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_encrypt_blob_chunk(`key`: RustBuffer.ByValue,`noncePrefix`: RustBuffer.ByValue,`chunkIndex`: Long,`plaintextSize`: Long,`plaintext`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_group_event_hash(`eventBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_group_state_owner_id(`stateBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_hex_decode(`value`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1386,6 +1390,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_encrypt_blob_chunk() and 0xFFFF) != 14959) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_group_event_hash() and 0xFFFF) != 42998) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_group_state_owner_id() and 0xFFFF) != 5888) {
@@ -7141,6 +7148,25 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterULong.lower(`chunkIndex`),
         FfiConverterULong.lower(`plaintextSize`),
         FfiConverterByteArray.lower(`plaintext`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Returns the domain-separated hash of a signed group event (MET-01).
+         *
+         * The relay publishes this hash as `latest_event_hash`; a client compares it
+         * with the event it actually holds. A mismatch means the relay served two
+         * different histories and the group must be treated as forked.
+         */
+    @Throws(FfiException::class) fun `groupEventHash`(`eventBytes`: kotlin.ByteArray): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_group_event_hash(
+
+
+        FfiConverterByteArray.lower(`eventBytes`),_status)
 }
     )
     }

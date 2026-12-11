@@ -1160,6 +1160,21 @@ pub fn verify_group_state(
     group_info(&state.membership)
 }
 
+/// Returns the domain-separated hash of a signed group event (MET-01).
+///
+/// The relay publishes this hash as `latest_event_hash`; a client compares it
+/// with the event it actually holds. A mismatch means the relay served two
+/// different histories and the group must be treated as forked.
+#[uniffi::export]
+pub fn group_event_hash(event_bytes: Vec<u8>) -> Result<String, FfiError> {
+    let event = GroupEvent::from_bytes(&event_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let hash = event
+        .event_hash()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(hex(&hash))
+}
+
 /// Verifies one historical signed group event from the relay event history.
 ///
 /// The event must be canonical CBOR, belong to `group_id_hex`, carry the same

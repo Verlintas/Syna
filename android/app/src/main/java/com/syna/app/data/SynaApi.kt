@@ -1868,6 +1868,8 @@ data class GroupSummaryDto(
     val epoch: Long,
     val revision: Long,
     @SerialName("updated_at") val updatedAt: Long = 0,
+    /** MET-01 checkpoint: hash of the latest signed membership event. */
+    @SerialName("latest_event_hash") val latestEventHash: String? = null,
 )
 
 @Serializable

@@ -751,6 +751,10 @@ fun UiSnapshot.chatUiState(
             burnAfterReadMs = burnMs,
             disabledReason = when {
                 blocked -> "You blocked this contact. Unblock them to send messages."
+                group?.consistencyDiverged == true ->
+                    "This group's history does not match the relay's checkpoint. " +
+                        "Syna paused sending so nothing is lost; compare safety " +
+                        "numbers with another member before continuing."
                 group?.isReadOnly == true -> "This group is read-only for you."
                 else -> null
             },

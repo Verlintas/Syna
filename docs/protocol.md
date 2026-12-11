@@ -900,10 +900,16 @@ observed without exchanging the log. `GroupCheckpoint::compare` returns `Match`,
 `Behind`, or `Diverged`; same epoch and revision with different hashes is
 `Diverged` and must be surfaced as a fork, not auto-resolved.
 
-What it does not do yet: the Android client does not compare the value or
-exchange signed checkpoints with peers, so a relay that lies consistently to
-every client is still undetected. Do not claim split-view detection before that
-integration lands.
+The Android client does compare: after verifying a group state it computes the
+hash of the served event (`groupEventHash`, FFI) and compares it with the
+advertised `latest_event_hash`. A mismatch sets `StoredGroup.consistencyDiverged`,
+which makes the group read-only (composer disabled with an explicit warning and
+every send path refusing). A missing field cannot clear the flag; only a later
+positive match can.
+
+What it does not do yet: peers do not exchange signed checkpoints, so a relay
+that lies consistently to every client is still undetected. Do not claim
+split-view detection against a colluding relay before that exchange lands.
 
 **Group message.**
 
