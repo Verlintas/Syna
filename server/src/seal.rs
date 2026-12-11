@@ -57,8 +57,11 @@ use zeroize::Zeroize;
 
 /// Archive magic bytes.
 pub const SEAL_MAGIC: &[u8; 8] = b"SYNABKP\0";
-/// Current sealed-archive version.
+/// Current passphrase-sealed archive version.
 pub const SEAL_VERSION: u16 = 1;
+/// Version of a public-key (HPKE recipient) sealed archive. See
+/// [`crate::recipient`]; version 1 stays passphrase-only.
+pub const RECIPIENT_SEAL_VERSION: u16 = 2;
 /// Default plaintext bytes per data frame.
 pub const DEFAULT_CHUNK_BYTES: usize = 1024 * 1024;
 /// Largest plaintext frame a reader accepts, so a hostile archive cannot make
@@ -78,8 +81,8 @@ pub const MAX_PASSPHRASE_FILE_BYTES: u64 = 64 * 1024;
 
 /// Archive salt length in bytes.
 pub const SALT_BYTES: usize = 16;
-const NONCE_BYTES: usize = 12;
-const TAG_BYTES: usize = 16;
+pub(crate) const NONCE_BYTES: usize = 12;
+pub(crate) const TAG_BYTES: usize = 16;
 const LENGTH_BYTES: usize = 4;
 const KEY_BYTES: usize = 32;
 const HEADER_AAD: &[u8] = b"SYNA/BKP/1/header";
@@ -104,6 +107,31 @@ pub enum SealError {
     /// The archive version is not one this binary understands.
     #[error("sealed backup archive version {0} is not supported by this build")]
     UnsupportedVersion(u16),
+    /// The archive names an HPKE suite this build does not implement.
+    #[error("sealed backup archive uses HPKE suite {0}, which this build does not support")]
+    UnsupportedSuite(u16),
+    /// A passphrase-sealed archive was offered a recipient key.
+    #[error(
+        "this backup is passphrase-sealed; restore it with the backup passphrase, not a recipient key"
+    )]
+    PassphraseArchive,
+    /// A recipient-sealed archive was offered a passphrase.
+    #[error(
+        "this backup is sealed to a recipient key; restore it with the matching recipient private key"
+    )]
+    RecipientArchive,
+    /// The recipient key does not match the archive's recipient public key.
+    #[error("backup recipient key does not match this archive")]
+    WrongRecipientKey,
+    /// The recipient key is wrong or the archive header was altered.
+    #[error("backup recipient key is wrong or the archive header was altered")]
+    WrongRecipientKeyOrHeader,
+    /// The recipient key file or value is unusable.
+    #[error("backup recipient key is unusable: {0}")]
+    InvalidRecipientKey(String),
+    /// HPKE key agreement or export failed.
+    #[error("backup recipient key agreement failed")]
+    Hpke,
     /// The KDF parameters are outside the accepted range.
     #[error("sealed backup archive has unusable key-derivation parameters")]
     InvalidKdfParameters,
@@ -202,8 +230,18 @@ pub fn manifest_mac(passphrase: &[u8], salt: &[u8; SALT_BYTES], manifest: &[u8])
 }
 
 fn manifest_mac_with_key(manifest_key: &[u8; 32], manifest: &[u8]) -> ManifestMac {
-    let mut input = Vec::with_capacity(HEADER_AAD.len() + 10 + manifest.len());
-    input.extend_from_slice(HEADER_AAD);
+    manifest_mac_with_label(manifest_key, HEADER_AAD, manifest)
+}
+
+/// Manifest MAC under an explicit header label, so each archive version can
+/// bind its own domain-separation string.
+pub(crate) fn manifest_mac_with_label(
+    manifest_key: &[u8; 32],
+    header_label: &[u8],
+    manifest: &[u8],
+) -> ManifestMac {
+    let mut input = Vec::with_capacity(header_label.len() + 10 + manifest.len());
+    input.extend_from_slice(header_label);
     input.extend_from_slice(b"/manifest\0");
     input.extend_from_slice(manifest);
     let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(manifest_key)
@@ -216,7 +254,7 @@ fn manifest_mac_with_key(manifest_key: &[u8; 32], manifest: &[u8]) -> ManifestMa
     result
 }
 
-fn frame_nonce(base: &[u8; NONCE_BYTES], index: u64) -> [u8; NONCE_BYTES] {
+pub(crate) fn frame_nonce(base: &[u8; NONCE_BYTES], index: u64) -> [u8; NONCE_BYTES] {
     let mut nonce = *base;
     for (slot, byte) in nonce.iter_mut().zip(index.to_be_bytes()) {
         *slot ^= byte;
@@ -399,7 +437,7 @@ pub fn seal_reader_with_salt<R: Read, W: Write>(
     })
 }
 
-fn write_frame<W: Write>(writer: &mut W, ciphertext: &[u8]) -> Result<u64, SealError> {
+pub(crate) fn write_frame<W: Write>(writer: &mut W, ciphertext: &[u8]) -> Result<u64, SealError> {
     let length = u32::try_from(ciphertext.len()).map_err(|_| SealError::InvalidFrame)?;
     writer.write_all(&length.to_be_bytes())?;
     writer.write_all(ciphertext)?;
@@ -424,6 +462,7 @@ pub struct OpenReport {
 /// written anywhere.
 pub struct ManifestVerifier {
     key: [u8; 32],
+    header_label: &'static [u8],
 }
 
 impl std::fmt::Debug for ManifestVerifier {
@@ -439,10 +478,49 @@ impl Drop for ManifestVerifier {
 }
 
 impl ManifestVerifier {
+    /// Wraps a manifest-authentication key and the archive version's header
+    /// label, so another seal mode recomputes the same MAC it wrote.
+    pub(crate) fn from_key(key: [u8; 32], header_label: &'static [u8]) -> Self {
+        Self { key, header_label }
+    }
+
     /// Recomputes the manifest MAC for `manifest` under this archive's key.
     #[must_use]
     pub fn mac(&self, manifest: &[u8]) -> ManifestMac {
-        manifest_mac_with_key(&self.key, manifest)
+        manifest_mac_with_label(&self.key, self.header_label, manifest)
+    }
+}
+
+/// Which sealing mode an archive uses, decided from its header alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveKind {
+    /// Version 1: passphrase (Argon2id + AES-256-GCM).
+    Passphrase,
+    /// Version 2: HPKE recipient (see [`crate::recipient`]).
+    Recipient,
+}
+
+/// Reads the magic and version and returns the archive's sealing mode.
+///
+/// Consumes the first 10 bytes of `reader`; callers reopen the file before
+/// opening it. An unknown version is rejected here, before any key material is
+/// requested.
+pub fn archive_kind<R: Read>(reader: &mut R) -> Result<ArchiveKind, SealError> {
+    let mut prefix = [0_u8; 10];
+    reader.read_exact(&mut prefix).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            SealError::Truncated
+        } else {
+            SealError::Io(error)
+        }
+    })?;
+    if &prefix[..8] != SEAL_MAGIC {
+        return Err(SealError::NotSealed);
+    }
+    match u16::from_be_bytes([prefix[8], prefix[9]]) {
+        SEAL_VERSION => Ok(ArchiveKind::Passphrase),
+        RECIPIENT_SEAL_VERSION => Ok(ArchiveKind::Recipient),
+        other => Err(SealError::UnsupportedVersion(other)),
     }
 }
 
@@ -544,9 +622,7 @@ pub fn open_reader<R: Read, W: Write>(
                         frames,
                         manifest_mac: manifest,
                     },
-                    ManifestVerifier {
-                        key: keys.manifest_key,
-                    },
+                    ManifestVerifier::from_key(keys.manifest_key, HEADER_AAD),
                 ));
             }
         };
@@ -561,7 +637,7 @@ pub fn open_reader<R: Read, W: Write>(
     }
 }
 
-fn read_exact_vec<R: Read>(reader: &mut R, length: usize) -> Result<Vec<u8>, SealError> {
+pub(crate) fn read_exact_vec<R: Read>(reader: &mut R, length: usize) -> Result<Vec<u8>, SealError> {
     let mut buffer = vec![0_u8; length];
     match reader.read_exact(&mut buffer) {
         Ok(()) => Ok(buffer),
@@ -572,7 +648,7 @@ fn read_exact_vec<R: Read>(reader: &mut R, length: usize) -> Result<Vec<u8>, Sea
     }
 }
 
-fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, SealError> {
+pub(crate) fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, SealError> {
     let length = match read_exact_vec(reader, LENGTH_BYTES) {
         Ok(bytes) => u32::from_be_bytes(bytes.try_into().expect("four bytes")),
         Err(SealError::Truncated) => return Ok(None),
@@ -763,6 +839,20 @@ mod tests {
         assert_ne!(
             report.manifest_mac,
             manifest_mac(PASS, &test_salt(), b"{\"schema\":2}")
+        );
+    }
+
+    #[test]
+    fn passphrase_manifest_mac_kat() {
+        // Pins the version-1 manifest-MAC construction so the recipient-mode
+        // refactor cannot silently change how existing archives are verified.
+        // The key is fixed here; the Argon2id derivation above it is covered by
+        // the round-trip tests.
+        let mac = manifest_mac_with_key(&[0x22; 32], b"{\"schema\":2}");
+        let hex: String = mac.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            "6bff07e48e3e136236da0a101728d0ca89d70a912997cf4e0c9449f56ad1d095"
         );
     }
 

@@ -1,10 +1,12 @@
 # Backup recipients: public-key sealed archives (BKP-07)
 
-Status: design proposal, not implemented. The current sealed archive is
-passphrase-based (Argon2id + AES-256-GCM). This page evaluates a **recipient**
-mode: seal a backup to a public key so an operator can take an archive off-host
-without carrying the passphrase, and so a future post-quantum recipient can be
-added without changing the archive format.
+Status: **shipped** (suite 1, 2026-12-11) and verified. The original
+evaluation is kept below; [What shipped](#what-shipped) records the exact
+format, commands, tests, and the one label change from the sketch. Passphrase
+sealing (Argon2id + AES-256-GCM) remains the default. This page evaluates and
+now specifies the **recipient** mode: seal a backup to a public key so an
+operator can take an archive off-host without carrying the passphrase, and so a
+future post-quantum recipient can be added without changing the archive format.
 
 ## Why a recipient mode
 
@@ -40,9 +42,10 @@ offline).
 SYNABKP\0 | version | suite_id | recipient_public | ephemeral_public | salt | nonce | AES-256-GCM(chunks)
 ```
 
-- Key schedule: `HPKE Export(shared_secret, "synа-backup-v1", 32)` → AES-256-GCM
-  key; the existing chunked framing and manifest MAC stay, keyed from the same
-  export with a second label.
+- Key schedule: `HPKE Export(shared_secret, "Syna/BKP/2/hpke-export", 32)`, then
+  HKDF-SHA256 with the archive salt and a distinct label for the AES-256-GCM
+  key and the manifest MAC; the existing chunked framing and manifest MAC stay,
+  keyed from the same export with a second label.
 - Suite: `X25519_HKDF_SHA256` now; add a hybrid `X25519+ML-KEM-768` suite when
   `hpke-rs` (or `libcrux`) exposes one, behind a suite id that the archive
   records.
@@ -81,15 +84,96 @@ Ship **B** as an *additional* recipient mode next to the passphrase mode:
    that a suite-2 archive is rejected by a build that only knows suite 1.
 4. Never make a PQ recipient the only copy without a tested restore path.
 
+## What shipped
+
+Implemented in `server/src/recipient.rs` (format and HPKE), `server/src/seal.rs`
+(shared framing, `ArchiveKind`, version constants), `server/src/backup.rs`
+(recipient mode), `server/src/restore.rs` (mode-directed key selection), and
+`server/src/main.rs` (CLI). No new external crate: `hpke-rs` 0.7 and
+`hpke-rs-crypto` 0.7 were already in `Cargo.lock` through OpenMLS. The
+RustCrypto backend is used, which is the backend OpenMLS already compiles; the
+optional libcrux backend stays disabled, so the advisory exceptions in
+`deny.toml` remain accurate.
+
+### Format and suite
+
+- Archive version **2**, suite id **1 = X25519_HKDF_SHA256**:
+  `DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM`, HPKE base mode.
+- Header: magic, version, suite id, recipient public key, HPKE encapsulated
+  ephemeral key, random salt, random base nonce, and a 16-byte GCM header tag.
+- Key schedule: HPKE Export 32 bytes under `"Syna/BKP/2/hpke-export"`, then
+  `HKDF-SHA256(salt, export, "Syna/BKP/2/encryption")` and
+  `HKDF-SHA256(salt, export, "Syna/BKP/2/manifest-mac")`.
+- Framing and end frame are the version-1 design, with version-2 AAD labels
+  (`"SYNA/BKP/2/frame/"`, `"SYNA/BKP/2/header"`). The manifest MAC is
+  `HMAC-SHA256(manifest_key, "SYNA/BKP/2/header/manifest\0" || backup.json)`.
+- The version-1 sketch's exporter label `"synа-backup-v1"` was normalized to
+  `"Syna/BKP/2/hpke-export"`: the sketch contained a non-ASCII character and
+  was inconsistent with the archive version, and the label is now pinned by a
+  KAT.
+
+### Commands
+
+```sh
+syna-server --backup-keygen --key-file FILE     # 0600 private key, public hex on stdout
+syna-server --backup --dir DIR --recipient HEX  # or SYNA_BACKUP_RECIPIENT_FILE
+syna-server --restore --from SRC --recipient-key FILE
+                                                 # or SYNA_BACKUP_RECIPIENT_KEY_FILE
+```
+
+`--backup-keygen` refuses to overwrite an existing file and never prints the
+private key. Key files (public and private) are regular files, mode `0600`,
+owned by the current user, at most 64 KiB, one hex line — the same rules as the
+passphrase file.
+
+### Fail-closed behavior
+
+- Wrong recipient key: `backup recipient key does not match this archive`
+  (checked against the header's `recipient_public` before key agreement).
+- Tampered header/frame, truncation, trailing data: the same distinct errors as
+  version 1, under the version-2 key and AAD.
+- Unknown suite: `sealed backup archive uses HPKE suite N, which this build
+  does not support`, checked before key agreement.
+- Passphrase archive + recipient key: `this backup is passphrase-sealed; ...`.
+- Recipient archive + passphrase: `this backup is sealed to a recipient key;
+  ...`.
+- Missing key: a distinct error; there is no plaintext fallback.
+
+### Tests and evidence
+
+- `cargo test --locked -p syna-server --lib recipient::` — key-schedule and
+  manifest-MAC KATs, chunk-AAD KAT, sender/receiver export agreement, round
+  trip, wrong key, tampered ciphertext/header, unknown suite, suite-2 downgrade
+  (header written directly), truncation, trailing data, frame splicing, key-file
+  permissions, and private-key redaction.
+- `cargo test --locked -p syna-server --lib backup::` and `restore::` — recipient
+  backup round trip, version-2/suite-1 header, version-1 passphrase archive
+  unchanged, wrong key, wrong key type, absent key, and tamper.
+- `bash scripts/restore-drill.sh` — both modes against a live TLS relay,
+  including keygen, wrong key, tamper, key-type mismatch, ambiguity refusal, and
+  booting the recipient-restored tree with the same server ID and TLS
+  fingerprint.
+
 ## Acceptance when implemented
 
+All five items are met and tested as of 2026-12-11:
+
 - A recipient-sealed archive restores with the private key and fails closed
-  with a wrong/absent key.
-- The container records and validates the suite id; unknown suites are rejected.
-- KATs cover key schedule, chunk AAD, and manifest MAC for each suite.
-- The restore drill runs for both passphrase and recipient modes.
+  with a wrong/absent key — unit/integration tests and the drill.
+- The container records and validates the suite id; unknown suites are rejected
+  — `unknown_suite_is_rejected_before_key_agreement` and
+  `suite_two_archive_is_rejected_by_a_suite_one_build`.
+- KATs cover key schedule, chunk AAD, and manifest MAC for each implemented
+  suite (suite 1) — `key_schedule_and_manifest_mac_kat` and `chunk_aad_kat`.
+- The restore drill runs for both passphrase and recipient modes —
+  `scripts/restore-drill.sh`.
 - Docs state the residual risk: a stolen private key decrypts every archive
-  sealed to it, and a stolen archive plus key is the same as a stolen backup.
+  sealed to it, and a stolen archive plus key is the same as a stolen backup —
+  the "Residual risk" section in `docs/backup.md` and this page.
+
+Remaining, deliberately out of scope: a hybrid `X25519+ML-KEM-768` suite (id 2)
+and a GUI field for a recipient public key. The format already reserves a suite
+id and this build rejects suite 2 rather than guessing.
 
 ## What this does not do
 

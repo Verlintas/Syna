@@ -116,7 +116,114 @@ body. Restore refuses absolute paths, `..`, empty segments, duplicate entries,
 and anything that is not a regular file. A tar file from another tool is
 rejected with a clear error rather than half-extracted.
 
-### Why not `age`
+## Public-key (recipient) sealed archives (BKP-07)
+
+Passphrase mode keeps the secret on the host that takes the backup. Recipient
+mode is an **additional** mode: the backup job holds only an X25519 public key,
+and the private key that opens the archive stays offline. Passphrase mode
+remains the default and version-1 archives keep restoring exactly as before.
+
+### Key generation and custody
+
+```sh
+# Once, on an offline machine or a removable medium:
+umask 077
+syna-server --backup-keygen --key-file /media/offline/syna-recipient.key
+```
+
+The command prints a **loud warning** and the recipient **public** key in hex.
+The private key is written only to the new owner-only file (mode `0600`) and is
+never printed. The file is created with `O_EXCL`: an existing key is never
+overwritten. Keep the private key offline; the public key is safe to store next
+to the backup job.
+
+### Taking a recipient-sealed backup
+
+```sh
+# Public key as hex on the command line:
+SYNA_BACKUP_DIR=/srv/syna-backups/2026-12-11 \
+SYNA_DATA_ROOT=/srv/syna \
+SYNA_TLS=1 \
+  syna-server --backup --dir /srv/syna-backups/2026-12-11 \
+               --recipient <64-hex-public-key>
+
+# Or from a mode-0600 file whose first line is the hex key:
+SYNA_BACKUP_RECIPIENT_FILE=/srv/syna/recipient.pub ...
+```
+
+`SYNA_BACKUP_RECIPIENT_FILE` is validated like the passphrase file: a regular
+file (not a symlink), owned by the current user, mode `0600`, at most 64 KiB,
+one line. Supplying both a passphrase file and a recipient is refused as
+ambiguous; supplying neither is refused unless `SYNA_BACKUP_UNENCRYPTED=1` is
+acknowledged. A recipient is ignored (with a warning) in plaintext mode.
+
+### Restoring
+
+```sh
+syna-server --restore --from /srv/syna-backups/2026-12-11/backup.syna-backup \
+            --dir /srv/syna-restored \
+            --recipient-key /media/offline/syna-recipient.key
+# Equivalent environment form:
+#   SYNA_BACKUP_RECIPIENT_KEY_FILE=/media/offline/syna-recipient.key
+```
+
+The private key file has the same owner-only rules. The archive header selects
+the mode: a recipient archive is never opened with a passphrase and a
+passphrase archive is never opened with a recipient key. Supplying both keys is
+allowed; the archive's recorded mode picks one, and there is no fallback.
+
+### Version-2 archive format
+
+```text
+magic              8 bytes   b"SYNABKP\0"
+version            2 bytes   big-endian, 2
+suite_id           2 bytes   big-endian, 1 = X25519_HKDF_SHA256
+recipient_public  32 bytes   the X25519 public key the archive is sealed to
+ephemeral_public  32 bytes   HPKE encapsulated key (sender ephemeral public)
+salt              16 bytes   random, per archive
+base_nonce        12 bytes   random, per archive
+header_tag        16 bytes   AES-256-GCM tag over the header
+frames             ...       data frames, then exactly one end frame
+```
+
+- **Suite.** `1 = X25519_HKDF_SHA256`: HPKE base mode with
+  `DHKEM(X25519, HKDF-SHA256)`, `HKDF-SHA256`, and `AES-256-GCM`, using
+  `hpke-rs` 0.7 with the RustCrypto backend (already in the lock through
+  OpenMLS). No HPKE code is hand-rolled.
+- **Key schedule.** HPKE Export of 32 bytes under
+  `"Syna/BKP/2/hpke-export"`, then
+  `HKDF-SHA256(salt, export, "Syna/BKP/2/encryption")` and
+  `HKDF-SHA256(salt, export, "Syna/BKP/2/manifest-mac")`. The encryption key is
+  never used as an HMAC key.
+- **Framing.** The version-1 framing is unchanged (1 MiB data frames,
+  `base_nonce XOR index`, 40-byte end frame with the plaintext length and
+  manifest MAC). The AAD labels are version-2 specific
+  (`"SYNA/BKP/2/frame/"`, `"SYNA/BKP/2/header"`), so frames cannot be spliced
+  between versions or between two recipient archives.
+- **Manifest MAC.** The end frame carries
+  `HMAC-SHA256(manifest_key, "SYNA/BKP/2/header/manifest\0" || backup.json)`.
+  Restore recomputes it over the extracted manifest.
+- **Suite/version validation.** The reader checks the magic, version, and suite
+  id *before* any key agreement. A version-2 archive with suite 2 is rejected
+  by this suite-1-only build; it is never guessed or downgraded.
+
+`backup.json` records `"seal_mode": "recipient"` for recipient archives so an
+operator knows which key to fetch. It still contains no key material. Passphrase
+archives keep their existing manifest bytes and version 1.
+
+### Residual risk
+
+- The private key is **decryption-only**, but a stolen private key decrypts
+  **every** archive sealed to it. A stolen archive plus its key is the same as
+  a stolen backup.
+- There is no forward secrecy and no re-keying of existing archives. Rotate by
+  generating a new pair and re-sealing; destroy the old private key only after
+  the new archives are verified.
+- The recipient mode does not change the archive's integrity story: the
+  manifest MAC still requires the key, and a tampered archive fails closed.
+- A lost private key means a lost backup; there is no recovery path, by design.
+
+## Why not `age`
 
 `age` is not a server dependency, is not installed on the relay hosts this
 release targets, and shelling out to it would make restore depend on a binary
@@ -171,11 +278,17 @@ to `--from` and `--dir`. Then:
 
 Restore fails closed — with a distinct error per class — when:
 
-- the archive is not a sealed Syna archive, has an unsupported version, has
-  implausible KDF parameters, or has trailing data;
+- the archive is not a sealed Syna archive, has an unsupported version, has an
+  unknown HPKE suite, has implausible KDF parameters, or has trailing data;
 - the passphrase is wrong (`backup passphrase is wrong or the archive header
   was altered`) or a frame is damaged (`sealed backup archive is damaged or the
   passphrase is wrong`);
+- a recipient archive is offered a passphrase, or a passphrase archive is
+  offered a recipient key (the archive's recorded mode is authoritative);
+- the recipient private key does not match the archive's `recipient_public`
+  (`backup recipient key does not match this archive`), or the HPKE header tag
+  does not verify (`backup recipient key is wrong or the archive header was
+  altered`);
 - the extracted `backup.json` does not match the authenticated manifest MAC;
 - the manifest is missing, incomplete, or has a schema newer than this relay
   understands (a **schema downgrade is refused**: an older relay cannot be
@@ -203,7 +316,7 @@ changed after the backup, coordinate the restored owner with the members out of
 band before clients reconnect. This role is the relay owner only; group
 ownership lives in each signed group state and follows the same rollback rule.
 
-## Restore drill (BKP-03)
+## Restore drill (BKP-03, BKP-07)
 
 `scripts/restore-drill.sh` is the scripted drill. It runs entirely on a
 workstation with no network access:
@@ -223,7 +336,16 @@ relay, takes an encrypted backup, then asserts that:
 3. restore with a **tampered archive** is refused;
 4. restore with the right passphrase verifies the manifest and reports the same
    server ID and TLS fingerprint;
-5. the restored tree boots and answers `/healthz` with the same identity.
+5. the restored tree boots and answers `/healthz` with the same identity;
+6. `--backup-keygen` writes a mode-`0600` private key, prints only the public
+   key, and refuses to overwrite an existing key;
+7. the same live relay is sealed to the recipient public key and the archive
+   header says version 2 / suite 1;
+8. a wrong recipient key, a tampered recipient archive, and the wrong key type
+   (passphrase vs recipient) are all refused;
+9. a passphrase+recipient backup is refused as ambiguous;
+10. the recipient archive restores with the private key, reports the same server
+    ID and TLS fingerprint, and the restored tree boots with the same identity.
 
 The scratch directory is removed on exit, including on failure, and the relay
 processes are killed. `sqlite3` is optional; without it the drill skips the
@@ -242,7 +364,9 @@ mode in a separate short-lived process while the relay keeps running. The GUI:
 - treats a non-zero exit *and* a failed re-verification as a failed backup.
 
 A GUI backup without a passphrase file fails with the relay's own
-fail-closed error, which the Backup card shows verbatim.
+fail-closed error, which the Backup card shows verbatim. Recipient mode is
+currently a CLI/operator path; the GUI has no field for a recipient public key,
+so it keeps using passphrase mode.
 
 ## Migration from a plaintext backup tree
 
@@ -271,15 +395,17 @@ but it is not a supported off-host format.
 
 - The sealed archive is safe to copy off-host: it contains no readable
   database, server seed, TLS key, or blob.
-- Keep at least one copy on a different machine from the passphrase.
+- Keep at least one copy on a different machine from the passphrase (or the
+  recipient private key).
 - `syna-backup-*` folders are what the GUI's retention pass manages. Manual and
   safety snapshots are never pruned automatically.
-- Do not back up the passphrase file with the archive.
+- Do not back up the passphrase file or the recipient private key with the
+  archive.
 - If the passphrase, the archive, or the relay's identity keys are suspected
   compromised, follow [security/key-compromise-runbook.md](security/key-compromise-runbook.md)
   before taking another backup.
 
-## PQ-ready backup recipients (BKP-07)
+## Backup recipients and post-quantum migration (BKP-07)
 
 `age` 1.3+ ships post-quantum recipients (`age1pq1`, ML-KEM-768 + X25519). The
 evaluation for Syna:
@@ -287,18 +413,21 @@ evaluation for Syna:
 | Option | Status | Reason |
 | --- | --- | --- |
 | `age` with PQ recipients | **not shipped** | adds an external binary to the restore path; the relay's restore must work from the relay package alone |
-| sealed archive v1 (Argon2id + AES-256-GCM) | **shipped** | classical confidentiality and integrity, self-contained, tested, restorable with `syna-server --restore` |
-| sealed archive v2 with a hybrid KEM recipient | **planned** | needs a KEM in the relay's dependency set and a second, independently tested recovery path before it can become a default |
+| sealed archive v1 (Argon2id + AES-256-GCM) | **shipped** | classical confidentiality and integrity, self-contained, tested, restorable with `syna-server --restore`; still the default |
+| sealed archive v2 with suite `1 = X25519_HKDF_SHA256` | **shipped** | classical HPKE recipient mode, `hpke-rs` 0.7 (already in the lock), self-contained, KAT-tested and drilled |
+| sealed archive v2 with a hybrid `X25519+ML-KEM-768` suite | **planned** | needs a reviewed hybrid HPKE suite behind a new suite id; a suite-2 archive is already rejected by this suite-1-only build |
 
 Rules for any future recipient:
 
 1. Never make the only copy of a backup depend on an experimental recipient.
 2. Ship the recovery path in the same release as the writing path, and test
    both directions in `scripts/restore-drill.sh`.
-3. Version the archive so a reader can refuse an unknown recipient instead of
-   guessing.
-4. Keep a classical recovery path until the PQ path has survived at least one
-   full release cycle with a successful drill.
+3. Version the archive and record the suite id so a reader can refuse an
+   unknown recipient instead of guessing. A new suite is a new id, never a
+   change to an existing one.
+4. Keep a classical recovery path (passphrase or suite 1) until the PQ path has
+   survived at least one full release cycle with a successful drill.
 
-The current archive has no recipient concept at all: it is passphrase-based, so
-PQ recipient support is a format change (archive version 2), not a flag.
+Recipient mode is an additional mode, not a replacement: passphrase archives
+remain version 1 and restore unchanged, and passphrase mode remains the default
+for unattended jobs until key custody has a tested operational story.

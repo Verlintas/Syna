@@ -20,6 +20,7 @@ pub mod audit;
 pub mod backup;
 pub mod data_root;
 pub mod hardware;
+pub mod recipient;
 pub mod redact;
 pub mod restore;
 pub mod seal;

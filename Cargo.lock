@@ -3294,6 +3294,8 @@ dependencies = [
  "futures-util",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "hpke-rs",
+ "hpke-rs-crypto",
  "http-body-util",
  "rcgen",
  "reqwest",

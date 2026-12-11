@@ -8,7 +8,10 @@
 #      plaintext database/TLS key;
 #   3. the sealed archive restores and independently verifies;
 #   4. the restored tree boots and reports the *same* server ID and TLS
-#      fingerprint as the pre-backup relay.
+#      fingerprint as the pre-backup relay;
+#   5. the same relay is backed up in recipient (HPKE) mode, restores with the
+#      private key, and refuses a wrong key, a tampered archive, and the wrong
+#      key type (passphrase vs recipient).
 #
 # It uses only the relay binary and curl, plus sqlite3 when available to look
 # inside the restored database. Everything is created under a scratch
@@ -42,18 +45,23 @@ fi
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/syna-restore-drill.XXXXXX")"
 LIVE="$SCRATCH/live"
 RESTORED="$SCRATCH/restored"
+RESTORED_RECIPIENT="$SCRATCH/restored-recipient"
 BACKUP_PARENT="$SCRATCH/backups"
+RECIPIENT_BACKUP="$SCRATCH/backups-recipient"
 PASSPHRASE_FILE="$SCRATCH/passphrase"
+RECIPIENT_KEY="$SCRATCH/recipient.key"
+RECIPIENT_PUBLIC_FILE="$SCRATCH/recipient.pub"
 LOG_DIR="$SCRATCH/logs"
-mkdir -p "$LIVE" "$RESTORED" "$BACKUP_PARENT" "$LOG_DIR"
-chmod 700 "$SCRATCH" "$LIVE" "$RESTORED" "$BACKUP_PARENT"
+mkdir -p "$LIVE" "$RESTORED" "$RESTORED_RECIPIENT" "$BACKUP_PARENT" "$RECIPIENT_BACKUP" "$LOG_DIR"
+chmod 700 "$SCRATCH" "$LIVE" "$RESTORED" "$RESTORED_RECIPIENT" "$BACKUP_PARENT" "$RECIPIENT_BACKUP"
 printf '%s\n' "restore-drill-$(date +%s)-$RANDOM" >"$PASSPHRASE_FILE"
 chmod 600 "$PASSPHRASE_FILE"
 
 LIVE_PID=""
 RESTORED_PID=""
+RESTORED_RECIPIENT_PID=""
 cleanup() {
-    for pid in "$LIVE_PID" "$RESTORED_PID"; do
+    for pid in "$LIVE_PID" "$RESTORED_PID" "$RESTORED_RECIPIENT_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -190,5 +198,120 @@ RESTORED_FP="$(field "$LOG_DIR/restored.log" "TLS fingerprint: ")"
 [[ "$RESTORED_ID" == "$LIVE_ID" ]] || fail "the restored relay has server ID $RESTORED_ID, expected $LIVE_ID"
 [[ "$RESTORED_FP" == "$LIVE_FP" ]] || fail "the restored relay has TLS fingerprint $RESTORED_FP, expected $LIVE_FP"
 pass "restored relay boots and answers /healthz with the same identity"
+
+# --- 6. Recipient (HPKE) mode, BKP-07. -------------------------------------
+"$BIN" --backup-keygen --key-file "$RECIPIENT_KEY" >"$LOG_DIR/keygen.log" 2>&1 \
+    || fail "backup-keygen failed"
+RECIPIENT_PUBLIC="$(sed -n 's/^Recipient public key (hex): //p' "$LOG_DIR/keygen.log" | tail -n 1)"
+[[ -n "$RECIPIENT_PUBLIC" ]] || fail "backup-keygen printed no public key"
+PRIVATE_HEX="$(tr -d '\n' <"$RECIPIENT_KEY")"
+[[ ${#PRIVATE_HEX} -eq 64 ]] || fail "the private key file is not one line of 64 hex characters"
+if grep -qF "$PRIVATE_HEX" "$LOG_DIR/keygen.log"; then
+    fail "backup-keygen printed the private key"
+fi
+python3 - "$RECIPIENT_KEY" <<'PY' || fail "the private key file is not mode 0600"
+import os, stat, sys
+mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode)
+assert mode == 0o600, oct(mode)
+PY
+printf '%s\n' "$RECIPIENT_PUBLIC" >"$RECIPIENT_PUBLIC_FILE"
+chmod 600 "$RECIPIENT_PUBLIC_FILE"
+pass "recipient key pair generated (private key 0600, public key only on stdout)"
+
+SYNA_BACKUP_DIR="$RECIPIENT_BACKUP" \
+SYNA_DATA_ROOT="$LIVE" \
+SYNA_TLS=1 \
+SYNA_BACKUP_RECIPIENT_FILE="$RECIPIENT_PUBLIC_FILE" \
+    "$BIN" >"$LOG_DIR/backup-recipient.log" 2>&1 || fail "the recipient backup failed"
+[[ -f "$RECIPIENT_BACKUP/backup.syna-backup" ]] || fail "no recipient-sealed archive was written"
+[[ ! -f "$RECIPIENT_BACKUP/syna.db" ]] || fail "the recipient destination still holds a plaintext database"
+python3 - "$RECIPIENT_BACKUP/backup.syna-backup" <<'PY' || fail "recipient archive header is not version 2 / suite 1"
+import sys
+data = open(sys.argv[1], "rb").read(12)
+assert data[:8] == b"SYNABKP\0", data[:8]
+assert int.from_bytes(data[8:10], "big") == 2, data[8:10]
+assert int.from_bytes(data[10:12], "big") == 1, data[10:12]
+PY
+pass "recipient-sealed archive written (version 2, suite 1)"
+
+# A passphrase cannot open a recipient archive, and a recipient key cannot
+# open a passphrase archive.
+if SYNA_BACKUP_PASSPHRASE_FILE="$PASSPHRASE_FILE" \
+    "$BIN" --restore --from "$RECIPIENT_BACKUP/backup.syna-backup" --dir "$RESTORED_RECIPIENT" \
+    >/dev/null 2>&1; then
+    fail "restore opened a recipient archive with a passphrase"
+fi
+if "$BIN" --restore --from "$BACKUP_PARENT/backup.syna-backup" --dir "$RESTORED_RECIPIENT" \
+    --recipient-key "$RECIPIENT_KEY" >/dev/null 2>&1; then
+    fail "restore opened a passphrase archive with a recipient key"
+fi
+pass "passphrase and recipient key types are not interchangeable"
+
+# A different recipient key must be refused.
+WRONG_KEY="$SCRATCH/wrong-recipient.key"
+"$BIN" --backup-keygen --key-file "$WRONG_KEY" >/dev/null 2>&1 || fail "second backup-keygen failed"
+if "$BIN" --restore --from "$RECIPIENT_BACKUP/backup.syna-backup" --dir "$RESTORED_RECIPIENT" \
+    --recipient-key "$WRONG_KEY" >/dev/null 2>&1; then
+    fail "restore accepted a wrong recipient key"
+fi
+pass "restore with a wrong recipient key is refused"
+
+# A tampered recipient archive must be refused.
+TAMPERED_RECIPIENT="$SCRATCH/tampered-recipient.syna-backup"
+cp "$RECIPIENT_BACKUP/backup.syna-backup" "$TAMPERED_RECIPIENT"
+python3 - "$TAMPERED_RECIPIENT" <<'PY'
+import sys
+path = sys.argv[1]
+with open(path, "r+b") as handle:
+    data = handle.read()
+    handle.seek(len(data) - 1)
+    handle.write(bytes([data[-1] ^ 0x01]))
+PY
+if "$BIN" --restore --from "$TAMPERED_RECIPIENT" --dir "$RESTORED_RECIPIENT" \
+    --recipient-key "$RECIPIENT_KEY" >/dev/null 2>&1; then
+    fail "restore accepted a tampered recipient archive"
+fi
+pass "restore with a tampered recipient archive is refused"
+
+# Supplying both a passphrase and a recipient is ambiguous and refused.
+if SYNA_BACKUP_PASSPHRASE_FILE="$PASSPHRASE_FILE" \
+    "$BIN" --backup --dir "$SCRATCH/ambiguous" --recipient "$RECIPIENT_PUBLIC" \
+    >/dev/null 2>&1; then
+    fail "backup accepted a passphrase and a recipient at once"
+fi
+pass "an ambiguous passphrase+recipient backup is refused"
+
+# Restore with the right key.
+"$BIN" --restore --from "$RECIPIENT_BACKUP/backup.syna-backup" --dir "$RESTORED_RECIPIENT" \
+    --recipient-key "$RECIPIENT_KEY" >"$LOG_DIR/restore-recipient.log" 2>&1 \
+    || fail "recipient restore failed"
+[[ -f "$RESTORED_RECIPIENT/syna.db" ]] || fail "the recipient-restored tree has no syna.db"
+[[ -f "$RESTORED_RECIPIENT/tls/key.pem" && -f "$RESTORED_RECIPIENT/tls/cert.pem" ]] \
+    || fail "the recipient-restored tree has no TLS material"
+grep -q "Server ID: $LIVE_ID" "$LOG_DIR/restore-recipient.log" \
+    || fail "recipient restore reported a different server ID"
+grep -q "TLS fingerprint: $LIVE_FP" "$LOG_DIR/restore-recipient.log" \
+    || fail "recipient restore reported a different TLS fingerprint"
+pass "recipient archive verified and restored (server ID and TLS fingerprint match)"
+
+if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$RESTORED_RECIPIENT/syna.db" "DELETE FROM tokens;" >/dev/null 2>&1 || true
+fi
+
+# --- 7. Boot the recipient-restored tree and compare identity. -------------
+RECIPIENT_PORT="$(free_port)"
+SYNA_DATA_ROOT="$RESTORED_RECIPIENT" \
+SYNA_TLS=1 \
+SYNA_BIND="127.0.0.1:$RECIPIENT_PORT" \
+    "$BIN" >"$LOG_DIR/restored-recipient.log" 2>&1 &
+RESTORED_RECIPIENT_PID=$!
+wait_for_health "$RECIPIENT_PORT" "$LOG_DIR/restored-recipient.log" "$RESTORED_RECIPIENT_PID"
+RESTORED_RECIPIENT_ID="$(field "$LOG_DIR/restored-recipient.log" "Server ID: ")"
+RESTORED_RECIPIENT_FP="$(field "$LOG_DIR/restored-recipient.log" "TLS fingerprint: ")"
+[[ "$RESTORED_RECIPIENT_ID" == "$LIVE_ID" ]] \
+    || fail "the recipient-restored relay has server ID $RESTORED_RECIPIENT_ID, expected $LIVE_ID"
+[[ "$RESTORED_RECIPIENT_FP" == "$LIVE_FP" ]] \
+    || fail "the recipient-restored relay has TLS fingerprint $RESTORED_RECIPIENT_FP, expected $LIVE_FP"
+pass "recipient-restored relay boots and answers /healthz with the same identity"
 
 echo "restore drill passed"
