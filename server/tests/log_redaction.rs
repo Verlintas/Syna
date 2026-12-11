@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
+use syna_core::group::{GroupEvent, GroupId, GroupMember, GroupMembership, GroupRole};
 use syna_core::identity::Identity;
 use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
@@ -377,6 +378,71 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
     let member_token = authenticate(&state, &member, [0x22; 32]).await;
     let member_id = member.id_hex();
 
+    // A push registration and a signed group mirror exercise the two remaining
+    // surfaces named by TST-05: the capability URL and group routing.
+    let push_endpoint = "https://push.example.com/up/log-redaction-capability";
+    let (status, response) = call(
+        &state,
+        request(
+            "PUT",
+            "/v1/push",
+            Some(&member_token),
+            Some(&json!({"endpoint": push_endpoint, "instance": "log-test"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "push register failed: {response}"
+    );
+
+    let created_at = now_ms();
+    let group_id = GroupId::generate().expect("group ID");
+    let membership = GroupMembership::new(
+        group_id,
+        "Log Team",
+        0,
+        vec![GroupMember::new(
+            owner.identity.syna_id(),
+            GroupRole::Owner,
+            created_at,
+        )],
+        created_at,
+        created_at,
+        0,
+    )
+    .expect("initial membership");
+    let signed = membership.sign(&owner.identity).expect("signed state");
+    let mut create = GroupEvent::create(group_id, "Log Team", owner.identity.syna_id(), created_at)
+        .expect("create event");
+    create.sign(&owner.identity).expect("signed create event");
+    let body = json!({
+        "state": encode_b64(&signed.to_bytes().expect("group state bytes")),
+        "event": encode_b64(&create.to_bytes().expect("group event bytes")),
+    });
+    let (status, response) = call(
+        &state,
+        request("POST", "/v1/groups", Some(&owner_token), Some(&body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "group create failed: {response}");
+    let group_hex = group_id.to_hex();
+    let (status, response) = call(
+        &state,
+        request(
+            "POST",
+            format!("/v1/groups/{group_hex}/messages"),
+            Some(&owner_token),
+            Some(&json!({
+                "ciphertext": encode_b64(b"group ciphertext log marker"),
+                "epoch": 0,
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "group message failed: {response}");
+
     // Ban and unban exercise identity-scoped debug lines.
     let (status, response) = call(
         &state,
@@ -420,6 +486,10 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
         output.contains("created member invite") && output.contains("recorded identity ban"),
         "the capture saw no representative debug output:\n{output}"
     );
+    assert!(
+        output.contains("group="),
+        "the capture saw no group message line:\n{output}"
+    );
     let mut secrets = vec![
         owner.id_hex(),
         member_id,
@@ -427,6 +497,8 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
         invite_code,
         owner_token,
         member_token,
+        push_endpoint.to_owned(),
+        group_hex,
         setup_code,
         encode_hex(&state.server_id()),
     ];

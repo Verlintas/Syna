@@ -14,11 +14,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use syna_core::MessageId;
 use syna_core::SynaId;
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
 use syna_core::deletion::DeletionTranscript;
+use syna_core::envelope::{Envelope, EnvelopeType, Header, RatchetHeader};
 use syna_core::identity::Identity;
 use syna_core::owner_transfer::OwnerTransferTranscript;
 use syna_core::prekey::{
@@ -511,9 +513,66 @@ async fn non_owner_cannot_read_the_audit_log() {
 #[tokio::test]
 async fn audit_rows_contain_no_secret_material() {
     let server = test_server().await;
-    let (member, _member_token) = join_member(&server, 0x22).await;
+    let (member, member_token) = join_member(&server, 0x22).await;
     let invite = create_invite(&server.state, &server.owner_token).await;
     let code = invite["code"].as_str().expect("invite code").to_owned();
+    let endpoint = "https://push.example.com/up/audit-capability-7f31";
+    let (status, response) = call(
+        &server.state,
+        request(
+            "PUT",
+            "/v1/push",
+            Some(&member_token),
+            Some(&json!({ "endpoint": endpoint })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "push register failed: {response}"
+    );
+    let message_text = "audit ciphertext marker 7f31";
+    let envelope = Envelope {
+        header: Header {
+            version: 1,
+            kind: EnvelopeType::Typing,
+            suite: 1,
+            sender: server.owner.id(),
+            sender_device: 0,
+            recipient: member.id(),
+            recipient_device: 0,
+            message_id: MessageId::from_bytes([9_u8; 16]),
+            timestamp: now_ms(),
+            group_id: None,
+            group_epoch: None,
+            membership_hash: None,
+            session_id: Some([8_u8; 16]),
+            ratchet: Some(RatchetHeader {
+                dh_public: [7_u8; 32],
+                previous_chain_length: 0,
+                message_number: 0,
+            }),
+            handshake: None,
+        },
+        ciphertext: message_text.as_bytes().to_vec(),
+        signature: None,
+    };
+    let (status, response) = call(
+        &server.state,
+        request(
+            "POST",
+            "/v1/envelopes",
+            Some(&server.owner_token),
+            Some(&json!({
+                "envelope_id": "00112233445566778899aabbccddeeff",
+                "mailbox_id": member.id_hex(),
+                "envelope": encode_b64(&envelope.to_bytes().expect("envelope bytes")),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "envelope send failed: {response}");
     let reason = "private moderation reason 7f31";
     let (status, response) = call(
         &server.state,
@@ -574,6 +633,12 @@ async fn audit_rows_contain_no_secret_material() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!serialized.contains(&code), "raw invite code leaked");
+    assert!(!serialized.contains(endpoint), "push endpoint leaked");
+    assert!(!serialized.contains(message_text), "message text leaked");
+    assert!(
+        !serialized.contains(&encode_b64(message_text.as_bytes())),
+        "message ciphertext leaked"
+    );
     assert!(!serialized.contains(reason), "ban reason leaked");
     assert!(
         !serialized.contains(&server.owner_token),
