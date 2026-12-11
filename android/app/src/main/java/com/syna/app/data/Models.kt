@@ -1380,6 +1380,17 @@ data class UiSnapshot(
     val typingPeers: Set<String> = emptySet(),
     /** Verified certificate rotation waiting for explicit user trust. */
     val pinRotation: PinRotationRequest? = null,
+    /**
+     * Index-only chat-list previews keyed by conversation id (MET-02).
+     *
+     * Each entry comes from [EncryptedStateDatabase.conversationSummaries]:
+     * the count is read from the blind index and only the newest row per
+     * conversation is decrypted. An absent entry means the preview has not
+     * loaded yet (or the conversation has no rows), not that history is empty.
+     * Unread counts stay in [state] because direction and read state are
+     * sealed.
+     */
+    val conversationPreviews: Map<String, StoredConversationSummary> = emptyMap(),
 ) {
     val identityReady: Boolean get() = state.identity != null
     val serverReady: Boolean get() = state.serverUrl.isNotBlank() && state.token.isNotBlank()

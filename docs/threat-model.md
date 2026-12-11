@@ -232,18 +232,27 @@ pages on media that ignores overwrites; `secure_delete` is enabled and the
 normal Keystore/sandbox protections still apply, but a forensic copy taken
 before the pages are reused is outside the app's control.
 
-Conversations are listed by an index-only summary that decrypts at most the
-newest row per conversation. Opening a chat decrypts that conversation's window
-and pages by `(time_bucket, message_id)`. Search is not encrypted: the chat
-screen searches the open conversation, and global search is bounded to a recent
-30-day window rather than all history. No searchable-encryption scheme is
-claimed. The migration from v1-v3 is transactional: the upgrade renames the old
-message tables to staging names, decrypts and validates each row, writes live
-and snapshot rows with the blind index, verifies row counts, drops the staging
-tables, and only then writes the v4 marker. Any failure rolls back the whole
-transaction, including the last-good snapshot; a mixed legacy/v4 database is
-rejected rather than read, and a downgrade by an older build is refused. The
-relay separately sees routing and group metadata described in section 7.
+Conversations are listed from an index-only summary that decrypts at most the
+newest row per conversation; unread counts still come from the sealed `read` and
+direction fields held in memory. Opening a chat renders pages read through
+`conversationWindow`, and scrolling to the top asks for one older page keyed by
+the oldest `(time_bucket, message_id)`; the newest page is refreshed when the
+sealed message list changes. Search is not encrypted: the chat screen searches
+the open conversation, and global search reads only a recent 30-day window
+through `searchRecent` rather than scanning all history. No searchable-encryption
+scheme is claimed. These reads bound what the UI decrypts; the repository still
+hydrates the whole local state at startup for the rest of the app, so the same
+process memory holds every decrypted message it held before. The migration from
+v1-v3 is transactional: the upgrade renames the old message tables to staging
+names, decrypts and validates each row, writes live and snapshot rows with the
+blind index, verifies row counts, drops the staging tables, and only then writes
+the v4 marker. Any failure rolls back the whole transaction, including the
+last-good snapshot; a mixed legacy/v4 database is rejected rather than read, and
+a downgrade by an older build is refused. An instrumented test fabricates a real
+v3 database, migrates it on a device, asserts that a copied `state.db` contains
+no peer/group id, exact timestamp, direction, kind, or staging table, and proves
+that a corrupt legacy row rolls back with no partial v4 rows and retries cleanly.
+The relay separately sees routing and group metadata described in section 7.
 
 ## 8. Key lifecycle
 

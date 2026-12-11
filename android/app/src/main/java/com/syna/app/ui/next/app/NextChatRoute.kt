@@ -83,6 +83,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** One index page per conversation read (matches the database default). */
+private const val CHAT_WINDOW_LIMIT = 60
+
 private class NextChatSession(initialDraft: String) {
     var draft by mutableStateOf(initialDraft)
     var draftBeforeEdit by mutableStateOf<String?>(null)
@@ -136,6 +139,63 @@ fun NextChatRoute(
         mutableStateOf<List<GroupJoinRequest>>(emptyList())
     }
     val group = state.groupFor(peerIdHex)
+
+    // MET-02 window: the chat renders pages read through the blind index, not
+    // the whole hydrated history. The newest page is refreshed when the sealed
+    // message list changes; scrolling to the top asks for one older page keyed
+    // by the oldest loaded (time_bucket, message_id).
+    var newestWindow by remember(peerIdHex, expectedServerId) {
+        mutableStateOf<List<com.syna.app.data.ChatMessage>>(emptyList())
+    }
+    var olderWindow by remember(peerIdHex, expectedServerId) {
+        mutableStateOf<List<com.syna.app.data.ChatMessage>>(emptyList())
+    }
+    var hasMoreOlder by remember(peerIdHex, expectedServerId) { mutableStateOf(false) }
+    var loadingOlder by remember(peerIdHex, expectedServerId) { mutableStateOf(false) }
+    LaunchedEffect(peerIdHex, expectedServerId, state.messages) {
+        val loaded = runCatching {
+            repository.conversationWindow(peerIdHex, limit = CHAT_WINDOW_LIMIT)
+        }
+        newestWindow = loaded.getOrElse {
+            // A store failure must not blank an otherwise readable chat; the
+            // normal path never uses the hydrated list.
+            state.messages.filter { it.peerIdHex == peerIdHex }
+        }
+        if (olderWindow.isNotEmpty()) {
+            // Keep already-loaded older pages in sync with edits/deletes and
+            // drop any row the refreshed newest page now owns.
+            val live = state.messages.associateBy { it.id }
+            val newestIds = newestWindow.mapTo(HashSet()) { it.id }
+            olderWindow = olderWindow.mapNotNull { live[it.id] }
+                .filterNot { it.id in newestIds }
+        }
+        if (olderWindow.isEmpty()) {
+            hasMoreOlder = newestWindow.size >= CHAT_WINDOW_LIMIT
+        }
+    }
+    val windowMessages = remember(olderWindow, newestWindow) {
+        (olderWindow + newestWindow)
+            .distinctBy { it.id }
+            .sortedWith(compareBy({ it.timestamp }, { it.id }))
+    }
+    fun loadOlderWindow() {
+        if (loadingOlder || !hasMoreOlder) return
+        val oldest = olderWindow.firstOrNull() ?: newestWindow.firstOrNull() ?: return
+        loadingOlder = true
+        scope.launch {
+            val page = runCatching {
+                repository.conversationWindow(
+                    conversationId = peerIdHex,
+                    beforeTimeBucket = com.syna.app.data.stateTimeBucket(oldest.timestamp),
+                    beforeMessageId = oldest.id,
+                    limit = CHAT_WINDOW_LIMIT,
+                )
+            }.getOrDefault(emptyList())
+            hasMoreOlder = page.size >= CHAT_WINDOW_LIMIT
+            olderWindow = (page + olderWindow).distinctBy { it.id }
+            loadingOlder = false
+        }
+    }
 
     fun refreshJoinRequests() {
         if (group == null) return
@@ -511,6 +571,8 @@ fun NextChatRoute(
         recording = recorder.recording,
         searchOpen = session.searchOpen,
         searchQuery = session.searchQuery,
+        windowMessages = windowMessages,
+        hasMoreOlder = hasMoreOlder,
     )
 
     val chatActions = ChatActions(
@@ -737,6 +799,7 @@ fun NextChatRoute(
             }
         },
         onExportChat = { confirmExport = true },
+        onLoadOlder = ::loadOlderWindow,
     )
 
     // Built before the actions so every member action can consult the same
@@ -751,6 +814,8 @@ fun NextChatRoute(
             searchOpen = session.searchOpen,
             searchQuery = session.searchQuery,
             invites = groupInvites,
+            windowMessages = windowMessages,
+            hasMoreOlder = hasMoreOlder,
         )
     } else {
         null

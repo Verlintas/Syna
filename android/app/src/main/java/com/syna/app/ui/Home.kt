@@ -157,6 +157,7 @@ import com.syna.app.data.groupFor
 import com.syna.app.data.isConversationPinned
 import com.syna.app.data.isGroupConversation
 import com.syna.app.data.isMutedNow
+import com.syna.app.data.StoredConversationSummary
 import com.syna.app.data.lastMessageFor
 import com.syna.app.data.draftPreviewFor
 import com.syna.app.data.MAX_CONTACT_NICKNAME_SCALARS
@@ -1053,9 +1054,10 @@ private fun ChatFilterControl(
 }
 
 /**
- * One pass over the message list gives every peer's newest message and unread
- * count. The Chats list previously scanned the full message list twice per
- * peer on every snapshot, which made polling and typing janky.
+ * Index-only chat list (MET-02): [previews] comes from
+ * [com.syna.app.data.SynaRepository.conversationSummaries], which reads the
+ * blind index and decrypts at most the newest row per conversation. Unread
+ * counts stay in memory because direction and read state are sealed.
  */
 private data class ConversationSummary(
     val peerId: String,
@@ -1064,40 +1066,46 @@ private data class ConversationSummary(
     val group: Boolean,
     val archived: Boolean,
     val pinned: Boolean,
+    val latestTimeBucket: Long?,
+    val latestMessageId: String?,
 )
 
-private fun conversationSummaries(state: PersistedState): List<ConversationSummary> {
+private fun conversationSummaries(
+    state: PersistedState,
+    previews: Map<String, StoredConversationSummary>,
+): List<ConversationSummary> {
     val now = System.currentTimeMillis()
     val peers = LinkedHashSet<String>()
     state.visibleContacts().forEach { peers += it.synaIdHex }
     state.groups.forEach { peers += it.groupIdHex }
     state.messages.forEach { peers += it.peerIdHex }
-    val lastByPeer = HashMap<String, ChatMessage>(peers.size)
     val unreadByPeer = HashMap<String, Int>(peers.size)
     for (message in state.messages) {
         if (message.isExpired(now)) continue
-        val previous = lastByPeer[message.peerIdHex]
-        if (previous == null || message.timestamp > previous.timestamp) {
-            lastByPeer[message.peerIdHex] = message
-        }
         if (!message.outgoing && !message.read) {
             unreadByPeer[message.peerIdHex] = (unreadByPeer[message.peerIdHex] ?: 0) + 1
         }
     }
     val archivedIds = state.archivedPeerIds
     val summaries = peers.map { peer ->
+        val preview = previews[peer]
         ConversationSummary(
             peerId = peer,
-            lastMessage = lastByPeer[peer],
+            lastMessage = preview?.latestMessage,
             unread = unreadByPeer[peer] ?: 0,
             group = state.isGroupConversation(peer),
             archived = peer in archivedIds,
             pinned = state.settings.isConversationPinned(state.serverIdHex, peer),
+            latestTimeBucket = preview?.latestTimeBucket,
+            latestMessageId = preview?.latestMessage?.id,
         )
     }
     val withMessages = summaries
         .filter { it.lastMessage != null }
-        .sortedByDescending { it.lastMessage!!.timestamp }
+        .sortedWith(
+            compareByDescending<ConversationSummary> { it.latestTimeBucket ?: Long.MIN_VALUE }
+                .thenByDescending { it.latestMessageId.orEmpty() },
+        )
     val withoutMessages = summaries
         .filter { it.lastMessage == null }
         .sortedBy { state.displayNameFor(it.peerId).lowercase() }
@@ -1119,7 +1127,9 @@ private fun ChatsTab(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val state = snapshot.state
-    val summaries = remember(state) { conversationSummaries(state) }
+    val summaries = remember(state, snapshot.conversationPreviews) {
+        conversationSummaries(state, snapshot.conversationPreviews)
+    }
     val activeConversations = remember(summaries) { summaries.filterNot { it.archived } }
     val archivedConversations = remember(summaries) { summaries.filter { it.archived } }
     var archivedOpen by remember { mutableStateOf(false) }

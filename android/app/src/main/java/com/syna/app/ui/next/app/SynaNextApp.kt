@@ -244,6 +244,31 @@ fun SynaNextApp(repository: SynaRepository) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchScopeName by rememberSaveable { mutableStateOf(SearchScope.ALL.name) }
     var recentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchHits by remember {
+        mutableStateOf<List<com.syna.app.data.MessageSearchHit>>(emptyList())
+    }
+    // MET-02: global search is not encrypted; it reads only the recent 30-day
+    // window through the blind index instead of scanning all history.
+    LaunchedEffect(
+        searchOpen,
+        searchQuery,
+        snapshot.state.serverIdHex,
+        snapshot.state.messages,
+    ) {
+        val needle = searchQuery.trim()
+        if (!searchOpen || needle.isEmpty()) {
+            searchHits = emptyList()
+            return@LaunchedEffect
+        }
+        searchHits = runCatching {
+            repository.searchRecent(
+                query = needle,
+                sinceTimestamp = System.currentTimeMillis() -
+                    com.syna.app.data.GLOBAL_SEARCH_WINDOW_MS,
+                limit = 50,
+            )
+        }.getOrDefault(emptyList())
+    }
     var contactsAddOpen by rememberSaveable { mutableStateOf(false) }
     var createGroupOpen by remember { mutableStateOf(false) }
     var joinGroupOpen by remember { mutableStateOf(false) }
@@ -799,6 +824,7 @@ fun SynaNextApp(repository: SynaRepository) {
                             } else {
                                 SearchStatus.RESULTS
                             },
+                            recentMessageHits = searchHits,
                         )
                         val serverByDestination = snapshot.serverUiList()
 
