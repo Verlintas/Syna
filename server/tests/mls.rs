@@ -27,7 +27,7 @@ use syna_core::identity::Identity;
 use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
 };
-use syna_server::api::{AppState, app};
+use syna_server::api::{AppState, GROUP_MESSAGE_FETCH_PAGE, app};
 use tower::ServiceExt;
 
 const DEVICE_ID: u16 = 0;
@@ -525,14 +525,14 @@ async fn fetch_messages(
 }
 
 /// Fetches the group log through `after_seq` pagination until it is exhausted,
-/// asserting every page respects `limit` and advances `after_seq`.
+/// asserting every page respects the fixed server page cap and advances
+/// `after_seq`. A caller-supplied `limit` is only a hint the server ignores.
 async fn collect_group_pages(
     server: &TestServer,
     group: &TestGroup,
     token: &str,
     limit: u32,
 ) -> Vec<Value> {
-    let limit_usize = usize::try_from(limit).expect("limit fits usize");
     let mut messages = Vec::new();
     let mut after_seq = 0_u64;
     loop {
@@ -541,8 +541,8 @@ async fn collect_group_pages(
         assert_eq!(status, StatusCode::OK, "page fetch failed: {response}");
         let page = response["messages"].as_array().expect("messages array");
         assert!(
-            page.len() <= limit_usize,
-            "page of {} messages exceeds limit {limit}",
+            page.len() <= GROUP_MESSAGE_FETCH_PAGE as usize,
+            "page of {} messages exceeds the fixed page size",
             page.len()
         );
         if page.is_empty() {
@@ -722,7 +722,8 @@ async fn member_can_send_and_fetch_group_messages() {
     let (status, response) = fetch_messages(&server, &group, owner.token(), None, Some(1)).await;
     assert_eq!(status, StatusCode::OK, "limit fetch failed: {response}");
     let messages = response["messages"].as_array().expect("messages array");
-    assert_eq!(messages.len(), 1);
+    // The page size is fixed, so a `limit=1` request still returns both rows.
+    assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["seq"], 1);
 }
 
@@ -1691,7 +1692,8 @@ async fn fifty_member_group_log_pagination_and_owner_commits() {
         assert_eq!(message["kind"], "application");
     }
 
-    // The route clamps the page size to 1..=100.
+    // The route uses a fixed page size; a caller-supplied limit (including
+    // zero or a huge value) cannot change it.
     let (status, response) =
         fetch_messages(&server, &group, owner.token(), None, Some(1_000)).await;
     assert_eq!(status, StatusCode::OK, "max limit fetch failed: {response}");
@@ -1700,8 +1702,8 @@ async fn fifty_member_group_log_pagination_and_owner_commits() {
             .as_array()
             .expect("messages array")
             .len(),
-        100,
-        "limit above 100 must clamp to 100"
+        GROUP_MESSAGE_FETCH_PAGE as usize,
+        "limit above the fixed page must not enlarge it"
     );
     let (status, response) = fetch_messages(&server, &group, owner.token(), None, Some(0)).await;
     assert_eq!(
@@ -1714,8 +1716,8 @@ async fn fifty_member_group_log_pagination_and_owner_commits() {
             .as_array()
             .expect("messages array")
             .len(),
-        1,
-        "limit zero must clamp to one"
+        GROUP_MESSAGE_FETCH_PAGE as usize,
+        "limit zero is ignored, not clamped"
     );
     let (status, response) =
         fetch_messages(&server, &group, owner.token(), Some(200), Some(50)).await;

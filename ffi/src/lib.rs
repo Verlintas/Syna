@@ -3140,6 +3140,7 @@ fn mls_error(error: MlsError) -> FfiError {
         MlsError::MemberNotFound => FfiError::input("MLS member is not in the active group"),
         MlsError::EmptyMemberList => FfiError::input("MLS member list is empty"),
         MlsError::DuplicateMember => FfiError::input("MLS member list contains duplicates"),
+        MlsError::PayloadTooLarge => FfiError::input("MLS payload is too large for padding"),
         MlsError::CannotRemoveSelf => {
             FfiError::input("use a self-remove proposal instead of removing yourself")
         }

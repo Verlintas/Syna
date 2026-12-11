@@ -29,6 +29,7 @@ pub mod identity;
 pub mod message_body;
 pub mod mls;
 pub mod owner_transfer;
+pub mod padding;
 pub mod prekey;
 pub mod receipt;
 pub mod safety;

@@ -299,6 +299,7 @@ class SynaApi(
     val baseUrl: String,
     pinnedTlsFingerprint: String? = null,
     allowUnknownCertificate: Boolean = false,
+    private val sendJitter: SendJitter = SendJitter.REAL,
 ) {
     init {
         // Cleartext is a debug-only development path. Release builds must never
@@ -796,23 +797,26 @@ class SynaApi(
         recipientId: String? = null,
         messageId: String? = null,
         token: String,
-    ): GroupMessageSendResultDto = decodeJson(
-        postJson(
-            "/v1/groups/$groupIdHex/messages",
-            json.encodeToString(
-                GroupMessageSendDto.serializer(),
-                GroupMessageSendDto(
-                    ciphertext = ciphertext.toBase64Url(),
-                    epoch = epoch,
-                    kind = kind,
-                    recipientId = recipientId,
-                    messageId = messageId,
+    ): GroupMessageSendResultDto {
+        sendJitter.beforeSend()
+        return decodeJson(
+            postJson(
+                "/v1/groups/$groupIdHex/messages",
+                json.encodeToString(
+                    GroupMessageSendDto.serializer(),
+                    GroupMessageSendDto(
+                        ciphertext = ciphertext.toBase64Url(),
+                        epoch = epoch,
+                        kind = kind,
+                        recipientId = recipientId,
+                        messageId = messageId,
+                    ),
                 ),
+                token,
             ),
-            token,
-        ),
-        GroupMessageSendResultDto.serializer(),
-    )
+            GroupMessageSendResultDto.serializer(),
+        )
+    }
 
     suspend fun fetchGroupMlsMessages(
         groupIdHex: String,
@@ -902,6 +906,7 @@ class SynaApi(
         envelope: ByteArray,
         token: String,
     ): Long {
+        sendJitter.beforeSend()
         val response = decodeJson(
             postJson(
                 "/v1/envelopes",

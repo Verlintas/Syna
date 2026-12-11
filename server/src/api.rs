@@ -4702,7 +4702,13 @@ async fn fetch_envelopes(
     }
     state.check_read_rate(caller, now_ms())?;
     let after_seq = query.after_seq.unwrap_or(0);
-    let limit = query.limit.unwrap_or(50).clamp(1, 50);
+    // The page size is fixed so the relay does not mirror a caller-chosen
+    // batching policy and so every client's fetch has the same shape. A
+    // `limit` query parameter is still accepted for compatibility but cannot
+    // change it. The 4 MiB byte cap in the store can still end a page early
+    // when individual envelopes are large; see docs/protocol.md §5.
+    let _requested_limit = query.limit;
+    let limit = ENVELOPE_FETCH_PAGE;
     let envelopes = {
         let db = state.db()?;
         store::fetch(&db, mailbox_id, after_seq, limit, now_ms()).map_err(ApiError::from_store)?
@@ -4863,7 +4869,11 @@ async fn fetch_group_messages(
     let group_id = parse_group_id(&group_id)?;
     state.check_read_rate(caller, now_ms())?;
     let after_seq = query.after_seq.unwrap_or(0);
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    // Fixed for the same reason as envelope pages: a caller-chosen `limit` is
+    // accepted but ignored. A full page is 100 entries unless the 4 MiB byte
+    // cap ends it early for large ciphertexts.
+    let _requested_limit = query.limit;
+    let limit = GROUP_MESSAGE_FETCH_PAGE;
     let (messages, is_member) = {
         let db = state.db()?;
         let is_member = authorize_group_messages(&db, group_id, caller)?;
@@ -6565,6 +6575,12 @@ const NONCE_RANDOM_BYTES: usize = 8;
 
 /// MLS group log row roles accepted by the message endpoint.
 const MLS_MESSAGE_KINDS: [&str; 4] = ["application", "commit", "proposal", "welcome"];
+
+/// Fixed envelope page size. MET-05 requires a page shape that does not vary
+/// with the caller, so this is a constant rather than a query parameter.
+pub const ENVELOPE_FETCH_PAGE: u32 = 50;
+/// Fixed MLS group message page size, for the same reason.
+pub const GROUP_MESSAGE_FETCH_PAGE: u32 = 100;
 const NONCE_MAC_OFFSET: usize = NONCE_TIMESTAMP_BYTES + NONCE_RANDOM_BYTES;
 const NONCE_MAC_BYTES: usize = 16;
 /// Bounded replay cache. Full cache fails closed rather than evicting live entries.

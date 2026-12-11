@@ -257,7 +257,7 @@ lost, the backup passphrase and server identity key are the only recovery materi
 | Rollback/fork | One event per epoch; conflicting epoch marks group `FORKED` and stops sending; the relay publishes a `latest_event_hash` checkpoint, and members exchange signed `GroupCheckpoint` control messages so a peer mismatch is caught and blocks sends | No transparency log; a relay that partitions every client consistently and prevents any checkpoint exchange is undetected, and a compromised member key can sign a false view |
 | Admin impersonation | Names are not authoritative; UI shows Syna ID/safety number; role badges only from verified events | Users may not verify; screenshots mislead |
 | Removed member reads future messages | Sender removes member before fan-out; pairwise encryption excludes them; no group key | Sender-enforced, not cryptographic revocation; past messages/file keys remain |
-| Fan-out metadata | Size buckets, optional delay, self-hosting | Server sees N envelopes per group/epoch, sizes, timing, recipients; infers size/activity |
+| Fan-out metadata | Shared 512 B–1 MiB size buckets, 0–500 ms send jitter, fixed fetch pages, self-hosting | Server sees N envelopes per group/epoch, sender, recipients, bucket, timing; infers activity and coarse content class |
 | Replay/reorder | Ratchet counters/skipped keys, message-ID dedupe, epoch/hash checks | Traffic analysis remains |
 | Invite leakage | Bearer invite, TTL, single use, optional approval | Anyone with the link before expiry can join |
 | Server membership mirror abuse | Clients verify signed events; server cannot forge; fork detection | Server can withhold or partition events |
@@ -435,9 +435,22 @@ metadata-free. The residual risks a reviewer must keep in view:
 - **Logs and IPs.** Default logs avoid content and names, but source IPs are
   hashed and retained for a bounded audit window; the host operator and legal
   process can still correlate (`MET-04`).
-- **Local network.** A passive observer sees TLS record sizes and timing;
-  padding buckets (512 B–1 MiB for 1:1, none for MLS yet) reduce but do not
-  remove size leakage (`MET-05`).
+- **Local network and traffic shape.** 1:1 envelope ciphertexts and MLS
+  application ciphertexts now use the same twelve buckets (512 B, 1 KiB, …,
+  1 MiB), so a small group message and a small 1:1 message have the same
+  ciphertext length class (`MET-05`). MLS adds a fixed 62–64-byte framing
+  prefix on the wire, and MLS proposal/commit private messages use a separate
+  512-byte block padding (Welcomes are HPKE-encrypted group info and are not
+  block-padded), so application vs handshake and Welcome size remain
+  distinguishable. Sends carry a
+  uniform random 0–500 ms delay (also on receipts, typing, and retries), which
+  blunts sub-second correlation but is **not cover traffic**: the relay still
+  sees message count, sender and recipient/roster, ciphertext bucket, and
+  coarse and relative timing, and an observer can still correlate messages
+  that fall in the same bucket. Message-fetch pages are fixed at 50 envelopes
+  and 100 MLS messages; the final page of a queue is short, and the 4 MiB byte
+  cap can shorten a page of large ciphertexts. Padding reduces size leakage; it
+  does not remove it (`MET-05`).
 
 ### 16.3 Backup encryption status
 

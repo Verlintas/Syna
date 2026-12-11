@@ -62,8 +62,11 @@ tell the checklist where the first hours should go.
   namespace, device, or capability restrictions; see OPS-09.
 - There is no `fuzz/` target directory, no SBOM, no build attestation, and no
   required `cargo audit`/`cargo deny` job; see SUP-01/02/09 and TST-01.
-- MLS is configured with `padding_size(0)` while 1:1 messages use 512 B–1 MB
-  buckets; group fan-out therefore leaks size/count more directly. See MET-05.
+- MLS now pads application messages into the same 512 B–1 MB buckets as 1:1
+  (`padding_size` chosen per message), proposal/commit private messages use a
+  512-byte block (Welcomes are not block-padded), sends carry a 0–500 ms
+  jitter, and fetch pages are fixed at 50/100. Group fan-out still leaks
+  message count, sender/recipients, bucket, and coarse timing. See MET-05.
 - Envelope and group rows persist stable sender identity; logs retain IDs for
   ~14 days and the audit log stores `source_ip_hash`. See MET-03/MET-04.
   **Update (2026-12-10, MET-04 Phase 0):** application log fields now carry
@@ -301,6 +304,16 @@ at rest**, and **traffic shape**—not key substitution.
   Files: `core/src/mls.rs`, `core/src/session.rs`, send path, `SynaRepository.kt`.
   Acceptance: size-distribution test, battery delta <2%/day, documented
   residual (recipient count still visible).
+  **Update (2026-12-11, MET-05 implemented):** 1:1 and MLS application messages
+  share the twelve ciphertext buckets (`core/src/padding.rs`); MLS sets
+  OpenMLS `padding_size` per message so the ciphertext is exactly the bucket,
+  with a fixed 62–64 B framing prefix on the wire. Handshake proposal/commit
+  private messages use a fixed 512 B block; Welcomes are not block-padded.
+  Android delays every `sendEnvelope` and
+  `sendGroupMlsMessage` by 0–500 ms. Envelope and group fetch pages are fixed
+  at 50/100 and ignore the caller's `limit`. Size-distribution and page tests
+  pass; on-device battery (`<2%/day`) and real-device latency remain unmeasured,
+  so the control stays `implemented`.
 - [ ] **MET-06 Push metadata.** Keep the opaque wake, add fixed-size bodies, no
   server/mailbox/group/message IDs, coalescing, endpoint rotation ≤30 days and
   on reinstall, and a full disable switch. Document that the distributor sees
