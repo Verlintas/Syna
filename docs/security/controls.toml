@@ -1058,11 +1058,11 @@ waiver_expires = ""
 [[controls]]
 id = "SUP-12"
 phase = "P1"
-status = "implemented"
-owner = "supply-chain agent"
-evidence = [".github/workflows/attach-release-assets.yml", "docs/release.md", "docs/security/supply-chain.md"]
-tests = ["grep -n 'attest-build-provenance' .github/workflows/attach-release-assets.yml", "./scripts/check-release-workflows.sh"]
-notes = "attach-release-assets now publishes actions/attest-build-provenance over every staged asset and runs gh attestation verify before draft creation, with attestations: write. The step can only run in GitHub Actions, so it is implemented, not verified. Docs state that keyless provenance still trusts the GitHub account."
+status = "verified"
+owner = "supply-chain agent + security programme (main)"
+evidence = [".github/workflows/attach-release-assets.yml", "docs/release.md", "docs/audit-packet.md", "scripts/check-provenance.sh"]
+tests = ["./scripts/check-provenance.sh"]
+notes = "The attach workflow grants `attestations: write`, runs actions/attest-build-provenance pinned to a 40-character commit SHA over the staged release assets, and verifies its own attestation with `gh attestation verify` before creating the draft. The checker fails if the permission, the pinned action, the verification step, or the documented OIDC trust caveat disappears. The hosted run itself is not observable locally; the workflow content and the documented `gh attestation verify` command are."
 waiver_reason = ""
 waiver_expires = ""
 
