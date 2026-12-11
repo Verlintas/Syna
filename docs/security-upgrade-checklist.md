@@ -255,13 +255,31 @@ at rest**, and **traffic shape**—not key substitution.
   `Search.kt`, `Models.kt`.
   Acceptance: a copied DB does not reveal peer IDs or exact timing; migration
   rolls back to snapshot on failure; equality/frequency leakage is documented.
-- [ ] **MET-03 Remove sender linkage at rest.** Envelope/group rows currently
-  persist stable sender identity. Keep a short-lived HMAC/rate-limit ledger
-  instead; group rows can store `HMAC(group_key, sender)` for quota, not the
-  Syna ID. The relay still authorizes membership at insert.
+- [ ] **MET-03 Remove sender linkage from relay indexes.** Envelope and group
+  rows index the stable sender (`envelopes.sender`, `group_messages.sender_id`,
+  `group_log_sender_usage`) for idempotency and quota. Replace the *indexing*
+  with a per-relay keyed tag so a leaked table dump without `server_meta` does
+  not name senders, and keep the quota ledger explicitly separate.
   Files: `server/src/store.rs`, `server/src/api.rs`, `server/src/db.rs`.
-  Acceptance: a DB dump alone cannot map ciphertext to a sender; quota/abuse
-  tests still pass; migration documented.
+  Acceptance: a dump of the row tables alone cannot map a row to a Syna ID;
+  quota/idempotency tests still pass; migration documented.
+  **Scope limit (2026-12-11):** the 1:1 envelope *body* itself carries the
+  sender in the plaintext CBOR header the recipient must receive, so removing
+  the column does not hide the sender from a full database dump. The complete
+  fix is MET-13; MET-03 only reduces what a partial dump or a query-time
+  operator view exposes. Do not claim "the relay cannot see who sent what"
+  before MET-13 ships.
+- [ ] **MET-13 Recipient-encrypted envelope headers.** The 1:1 header
+  (sender, kind, message id, ratchet public key) is canonical CBOR in the clear
+  inside the stored envelope so the relay can route and the recipient can
+  decrypt. Move the sender-bearing fields into the AEAD-protected content, or
+  wrap the header to the recipient's long-term key, leaving only the routing
+  minimum (recipient mailbox, sequence, size class) visible.
+  Files: `core/src/envelope.rs`, `core/src/session.rs`, `server/src/api.rs`,
+  `android/.../SynaRepository.kt`.
+  Acceptance: a stored envelope plus a full database dump does not reveal the
+  sender; legacy envelopes remain decryptable; envelope version or a capability
+  bit gates the new format and old clients keep working until the sunset.
 - [ ] **MET-04 Log, retention, and IP minimization.** Default logs must contain
   no Syna ID, mailbox/group ID, path IDs, or tokens; access logs opt-in and
   ≤24 h; IP hash keyed per boot and truncated; audit retention 30–90 days;
@@ -562,11 +580,11 @@ appears in exactly one phase below.
 | --- | --- |
 | G2 — Data protection at rest: backup, keys, restore | `BKP-07` |
 | G4 — Android endpoint hardening | `CLI-02`, `CLI-06` |
-| G5 — Metadata and traffic-analysis privacy | `MET-07`, `MET-09` |
+| G5 — Metadata and traffic-analysis privacy | `MET-07`, `MET-09`, `MET-13` |
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-0/19 done in this phase.
+0/20 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

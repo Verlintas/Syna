@@ -332,11 +332,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-03"
 phase = "P1"
-status = "planned"
-owner = ""
+status = "in-progress"
+owner = "unassigned (G5 next)"
 evidence = []
 tests = []
-notes = "Remove sender linkage at rest — assign a phase and owner."
+notes = "Scoped down on 2026-12-11: the sender is also inside the plaintext envelope header the recipient must receive, so index minimization alone does not defeat a full DB dump. Implement per-relay keyed tags for envelopes.sender, group_messages.sender_id, and the sender usage ledger, with quota/idempotency separate; the complete fix is MET-13."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -436,6 +436,17 @@ owner = ""
 evidence = []
 tests = []
 notes = "Traffic-analysis test harness — assign a phase and owner."
+waiver_reason = ""
+waiver_expires = ""
+
+[[controls]]
+id = "MET-13"
+phase = "P2"
+status = "planned"
+owner = ""
+evidence = []
+tests = []
+notes = "Protocol change: move sender-bearing header fields into the AEAD-protected content or wrap the header to the recipient, leaving only the routing minimum visible. Required before any claim that the relay cannot see who sent what. Split out of MET-03 on 2026-12-11 after finding the sender is inside the plaintext CBOR header of the stored envelope."
 waiver_reason = ""
 waiver_expires = ""
 
