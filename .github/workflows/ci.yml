@@ -65,6 +65,9 @@ jobs:
           find scripts android/scripts site -type f -name '*.sh' -print0 |
             xargs -0 -n1 bash -n
 
+      - name: Check TEE failure-class matrix
+        run: ./scripts/check-tee-matrix.sh
+
       - name: Check static site headers and privacy copy
         run: ./scripts/check-site-headers.sh
 

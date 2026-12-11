@@ -183,6 +183,24 @@ fn server_accepts_tls13_and_exposes_the_negotiated_group() {
     );
 }
 
+/// TST-03 downgrade attempt: a client that offers TLS 1.2 *and* TLS 1.3 must
+/// negotiate 1.3, never fall back to 1.2, even though the server would reject
+/// a 1.2-only client outright.
+#[test]
+fn mixed_version_client_negotiates_tls13_instead_of_downgrading() {
+    let (config, _, _, _dir) = server_config();
+    let mut server = server_connection(config);
+    let mut client = client_connection(&[&rustls::version::TLS12, &rustls::version::TLS13]);
+    let group =
+        handshake(&mut client, &mut server).expect("mixed-version handshake should succeed");
+    assert!(group.is_some());
+    assert_eq!(
+        client.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3),
+        "a mixed TLS 1.2/1.3 client must not be downgraded to TLS 1.2"
+    );
+}
+
 #[test]
 fn server_config_disables_zero_rtt_early_data() {
     let (config, _, _, _dir) = server_config();

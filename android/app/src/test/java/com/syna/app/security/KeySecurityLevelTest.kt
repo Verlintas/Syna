@@ -111,6 +111,30 @@ class KeySecurityLevelTest {
     }
 
     @Test
+    fun teeOnlyDeviceReportsHardwareBackedTee() {
+        val level = KeySecurityLevel.fromSecurityLevel(KeySecurityLevel.LEVEL_TRUSTED_ENVIRONMENT)
+        assertEquals(KeySecurityLevel.TEE, level)
+        assertTrue(level.hardwareBacked)
+        assertEquals("Hardware-backed (TEE)", level.encryptionSummary)
+    }
+
+    @Test
+    fun strongBoxDeviceReportsTheStrongBoxClass() {
+        val level = KeySecurityLevel.fromSecurityLevel(KeySecurityLevel.LEVEL_STRONGBOX)
+        assertEquals(KeySecurityLevel.STRONGBOX, level)
+        assertTrue(level.hardwareBacked)
+        assertEquals("Hardware-backed (StrongBox)", level.encryptionSummary)
+    }
+
+    @Test
+    fun softwareBackedKeyIsReportedAsSoftware() {
+        val level = KeySecurityLevel.fromSecureHardwareFlag(false)
+        assertEquals(KeySecurityLevel.SOFTWARE, level)
+        assertFalse(level.hardwareBacked)
+        assertEquals("Software-backed", summarizeKeyLevels(listOf(level)))
+    }
+
+    @Test
     fun encryptionSummaryNamesTheBackingExplicitly() {
         assertTrue(KeySecurityLevel.STRONGBOX.encryptionSummary.contains("StrongBox"))
         assertTrue(KeySecurityLevel.TEE.encryptionSummary.contains("TEE"))
