@@ -43,13 +43,21 @@ build_target() {
     rust_target="$1"
     abi="$2"
     clang_prefix="$3"
+    # Cargo's linker key is the uppercased target; cc-rs looks up the
+    # target-specific compiler under the lowercased, underscore form. The
+    # rustls/aws-lc-rs provider compiles C and assembly, so both are needed.
     target_env="$(printf '%s' "$rust_target" | tr '[:lower:]-' '[:upper:]_')"
+    target_underscore="$(printf '%s' "$rust_target" | tr '-' '_')"
 
     export "CARGO_TARGET_${target_env}_LINKER=$TOOLCHAIN/${clang_prefix}${API}-clang"
-    export "CC_${target_env}=$TOOLCHAIN/${clang_prefix}${API}-clang"
-    export "AR_${target_env}=$TOOLCHAIN/llvm-ar"
+    export "CC_${target_underscore}=$TOOLCHAIN/${clang_prefix}${API}-clang"
+    export "AR_${target_underscore}=$TOOLCHAIN/llvm-ar"
 
-    "$CARGO" build --locked -p syna-ffi --release --target "$rust_target"
+    # `rust-transport` exposes ffi::RustTransport (ADR 0005 stage 2, SRV-01).
+    # The Android client keeps OkHttp as the default path; the extra symbol is
+    # only reached through the client transport flag.
+    "$CARGO" build --locked -p syna-ffi --release --target "$rust_target" \
+        --features rust-transport
     mkdir -p "$ROOT/android/app/src/main/jniLibs/$abi"
     cp "$ROOT/target/$rust_target/release/libsyna_ffi.so" \
         "$ROOT/android/app/src/main/jniLibs/$abi/libsyna_ffi.so"

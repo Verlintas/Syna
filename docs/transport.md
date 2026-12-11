@@ -337,8 +337,8 @@ Remaining risks and work:
 ## 11. RFC 9266 exporter binding — gap and paths (SRV-01)
 
 **Current state (pre-release deviation).** Auth is challenge-response signed by
-the device identity key. The `tls_exporter` field of the auth transcript
-(`core/src/auth.rs`) is filled on the client by
+the device identity key. By default the `tls_exporter` field of the auth
+transcript (`core/src/auth.rs`) is filled on the client by
 `SynaRepository.exporterFor(...)`, which returns the **pinned certificate
 fingerprint bytes** (or 32 zero bytes for local HTTP). The server
 (`authenticate` in `server/src/api.rs`) compares it against its own
@@ -346,6 +346,10 @@ fingerprint bytes** (or 32 zero bytes for local HTTP). The server
 value, not the RFC 9266 per-connection `tls-exporter` value produced from the
 handshake's exporter master secret. It binds auth to the pinned certificate but
 does **not** bind it to the specific TLS connection.
+
+Since 2026-12-11 the Android client *can* use the Rust transport for the auth
+exchange, but only behind an off-by-default flag; the shipped default is still
+the fingerprint path above. See "Android wiring" below.
 
 **Why it is hard to fix in the current Android stack.** An RFC 9266 exporter is
 obtained from the finished handshake (`SSL_get_peer_finished` / the Java
@@ -404,9 +408,50 @@ The differential tests prove, over real loopback sockets and the relay's real
 `ffi/src/lib.rs` exposes the blocking `RustTransport` object
 (`connect`, `negotiated_group`, `exporter`, `get`, `post_json`) behind the
 `rust-transport` feature so Android can drive the auth flow without OkHttp.
-The Android wiring (repository switch, capability flag, fallback UX) is **not**
-done, the relay does **not** recompute or verify the exporter, and the
-`tls-exporter` capability is still not advertised.
+
+**Android wiring (2026-12-11).** The feature is now built for the Android
+targets: `android/scripts/build-rust.sh` passes `--features rust-transport`, and
+`android/scripts/generate-bindings.sh` builds and runs bindgen with the same
+feature so `com.syna.core.RustTransport` stays in the checked-in
+`android/app/src/main/java/com/syna/core/SynaFfi.kt`. OkHttp, the envelope
+version, and the response/auth JSON are unchanged; the Rust path reuses
+`SynaApi.encodeAuthRequest` and the same `ApiException` mapping.
+
+Selection is a pure, unit-tested policy
+(`android/app/src/main/java/com/syna/app/data/AuthTransportPolicy.kt`):
+
+- default: OkHttp + fingerprint binding (0.1.7 behaviour);
+- Rust: only when the URL is HTTPS, a pinned SHA-256 fingerprint exists, the
+  persisted `Settings.rustTransportEnabled` flag is on, and the relay's
+  `GET /v1/server` `capabilities` list contains the exact `tls-exporter`
+  token;
+- a debug-only override (`System.getProperty("syna.transport.rust") == "1"` or
+  `SYNA_RUST_TRANSPORT=1`, honored only when `BuildConfig.DEBUG`) exercises the
+  Rust path against a relay that does not advertise the capability yet.
+
+The Rust exchange opens one pinned connection, fetches `GET /v1/server`, derives
+`export_keying_material(b"syna-tls-exporter", server_nonce, 32)`, asserts the
+value is neither the pin nor all-zero, signs the transcript with it, and posts
+`POST /v1/auth` on the same connection. Any Rust failure (other than
+cancellation) logs a warning and retries the unchanged OkHttp fingerprint
+path, so a relay that rejects the new binding cannot lock the user out (ADR
+0005 rollback). `AuthTransportPolicyTest` covers the flag/capability/override
+matrix; the Rust differential test additionally asserts the exporter differs
+from the certificate pin. The debug Settings row is the only UI switch.
+
+**What remains.** The relay still does **not** recompute or verify the exporter,
+so it still accepts an exporter-shaped value without proof and does **not**
+advertise `tls-exporter`; the release default therefore remains OkHttp. Before
+SRV-01 can be `verified`:
+
+- the relay must recompute the exporter from its own TLS session for every
+  authenticated request and reject a mismatch;
+- the capability may then be advertised, and the client flag can become the
+  default for one release;
+- an integration test must show a certificate-holding TLS terminator is
+  detected;
+- the OkHttp path can be removed and the minimum client version bumped in
+  [compatibility.toml](compatibility.toml).
 
 The migration plan (options, stages, rollback, acceptance) is
 [ADR 0005](adr/0005-transport-ownership.md). SRV-01 stays `implemented` until

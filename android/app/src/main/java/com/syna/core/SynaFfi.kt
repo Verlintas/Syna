@@ -949,6 +949,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_state_bytes(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_rusttransport_exporter(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_rusttransport_get(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_rusttransport_negotiated_group(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_rusttransport_post_json(
+    ): Int
     external fun uniffi_syna_ffi_checksum_constructor_blobdecryptsession_new(
     ): Int
     external fun uniffi_syna_ffi_checksum_constructor_blobencryptsession_new(
@@ -956,6 +964,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_constructor_mlshandle_new(
     ): Int
     external fun uniffi_syna_ffi_checksum_constructor_ratchetsession_from_state_bytes(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_constructor_rusttransport_connect(
     ): Int
     external fun ffi_syna_ffi_uniffi_contract_version(
     ): Int
@@ -1115,6 +1125,20 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_method_ratchetsession_session_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_state_bytes(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_clone_rusttransport(`handle`: Long,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_syna_ffi_fn_free_rusttransport(`handle`: Long,uniffi_out_err: Pointer,
+    ): Unit
+    external fun uniffi_syna_ffi_fn_constructor_rusttransport_connect(`host`: RustBuffer.ByValue,`port`: Short,`pinnedFingerprint`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_syna_ffi_fn_method_rusttransport_exporter(`ptr`: Long,`context`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_rusttransport_get(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_rusttransport_negotiated_group(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_rusttransport_post_json(`ptr`: Long,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
@@ -1664,6 +1688,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_state_bytes() and 0xFFFF) != 11616) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_exporter() and 0xFFFF) != 31025) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_get() and 0xFFFF) != 19846) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_negotiated_group() and 0xFFFF) != 57712) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_post_json() and 0xFFFF) != 12528) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_constructor_blobdecryptsession_new() and 0xFFFF) != 24255) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1674,6 +1710,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_constructor_ratchetsession_from_state_bytes() and 0xFFFF) != 14981) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_constructor_rusttransport_connect() and 0xFFFF) != 50089) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1831,6 +1870,33 @@ private class AndroidSystemCleanable(
     private val cleanable: java.lang.ref.Cleaner.Cleanable,
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUShort: FfiConverter<UShort, Short> {
+    override fun lift(value: Short): UShort {
+        return value.toUShort()
+    }
+
+    fun lift(value: Int): UShort {
+        return value.toUShort()
+    }
+
+    override fun read(buf: ByteBuffer): UShort {
+        return lift(buf.getShort())
+    }
+
+    override fun lower(value: UShort): Short {
+        return value.toShort()
+    }
+
+    override fun allocationSize(value: UShort) = 2UL
+
+    override fun write(value: UShort, buf: ByteBuffer) {
+        buf.putShort(value.toShort())
+    }
 }
 
 /**
@@ -4889,6 +4955,402 @@ public object FfiConverterTypeRatchetSession: FfiConverter<RatchetSession, Long>
 }
 
 
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * A pinned TLS 1.3 connection that exposes an RFC 9266 exporter.
+ *
+ * This is the minimal surface Android needs to move authentication onto the
+ * Rust transport without touching the OkHttp path:
+ *
+ * 1. `connect(host, port, pinned_fingerprint)`,
+ * 2. `get("/v1/server")` to obtain the server nonce,
+ * 3. `exporter(nonce)` to derive the channel binding,
+ * 4. `sign_auth(..., exporter)` on the local identity,
+ * 5. `post_json("/v1/auth", body)` on the **same** object and connection.
+ *
+ * Every method blocks the calling thread on a private Tokio runtime; call it
+ * from a background/IO dispatcher, never from a UI thread. The connecting
+ * fingerprint mismatch is reported as [`FfiError::Protocol`] before any HTTP
+ * request is written.
+ */
+public interface RustTransportInterface {
+
+    /**
+     * Derives the 32-byte exporter for `context` on this connection.
+     *
+     * Use the server nonce from `GET /v1/server` as `context`, then pass the
+     * result to `LocalIdentity.sign_auth` in place of the certificate pin.
+     */
+    fun `exporter`(`context`: kotlin.ByteArray): kotlin.ByteArray
+
+    /**
+     * Issues `GET path` on the open connection.
+     */
+    fun `get`(`path`: kotlin.String): RustTransportResponse
+
+    /**
+     * Returns the negotiated key-exchange group, e.g. `X25519MLKEM768`.
+     */
+    fun `negotiatedGroup`(): kotlin.String
+
+    /**
+     * Issues `POST path` with a JSON body on the open connection.
+     */
+    fun `postJson`(`path`: kotlin.String, `body`: kotlin.ByteArray): RustTransportResponse
+
+    companion object
+}
+
+/**
+ * A pinned TLS 1.3 connection that exposes an RFC 9266 exporter.
+ *
+ * This is the minimal surface Android needs to move authentication onto the
+ * Rust transport without touching the OkHttp path:
+ *
+ * 1. `connect(host, port, pinned_fingerprint)`,
+ * 2. `get("/v1/server")` to obtain the server nonce,
+ * 3. `exporter(nonce)` to derive the channel binding,
+ * 4. `sign_auth(..., exporter)` on the local identity,
+ * 5. `post_json("/v1/auth", body)` on the **same** object and connection.
+ *
+ * Every method blocks the calling thread on a private Tokio runtime; call it
+ * from a background/IO dispatcher, never from a UI thread. The connecting
+ * fingerprint mismatch is reported as [`FfiError::Protocol`] before any HTTP
+ * request is written.
+ */
+open class RustTransport: Disposable, AutoCloseable, RustTransportInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_syna_ffi_fn_free_rusttransport(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_syna_ffi_fn_clone_rusttransport(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
+        }
+    }
+
+
+    /**
+     * Derives the 32-byte exporter for `context` on this connection.
+     *
+     * Use the server nonce from `GET /v1/server` as `context`, then pass the
+     * result to `LocalIdentity.sign_auth` in place of the certificate pin.
+     */
+    @Throws(FfiException::class)override fun `exporter`(`context`: kotlin.ByteArray): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_rusttransport_exporter(
+        it,
+
+        FfiConverterByteArray.lower(`context`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Issues `GET path` on the open connection.
+     */
+    @Throws(FfiException::class)override fun `get`(`path`: kotlin.String): RustTransportResponse {
+            return FfiConverterTypeRustTransportResponse.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_rusttransport_get(
+        it,
+
+        FfiConverterString.lower(`path`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Returns the negotiated key-exchange group, e.g. `X25519MLKEM768`.
+     */
+    @Throws(FfiException::class)override fun `negotiatedGroup`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_rusttransport_negotiated_group(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Issues `POST path` with a JSON body on the open connection.
+     */
+    @Throws(FfiException::class)override fun `postJson`(`path`: kotlin.String, `body`: kotlin.ByteArray): RustTransportResponse {
+            return FfiConverterTypeRustTransportResponse.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_rusttransport_post_json(
+        it,
+
+        FfiConverterString.lower(`path`),
+        FfiConverterByteArray.lower(`body`),_status)
+}
+    }
+    )
+    }
+
+
+
+
+
+
+
+
+    companion object {
+
+    /**
+     * Opens a pinned TLS 1.3 connection.
+     *
+     * `pinned_fingerprint` is the SHA-256 of the relay certificate DER, the
+     * same value `GET /v1/server` publishes.
+     */
+    @Throws(FfiException::class) fun `connect`(`host`: kotlin.String, `port`: kotlin.UShort, `pinnedFingerprint`: kotlin.ByteArray): RustTransport {
+            return FfiConverterTypeRustTransport.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_constructor_rusttransport_connect(
+
+
+        FfiConverterString.lower(`host`),
+        FfiConverterUShort.lower(`port`),
+        FfiConverterByteArray.lower(`pinnedFingerprint`),_status)
+}
+    )
+    }
+
+
+
+    }
+
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRustTransport: FfiConverter<RustTransport, Long> {
+    override fun lower(value: RustTransport): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): RustTransport {
+        return RustTransport(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): RustTransport {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: RustTransport) = 8UL
+
+    override fun write(value: RustTransport, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
 
 /**
  * Attachment metadata decoded from an encrypted message body.
@@ -6367,6 +6829,53 @@ public object FfiConverterTypePreparedEnvelopeFfi: FfiConverterRustBuffer<Prepar
     override fun write(value: PreparedEnvelopeFfi, buf: ByteBuffer) {
             FfiConverterByteArray.write(value.`envelope`, buf)
             FfiConverterByteArray.write(value.`nextState`, buf)
+    }
+}
+
+
+
+/**
+ * One HTTP response from the Rust TLS transport (ADR 0005, SRV-01).
+ */
+data class RustTransportResponse (
+    /**
+     * HTTP status code.
+     */
+    var `status`: kotlin.UShort
+    ,
+    /**
+     * Response body bytes, bounded to 1 MiB by the transport.
+     */
+    var `body`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRustTransportResponse: FfiConverterRustBuffer<RustTransportResponse> {
+    override fun read(buf: ByteBuffer): RustTransportResponse {
+        return RustTransportResponse(
+            FfiConverterUShort.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RustTransportResponse) = (
+            FfiConverterUShort.allocationSize(value.`status`) +
+            FfiConverterByteArray.allocationSize(value.`body`)
+    )
+
+    override fun write(value: RustTransportResponse, buf: ByteBuffer) {
+            FfiConverterUShort.write(value.`status`, buf)
+            FfiConverterByteArray.write(value.`body`, buf)
     }
 }
 

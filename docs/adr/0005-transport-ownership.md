@@ -1,6 +1,6 @@
 # ADR 0005: Transport ownership — moving the client TLS/WS stack into Rust
 
-- **Status:** Accepted; stage 1 shipped, stage 2 spike implemented behind `rust-transport`
+- **Status:** Accepted; stage 1 shipped, stage 2 implemented behind `rust-transport` with the Android auth switch wired but default off; relay-side exporter verification pending
 - **Date:** 2026-12-11
 - **Source of truth:** [../00-decisions.md](../00-decisions.md)
 - **Related controls:** SRV-01 (RFC 9266 exporter binding), SRV-02 (TLS hardening), PQ-08 (hybrid TLS), CLI-07 (network posture)

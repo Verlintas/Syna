@@ -92,6 +92,11 @@ data class ServerInfoDto(
     val versions: List<Int> = emptyList(),
     val suites: List<Int> = emptyList(),
     @SerialName("setup_required") val setupRequired: Boolean = false,
+    /**
+     * Relay capabilities as a comma-separated list (`core::capability` names).
+     * Empty means the legacy set; an old relay may omit the field entirely.
+     */
+    val capabilities: String = "",
     @SerialName("tls_fingerprint") val tlsFingerprint: String? = null,
     @SerialName("hello_sig") val helloSig: String? = null,
     /** Optional echo of the address-change probe challenge. */
@@ -596,21 +601,61 @@ class SynaApi(
         tlsExporterHex: String,
         signatureHex: String,
     ): AuthResponseDto = decodeJson(
-        postJson(
-            "/v1/auth",
-            json.encodeToString(
-                AuthRequestDto.serializer(),
-                AuthRequestDto(
-                    synaId = synaIdHex,
-                    nonceS = nonceSHex,
-                    nonceC = nonceCHex,
-                    tlsExporter = tlsExporterHex,
-                    signature = signatureHex,
-                ),
-            ),
-        ),
+        postJson("/v1/auth", encodeAuthRequest(synaIdHex, nonceSHex, nonceCHex, tlsExporterHex, signatureHex)),
         AuthResponseDto.serializer(),
     )
+
+    /**
+     * Encodes the exact `POST /v1/auth` body the OkHttp path sends.
+     *
+     * The Rust transport posts these same bytes, so switching stacks cannot
+     * change the wire format (ADR 0005).
+     */
+    internal fun encodeAuthRequest(
+        synaIdHex: String,
+        nonceSHex: String,
+        nonceCHex: String,
+        tlsExporterHex: String,
+        signatureHex: String,
+    ): String = json.encodeToString(
+        AuthRequestDto.serializer(),
+        AuthRequestDto(
+            synaId = synaIdHex,
+            nonceS = nonceSHex,
+            nonceC = nonceCHex,
+            tlsExporter = tlsExporterHex,
+            signature = signatureHex,
+        ),
+    )
+
+    /** Decodes a `GET /v1/server` body received through the Rust transport. */
+    internal fun decodeServerInfoBody(body: String): ServerInfoDto =
+        decodeJson(body, ServerInfoDto.serializer())
+
+    /** Decodes a `POST /v1/auth` body received through the Rust transport. */
+    internal fun decodeAuthResponseBody(body: String): AuthResponseDto =
+        decodeJson(body, AuthResponseDto.serializer())
+
+    /**
+     * Applies the OkHttp error policy to a Rust transport response.
+     *
+     * Redirects stay refused and non-2xx replies become the same [ApiException]
+     * the OkHttp path throws, so callers keep one error contract.
+     */
+    internal fun decodeRustTransportBody(status: Int, body: ByteArray): String {
+        if (status in 300..399) {
+            throw ApiException(
+                status = status,
+                code = REDIRECT_REFUSED,
+                serverMessage = "The server replied with a redirect. Syna does not " +
+                    "follow server redirects.",
+            )
+        }
+        if (status !in 200..299) {
+            throw apiError(status, body)
+        }
+        return body.toString(Charsets.UTF_8)
+    }
 
     suspend fun fetchBundle(synaIdHex: String, token: String): ByteArray {
         val response = decodeJson(
