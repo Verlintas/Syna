@@ -1493,12 +1493,30 @@ impl AppState {
     ///
     /// Both limits are non-blocking so a slow or stalled uploader cannot queue
     /// unlimited work; callers retry after a short delay instead.
-    fn try_acquire_blob_upload_slot(&self, owner: SynaId) -> Result<BlobUploadGuard, ApiError> {
-        let permit = self
-            .blob_upload_slots
+    /// Reserves one global blob-upload permit without touching the database.
+    ///
+    /// Admission control runs before any database work so a flood of uploads is
+    /// rejected without exhausting the connection pool (which would otherwise
+    /// let a burst of rejected requests starve the async runtime).
+    fn try_acquire_blob_upload_permit(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        self.blob_upload_slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| blob_upload_busy())?;
+            .map_err(|_| blob_upload_busy())
+    }
+
+    fn try_acquire_blob_upload_slot(&self, owner: SynaId) -> Result<BlobUploadGuard, ApiError> {
+        let permit = self.try_acquire_blob_upload_permit()?;
+        self.try_acquire_blob_upload_slot_with(owner, permit)
+    }
+
+    fn try_acquire_blob_upload_slot_with(
+        &self,
+        owner: SynaId,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<BlobUploadGuard, ApiError> {
         let mut active = self
             .blob_active_uploads
             .lock()

@@ -27,6 +27,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::SeekFrom;
 use std::path::{Path as FsPath, PathBuf};
@@ -59,17 +60,42 @@ const UPLOAD_TOKEN_HEADER: &str = "x-syna-upload-token";
 const CHUNK_SHA256_HEADER: &str = "x-syna-chunk-sha256";
 const CIPHERTEXT_SHA256_HEADER: &str = "x-syna-ciphertext-sha256";
 
-/// Sharded per-blob write locks. A collision only serializes two unrelated
-/// blobs; it never serializes every upload, and the table is bounded.
-const BLOB_LOCK_SHARDS: usize = 64;
-static BLOB_LOCKS: [tokio::sync::Mutex<()>; BLOB_LOCK_SHARDS] =
-    [const { tokio::sync::Mutex::const_new(()) }; BLOB_LOCK_SHARDS];
+/// Per-blob write locks.
+///
+/// Keyed by the full blob id, not a hash shard: a shard collision would
+/// serialize two unrelated uploads and, because a long upload holds its guard
+/// until the body ends, could deadlock a test or a burst of uploads. Idle
+/// entries are pruned when the map grows past [`BLOB_LOCK_PRUNE_THRESHOLD`].
+const BLOB_LOCK_PRUNE_THRESHOLD: usize = 4_096;
 
-fn blob_write_lock(id: &[u8; 16]) -> &'static tokio::sync::Mutex<()> {
-    let index = id.iter().fold(0_usize, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(usize::from(*byte))
-    }) % BLOB_LOCK_SHARDS;
-    &BLOB_LOCKS[index]
+/// A per-blob async lock.
+type BlobWriteLock = Arc<tokio::sync::Mutex<()>>;
+/// Registry of per-blob locks, keyed by the full blob id.
+type BlobWriteLocks = std::sync::Mutex<HashMap<[u8; 16], BlobWriteLock>>;
+
+fn blob_write_locks() -> &'static BlobWriteLocks {
+    static LOCKS: std::sync::OnceLock<BlobWriteLocks> = std::sync::OnceLock::new();
+    LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn blob_write_lock(id: &[u8; 16]) -> BlobWriteLock {
+    let mut locks = blob_write_locks()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if locks.len() >= BLOB_LOCK_PRUNE_THRESHOLD {
+        // Keep only locks another task currently holds.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        locks
+            .entry(*id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+/// Acquires the per-blob write guard, owning the lock for the guard's lifetime.
+async fn acquire_blob_write_lock(id: &[u8; 16]) -> tokio::sync::OwnedMutexGuard<()> {
+    blob_write_lock(id).lock_owned().await
 }
 
 #[derive(Deserialize)]
@@ -216,6 +242,9 @@ pub(super) async fn upload_blob(
     let now = now_ms();
     let blob_id_hex = hex_encode(&blob_id);
 
+    // Admission control before any database or filesystem work: a burst that
+    // exceeds the global upload cap is rejected without consuming a connection.
+    let permit = state.try_acquire_blob_upload_permit()?;
     // Authenticate and validate before polling a single body frame.
     let preflight = load_upload(&state, &blob_id_hex)?;
     if preflight.upload_token_hash != token_hash {
@@ -236,8 +265,8 @@ pub(super) async fn upload_blob(
 
     state.ensure_disk_space()?;
     state.check_blob_upload_rate(preflight.owner, now, 1.0)?;
-    let _slot = state.try_acquire_blob_upload_slot(preflight.owner)?;
-    let _guard = blob_write_lock(&blob_id).lock().await;
+    let _slot = state.try_acquire_blob_upload_slot_with(preflight.owner, permit)?;
+    let _guard = acquire_blob_write_lock(&blob_id).await;
 
     // Re-check under the per-blob lock; another request or process may have
     // completed or expired the reservation while this one waited.
@@ -332,7 +361,7 @@ pub(super) async fn upload_blob_chunk(
     state.ensure_disk_space()?;
     state.check_blob_upload_rate(preflight.owner, now, BLOB_CHUNK_REQUEST_COST)?;
     let _slot = state.try_acquire_blob_upload_slot(preflight.owner)?;
-    let _guard = blob_write_lock(&blob_id).lock().await;
+    let _guard = acquire_blob_write_lock(&blob_id).await;
 
     let upload = load_upload(&state, &blob_id_hex)?;
     if upload.upload_token_hash != token_hash {
@@ -472,7 +501,7 @@ pub(super) async fn complete_blob(
     state.ensure_disk_space()?;
     state.check_blob_upload_rate(preflight.owner, now, 1.0)?;
     let _slot = state.try_acquire_blob_upload_slot(preflight.owner)?;
-    let _guard = blob_write_lock(&blob_id).lock().await;
+    let _guard = acquire_blob_write_lock(&blob_id).await;
 
     let upload = load_upload(&state, &blob_id_hex)?;
     check_status_auth(&upload, &auth)?;
@@ -726,7 +755,7 @@ pub(super) async fn remove_stored_blob(directory: &FsPath, id_hex: &str) {
         );
         return;
     };
-    let _guard = blob_write_lock(&id).lock().await;
+    let _guard = acquire_blob_write_lock(&id).await;
     remove_blob_files(directory, &id).await;
 }
 
@@ -763,7 +792,7 @@ pub(super) async fn cancel_blob(
     // Serialize with chunk writes, legacy writes, completion, and expiry cleanup
     // for this blob. The database transaction then makes the authorization,
     // grant check, and row deletions one atomic step.
-    let _guard = blob_write_lock(&blob_id).lock().await;
+    let _guard = acquire_blob_write_lock(&blob_id).await;
     let outcome = {
         let mut db = state.db()?;
         store::cancel_blob(&mut db, &blob_id_hex, access).map_err(ApiError::from_store)?
@@ -850,7 +879,7 @@ pub(super) async fn sweep_orphan_files(state: &AppState, now: u64) -> usize {
             {
                 continue;
             }
-            let _guard = blob_write_lock(&id).lock().await;
+            let _guard = acquire_blob_write_lock(&id).await;
             if blob_is_referenced(state, prefix) {
                 continue;
             }
@@ -889,7 +918,7 @@ pub(super) async fn sweep_orphan_files(state: &AppState, now: u64) -> usize {
         if blob_is_referenced(state, &name) {
             continue;
         }
-        let _guard = blob_write_lock(&id).lock().await;
+        let _guard = acquire_blob_write_lock(&id).await;
         if blob_is_referenced(state, &name) {
             continue;
         }
@@ -932,7 +961,7 @@ pub(super) async fn sweep_expired(state: &AppState, now: u64) -> Result<(), ApiE
     };
     for id in removed {
         if let Ok(id) = parse_blob_id(&id) {
-            let _guard = blob_write_lock(&id).lock().await;
+            let _guard = acquire_blob_write_lock(&id).await;
             remove_blob_files(&state.blob_dir, &id).await;
         }
     }

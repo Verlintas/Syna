@@ -649,15 +649,20 @@ fn start_upload(state: &Arc<AppState>, blob_id: String, upload_token: String) ->
     }
 }
 
-async fn wait_started(upload: &mut HeldUpload) {
-    // Very generous bound: the workspace runs test binaries in parallel and CI
-    // hosts may also be building, so a loaded machine can take a long time to
-    // poll the first body frame. The assertion is that the request starts at
-    // all; the suite's own time budget is enforced by the test harness.
-    tokio::time::timeout(Duration::from_secs(120), upload.started.recv())
-        .await
-        .expect("upload did not start")
-        .expect("upload start signal");
+async fn wait_started(mut upload: HeldUpload, index: usize) -> HeldUpload {
+    // Race the start signal against the request finishing early. A request that
+    // is rejected before it polls the body (rate limit, quota, reservation) must
+    // fail with its status and body instead of hanging until the timeout.
+    match tokio::time::timeout(Duration::from_secs(30), upload.started.recv()).await {
+        Ok(Some(())) => upload,
+        Ok(None) => panic!("upload {index} finished before reading its body"),
+        Err(_) => {
+            // Abort instead of awaiting: a request that never polls its body is
+            // exactly the deadlock this diagnostic is looking for.
+            upload.handle.abort();
+            panic!("upload {index} never started within 30 s");
+        }
+    }
 }
 
 async fn release(upload: HeldUpload) -> StatusCode {
@@ -689,15 +694,15 @@ async fn upload_small(
     .await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_blob_uploads_are_bounded_per_identity() {
     let env = test_env().await;
     let (first_id, first_token) = reserve_blob(&env.state, &env.token, 4).await;
     let (second_id, second_token) = reserve_blob(&env.state, &env.token, 4).await;
-    let mut first = start_upload(&env.state, first_id, first_token);
-    let mut second = start_upload(&env.state, second_id, second_token);
-    wait_started(&mut first).await;
-    wait_started(&mut second).await;
+    let first = start_upload(&env.state, first_id, first_token);
+    let second = start_upload(&env.state, second_id, second_token);
+    let first = wait_started(first, 0).await;
+    let second = wait_started(second, 1).await;
 
     let (third_id, third_token) = reserve_blob(&env.state, &env.token, 4).await;
     let (status, body) = upload_small(&env.state, &third_id, &third_token, b"data").await;
@@ -710,7 +715,7 @@ async fn concurrent_blob_uploads_are_bounded_per_identity() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_blob_uploads_are_bounded_globally() {
     let env = file_env().await;
     let mut tokens = vec![env.token.clone()];
@@ -726,9 +731,9 @@ async fn concurrent_blob_uploads_are_bounded_globally() {
     for token in tokens.iter().take(4) {
         for _ in 0..2 {
             let (blob_id, upload_token) = reserve_blob(&env.state, token, 4).await;
-            let mut upload = start_upload(&env.state, blob_id, upload_token);
-            wait_started(&mut upload).await;
-            held.push(upload);
+            let upload = start_upload(&env.state, blob_id, upload_token);
+            let index = held.len();
+            held.push(wait_started(upload, index).await);
         }
     }
 
