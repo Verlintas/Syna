@@ -59,13 +59,20 @@ class Pq08TlsProbeInstrumentedTest {
     private val expectedPin = arguments.getString("pq08Pin")?.lowercase()
 
     @Test
-    fun pinningTlsVersionAndGroupVisibility(): Unit = runBlocking {
+    fun pinningTlsVersionAndGroupVisibility() {
+        // The assumption must run on the JUnit thread, not inside `runBlocking`:
+        // an assumption thrown inside the coroutine is reported as a failure by
+        // AGP instead of a skip, which would make the ordinary instrumented
+        // suite red.
         assumeTrue(
             "pq08ServerUrl/pq08Pin are not set; device probe skipped",
             !serverUrl.isNullOrBlank() && !expectedPin.isNullOrBlank(),
         )
-        val url = serverUrl!!
-        val pin = expectedPin!!
+        runBlocking { probe(serverUrl!!, expectedPin!!) }
+    }
+
+    private suspend fun probe(url: String, pin: String) {
+        val expectedPin = pin
 
         reportPlatform()
         assertTrue(
