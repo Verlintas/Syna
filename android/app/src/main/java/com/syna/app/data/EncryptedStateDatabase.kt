@@ -922,7 +922,7 @@ internal class EncryptedStateDatabase(
         val indexes = HashMap<String, ServerBlindIndex>()
         database.query(
             table,
-            MESSAGE_INDEX_COLUMNS,
+            MESSAGE_INDEX_COLUMNS + COL_PAYLOAD + COL_PAYLOAD_HASH,
             null,
             null,
             null,
@@ -1814,8 +1814,9 @@ private class StateDatabaseHelper(
         database.execSQL("PRAGMA synchronous = FULL")
         // The v4 migration drops tables that held plaintext peer ids and exact
         // timestamps. Overwrite deleted content so it does not linger in free
-        // pages of a copied database.
-        database.execSQL("PRAGMA secure_delete = ON")
+        // pages of a copied database. The pragma returns its new value, so it
+        // must run through rawQuery; execSQL rejects any row-returning statement.
+        database.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() }
         database.rawQuery("PRAGMA wal_autocheckpoint = 256", null).use { it.moveToFirst() }
     }
 
