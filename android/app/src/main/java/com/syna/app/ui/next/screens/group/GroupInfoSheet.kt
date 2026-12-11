@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.syna.app.data.GROUP_REMOVAL_READ_WARNING
 import com.syna.app.ui.next.controls.GlassAvatar
 import com.syna.app.ui.next.controls.GlassBadge
 import com.syna.app.ui.next.controls.GlassBadgeTone
@@ -270,7 +271,7 @@ fun GroupInfoSheet(
         onDismissRequest = { pendingRemove = null },
         title = "Remove ${pendingRemove?.name.orEmpty()}?",
         body = "They lose access to new messages. Removing a member rotates the " +
-            "group keys for everyone who remains.",
+            "group keys for everyone who remains. $GROUP_REMOVAL_READ_WARNING",
         icon = Icons.Rounded.PersonRemove,
         tone = GlassDialogTone.DANGER,
         actions = {

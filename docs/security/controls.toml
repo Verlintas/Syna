@@ -739,11 +739,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-05"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Group revocation reality check — assign a phase and owner."
+status = "verified"
+owner = "protocol agent"
+evidence = ["docs/groups.md", "core/src/mls.rs", "core/src/group.rs", "server/src/api.rs", "android/app/src/main/java/com/syna/app/data/GroupSystemEvents.kt", "android/app/src/main/java/com/syna/app/ui/GroupChatScreen.kt", "core/tests/mls.rs", "server/tests/mls.rs"]
+tests = ["cargo test --locked -p syna-core --test mls removed_member_keeps_read_access_to_pre_removal_epoch", "cargo test --locked -p syna-server --test mls removed_member_cannot_send_or_fetch_after_removal", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests com.syna.app.data.GroupSystemEventsTest"]
+notes = "Reality documented in docs/groups.md: removal is a signed epoch transition plus an MLS removal commit; new messages no longer reach the removed member, but a member who kept the pre-removal epoch state can still decrypt every message sent before removal, indefinitely. The relay re-checks the membership mirror on state, history, log, avatar, and send endpoints, so a removed member gets 403 (404 for avatars) with an otherwise-valid token. Sender enforcement, not cryptographic erasure: full revocation would require erasing past ciphertext and offline clients' old epoch state, which v1 does not do and docs/groups.md records as out of scope. The removal dialog and the verified remove system event now carry GROUP_REMOVAL_READ_WARNING ('This member can still read messages sent before their removal.'). Verified as the reality check the criterion asks for, not as a claim of cryptographic revocation: a key-update/remote-erasure design remains explicitly out of scope for v1 and is recorded in docs/groups.md and the accepted-risks list."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -772,11 +772,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-08"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Constant-time and secret handling — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/session.rs", "core/src/crypto.rs", "core/tests/secret_hygiene.rs", "ffi/src/lib.rs", "docs/security-upgrade-checklist.md"]
+tests = ["cargo test --locked -p syna-core --test secret_hygiene", "cargo test --locked -p syna-ffi --lib secret_ffi_records_redact_debug_output"]
+notes = "Core audit found no Debug on AeadKey, X25519KeyPair, Ed25519KeyPair, Identity, SignedPreKeyRecord/OneTimePreKeyRecord, Session, SessionState, PendingEncryption, or the blob key types. Fixed concrete leaks: handshake DH shared secrets in initiate/accept and the root-DH temporaries in encrypt/decrypt are now Zeroizing, as is the unused HMAC output in kdf_chain; the FFI PreparedEnvelopeFfi (serialized session state) and EncryptedBlobFfi/BlobEncryptionFfi/AttachmentInfo (file keys and nonce prefixes) no longer derive Debug and print [redacted]. core/tests/secret_hygiene.rs is a narrow source scan: it fails a new Debug derive on a type with a secret-named field or private-key type, and fails a secret-looking field interpolated into #[error(...)]. Remaining: no memory locking (mlock/madvise) or allocator hygiene, so swapped/coredumped pages are outside this control; the constant-time argument rests on RustCrypto/dalek primitives and on the public-input all-zero shared-secret rejection, not on a formal secret-independent-branch proof for every wrapper; Android crash-dump/backtrace audit is still PRO-03 work."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -794,11 +794,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-10"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Protocol versioning — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["core/src/envelope.rs", "core/src/message_body.rs", "core/src/capability.rs", "core/src/group.rs", "core/tests/versioning.rs", "docs/protocol.md", "docs/compatibility.toml"]
+tests = ["cargo test --locked -p syna-core --test versioning", "cargo test --locked -p syna-core --lib capability::tests"]
+notes = "Envelope version, protocol generation, and capability bits are separate and documented in docs/protocol.md §1.1 and §10. core/tests/versioning.rs proves: unknown envelope/header fields are rejected with CborError::UnknownField; a Header.v or suite mismatch returns UnsupportedVersion before any fallback; unknown MessageKind (8+) and unknown body fields are rejected; a GroupMembership/GroupEvent with version 2 is rejected with UnsupportedVersion and the local membership hash is unchanged; and a negotiated pqxdh bit cannot be silently dropped (intersection produces an empty set and require fails, while undefined bits and duplicate/unknown tokens are rejected). capability::tests covers parse round-trip, unknown/duplicate tokens, from_bits, and suite_supported rejecting the hybrid suite. Generation boundaries remain a metadata row in docs/compatibility.toml, never an envelope bump. Known residual: GroupMembership, SignedGroupState, Receipt, and ServerProfile still ignore unknown fields; that is documented as a gap, not a forward-compatibility promise."
 waiver_reason = ""
 waiver_expires = ""
 

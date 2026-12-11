@@ -63,7 +63,7 @@ class GroupSystemEventsTest {
             ),
         )
         assertEquals(
-            "Alice removed Bob",
+            "Alice removed Bob. $GROUP_REMOVAL_READ_WARNING",
             groupSystemEventLabel(
                 event(3, GroupEventAction.REMOVE, target = bob),
                 actorName = "Alice",
@@ -95,6 +95,20 @@ class GroupSystemEventsTest {
     }
 
     @Test
+    fun removalCopyStatesTheReadLimitationWithoutErasingHistory() {
+        val label = groupSystemEventLabel(
+            event(15, GroupEventAction.REMOVE, target = bob),
+            actorName = "Alice",
+            targetName = "Bob",
+        )
+        assertTrue(label.contains(GROUP_REMOVAL_READ_WARNING))
+        assertTrue(label.contains("can still read"))
+        assertFalse(label.contains("deleted", ignoreCase = true))
+        assertFalse(label.contains("erased", ignoreCase = true))
+        assertFalse(label.contains("cannot read", ignoreCase = true))
+    }
+
+    @Test
     fun roleChangeLabelUsesBoundedRoleName() {
         assertEquals(
             "Alice changed Bob’s role to admin",
@@ -117,7 +131,7 @@ class GroupSystemEventsTest {
     @Test
     fun namesFallBackToShortSynaIdsAndAreSanitized() {
         assertEquals(
-            "Alice removed ${shortSynaId(bob)}",
+            "Alice removed ${shortSynaId(bob)}. $GROUP_REMOVAL_READ_WARNING",
             groupSystemEventLabel(
                 event(9, GroupEventAction.REMOVE, target = bob),
                 actorName = "Alice",
@@ -169,7 +183,7 @@ class GroupSystemEventsTest {
             ),
         )
         assertEquals(
-            "Mei removed ${shortSynaId(carol)}",
+            "Mei removed ${shortSynaId(carol)}. $GROUP_REMOVAL_READ_WARNING",
             state.groupSystemEventText(
                 event(13, GroupEventAction.REMOVE, actor = alice, target = carol),
                 selfIdHex = alice,

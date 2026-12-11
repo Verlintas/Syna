@@ -44,6 +44,16 @@ const val MAX_GROUP_SYSTEM_EVENTS_PER_GROUP = 500
 /** Maximum number of characters of a group or member name shown in a system row. */
 const val MAX_GROUP_SYSTEM_EVENT_NAME_CHARS = 64
 
+/**
+ * PRO-05 removal limitation, shown wherever a member is removed.
+ *
+ * Removal advances the MLS epoch, so the removed member stops receiving new
+ * messages. It is not cryptographic erasure: a removed member who keeps their
+ * old epoch state can still decrypt what was sent before the removal.
+ */
+const val GROUP_REMOVAL_READ_WARNING =
+    "This member can still read messages sent before their removal."
+
 /** Stable signed action names emitted by the core decoder. */
 object GroupEventAction {
     const val CREATE = "create"
@@ -208,7 +218,7 @@ fun groupSystemEventLabel(
         GroupEventAction.ADD ->
             "$actor added $target"
         GroupEventAction.REMOVE ->
-            "$actor removed $target"
+            "$actor removed $target. $GROUP_REMOVAL_READ_WARNING"
         GroupEventAction.LEAVE ->
             "$target left"
         GroupEventAction.UPDATE_NAME ->

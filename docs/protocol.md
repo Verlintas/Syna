@@ -29,9 +29,13 @@ are collected in §13 for M0 review.
   replay defence; admin timestamps use ±5 minutes.
 
 **M1 implementation note.** The shipped `MessageBody`, `Header`, and `Envelope` decoders
-ignore unknown map keys, so the v0.1 unknown-field rejection rule above is not enforced.
-This is a known implementation gap, not a design approval; canonical ordering,
-duplicate-key, trailing-byte, and non-canonical checks are enforced in `core/src/cbor.rs`.
+now reject unknown map keys (`cbor::require_allowed_keys`), so the v0.1 unknown-field
+rule is enforced on the message path. Canonical ordering, duplicate-key, trailing-byte,
+and non-canonical checks are enforced in `core/src/cbor.rs`. A few older document
+decoders (`GroupMembership`, `SignedGroupState`, `Receipt`, `ServerProfile`) still ignore
+unknown keys; they are versioned documents rather than envelopes, and their version
+field is checked, but this is a known gap and not a promise that a future field is safe
+to add unnegotiated. `GroupEvent` rejects unknown keys.
 
 **Ciphersuite 0x0001 — `SYNA_CLASSIC_1` (mandatory v1):**
 
@@ -2048,6 +2052,43 @@ optional fields once both sides advertise support. Any non-optional wire change 
 major version. `suite` is in the transcript and AAD, so it cannot change without a
 different SK or AEAD failure. Clients use a local allowlist and MUST NOT accept a
 server/peer downgrade.
+
+The three version-like numbers are deliberately independent (also §1.1):
+
+| Knob | Where it is checked | What a mismatch does |
+| --- | --- | --- |
+| `ENVELOPE_VERSION` (`Header.v`) | `Header::from_value` checks key 1 before any other v1 field rule | `UnsupportedVersion`. It does not try the v1 shape or fall back. |
+| Protocol generation (`v0.1.2`) | Release metadata and `docs/compatibility.toml`, not the wire | A peer cannot negotiate it away. It describes a prekey/SPK behaviour boundary, not an envelope. |
+| Capability bits (`Capabilities`) | `core/src/capability.rs`, intersection only | An unknown token, duplicate token, or undefined bit is an error; an empty intersection makes `require` fail. The caller never receives a capability the peer did not advertise. |
+| `MESSAGE_BODY_VERSION` / kind | `MessageBody::from_value` | Unknown body version or kind 8+ is `UnsupportedVersion`/`UnsupportedKind`; the body is dropped, not displayed. |
+| Group state/event `version` | `GroupMembership::validate` and `GroupEvent::from_value` | `UnsupportedVersion` before signature verification or apply; the local state is unchanged. |
+
+**Mixed-version behaviour, exactly.**
+
+- A v1 client receiving a future envelope (`Header.v != 1`) rejects it with
+  `UnsupportedVersion`; it does not decode the rest of the map first. The same
+  happens for an unknown suite, so a newer suite cannot be treated as classic.
+- An unknown envelope field, unknown nested header field, unknown `MessageBody`
+  field, or an unknown `MessageKind` is rejected. There is no "ignore and
+  continue" path on the message decoders.
+- A group state or event with a different `version` is rejected with
+  `UnsupportedVersion`; no event is applied and the membership hash stays the
+  same. Group state has no partial-apply path.
+- Capability negotiation is an intersection. Once a peer and this build agree on
+  a bit, a later advertisement that drops it produces a new intersection without
+  the bit, and `require` fails. There is no sticky "we already had it" fallback
+  and no default-on capability.
+- MLS group state is not versioned in the Syna envelope; every member of an MLS
+  group must run a build that understands the same MLS ciphersuite. A mixed
+  build set cannot join the same group, and the `GroupMembership.version` field
+  gates the signed roster, not the MLS key schedule.
+- A future additive feature uses a capability bit (negotiated) or a new message
+  kind/body version (rejected by old clients as above). Only an incompatible
+  envelope layout may bump `ENVELOPE_VERSION`, and that requires a new
+  generation row in `docs/compatibility.toml`.
+
+Tests for this policy live in `core/tests/versioning.rs`; the capability parser
+has its own unit tests in `core/src/capability.rs`.
 
 **Agility.** New suites require a registry value, transcript, vectors, and audit. A
 session never changes suite mid-stream. A future X25519+ML-KEM suite uses a new

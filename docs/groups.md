@@ -424,8 +424,55 @@ header is authenticated as AEAD associated data, so changing any group field
 fails decryption. Existing `Session::encrypt` behavior is unchanged and emits
 null group fields. Group messages are still delivered over pairwise sessions.
 
+## Member removal and revocation (PRO-05)
+
+Removal is a signed membership transition: `GroupEvent::remove` produces the
+next epoch/revision, the owner (or an admin, for an ordinary member) signs the
+successor state, and the relay replaces its member mirror in the same
+transaction. MLS groups additionally receive a removal commit that advances the
+MLS epoch. Those are two related but different facts:
+
+| Question | Answer |
+| --- | --- |
+| Do new messages reach the removed member? | No. The remaining senders encrypt to the post-removal roster and the MLS removal commit advances the epoch. A removed member does not have the new epoch secret. |
+| Can the removed member decrypt messages sent *before* removal? | Yes. Removal is not cryptographic erasure. A member who kept their pre-removal MLS state (or never processed the removal commit) still holds the old epoch secrets and can decrypt every message that was encrypted under them, indefinitely. |
+| Does the relay still serve the group to a removed member? | No. Every group endpoint re-checks the membership mirror (`GET` state, event history, message log, avatars, and send), so a removed member gets `403` (or `404` for avatars) even while the old bearer token is still valid. The relay never serves the log to a non-member. |
+| What if the sender is malicious? | Removal is **sender-enforced** for new messages: the remaining clients decide the roster they encrypt to, and the MLS epoch check rejects an old-epoch application message. A compromised remaining member can still send 1:1 ciphertext to a removed member out of band; Syna cannot prevent that. |
+
+The relay enforcement is real, but it is not the property that protects history.
+A removed member already has the ciphertext of messages that were delivered
+before removal, and the keys to decrypt it. Deleting the member row removes
+future access; it cannot revoke past plaintext.
+
+**Full cryptographic revocation is out of scope for v1.** A guarantee that a
+removed member cannot read *any* earlier message would require erasing every
+copy of the old ciphertext and every client's old epoch state, plus a key-update
+protocol that covers offline members. Syna has neither a message-expiry
+guarantee nor remote key erasure, so this is tracked as an accepted limitation
+rather than claimed. Removing a member must not be presented as "deleting their
+access to the conversation" or as cryptographic erasure.
+
+The clients therefore surface the limitation at both points where a user could
+otherwise over-read the action:
+
+- the removal confirmation dialog says the member "will stop receiving new
+  group messages" and that they can still read messages sent before the
+  removal (`GROUP_REMOVAL_READ_WARNING` in
+  `android/.../data/GroupSystemEvents.kt`);
+- the verified `remove` system event carries the same sentence after
+  "`<actor>` removed `<target>`", so the timeline never implies erasure.
+
+Tests pin the reality in `core/tests/mls.rs`
+(`removed_member_keeps_read_access_to_pre_removal_epoch`) and
+`server/tests/mls.rs` (`removed_member_cannot_send_or_fetch_after_removal`). The
+core test asserts both directions deliberately: a removed member cannot decrypt
+post-removal messages, and an archived pre-removal state can still decrypt
+messages sent before the commit.
+
 ## Limitations
 
+- Removal is not revocation of history; see "Member removal and revocation"
+  above. Full cryptographic revocation and remote key erasure are not v1 goals.
 - Delegated admin signatures: an admin can add/remove ordinary members, rename
   the group, and change the group photo. Admins cannot manage other admins,
   remove the owner, change roles, transfer ownership, or delete the group.

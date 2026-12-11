@@ -149,6 +149,7 @@ import com.syna.app.data.contactFor
 import com.syna.app.data.displayNameFor
 import com.syna.app.data.editedMarker
 import com.syna.app.data.forwardTargets
+import com.syna.app.data.GROUP_REMOVAL_READ_WARNING
 import com.syna.app.data.groupEventsFor
 import com.syna.app.data.groupSystemEventText
 import com.syna.app.data.groupTimeline
@@ -2464,7 +2465,7 @@ private fun GroupInfoScreen(
             text = {
                 Text(
                     "${snapshot.state.displayNameFor(target.synaIdHex)} will stop receiving new group messages. " +
-                        "Existing messages stay on their device.",
+                        "$GROUP_REMOVAL_READ_WARNING Existing messages already delivered stay on their device.",
                 )
             },
             confirmButton = {
