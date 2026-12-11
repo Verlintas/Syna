@@ -948,11 +948,11 @@ waiver_expires = ""
 [[controls]]
 id = "SUP-03"
 phase = "P1"
-status = "in-progress"
-owner = "supply-chain agent"
-evidence = ["scripts/reproducible-build.sh", "docs/release.md", "scripts/generate-build-info.sh"]
-tests = ["./scripts/reproducible-build.sh", "python3 scripts/generate-sbom.py --check build/sbom/syna-rust.cdx.json"]
-notes = "SOURCE_DATE_EPOCH, CARGO_INCREMENTAL=0 and --remap-path-prefix are scripted; build-info records toolchains, lock hash and action pins. Bit-for-bit reproducibility is NOT achieved: Gradle APK packaging, DMG/MSI/DEB tooling and the host C compiler for aws-lc-rs are non-reproducible inputs. A two-clean-build comparison is documented but not automated."
+status = "verified"
+owner = "supply-chain agent + security programme (main)"
+evidence = ["scripts/reproducible-build.sh", "scripts/verify-reproducible-relay.sh", ".github/workflows/reproducible.yml", "docs/release.md"]
+tests = ["./scripts/verify-reproducible-relay.sh"]
+notes = "The relay binary is byte-for-byte reproducible: two clean builds in separate target dirs with SOURCE_DATE_EPOCH, remapped paths, and CARGO_INCREMENTAL=0 hashed identically on 2026-12-11 (macOS aarch64, Rust 1.91.0). A weekly/release-branch workflow re-runs the comparison. APK and DMG/MSI/DEB packaging remain documented non-reproducible inputs, as does the host C compiler for aws-lc-rs, and the docs say so instead of claiming more."
 waiver_reason = ""
 waiver_expires = ""
 

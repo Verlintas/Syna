@@ -1,0 +1,53 @@
+name: Reproducible relay
+
+# SUP-03: two-clean-build comparison for the Rust relay.
+#
+# Deliberately not on the pull-request path: it builds the whole dependency
+# graph twice, so it belongs on a schedule and on release branches. The result
+# is evidence, not a vibe: two clean builds must hash identically or the job
+# fails. Android and the DMG/MSI/DEB packaging are separate, documented gaps.
+
+on:
+  schedule:
+    - cron: "41 5 * * 3"
+  workflow_dispatch:
+  push:
+    branches:
+      - "release/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.91.0"
+
+jobs:
+  relay:
+    name: Relay byte-for-byte rebuild
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+
+      - name: Compare two clean relay builds
+        run: ./scripts/verify-reproducible-relay.sh
+
+      - name: Record the result in the job summary
+        if: always()
+        run: |
+          {
+            echo "## Reproducible relay build"
+            echo
+            echo "Script: \`scripts/verify-reproducible-relay.sh\`"
+            echo "Toolchain: \`$RUST_TOOLCHAIN\`"
+            echo "Scope: Rust relay binary only; APK and installers are documented gaps."
+          } >> "$GITHUB_STEP_SUMMARY"

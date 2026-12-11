@@ -747,8 +747,17 @@ which is not yet a CycloneDX component list. That gap is recorded in SUP-02.
 
 ### 11.2 Reproducible-build expectations
 
-Syna does not currently claim bit-for-bit reproducible APKs or installers. The
-following reduce drift and make a rebuild comparable:
+**Rust relay: verified byte-for-byte.** `scripts/verify-reproducible-relay.sh`
+builds `syna-server` twice in separate target directories with the
+reproducible-build environment and fails unless both binaries hash identically.
+As of 2026-12-11 that comparison passed on macOS aarch64 with Rust 1.91.0, so
+the relay binary itself is reproducible. The scheduled workflow
+`.github/workflows/reproducible.yml` re-runs it weekly and on `release/**`
+branches; it is deliberately not on the pull-request path because it builds the
+dependency graph twice.
+
+**APKs and installers: not yet claimed.** The following reduce drift and make a
+rebuild comparable:
 
 - build from a clean checkout at the release tag, not a dirty working tree;
 - use the locked Rust toolchain (`rust-toolchain.toml`, currently `1.91.0`) and
@@ -779,9 +788,8 @@ Known non-reproducible inputs today:
 Compare a rebuild by installing both APKs and checking `apksigner verify
 --print-certs`, the manifest from `aapt dump badging`, and a functional smoke
 test. Equal SHA-256 is a bonus, not a guarantee; timestamps and packaging tools
-can differ. For the Rust relay, build twice from clean worktrees and compare
-`sha256sum target/release/syna-server`; report any difference with the inputs
-above.
+can differ. For the Rust relay, `scripts/verify-reproducible-relay.sh` is the
+comparison; report any difference with the inputs above.
 
 ### 11.3 Build provenance attestations (SUP-12)
 
