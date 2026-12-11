@@ -340,10 +340,17 @@ require intercepting the `SSLSocket`/`SSLSession` before OkHttp wraps it.
    into `exporterFor`. Cheaper, but couples to Conscrypt availability and the
    Android API level, and still lives inside the OkHttp lifecycle.
 
-**Server-side boundary (safe now).** The server accepts the legacy
-fingerprint/zero value so existing 0.1.7 clients keep working. A capability bit
-and a "real exporter required" mode cannot be added without a client that can
-send a real exporter, so this stays `in-progress`: no server code claims the
-exporter is RFC 9266 when it is not. Any future client that advertises exporter
-support must send a non-fingerprint value, which this server will then verify as
-a real keying-material export rather than a certificate hash.
+**Server-side boundary (step 1 shipped).** `core::transport_binding`
+classifies the received value as `development` (all-zero), `certificate-
+fingerprint` (equals the pin), or `tls-exporter` (anything else). The relay
+accepts both legacy forms by default, and `SYNA_REQUIRE_TLS_EXPORTER=1` makes
+it **fail closed** (`401 exporter_required`) for development and fingerprint
+bindings — the switch an operator uses after moving transport into Rust. The
+relay still cannot recompute the exporter, so it accepts an exporter-shaped
+value without verification and **does not advertise** a `tls-exporter`
+capability; advertising it would be a lie.
+
+The migration plan (options, stages, rollback, acceptance) is
+[ADR 0005](adr/0005-transport-ownership.md). SRV-01 stays `in-progress` until
+the Rust transport is the default and the relay verifies a recomputed exporter
+on every authenticated request.

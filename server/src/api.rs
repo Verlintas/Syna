@@ -137,6 +137,8 @@ pub struct AppState {
     push_permits: Arc<Semaphore>,
     /// How the loopback-only `/v1/ops/metrics` route behaves (OPS-10).
     metrics_exposure: MetricsExposure,
+    /// Which TLS channel binding the relay accepts (SRV-01).
+    binding_policy: syna_core::transport_binding::BindingPolicy,
 }
 
 /// Optional source address supplied by axum's `ConnectInfo`.
@@ -709,6 +711,9 @@ impl AppState {
             push_gate: Mutex::new(PushGate::default()),
             push_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_PUSHES)),
             metrics_exposure: MetricsExposure::from_env(),
+            binding_policy: syna_core::transport_binding::BindingPolicy::from_env_value(
+                std::env::var("SYNA_REQUIRE_TLS_EXPORTER").ok().as_deref(),
+            ),
         })
     }
 
@@ -4054,10 +4059,38 @@ async fn authenticate(
         None | Some("") => [0_u8; 32],
         Some(value) => parse_array::<32>(value, "invalid_tls_exporter")?,
     };
-    let expected_exporter = state.tls_fingerprint.unwrap_or([0_u8; 32]);
-    if tls_exporter != expected_exporter {
-        crate::api::record_auth_failure();
-        return Err(ApiError::unauthorized("invalid TLS channel binding"));
+    // SRV-01: classify the binding before checking it, because the two policies
+    // accept different values. The default keeps the shipped behaviour: the
+    // value must equal the pinned fingerprint (or zeroes in HTTP mode). A relay
+    // that owns its TLS session can require an exporter instead; it cannot
+    // recompute that exporter until transport moves into Rust, so it accepts an
+    // exporter-shaped value and the docs say exactly that.
+    let binding = syna_core::transport_binding::TransportBinding::classify(
+        &tls_exporter,
+        state.tls_fingerprint.as_ref(),
+    );
+    match state.binding_policy {
+        syna_core::transport_binding::BindingPolicy::AllowFingerprint => {
+            let expected = state.tls_fingerprint.unwrap_or([0_u8; 32]);
+            if tls_exporter != expected {
+                crate::api::record_auth_failure();
+                return Err(ApiError::unauthorized("invalid TLS channel binding"));
+            }
+        }
+        syna_core::transport_binding::BindingPolicy::RequireExporter => {
+            if !binding.is_exporter() {
+                crate::api::record_auth_failure();
+                tracing::warn!(
+                    binding = binding.kind(),
+                    "auth rejected: relay requires a TLS exporter binding"
+                );
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "exporter_required",
+                    "this relay requires an RFC 9266 TLS exporter channel binding",
+                ));
+            }
+        }
     }
     let now = now_ms();
     let db = state.db()?;

@@ -1,0 +1,171 @@
+//! TLS channel-binding classification (SRV-01).
+//!
+//! The auth transcript carries a 32-byte `tls_exporter` field. Today the client
+//! fills it with the pinned certificate fingerprint (or zeroes in local HTTP
+//! development), because OkHttp owns the TLS session and JSSE exposes no
+//! `exportKeyingMaterial`. That binds authentication to the certificate, not to
+//! the TLS channel.
+//!
+//! This module makes the difference explicit so the relay can:
+//!
+//! * log which binding kind a deployment uses,
+//! * refuse a fingerprint-only binding when an operator has moved transport
+//!   into Rust and configured `SYNA_REQUIRE_TLS_EXPORTER=1` (fail closed),
+//! * stop any code or document from calling the fingerprint "the exporter".
+//!
+//! It cannot verify that an exporter value is genuine: the relay would need
+//! control of the TLS session to recompute it. Advertising a `tls-exporter`
+//! capability is therefore still forbidden (see
+//! [`crate::capability`](crate::capability) and
+//! [ADR 0005](../../docs/adr/0005-transport-ownership.md)).
+
+/// How a peer bound its auth transcript to the transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportBinding {
+    /// All-zero value, used by local HTTP development.
+    Development,
+    /// The pinned certificate fingerprint, the shipped 0.1.x behaviour.
+    Fingerprint([u8; 32]),
+    /// A value that is neither zero nor the pin: a per-connection exporter.
+    ///
+    /// "Exporter-shaped" is not "verified". Only a relay that owns the TLS
+    /// session can recompute and verify it.
+    Exporter([u8; 32]),
+}
+
+impl TransportBinding {
+    /// Classifies the value the client put in the auth transcript.
+    ///
+    /// `tls_fingerprint` is `None` when the relay is running plain HTTP.
+    #[must_use]
+    pub fn classify(value: &[u8; 32], tls_fingerprint: Option<&[u8; 32]>) -> Self {
+        if *value == [0_u8; 32] {
+            return Self::Development;
+        }
+        match tls_fingerprint {
+            Some(fingerprint) if value == fingerprint => Self::Fingerprint(*value),
+            _ => Self::Exporter(*value),
+        }
+    }
+
+    /// Stable lowercase name for logs and diagnostics.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Fingerprint(_) => "certificate-fingerprint",
+            Self::Exporter(_) => "tls-exporter",
+        }
+    }
+
+    /// Whether the binding is a per-connection exporter.
+    #[must_use]
+    pub const fn is_exporter(self) -> bool {
+        matches!(self, Self::Exporter(_))
+    }
+}
+
+/// What a relay accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingPolicy {
+    /// Accept fingerprint and development bindings (the 0.1.x default).
+    AllowFingerprint,
+    /// Accept only an exporter-shaped binding (`SYNA_REQUIRE_TLS_EXPORTER=1`).
+    RequireExporter,
+}
+
+impl BindingPolicy {
+    /// Reads the policy from an environment value (`1`/`true`/`yes`).
+    #[must_use]
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        match value {
+            Some(value) if matches!(value.trim(), "1" | "true" | "TRUE" | "yes" | "YES") => {
+                Self::RequireExporter
+            }
+            _ => Self::AllowFingerprint,
+        }
+    }
+
+    /// Whether `binding` is acceptable under this policy.
+    #[must_use]
+    pub const fn accepts(self, binding: TransportBinding) -> bool {
+        match self {
+            Self::AllowFingerprint => true,
+            Self::RequireExporter => binding.is_exporter(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_is_development() {
+        assert_eq!(
+            TransportBinding::classify(&[0_u8; 32], Some(&[0x11; 32])),
+            TransportBinding::Development
+        );
+    }
+
+    #[test]
+    fn the_pin_is_classified_as_a_fingerprint() {
+        let pin = [0x11_u8; 32];
+        assert_eq!(
+            TransportBinding::classify(&pin, Some(&pin)),
+            TransportBinding::Fingerprint(pin)
+        );
+        assert!(!TransportBinding::classify(&pin, Some(&pin)).is_exporter());
+    }
+
+    #[test]
+    fn any_other_value_is_exporter_shaped() {
+        let binding = TransportBinding::classify(&[0x22_u8; 32], Some(&[0x11; 32]));
+        assert_eq!(binding, TransportBinding::Exporter([0x22_u8; 32]));
+        assert!(binding.is_exporter());
+        // Without TLS the relay has no pin, so any non-zero value is exporter-
+        // shaped rather than silently treated as a pin.
+        assert!(TransportBinding::classify(&[0x22_u8; 32], None).is_exporter());
+    }
+
+    #[test]
+    fn the_default_policy_accepts_everything() {
+        let policy = BindingPolicy::from_env_value(None);
+        assert_eq!(policy, BindingPolicy::AllowFingerprint);
+        assert!(policy.accepts(TransportBinding::Development));
+        assert!(policy.accepts(TransportBinding::Fingerprint([1; 32])));
+        assert!(policy.accepts(TransportBinding::Exporter([2; 32])));
+    }
+
+    #[test]
+    fn requiring_an_exporter_rejects_fingerprint_and_development() {
+        for value in ["1", "true", "TRUE", "yes", " 1 "] {
+            let policy = BindingPolicy::from_env_value(Some(value));
+            assert_eq!(policy, BindingPolicy::RequireExporter, "{value}");
+            assert!(!policy.accepts(TransportBinding::Development));
+            assert!(!policy.accepts(TransportBinding::Fingerprint([1; 32])));
+            assert!(policy.accepts(TransportBinding::Exporter([2; 32])));
+        }
+    }
+
+    #[test]
+    fn other_values_keep_the_permissive_default() {
+        for value in ["0", "false", "no", "maybe", ""] {
+            assert_eq!(
+                BindingPolicy::from_env_value(Some(value)),
+                BindingPolicy::AllowFingerprint,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn kind_names_are_stable() {
+        assert_eq!(TransportBinding::Development.kind(), "development");
+        assert_eq!(
+            TransportBinding::Fingerprint([0; 32]).kind(),
+            "certificate-fingerprint"
+        );
+        assert_eq!(TransportBinding::Exporter([0; 32]).kind(), "tls-exporter");
+    }
+}

@@ -806,10 +806,10 @@ waiver_expires = ""
 id = "SRV-01"
 phase = "P1"
 status = "in-progress"
-owner = "transport agent"
-evidence = ["docs/transport.md", "core/src/auth.rs", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt"]
-tests = ["grep -n 'RFC 9266 exporter binding' docs/transport.md"]
-notes = "Documented the exact gap (fingerprint bytes in `tls_exporter`, not a per-connection exporter) and the two viable paths in docs/transport.md §11: move transport into the Rust core (preferred) or Java-side channel binding via a custom SSLSocket/Conscrypt provider. No server-side feature bit added: a 'require real exporter' mode cannot exist until a client can send one, and adding it would break 0.1.7 clients. Blocker: OkHttp does not expose the RFC 9266 exporter per connection; needs the Rust-transport milestone."
+owner = "security programme (main)"
+evidence = ["core/src/transport_binding.rs", "server/src/api.rs", "server/tests/auth.rs", "docs/transport.md", "docs/adr/0005-transport-ownership.md"]
+tests = ["cargo test --locked -p syna-core --lib transport_binding", "cargo test --locked -p syna-server --test auth requiring_an_exporter"]
+notes = "Step 1 shipped: core::transport_binding classifies development/fingerprint/exporter-shaped values, and SYNA_REQUIRE_TLS_EXPORTER=1 makes the relay fail closed (401 exporter_required) for development and fingerprint bindings, with tests. The relay still cannot recompute an exporter, so it does not advertise a tls-exporter capability. ADR 0005 defines the Rust-transport migration, stages, rollback, and acceptance. Remaining before verified: default Rust transport with a recomputed exporter verified on every authenticated request, plus a MITM integration test."
 waiver_reason = ""
 waiver_expires = ""
 
