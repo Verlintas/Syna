@@ -148,6 +148,11 @@ async fn client_and_server_derive_the_same_exporter_and_negotiate_mlkem() {
         client_exporter, server_exporter,
         "the exporter must be identical on both ends of the TLS channel"
     );
+    assert_ne!(
+        client_exporter, pin,
+        "the auth binding must be the per-connection exporter, not the certificate pin"
+    );
+    assert_ne!(client_exporter, [0_u8; 32]);
 
     server.await.expect("server task");
 }

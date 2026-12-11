@@ -2329,6 +2329,24 @@ private fun ProfileTab(
                         trailing = { Chevron() },
                     )
                     RowDivider()
+                    if (BuildConfig.DEBUG) {
+                        RowDivider()
+                        SettingRow(
+                            title = "Rust TLS transport",
+                            value = if (state.settings.rustTransportEnabled) "On" else "Off",
+                            subtitle = "Experimental exporter binding · needs a relay that advertises tls-exporter",
+                            icon = Icons.Outlined.Shield,
+                            onClick = {
+                                onUpdateSettings(
+                                    state.settings.copy(
+                                        rustTransportEnabled = !state.settings.rustTransportEnabled,
+                                    ),
+                                )
+                            },
+                            trailing = { Chevron() },
+                        )
+                    }
+                    RowDivider()
                     SettingRow(
                         title = "Security",
                         subtitle = "No recovery, no backup",

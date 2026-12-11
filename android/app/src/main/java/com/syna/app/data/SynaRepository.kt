@@ -18,6 +18,7 @@ import com.syna.core.LocalIdentity
 import com.syna.core.MlsHandle
 import com.syna.core.mlsImportState
 import com.syna.core.RatchetSession
+import com.syna.core.RustTransport
 import com.syna.core.acceptSession
 import com.syna.core.addGroupMember
 import com.syna.core.clearGroupAvatar
@@ -76,6 +77,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import kotlinx.coroutines.sync.withLock
@@ -99,6 +101,17 @@ class SynaRepository(context: Context) {
     private val appContext = context.applicationContext
     private val store = SecureStateStore(context)
     private val localAttachments = LocalAttachmentStore.forContext(appContext)
+
+    /**
+     * Debug-only escape hatch for local testing against a relay that does not
+     * advertise `tls-exporter` yet. Release builds always read `false`, so the
+     * shipped 0.1.7 behaviour is unchanged.
+     */
+    private val rustTransportDebugOverride: Boolean =
+        BuildConfig.DEBUG && (
+            System.getProperty("syna.transport.rust") == "1" ||
+                System.getenv("SYNA_RUST_TRANSPORT") == "1"
+            )
 
     /** Cached at-rest key protection level for the Settings diagnostic row. */
     @Volatile
@@ -1152,11 +1165,13 @@ class SynaRepository(context: Context) {
                     authInfo,
                     allowServerChange = allowNewServerIdentity,
                 )
-                val auth = authenticateWith(
-                    client,
-                    id,
-                    authInfo,
-                    exporterFor(baseUrl, tlsFingerprint),
+                val (authenticatedInfo, auth) = authenticatePreferredLocked(
+                    client = client,
+                    id = id,
+                    baseUrl = baseUrl,
+                    info = authInfo,
+                    pinnedFingerprint = tlsFingerprint,
+                    allowServerChange = allowNewServerIdentity,
                 )
                 stopPolling()
                 sessions.values.forEach { runCatching { it.close() } }
@@ -1168,13 +1183,13 @@ class SynaRepository(context: Context) {
                     current.serverStates
                 }
                 current = current.copy(
-                    activeServerId = authInfo.serverId,
+                    activeServerId = authenticatedInfo.serverId,
                     serverStates = snapshots,
                     mlsState = "",
                     serverUrl = baseUrl,
                     serverName = serverDisplayName(baseUrl),
-                    serverIdHex = authInfo.serverId,
-                    serverFingerprintHex = authInfo.fingerprint,
+                    serverIdHex = authenticatedInfo.serverId,
+                    serverFingerprintHex = authenticatedInfo.fingerprint,
                     tlsFingerprintHex = tlsFingerprint,
                     tlsPinSource = if (tlsFingerprint.isBlank()) {
                         TlsPinSource.NONE
@@ -8317,19 +8332,20 @@ class SynaRepository(context: Context) {
             throw failure
         }
         val tlsFingerprint = verifyServerInfoLocked(client, current.serverUrl, info)
-        val auth = authenticateWith(
-            client,
-            id,
-            info,
-            exporterFor(current.serverUrl, tlsFingerprint.ifBlank { current.tlsFingerprintHex }),
+        val (authInfo, auth) = authenticatePreferredLocked(
+            client = client,
+            id = id,
+            baseUrl = current.serverUrl,
+            info = info,
+            pinnedFingerprint = tlsFingerprint.ifBlank { current.tlsFingerprintHex },
         )
         val previousTlsPin = current.tlsFingerprintHex
         val recordedTlsPin = tlsFingerprint.ifBlank { current.tlsFingerprintHex }
         current = current.copy(
             token = auth.token,
             tokenExpiresAt = auth.expiresAt,
-            serverIdHex = info.serverId,
-            serverFingerprintHex = info.fingerprint,
+            serverIdHex = authInfo.serverId,
+            serverFingerprintHex = authInfo.fingerprint,
             tlsFingerprintHex = recordedTlsPin,
             tlsPinSource = tlsPinSourceAfterRecording(
                 previousFingerprint = previousTlsPin,
@@ -8339,7 +8355,7 @@ class SynaRepository(context: Context) {
             ),
         )
         identityVerifiedThisProcess = true
-        verifiedServerIds += info.serverId
+        verifiedServerIds += authInfo.serverId
         // Fresh authentication is the recovery point after an offline period,
         // a ban/unban, or a relay reset that may have removed the endpoint.
         pushRegistrationMemo.invalidate()
@@ -8368,6 +8384,28 @@ class SynaRepository(context: Context) {
         info: ServerInfoDto,
         allowServerChange: Boolean = false,
         clientChallengeHex: String? = null,
+    ): String = verifyServerInfoWithFingerprintLocked(
+        baseUrl = baseUrl,
+        info = info,
+        actualFingerprint = client.certificateFingerprint,
+        allowServerChange = allowServerChange,
+        clientChallengeHex = clientChallengeHex,
+    )
+
+    /**
+     * Verifies a signed hello against an already-known certificate fingerprint.
+     *
+     * The Rust transport does not expose OkHttp's last-handshake certificate,
+     * because it rejected any certificate that did not equal the stored pin
+     * before writing a request. Passing that pin here keeps the same signed-
+     * hello and server-identity checks as the OkHttp path.
+     */
+    private fun verifyServerInfoWithFingerprintLocked(
+        baseUrl: String,
+        info: ServerInfoDto,
+        actualFingerprint: String?,
+        allowServerChange: Boolean = false,
+        clientChallengeHex: String? = null,
     ): String {
         if (!allowServerChange &&
             current.serverIdHex.isNotBlank() &&
@@ -8384,7 +8422,7 @@ class SynaRepository(context: Context) {
             throw IllegalStateException("The server identity fingerprint changed.")
         }
         if (!baseUrl.startsWith("https://")) return ""
-        val actual = client.certificateFingerprint
+        val actual = actualFingerprint
             ?: throw IllegalStateException("The TLS handshake did not provide a certificate.")
         val advertised = info.tlsFingerprint
             ?: throw IllegalStateException("The server did not advertise a TLS fingerprint.")
@@ -8567,6 +8605,110 @@ class SynaRepository(context: Context) {
             baseUrl = baseUrl,
             identityMatches = identityMatches,
         )
+    }
+
+    /**
+     * Runs the auth exchange on the stack selected by [chooseAuthTransport].
+     *
+     * The Rust path re-fetches `GET /v1/server` on its own connection so the
+     * exporter context is the same nonce the exporter covers. Any Rust failure
+     * falls back to the unchanged OkHttp fingerprint path, because a relay that
+     * cannot serve the pinned Rust connection must not lock the user out
+     * (ADR 0005 rollback). A cancellation is never swallowed.
+     */
+    private suspend fun authenticatePreferredLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        baseUrl: String,
+        info: ServerInfoDto,
+        pinnedFingerprint: String,
+        allowServerChange: Boolean = false,
+    ): Pair<ServerInfoDto, AuthResponseDto> {
+        val pin = pinnedFingerprint.ifBlank { current.tlsFingerprintHex }
+        val decision = chooseAuthTransport(
+            isHttps = baseUrl.startsWith("https://"),
+            pinnedFingerprint = pin,
+            relayCapabilities = info.capabilities,
+            clientEnabled = current.settings.rustTransportEnabled,
+            debugOverride = rustTransportDebugOverride,
+        )
+        if (!decision.usesRustTransport) {
+            return info to authenticateWith(client, id, info, exporterFor(baseUrl, pin))
+        }
+        return try {
+            authenticateWithRust(
+                client = client,
+                baseUrl = baseUrl,
+                id = id,
+                pinnedFingerprint = pin,
+                allowServerChange = allowServerChange,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(
+                TAG,
+                "Rust auth transport failed (${decision.reason}); falling back to OkHttp: " +
+                    failure.javaClass.simpleName,
+            )
+            info to authenticateWith(client, id, info, exporterFor(baseUrl, pin))
+        }
+    }
+
+    /**
+     * Performs `GET /v1/server` and `POST /v1/auth` on one pinned Rust TLS
+     * connection and signs the transcript with that connection's RFC 9266
+     * exporter.
+     */
+    private suspend fun authenticateWithRust(
+        client: SynaApi,
+        baseUrl: String,
+        id: LocalIdentity,
+        pinnedFingerprint: String,
+        allowServerChange: Boolean,
+    ): Pair<ServerInfoDto, AuthResponseDto> = withContext(Dispatchers.IO) {
+        val url = baseUrl.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("The Rust transport needs a valid server address.")
+        val pinHex = normalizeTlsFingerprint(pinnedFingerprint)
+            ?: throw IllegalStateException("The Rust transport needs a pinned TLS fingerprint.")
+        val pin = pinHex.hexToBytes()
+        val transport = try {
+            RustTransport.connect(url.host, url.port.toUShort(), pin)
+        } catch (failure: FfiException) {
+            throw IOException("The Rust TLS transport could not connect.", failure)
+        }
+        transport.use {
+            val serverResponse = transport.get("/v1/server")
+            val info = client.decodeServerInfoBody(
+                client.decodeRustTransportBody(serverResponse.status.toInt(), serverResponse.body),
+            )
+            verifyServerInfoWithFingerprintLocked(
+                baseUrl = baseUrl,
+                info = info,
+                actualFingerprint = pinHex,
+                allowServerChange = allowServerChange,
+            )
+            val serverNonce = info.nonce.hexToBytes()
+            val exporter = transport.exporter(serverNonce)
+            check(exporter.size == 32) { "The Rust transport returned a malformed exporter." }
+            check(!exporter.contentEquals(pin) && exporter.any { it != 0.toByte() }) {
+                "The Rust transport returned the certificate fingerprint instead of an exporter."
+            }
+            val clientNonce = secureRandomBytes(32)
+            val signature = id.signAuth(info.serverId, serverNonce, clientNonce, exporter)
+            val body = client.encodeAuthRequest(
+                synaIdHex = id.synaIdHex(),
+                nonceSHex = info.nonce,
+                nonceCHex = clientNonce.toHex(),
+                tlsExporterHex = exporter.toHex(),
+                signatureHex = signature.toHex(),
+            )
+            val authResponse = transport.postJson("/v1/auth", body.toByteArray(Charsets.UTF_8))
+            val auth = client.decodeAuthResponseBody(
+                client.decodeRustTransportBody(authResponse.status.toInt(), authResponse.body),
+            )
+            info to auth
+        }
     }
 
     private suspend fun authenticateWith(
