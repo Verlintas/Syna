@@ -3214,6 +3214,133 @@ fn mls_error(error: MlsError) -> FfiError {
     }
 }
 
+/// One HTTP response from the Rust TLS transport (ADR 0005, SRV-01).
+#[cfg(feature = "rust-transport")]
+#[derive(Clone, Debug, Record)]
+pub struct RustTransportResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response body bytes, bounded to 1 MiB by the transport.
+    pub body: Vec<u8>,
+}
+
+/// A pinned TLS 1.3 connection that exposes an RFC 9266 exporter.
+///
+/// This is the minimal surface Android needs to move authentication onto the
+/// Rust transport without touching the OkHttp path:
+///
+/// 1. `connect(host, port, pinned_fingerprint)`,
+/// 2. `get("/v1/server")` to obtain the server nonce,
+/// 3. `exporter(nonce)` to derive the channel binding,
+/// 4. `sign_auth(..., exporter)` on the local identity,
+/// 5. `post_json("/v1/auth", body)` on the **same** object and connection.
+///
+/// Every method blocks the calling thread on a private Tokio runtime; call it
+/// from a background/IO dispatcher, never from a UI thread. The connecting
+/// fingerprint mismatch is reported as [`FfiError::Protocol`] before any HTTP
+/// request is written.
+#[cfg(feature = "rust-transport")]
+#[derive(Object)]
+pub struct RustTransport {
+    // `stream` is declared first so it drops before the runtime that drives it.
+    stream: Mutex<syna_core::transport::TlsTransport>,
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+#[cfg(feature = "rust-transport")]
+#[uniffi::export]
+impl RustTransport {
+    /// Opens a pinned TLS 1.3 connection.
+    ///
+    /// `pinned_fingerprint` is the SHA-256 of the relay certificate DER, the
+    /// same value `GET /v1/server` publishes.
+    #[uniffi::constructor]
+    pub fn connect(
+        host: String,
+        port: u16,
+        pinned_fingerprint: Vec<u8>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let pin = fixed_array::<32>(&pinned_fingerprint, "pinned certificate fingerprint")?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| {
+                FfiError::protocol(format!("could not start the TLS runtime: {error}"))
+            })?;
+        let stream = runtime
+            .block_on(syna_core::transport::TlsTransport::connect(
+                &host, port, pin,
+            ))
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(Arc::new(Self {
+            stream: Mutex::new(stream),
+            runtime: Arc::new(runtime),
+        }))
+    }
+
+    /// Returns the negotiated key-exchange group, e.g. `X25519MLKEM768`.
+    pub fn negotiated_group(&self) -> Result<String, FfiError> {
+        let stream = self
+            .stream
+            .lock()
+            .map_err(|_| FfiError::protocol("Rust transport lock poisoned"))?;
+        stream
+            .negotiated_group()
+            .ok_or_else(|| FfiError::protocol("TLS connection negotiated no key-exchange group"))
+    }
+
+    /// Derives the 32-byte exporter for `context` on this connection.
+    ///
+    /// Use the server nonce from `GET /v1/server` as `context`, then pass the
+    /// result to `LocalIdentity.sign_auth` in place of the certificate pin.
+    pub fn exporter(&self, context: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+        let stream = self
+            .stream
+            .lock()
+            .map_err(|_| FfiError::protocol("Rust transport lock poisoned"))?;
+        stream
+            .exporter(&context)
+            .map(|exporter| exporter.to_vec())
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Issues `GET path` on the open connection.
+    pub fn get(&self, path: String) -> Result<RustTransportResponse, FfiError> {
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| FfiError::protocol("Rust transport lock poisoned"))?;
+        let response = self
+            .runtime
+            .block_on(stream.get(&path))
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(RustTransportResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
+
+    /// Issues `POST path` with a JSON body on the open connection.
+    pub fn post_json(
+        &self,
+        path: String,
+        body: Vec<u8>,
+    ) -> Result<RustTransportResponse, FfiError> {
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| FfiError::protocol("Rust transport lock poisoned"))?;
+        let response = self
+            .runtime
+            .block_on(stream.post_json(&path, &body))
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(RustTransportResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

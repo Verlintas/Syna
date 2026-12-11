@@ -26,7 +26,7 @@ status is tracked by SUP-01/SUP-11.
 
 ## Rust workspace
 
-- `Cargo.lock` SHA-256: `04095599b654b3b639e4ae0ed200261dd4e47fe39d2c9f8991ab4b49374f00d8`
+- `Cargo.lock` SHA-256: `20cd205356d7178412822d7c7a13977bfabdce36ef123bd550bb19f11928642b`
 - Resolved packages: 436
 
 ## Resolved cryptographic crates

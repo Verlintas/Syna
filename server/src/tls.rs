@@ -25,8 +25,9 @@ use zeroize::Zeroizing;
 /// `X25519MLKEM768` is first so a hybrid-capable client always negotiates it.
 /// `X25519` and `P-256` remain for clients (including older Android OkHttp /
 /// Conscrypt stacks) that do not offer the hybrid group. Excluding `P-384`
-/// keeps the offer list small and predictable.
-pub const KX_GROUP_ORDER: [&str; 3] = ["x25519mlkem768", "x25519", "secp256r1"];
+/// keeps the offer list small and predictable. The value lives in
+/// `syna_core::transport` so the Rust client and the relay cannot drift.
+pub const KX_GROUP_ORDER: [&str; 3] = syna_core::transport::KX_GROUP_ORDER;
 
 /// Paths and fingerprint for the server TLS certificate.
 #[derive(Clone, Debug)]

@@ -379,7 +379,36 @@ relay still cannot recompute the exporter, so it accepts an exporter-shaped
 value without verification and **does not advertise** a `tls-exporter`
 capability; advertising it would be a lie.
 
+**Client-side Rust transport (step 2 spike).** `core::transport`, built only
+with `--features rust-transport`, terminates TLS 1.3 with rustls using the
+relay's key-exchange order (`X25519MLKEM768 > X25519 > P-256`) and a custom
+`ServerCertVerifier` that compares the served certificate DER against the
+SHA-256 pin. A deliberately small HTTP/1.1 client keeps one connection open for
+`GET /v1/server` and `POST /v1/auth`; that is what lets
+`export_keying_material(b"syna-tls-exporter", server_nonce, 32)` describe the
+same channel the signed transcript is sent on. The label is the ASCII constant
+`core::transport::EXPORTER_LABEL`; an earlier draft of ADR 0005 contained a
+Cyrillic homoglyph, which is not used.
+
+The differential tests prove, over real loopback sockets and the relay's real
+`tls::server_config`, that:
+
+- the client negotiates `X25519MLKEM768` and TLS 1.3;
+- the exporter read by `TlsTransport` equals
+  `ServerConnection::export_keying_material` on the server side of the same
+  connection, and stays stable across a GET and a POST on that connection;
+- a wrong pin or a MITM certificate is rejected as `PinMismatch` before any
+  HTTP request is written;
+- the hand-written HTTP client reaches the real relay router served over TLS.
+
+`ffi/src/lib.rs` exposes the blocking `RustTransport` object
+(`connect`, `negotiated_group`, `exporter`, `get`, `post_json`) behind the
+`rust-transport` feature so Android can drive the auth flow without OkHttp.
+The Android wiring (repository switch, capability flag, fallback UX) is **not**
+done, the relay does **not** recompute or verify the exporter, and the
+`tls-exporter` capability is still not advertised.
+
 The migration plan (options, stages, rollback, acceptance) is
-[ADR 0005](adr/0005-transport-ownership.md). SRV-01 stays `in-progress` until
-the Rust transport is the default and the relay verifies a recomputed exporter
-on every authenticated request.
+[ADR 0005](adr/0005-transport-ownership.md). SRV-01 stays `implemented` until
+the Rust transport is default and the relay verifies a recomputed exporter on
+every authenticated request.
