@@ -396,7 +396,9 @@ on 2026-12-12 on the development host: ML-KEM-768 encaps+decaps completes 100
 rounds in ~347 ms (~3.5 ms per round for the pair, debug build). That is a
 desktop number, not a phone number; the battery and low-end-device measurement
 remains part of PQ-09 and is not claimed. The KEM cost is paid once per session
-initiation, not per message; the ratchet stays X25519 until PQ-07.
+initiation, not per message; the ratchet stays classical (X25519) after
+establishment. PQ-07 bounds how long that state is used but does not add a PQ
+ratchet.
 
 ### 3.3 Dual-signed prekeys and update transcripts (PQ-04)
 
@@ -668,9 +670,10 @@ Double-Ratchet-like root/chain ratchet is still classical, so a future quantum
 adversary can derive later root keys after the first ratchet; PQXDH alone is
 **not** PQ forward secrecy. Server PQ prekey storage (PQ-03) and the core
 composite Ed25519 + ML-DSA-65 identity (PQ-04, §2.1 and §3.3) are implemented
-but capability-gated and off by default; Android/FFI wiring, relay-side v2
-profile/hello signing, and a PQ ratchet remain separate controls
-(PQ-04/PQ-05/PQ-07/PQ-10).
+but capability-gated and off by default; Android v2 prekey publication,
+relay-side v2 profile/hello signing, and a PQ ratchet remain separate controls
+(PQ-04/PQ-05/PQ-07/PQ-10). The Android rekey wiring is classic-only until PQ
+prekey storage exists.
 
 ### 4.2 Bounded session lifetime and explicit rekey (PQ-07)
 
@@ -728,6 +731,42 @@ ratchet key zeroize on drop (PRO-03). New traffic is unreadable by the old
 session (`PartyMismatch`), while old-session skipped keys keep working if the
 caller deliberately keeps it for delayed messages. Ordering and the
 skipped-key cache are otherwise the ordinary ratchet rules from §5.
+
+**Client behaviour (FFI/Android).** The FFI exposes the bound and both rekey
+directions:
+
+- `session_lifetime_policy()` and `RatchetSession.rekey_required(now_ms)` /
+  `RatchetSession.lifetime()` surface the policy without duplicating it in
+  Kotlin. `prepare_encrypt*` maps the core bound to `FfiError.RekeyRequired`.
+- `initiate_rekey_session(..., peer_capabilities, existing_session_state)`
+  returns a marked SESSION_INIT and the fresh session.
+  `accept_rekey_session` and `accept_rekey_pqxdh_session` accept the classic and
+  suite-2 replacement paths. Rekey-specific failures stay typed:
+  `RekeyNotNegotiated`, `RekeyMarkerMissing`, `DowngradeRejected`, plus
+  `InitReplay`/`StaleInit` for idempotent duplicates.
+
+The Android client drives the state machine as follows:
+
+1. When `prepareEncrypt` returns `RekeyRequired`, it fetches and verifies the
+   peer's current bundle, persists the message, sends the marked SESSION_INIT,
+   replaces the stored session, and encrypts the queued message with the new
+   session. The relay delivers the init before the message.
+2. On the accept side it accepts a marked init only when the `session-rekey`
+   capability is negotiated and the marker is valid. A duplicate rekey (same
+   session ID) or a replayed/stale init is ignored idempotently. An unmarked
+   init is rejected. A suite-2 init is never downgraded to classic; a build
+   that cannot decapsulate it leaves the existing session in place rather than
+   replacing it with one it cannot complete.
+3. The old session is dropped and its `SessionState`/X25519 ratchet key
+   zeroize. New traffic is unreadable by the old session.
+4. The UI shows a non-alarming "Secure session refreshed." notice after a
+   successful rekey. If the peer cannot rekey, the session stays decrypt-only
+   and the client shows a clear warning that new messages wait until the
+   contact updates. Neither message claims PQ forward secrecy.
+
+This build stores only classical (v1) prekeys, so the Android client rekeys
+suite 1 today; the suite-2 FFI path is covered by tests but is not reachable
+until PQ prekey storage is wired.
 
 **What rekeying provides.** Rekeying with fresh X25519 ephemeral keys, a fresh ML-KEM
 encapsulation, and fresh root/chain keys bounds the exposure window of a

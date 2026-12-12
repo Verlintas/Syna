@@ -476,8 +476,12 @@ classic. This bounds how long a compromised session stays current. It does
 **not** provide PQ forward secrecy or post-compromise security against a
 quantum adversary: each new session is still established with PQXDH and then
 advanced by the classical root ratchet, and a compromise of the new session's
-root state exposes that session. A true KEM ratchet / SPQR-style design remains
-future work (the control stays `implemented`, not `verified`).
+root state exposes that session. The FFI and Android client now drive both
+directions (initiate on `RekeyRequired`, accept only a valid capability and
+marker, zeroize the old session, ignore duplicate/stale rekeys, and warn
+without a PQ claim); the Android client rekeys suite 1 because it stores only
+classical prekeys. A true KEM ratchet / SPQR-style design remains future work
+(the control stays `implemented`, not `verified`).
 
 ### 16.2 Metadata residual risks
 

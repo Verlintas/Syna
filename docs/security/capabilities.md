@@ -40,7 +40,7 @@ mode), never a silent default.
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
 | 5 | `header-confidentiality` | recipient-encrypted envelope headers | no |
 | 6 | `tls-exporter` | peer derives/verifies the RFC 9266 `tls-exporter` channel binding | relay: yes, only when it terminates TLS itself; client: yes by default (Rust transport) whenever the relay advertises it; OkHttp keeps the fingerprint binding for relays that do not |
-| 7 | `session-rekey` | peer accepts the authenticated 1:1 rekey marker (PQ-07) | core: yes; FFI/Android wiring: not yet; relay: not needed (prekey store, not a session endpoint) |
+| 7 | `session-rekey` | peer accepts the authenticated 1:1 rekey marker (PQ-07) | core: yes; FFI/Android: classic rekey wired end to end (suite-2 path exposed and tested, not reachable until PQ prekey storage); relay: not needed (prekey store, not a session endpoint) |
 
 The relay advertises its set in `GET /v1/server` as a comma-separated
 `capabilities` string. A test asserts it never lists a capability the relay does
@@ -83,6 +83,20 @@ intersection contains `session-rekey`; a suite-2 session additionally requires
 rejected with `SessionError::RekeyMarkerMissing`, and an older peer never
 receives the field it would reject as unknown. This bounds session exposure; it
 is not PQ forward secrecy (see `docs/protocol.md` §4.2).
+
+The FFI exposes `session_lifetime_policy`,
+`RatchetSession.rekey_required`/`lifetime`, and the three rekey paths
+(`initiate_rekey_session`, `accept_rekey_session`,
+`accept_rekey_pqxdh_session`); the rekey-specific core errors stay typed. The
+relay offer is unchanged: `session-rekey` is peer-to-peer and is not added to
+`X-Syna-Capabilities`, so an older relay never sees an unknown token. The
+Android client rekeys on `FfiError.RekeyRequired` (persist, send the marked
+init, then encrypt the queued message) and accepts a marked init only when the
+capability and marker are valid; a peer that sent the marker is the capability
+evidence on the accept path. Duplicate/stale rekeys are idempotent; the old session zeroizes
+after the new one is accepted. The client rekeys suite 1 today because it
+stores only classical prekeys; a suite-2 init is never downgraded and is left
+in place rather than replaced by a session the build cannot complete.
 
 ## PQ composite signatures (bit 2, PQ-04)
 
