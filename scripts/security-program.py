@@ -524,6 +524,105 @@ def report(entries: list[dict[str, Any]], checklist, errors: list[str], warnings
     return 0
 
 
+STATUS_DOC = ROOT / "docs" / "security" / "programme-status.md"
+
+
+def render_status(checklist: dict[str, dict[str, str]], entries: list[dict[str, Any]]) -> str:
+    """Renders the committed status page from the register."""
+    today = dt.date.today().isoformat()
+    total = len(entries)
+
+    def count(status: str) -> int:
+        return sum(1 for entry in entries if entry.get("status") == status)
+
+    lines = [
+        "# Security programme status",
+        "",
+        f"Generated from `docs/security/controls.toml` on {today}. Do not edit by",
+        "hand; run `python3 scripts/security-program.py --write-status`.",
+        "",
+        f"**{total} controls** — {count('verified')} verified, "
+        f"{count('waived')} waived, {count('not-applicable')} not applicable, "
+        f"{count('implemented')} implemented, {count('in-progress')} in progress, "
+        f"{count('planned')} planned.",
+        "",
+        "## Gates",
+        "",
+        "| Gate | Status | Done | Blockers |",
+        "| --- | --- | --- | --- |",
+    ]
+    for gate, label in GATES.items():
+        done, blockers = gate_state(entries, checklist, gate)
+        status = "READY" if not blockers else "open"
+        lines.append(
+            f"| {gate} — {label} | {status} | {len(done)}/{len(done) + len(blockers)} | "
+            f"{len(blockers)} |"
+        )
+    lines.append("")
+
+    lines += ["## Open P0", ""]
+    open_p0 = [
+        entry
+        for entry in entries
+        if entry.get("phase") == "P0" and entry.get("status") not in DONE
+    ]
+    if open_p0:
+        lines += ["| ID | Status | Title |", "| --- | --- | --- |"]
+        for entry in sorted(open_p0, key=lambda item: str(item["id"])):
+            lines.append(
+                f"| {entry['id']} | {entry.get('status')} | "
+                f"{checklist[str(entry['id'])]['title']} |"
+            )
+    else:
+        lines.append("_None. Every Phase 0 control is verified, waived, or not applicable._")
+    lines.append("")
+
+    lines += ["## By phase", ""]
+    for phase, title in PHASES.items():
+        rows = [entry for entry in entries if entry.get("phase") == phase]
+        done = sum(1 for entry in rows if entry.get("status") in DONE)
+        lines.append(f"- **{phase}** — {title}: {done}/{len(rows)}")
+    lines.append("")
+
+    lines += [
+        "## How to reproduce",
+        "",
+        "```sh",
+        "python3 scripts/security-program.py --check        # register/evidence/waiver drift",
+        "python3 scripts/security-program.py --gate G2     # release gate",
+        "python3 scripts/security-program.py --write-status # regenerate this page",
+        "```",
+        "",
+        "A gate is ready only when every control in it is verified, waived, or not",
+        "applicable. An external audit is still required before any external security",
+        "claim; this page records internal state, not assurance.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_status() -> int:
+    errors, _warnings, checklist, entries = validate()
+    if errors:
+        for error in errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+    STATUS_DOC.parent.mkdir(parents=True, exist_ok=True)
+    STATUS_DOC.write_text(render_status(checklist, entries), encoding="utf-8")
+    print(f"wrote {STATUS_DOC.relative_to(ROOT)}")
+    return 0
+
+
+def check_status() -> list[str]:
+    errors, _warnings, checklist, entries = validate()
+    if errors:
+        return errors
+    if not STATUS_DOC.is_file():
+        return [f"{STATUS_DOC.relative_to(ROOT)} is missing; run --write-status"]
+    if STATUS_DOC.read_text(encoding="utf-8") != render_status(checklist, entries):
+        return [f"{STATUS_DOC.relative_to(ROOT)} is stale; run --write-status"]
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="CI: fail on drift, bad evidence, expired waiver")
@@ -531,6 +630,8 @@ def main() -> int:
     parser.add_argument("--seed", action="store_true", help="add missing checklist ids to the register")
     parser.add_argument("--gate", metavar="G0..G7", help="CI: fail unless a gate is ready")
     parser.add_argument("--json", action="store_true", help="machine-readable state")
+    parser.add_argument("--write-status", action="store_true", help="regenerate docs/security/programme-status.md")
+    parser.add_argument("--check-status", action="store_true", help="CI: fail if the status page is stale")
     args = parser.parse_args()
 
     try:
@@ -538,9 +639,13 @@ def main() -> int:
             return seed()
         if args.sync:
             return sync()
+        if args.write_status:
+            return write_status()
         errors, warnings, checklist, entries = validate()
         if args.check:
             errors = errors + check_plan()
+        if args.check_status:
+            errors = errors + check_status()
     except Problem as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 1

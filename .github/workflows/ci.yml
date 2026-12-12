@@ -34,6 +34,7 @@ jobs:
           ./scripts/check-release-workflows.sh
           ./scripts/check-compatibility.sh
           python3 scripts/security-program.py --check
+          python3 scripts/security-program.py --check-status
           ./scripts/check-systemd-hardening.sh
           ./scripts/check-android-hardening.sh
           ./scripts/check-security-release-gate.sh G0

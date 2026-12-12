@@ -29,6 +29,7 @@ because they are listed here.
 | [security/transparency.md](security/transparency.md) | Per-release SBOM, checksums, Sigstore bundle, build-info, and known-limitations checklist. |
 | [security/dependency-inventory.md](security/dependency-inventory.md) | Generated client/relay versions, toolchain pins, and resolved cryptographic crates. |
 | [security-program.md](security-program.md) | How the security programme runs: gates, control register, definition of done. |
+| [security/programme-status.md](security/programme-status.md) | Generated gate/phase status: what is verified, what is open, and how to reproduce it. |
 | [security/capabilities.md](security/capabilities.md) | Crypto-suite and capability registry: suite ids, negotiation rules, rollout checklist, and what a capability claim does not prove. |
 | [security/envelope-header-confidentiality.md](security/envelope-header-confidentiality.md) | MET-13 design: why the sender is visible today, three options, recommended recipient-wrapped header format, downgrade protection, and migration. |
 | [security/backup-recipients.md](security/backup-recipients.md) | BKP-07 design: public-key (HPKE) sealed backups, suite ids, key custody, migration, and acceptance. |
