@@ -156,4 +156,46 @@ mod tests {
             server.server_id()
         );
     }
+
+    /// PQ-05: the ML-DSA-65 server key is derived deterministically from the
+    /// persisted Ed25519 seed. Reconstructing the identity from the same seed
+    /// (a restart) reproduces the exact PQ public key and `pq_key_id`, while a
+    /// different seed yields a different PQ key. No new secret is stored.
+    #[test]
+    fn pq_key_is_stable_across_restarts_and_distinct_per_seed() {
+        let seed = [0x5a_u8; 32];
+        let first = ServerIdentity::from_seed(&seed);
+        let restarted = ServerIdentity::from_seed(&seed);
+
+        assert_eq!(first.public_bytes(), restarted.public_bytes());
+        assert_eq!(first.pq_public_bytes(), restarted.pq_public_bytes());
+        assert_eq!(first.pq_key_id(), restarted.pq_key_id());
+
+        // The PQ key is a distinct key, not a copy of the Ed25519 public key.
+        assert_ne!(&first.pq_public_bytes()[..32], &first.public_bytes()[..]);
+
+        // A different Ed25519 seed derives a different PQ key.
+        let other = ServerIdentity::from_seed(&[0x5b_u8; 32]);
+        assert_ne!(first.pq_public_bytes(), other.pq_public_bytes());
+        assert_ne!(first.pq_key_id(), other.pq_key_id());
+
+        // A signature made before the restart verifies under the reconstructed
+        // key, which is what a v2 hello relies on.
+        let message = b"restart-stable";
+        let signature = first.sign_pq("server-identity-test", message);
+        crate::pq_sig::verify(
+            &restarted.pq_public_bytes(),
+            &crypto::domain_separator("server-identity-test", message),
+            &signature,
+        )
+        .unwrap();
+        assert!(
+            crate::pq_sig::verify(
+                &other.pq_public_bytes(),
+                &crypto::domain_separator("server-identity-test", message),
+                &signature,
+            )
+            .is_err()
+        );
+    }
 }
