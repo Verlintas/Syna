@@ -442,11 +442,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-13"
 phase = "P2"
-status = "in-progress"
+status = "implemented"
 owner = "security programme (main)"
-evidence = ["docs/security/envelope-header-confidentiality.md"]
-tests = []
-notes = "Design proposal written: recipient-wrapped header (X25519 sealed box) with a plaintext routing prefix, gated by capability bit 5; alternatives (header inside AEAD, sealed sender) analysed; downgrade protection and migration defined; open questions (header forward secrecy, multi-device, idempotency, padding re-measurement) recorded. No code yet, so in-progress."
+evidence = ["core/src/envelope.rs", "core/src/session.rs", "core/src/capability.rs", "core/tests/envelope_v2.rs", "docs/security/envelope-header-confidentiality.md", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-core --test envelope_v2", "cargo test --locked -p syna-core --lib envelope::", "cargo test --locked -p syna-core --test wire_vectors"]
+notes = "Implemented in core, not verified. Envelope v2 is an additive outer layout {1: routing, 2: wrapped, 3: ciphertext}; the unchanged v1 Header is padded to a 64-byte class and sealed with X25519(ephemeral_sk, recipient identity DH) + HKDF-SHA256 + AES-256-GCM, with canonical routing CBOR as AAD. routing carries only mailbox, message_id, size_class (the protocol padding bucket), and expires_at. Session gains a fixed header_confidentiality flag (state key 19, omitted for v1 so old bytes are unchanged) and refuses v1/v2 mixing in both directions; initiate_envelope_v2/accept_envelope_v2 require CAPABILITY_HEADER_CONFIDENTIALITY and never fall back. Tests pin deterministic routing/wrapped/digest vectors, 512-byte-to-32KiB size classes, two-way init/ratchet, routing/wrapped/body tampering, wrong-recipient keys, v2-as-v1 parse/re-encode rejection, capability gates, and v2 state round trips; existing v1 wire vectors still pass. A stored v2 envelope plus a DB dump cannot name the sender from core bytes, and legacy v1 still decrypts. Remaining for verified: the relay does not yet accept/store v2 opaquely or advertise the capability, Android does not send v2, the MET-05/MET-12 size-class buckets have not been re-measured with the wrapper overhead, and multi-device per-device wrapping is unimplemented. Header wrapping also has no forward secrecy because it uses the long-term identity DH key; document and accept that explicitly."
 waiver_reason = ""
 waiver_expires = ""
 

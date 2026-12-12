@@ -65,6 +65,7 @@ of the same facts.
 | PQXDH ciphersuite | `2` (`SYNA_HYBRID_1`, `0x0002`) | X25519 + ML-KEM-768 KEM, Ed25519 signatures. Capability-gated spike; not a default. | `SUITE_HYBRID` in `core/src/envelope.rs` |
 | Reserved suite | `3` | Hybrid KEM plus ML-DSA-65 composite signatures. Rejected until implemented. | `SUITE_HYBRID_PQ_SIGNATURES` in `core/src/capability.rs` |
 | Protocol generation | `v0.1.2` | A prekey/SPK behaviour boundary, not a new envelope. | `current_generation` in `docs/compatibility.toml` |
+| Envelope v2 layout | opt-in | A second outer encoding whose inner header is sealed to the recipient's identity DH key. Requires `header-confidentiality`; never a default. `Header.v` stays `1`. | `EnvelopeV2` in `core/src/envelope.rs` |
 
 The **v0.1.2 generation boundary** changed prekey semantics without changing the
 envelope: relays began requiring signed prekey/profile updates, SPK-only
@@ -74,12 +75,14 @@ suite `1` are unchanged across every listed release. v0.1.0/v0.1.1 are the
 `legacy` generation: wire-compatible with each other, only OPK sessions
 compatible with v0.1.2+, and v0.1.1 is withdrawn for provenance reasons.
 
-Do not describe the generation boundary as an envelope version bump, and do not
-invent a second envelope version for a new feature. A future suite is a new
-`suite` value under envelope `1`; a future incompatible wire layout is the only
-thing that may bump `ENVELOPE_VERSION`, and that requires a new generation row
-in `docs/compatibility.toml`. The machine-readable block below is checked
-against the source by `scripts/check-protocol-docs.py`:
+Do not describe the generation boundary as an envelope version bump. A new suite
+is a new `suite` value under envelope `1`. An incompatible **replacement** for
+the default wire layout is the only thing that may bump `ENVELOPE_VERSION`, and
+that requires a new generation row in `docs/compatibility.toml`. MET-13 adds a
+capability-negotiated **alternative** outer layout (§6.1). It leaves v1 bytes and
+`Header.v` unchanged, is never selected by default, and a v1/v2 mismatch fails
+closed, so it does not bump `ENVELOPE_VERSION`. The machine-readable block below
+is checked against the source by `scripts/check-protocol-docs.py`:
 
 <!-- BEGIN PROTOCOL-VERSIONS -->
 envelope = 1
@@ -943,6 +946,94 @@ not `mid`.
 non-null `sig` and the reserved type 5 when the structural rules pass. The v1 MUST-null
 `sig` and MUST-reject-type-5 rules in this section are not enforced yet; this is a known
 implementation gap.
+
+### 6.1 Envelope v2: recipient-wrapped header (MET-13, capability-gated)
+
+Envelope v2 is an **alternative outer encoding**, not a replacement and not a
+default. A sender emits it only when both peers negotiated
+`header-confidentiality` (bit 5). `Header.v` stays `1`: the sealed inner header
+is the unchanged v1 `Header`, so the ratchet reads exactly the same fields after
+the header is opened. A v1-only peer never receives v2, and a v1/v2 mismatch
+fails closed.
+
+```
+routing = {
+  1: mailbox: bstr16,      ; recipient Syna ID (relay routing)
+  2: message_id: bstr16,   ; random per-envelope ID (idempotency)
+  3: size_class: uint,     ; padding bucket for ciphertext, in bytes
+  4: expires_at: uint      ; relay expiry hint, Unix ms; 0 = relay default
+}
+wrapped = {
+  1: ephemeral_public: bstr32,
+  2: nonce: bstr12,
+  3: ciphertext_and_tag: bstr   ; padded Header under AES-256-GCM
+}
+EnvelopeV2 = { 1: routing, 2: wrapped, 3: ciphertext: bstr }
+```
+
+**Sealing.** The header plaintext is `canonical_cbor(Header)` followed by zero
+padding and a four-byte big-endian `pad_len`, padded to the next multiple of 64
+bytes. A fresh X25519 ephemeral key is generated per envelope:
+
+```
+ss  = X25519(ephemeral_sk, recipient_identity_dh_pk)
+key = HKDF-SHA256(salt = none,
+                  ikm  = ss,
+                  info = DS("Syna/v0.1/envelope-header",
+                            ephemeral_pk || recipient_identity_dh_pk),
+                  32)
+AAD = DS("Syna/v0.1/envelope-header-aad", canonical_cbor(routing))
+wrapped.ciphertext_and_tag = AES-256-GCM(key, nonce, padded_header, AAD)
+```
+
+The AAD binds the routing prefix, so a relay cannot swap `mailbox`,
+`message_id`, `size_class`, or `expires_at` between envelopes. Opening also
+requires `decrypted_header.rid == routing.mailbox` and
+`decrypted_header.mid == routing.message_id`; a mismatch is rejected. The body
+AEAD is unchanged: `AAD = DS("Syna/v0.1/envelope-aad",
+canonical_cbor(decrypted_header))`, so the body remains bound to the full header
+and, transitively, to the routing prefix.
+
+**Size class.** `size_class` is the smallest protocol padding bucket that holds
+`ciphertext` (see `core/src/padding.rs`). A parser rejects a value that does not
+equal the bucket for the ciphertext length, so the relay's quota class cannot be
+inconsistent with the stored bytes. The header is padded per 64-byte class;
+header length still reveals the coarse header class (a SESSION_INIT header is
+larger than a ratchet header), which is recorded as residual metadata.
+
+**Capability and downgrade rules.**
+
+- `initiate_envelope_v2` and `accept_envelope_v2` require
+  `CAPABILITY_HEADER_CONFIDENTIALITY`; without it they fail with
+  `header-confidentiality is not negotiated` and do not fall back to v1.
+- A v2 session (`Session::header_confidentiality() == true`) accepts only
+  `EnvelopeV2` and emits only v2. A v1 session accepts only `Envelope` and
+  emits only v1. Either mismatch is `EnvelopeVersionMismatch`.
+- A v2 envelope does not parse as a v1 `Envelope` (the outer shape differs), and
+  a v1 envelope does not parse as `EnvelopeV2`. Re-encoding one as the other is
+  rejected.
+- The setting is fixed at session creation and serialized with the ratchet
+  state (session-state key 19, additive; v1 state bytes are unchanged). There is
+  no per-message toggle.
+- The relay MUST NOT downgrade or rewrite a v2 envelope. A stripped capability
+  is detectable only by the peer checkpoint/gossip controls; the core refuses
+  the downgrade at the session boundary in the meantime.
+
+**What the relay still sees.** Recipient mailbox, the opaque random
+`message_id`, the ciphertext size class, `expires_at`, receive timing, and the
+connection IP. It does **not** see the sender or recipient device, timestamp,
+session ID, ratchet public key/counters, group fields, or message kind from the
+header. The body and header are both unreadable. Header wrapping uses the
+recipient's long-term identity DH key, so the header has **no forward secrecy**;
+the body keeps the ratchet's forward secrecy. Multi-device would require
+per-device wrapping and is not implemented.
+
+**Migration.** v1 remains the default and stays byte-for-byte identical. The
+relay must accept and store v2 opaquely, and clients must add the capability
+only after that deployment. Legacy v1 envelopes keep decrypting for the
+documented sunset window; stored v1 bytes are never rewritten. Relay and
+Android wiring, the size-class re-measurement in §12, and multi-device wrapping
+remain open (MET-13 is `implemented`, not `verified`).
 
 **Payload dispatch.** For `t = 2`, `3`, or `4`, `ct` decrypts to a padded `Payload`. The
 payload union carries an explicit type tag inside the AEAD plaintext; receivers MUST NOT
