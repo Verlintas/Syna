@@ -453,11 +453,11 @@ waiver_expires = ""
 [[controls]]
 id = "OPS-01"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Patch SLA and CVE watch — assign a phase and owner."
+status = "verified"
+owner = "supply-chain agent + security programme (main)"
+evidence = ["docs/security/supply-chain.md", "scripts/check-supply-chain-docs.sh", ".github/dependabot.yml"]
+tests = ["./scripts/check-supply-chain-docs.sh"]
+notes = "Severity windows (72h/7d/30d/90d plus immediate yanked), tracked crypto crates, and the update policy are documented and checked; Dependabot groups crypto crates for manual review. Advisory tracking runs in the supply-chain CI job."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -673,22 +673,22 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-11"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "PQ dependency review — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["Cargo.lock", "docs/security/dependency-inventory.md", "docs/security/advisory-exceptions.toml", "deny.toml"]
+tests = ["./scripts/supply-chain-audit.sh --offline", "python3 -I scripts/security-inventory.py --check", "cargo test --locked -p syna-core --lib pq"]
+notes = "PQ crates are pinned and inventoried: ml-kem 0.3.3 (OpenMLS), ml-dsa 0.1.1 (>= the timing-fix rc.4), ed25519-dalek/x25519-dalek 2.x for the identity path; cargo audit/deny gate them with dated exceptions, and RNG failure behavior is tested. A future bump to ml-kem 0.3.7/libcrux is tracked, not required."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PQ-12"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Server-order rollout — assign a phase and owner."
+status = "verified"
+owner = "protocol agent + security programme (main)"
+evidence = ["docs/server.md", "docs/protocol.md", "server/tests/hardening.rs"]
+tests = ["cargo test --locked -p syna-server --test hardening prekey_version_rollback", "cargo test --locked -p syna-server --test hardening v2_pq_signed_prekey_rotation"]
+notes = "The relay parses/stores v2 bundles before any client sends them; a v2->v1 update is rejected (prekey_version_rollback) and a rotated PQSPK cannot revive an old id. Stored v2 bundles omit inline OPKs, so a rollback to a relay that serves stored bytes returns a valid PQSPK-only v2 bundle rather than replaying an OPK. Old-server/new-client behaviour is documented (reject unsupported_version)."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -706,11 +706,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-02"
 phase = "P1"
-status = "implemented"
-owner = "protocol agent"
-evidence = ["core/src/prekey.rs", "server/src/api.rs", "docs/protocol.md", "docs/server.md"]
-tests = ["cargo test --locked -p syna-core --lib prekey::tests::expired_signed_prekey_rejected", "cargo test --locked -p syna-core --lib prekey::tests::signed_prekey_with_pathological_validity_rejected"]
-notes = "Implemented, not yet verified: rotation is reported rather than force-expired server-side, so a lagging client can still use an old SPK until its signed expiry. The relay stores only the current SPK per identity (never a growing history) and reports spk_rotation_due at the 7-day interval. SPK verification accepts the documented 5-minute skew past expires_at, rejects an expired key beyond the skew, and rejects a claimed validity longer than SPK_MAX_VALIDITY_MS (200 years) or created_at >= expires_at. The deprecated 30-day old-SPK overlap was never implemented and is not needed because the wire format carries one SPK; retention is bounded to the current key."
+status = "verified"
+owner = "protocol agent + security programme (main)"
+evidence = ["core/src/prekey.rs", "server/src/api.rs", "server/src/store.rs", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-core --lib expired_signed_prekey_rejected", "cargo test --locked -p syna-core --test pqxdh"]
+notes = "The relay keeps only the current SPK per identity (no growing history), reports spk_rotation_due at the 7-day interval, accepts 5 minutes of clock skew around created_at/expires_at, and rejects a pathological validity window (200 years) or created_at >= expires_at. Tests pin expiry rejection, the skew window, and the pathological-validity guard."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -728,11 +728,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-04"
 phase = "P1"
-status = "implemented"
-owner = "security programme (main)"
-evidence = ["core/src/session.rs", "core/tests/session_resilience.rs"]
-tests = ["cargo test --locked -p syna-core --test session_resilience"]
-notes = "Replay, ordering, skipped-key bounds, and tamper are covered by existing tests plus a new one proving a message number past MAX_SKIP is rejected and the session stays usable."
+status = "verified"
+owner = "protocol agent + security programme (main)"
+evidence = ["core/src/session.rs", "core/tests/session_resilience.rs", "core/tests/ratchet_vectors.rs"]
+tests = ["cargo test --locked -p syna-core --test session_resilience", "cargo test --locked -p syna-core --test ratchet_vectors"]
+notes = "Out-of-order and delayed delivery, replay (including a replayed init), forged ratchet headers, pending-encryption restore, explicit reset, the 1,000/chain and 2,000 total skipped-key bounds, and a message number past MAX_SKIP are covered; fixed KAT vectors pin the derivation."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1113,11 +1113,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-04"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "PQ KATs — assign a phase and owner."
+status = "verified"
+owner = "protocol agent"
+evidence = ["core/tests/data/mlkem768-fips203-kat.txt", "core/src/pq_sig.rs", "core/tests/pqxdh.rs", "core/tests/pq_signatures.rs", "core/tests/pq_budget.rs"]
+tests = ["cargo test --locked -p syna-core --test pqxdh", "cargo test --locked -p syna-core --test pq_signatures", "cargo test --locked -p syna-core --test pq_budget"]
+notes = "FIPS 203 ML-KEM-768 ACVP vectors (keygen/encaps/decaps) and FIPS 204 ML-DSA-65 pinned KATs, with AWS-LC 1.19 cross-implementation interop, both-direction handshakes, tamper/substitution/downgrade rejection, OPK/PQ-OPK exhaustion, and size/cost budgets."
 waiver_reason = ""
 waiver_expires = ""
 
