@@ -911,7 +911,10 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
 
         CREATE TABLE IF NOT EXISTS opk_state (
             syna_id TEXT PRIMARY KEY,
-            max_claimed_id INTEGER NOT NULL DEFAULT 0
+            max_claimed_id INTEGER NOT NULL DEFAULT 0,
+            -- PQXDH one-time prekeys use the same claim watermark pattern but a
+            -- disjoint id namespace (bit 31 set), so they get their own column.
+            pq_max_claimed_id INTEGER NOT NULL DEFAULT 0
         ) STRICT;
 
         -- Server-side one-time-prekey pool. A row is handed to exactly one
@@ -926,6 +929,32 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL,
             PRIMARY KEY (syna_id, prekey_id)
+        ) STRICT;
+
+        -- PQXDH one-time-prekey pool (PQ-03). Same one-shot claim semantics as
+        -- `one_time_prekeys`; ids have bit 31 set and never collide with a PQ
+        -- signed-prekey id. Rows are relay-stamped and expire after the same
+        -- 90-day unused TTL as classical OPKs.
+        CREATE TABLE IF NOT EXISTS pq_one_time_prekeys (
+            syna_id TEXT NOT NULL,
+            prekey_id INTEGER NOT NULL,
+            pubkey BLOB NOT NULL,
+            signature BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            PRIMARY KEY (syna_id, prekey_id)
+        ) STRICT;
+
+        -- The one current PQ signed prekey (PQSPK) per identity. A v2 bundle
+        -- always carries a PQSPK, but the relay mirrors it here so expiry,
+        -- rotation, and identity deletion have an explicit row to account for.
+        CREATE TABLE IF NOT EXISTS pq_signed_prekeys (
+            syna_id TEXT PRIMARY KEY,
+            prekey_id INTEGER NOT NULL,
+            pubkey BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            signature BLOB NOT NULL
         ) STRICT;
 
         -- Identity avatars. Rows with a NULL `committed_at` are uploaded but not
@@ -1298,6 +1327,13 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         &connection,
         "opk_state",
         "max_claimed_id",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    // PQXDH one-time prekeys gained their own claim watermark in PQ-03.
+    ensure_column(
+        &connection,
+        "opk_state",
+        "pq_max_claimed_id",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
     ensure_column(&connection, "avatars", "size", "INTEGER NOT NULL DEFAULT 0")?;
@@ -3459,10 +3495,15 @@ pub(crate) fn setup_code_matches(
 
 /// A servable bundle plus the pool state the caller needs to signal the client.
 pub(crate) struct ServableBundle {
-    /// Canonical bundle bytes with at most one one-time prekey.
+    /// Canonical bundle bytes with at most one one-time prekey of each kind.
     pub bundle: Vec<u8>,
-    /// Unused, unexpired one-time prekeys remaining after this response.
+    /// Unused, unexpired classical one-time prekeys remaining after this response.
     pub remaining_opks: u64,
+    /// Unused, unexpired PQ one-time prekeys remaining after this response.
+    ///
+    /// Always zero for a v1 bundle. A v2 client replenishes its PQ pool from
+    /// this count exactly like a v1 client uses `remaining_opks`.
+    pub remaining_pq_opks: u64,
     /// Signed prekey expiry, or zero when the bundle could not be parsed.
     pub spk_expires_at: u64,
     /// Signed prekey creation time, or zero when it could not be parsed.
@@ -3470,24 +3511,37 @@ pub(crate) struct ServableBundle {
 }
 
 impl ServableBundle {
-    /// Returns the claimed one-time-prekey id, if this response carried one.
+    /// Returns the claimed classical one-time-prekey id, if this response had one.
     pub(crate) fn one_time_prekey_id(&self) -> Option<u32> {
         syna_core::prekey::PreKeyBundle::from_bytes(&self.bundle)
             .ok()
             .and_then(|bundle| bundle.one_time_prekey.map(|prekey| prekey.id))
     }
+
+    /// Returns the claimed PQ one-time-prekey id, if this response had one.
+    pub(crate) fn pq_one_time_prekey_id(&self) -> Option<u32> {
+        syna_core::prekey::PreKeyBundle::from_bytes(&self.bundle)
+            .ok()
+            .and_then(|bundle| bundle.pq_one_time_prekey.map(|prekey| prekey.id))
+    }
 }
 
-/// Returns a bundle with at most one atomically-claimed one-time prekey.
+/// Returns a bundle with at most one atomically-claimed one-time prekey per kind.
 ///
-/// The claim is a single `DELETE ... RETURNING` inside `BEGIN IMMEDIATE`, so
-/// two concurrent senders can never receive the same OPK. An empty pool yields
-/// `opk: null` and a zero `remaining_opks`; the caller decides whether that is
-/// an explicit `prekey_unavailable` or a documented SPK-only fallback.
+/// The claims are single `DELETE ... RETURNING` statements inside one
+/// `BEGIN IMMEDIATE` transaction, so two concurrent senders can never receive
+/// the same classical or PQ OPK. An empty pool yields `opk: null` (and/or
+/// `pq_opk: null`) and a zero remaining count; the caller decides whether that
+/// is an explicit `prekey_unavailable` or a documented last-resort fallback.
 ///
-/// Bundles written before the pool table existed have no rows, so the OPK
+/// Bundles written before the pool tables existed have no rows, so a v1 OPK
 /// embedded in the stored bundle is seeded once (tracked by `opk_state`) and
-/// then claimed normally. Expired rows are swept in the same transaction.
+/// then claimed normally. Expired rows of both pools are swept in the same
+/// transaction.
+///
+/// A v2 bundle is always served as v2: the stored PQ signed prekey is preserved
+/// and only the PQ one-time prekey is taken from its pool. A v2 bundle is never
+/// rewritten as v1, and a v1 bundle never gains PQ fields.
 pub(crate) fn servable_bundle(
     connection: &Connection,
     syna_id: SynaId,
@@ -3511,6 +3565,15 @@ pub(crate) fn servable_bundle(
          )",
         params![id, now_ms as i64, OPK_SWEEP_LIMIT as i64],
     )?;
+    transaction.execute(
+        "DELETE FROM pq_one_time_prekeys
+         WHERE syna_id = ?1 AND rowid IN (
+             SELECT rowid FROM pq_one_time_prekeys
+             WHERE syna_id = ?1 AND expires_at <= ?2
+             LIMIT ?3
+         )",
+        params![id, now_ms as i64, OPK_SWEEP_LIMIT as i64],
+    )?;
 
     let mut parsed = match syna_core::prekey::PreKeyBundle::from_bytes(&stored) {
         Ok(parsed) => parsed,
@@ -3521,11 +3584,13 @@ pub(crate) fn servable_bundle(
             return Ok(Some(ServableBundle {
                 bundle: stored,
                 remaining_opks: 0,
+                remaining_pq_opks: 0,
                 spk_expires_at: 0,
                 spk_created_at: 0,
             }));
         }
     };
+    let is_v2 = parsed.is_pqxdh();
 
     let seeded: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM opk_state WHERE syna_id = ?1",
@@ -3548,6 +3613,50 @@ pub(crate) fn servable_bundle(
         )?;
     }
 
+    let claimed = claim_one_time_prekey(&transaction, &id, now_ms)?;
+    let pq_claimed = if is_v2 {
+        claim_pq_one_time_prekey(&transaction, &id, now_ms)?
+    } else {
+        None
+    };
+    let remaining_opks: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM one_time_prekeys WHERE syna_id = ?1 AND expires_at > ?2",
+        params![id, now_ms as i64],
+        |row| row.get(0),
+    )?;
+    let remaining_pq_opks: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM pq_one_time_prekeys WHERE syna_id = ?1 AND expires_at > ?2",
+        params![id, now_ms as i64],
+        |row| row.get(0),
+    )?;
+    transaction.commit()?;
+
+    parsed.one_time_prekey = claimed.map(one_time_prekey_from_row).transpose()?;
+    if is_v2 {
+        // The stored v2 form has no inline PQ-OPK; replacing key 9 with the
+        // atomic claim also stops a raw bundle's key from being served twice.
+        parsed.pq_one_time_prekey = pq_claimed.map(pq_one_time_prekey_from_row).transpose()?;
+    }
+    let bundle = parsed.to_bytes().unwrap_or(stored);
+    Ok(Some(ServableBundle {
+        bundle,
+        remaining_opks: u64::try_from(remaining_opks).unwrap_or(u64::MAX),
+        remaining_pq_opks: u64::try_from(remaining_pq_opks).unwrap_or(u64::MAX),
+        spk_expires_at: parsed.signed_prekey.expires_at,
+        spk_created_at: parsed.signed_prekey.created_at,
+    }))
+}
+
+/// One claimed pooled prekey row: `(prekey_id, pubkey, signature)`.
+type ClaimedPrekey = (i64, Vec<u8>, Vec<u8>);
+
+/// Atomically claims the oldest unexpired classical OPK and advances the
+/// claim watermark so a re-upload can never make the id claimable again.
+fn claim_one_time_prekey(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+    now_ms: u64,
+) -> Result<Option<ClaimedPrekey>, StoreError> {
     let claimed = transaction
         .query_row(
             "DELETE FROM one_time_prekeys
@@ -3576,28 +3685,66 @@ pub(crate) fn servable_bundle(
             params![id, prekey_id],
         )?;
     }
-    let remaining_opks: i64 = transaction.query_row(
-        "SELECT COUNT(*) FROM one_time_prekeys WHERE syna_id = ?1 AND expires_at > ?2",
-        params![id, now_ms as i64],
-        |row| row.get(0),
-    )?;
-    transaction.commit()?;
+    Ok(claimed)
+}
 
-    parsed.one_time_prekey = match claimed {
-        Some((prekey_id, pubkey, signature)) => Some(syna_core::prekey::OneTimePreKey {
-            id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
-            public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
-            signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
-        }),
-        None => None,
-    };
-    let bundle = parsed.to_bytes().unwrap_or(stored);
-    Ok(Some(ServableBundle {
-        bundle,
-        remaining_opks: u64::try_from(remaining_opks).unwrap_or(u64::MAX),
-        spk_expires_at: parsed.signed_prekey.expires_at,
-        spk_created_at: parsed.signed_prekey.created_at,
-    }))
+/// Atomically claims the oldest unexpired PQ-OPK and advances the PQ watermark.
+fn claim_pq_one_time_prekey(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+    now_ms: u64,
+) -> Result<Option<ClaimedPrekey>, StoreError> {
+    let claimed = transaction
+        .query_row(
+            "DELETE FROM pq_one_time_prekeys
+             WHERE syna_id = ?1 AND prekey_id = (
+                 SELECT prekey_id FROM pq_one_time_prekeys
+                 WHERE syna_id = ?1 AND expires_at > ?2
+                 ORDER BY prekey_id ASC
+                 LIMIT 1
+             )
+             RETURNING prekey_id, pubkey, signature",
+            params![id, now_ms as i64],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((prekey_id, _, _)) = &claimed {
+        transaction.execute(
+            "INSERT INTO opk_state (syna_id, pq_max_claimed_id) VALUES (?1, ?2)
+             ON CONFLICT(syna_id) DO UPDATE SET
+                 pq_max_claimed_id = max(pq_max_claimed_id, excluded.pq_max_claimed_id)",
+            params![id, prekey_id],
+        )?;
+    }
+    Ok(claimed)
+}
+
+fn one_time_prekey_from_row(
+    row: ClaimedPrekey,
+) -> Result<syna_core::prekey::OneTimePreKey, StoreError> {
+    let (prekey_id, pubkey, signature) = row;
+    Ok(syna_core::prekey::OneTimePreKey {
+        id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
+        public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
+        signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
+    })
+}
+
+fn pq_one_time_prekey_from_row(
+    row: ClaimedPrekey,
+) -> Result<syna_core::prekey::PqOneTimePreKey, StoreError> {
+    let (prekey_id, pubkey, signature) = row;
+    Ok(syna_core::prekey::PqOneTimePreKey {
+        id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
+        public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
+        signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
+    })
 }
 
 /// Inserts one uploaded or seeded one-time prekey, bounded by
@@ -3744,6 +3891,173 @@ pub(crate) fn reset_opk_served(connection: &Connection, syna_id: SynaId) -> Resu
     )?;
     transaction.commit()?;
     Ok(())
+}
+
+/// Stores (or rotates) the one current PQ signed prekey for an identity.
+///
+/// A v2 bundle carries exactly one PQSPK and the relay keeps only that row;
+/// there is no history. The id namespace is the caller's responsibility to
+/// verify (`PqSignedPreKey::verify` rejects a one-time id).
+pub(crate) fn store_pq_signed_prekey(
+    connection: &Connection,
+    syna_id: SynaId,
+    prekey: &syna_core::prekey::PqSignedPreKey,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO pq_signed_prekeys
+            (syna_id, prekey_id, pubkey, created_at, expires_at, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(syna_id) DO UPDATE SET
+            prekey_id = excluded.prekey_id,
+            pubkey = excluded.pubkey,
+            created_at = excluded.created_at,
+            expires_at = excluded.expires_at,
+            signature = excluded.signature",
+        params![
+            syna_id.to_hex(),
+            i64::from(prekey.id),
+            prekey.public.as_slice(),
+            i64::try_from(prekey.created_at).unwrap_or(i64::MAX),
+            i64::try_from(prekey.expires_at).unwrap_or(i64::MAX),
+            prekey.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// One stored PQSPK row: `(prekey_id, pubkey, created_at, expires_at, signature)`.
+type StoredPqSignedRow = (i64, Vec<u8>, i64, i64, Vec<u8>);
+
+/// Returns the current PQ signed prekey mirror, if one was stored.
+pub(crate) fn pq_signed_prekey(
+    connection: &Connection,
+    syna_id: SynaId,
+) -> Result<Option<syna_core::prekey::PqSignedPreKey>, StoreError> {
+    let row: Option<StoredPqSignedRow> = connection
+        .query_row(
+            "SELECT prekey_id, pubkey, created_at, expires_at, signature
+             FROM pq_signed_prekeys WHERE syna_id = ?1",
+            params![syna_id.to_hex()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((prekey_id, pubkey, created_at, expires_at, signature)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(syna_core::prekey::PqSignedPreKey {
+        id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
+        public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
+        created_at: u64::try_from(created_at).map_err(|_| StoreError::Conflict)?,
+        expires_at: u64::try_from(expires_at).map_err(|_| StoreError::Conflict)?,
+        signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
+    }))
+}
+
+/// Stores a freshly uploaded batch of PQ one-time prekeys for one identity.
+///
+/// Mirrors [`store_one_time_prekeys`]: the pool is capped at
+/// [`syna_core::prekey::PQ_OPK_MAX_STORED`] rows, excess keys are dropped
+/// oldest-id-first, and an id at or below the PQ claim watermark is ignored so
+/// a claimed key can never become claimable again.
+pub(crate) fn store_pq_one_time_prekeys(
+    connection: &Connection,
+    syna_id: SynaId,
+    prekeys: &[syna_core::prekey::PqOneTimePreKey],
+    now_ms: u64,
+) -> Result<(), StoreError> {
+    if prekeys.is_empty() {
+        return Ok(());
+    }
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    let id = syna_id.to_hex();
+    let last_claimed: i64 = transaction
+        .query_row(
+            "SELECT pq_max_claimed_id FROM opk_state WHERE syna_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let expires_at =
+        i64::try_from(now_ms.saturating_add(syna_core::prekey::OPK_TTL_MS)).unwrap_or(i64::MAX);
+    for prekey in prekeys {
+        if i64::from(prekey.id) <= last_claimed {
+            // Already handed to a sender; never make it claimable again.
+            continue;
+        }
+        transaction.execute(
+            "INSERT INTO pq_one_time_prekeys
+                (syna_id, prekey_id, pubkey, signature, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(syna_id, prekey_id) DO UPDATE SET
+                pubkey = excluded.pubkey,
+                signature = excluded.signature,
+                expires_at = excluded.expires_at",
+            params![
+                id,
+                i64::from(prekey.id),
+                prekey.public.as_slice(),
+                prekey.signature.as_slice(),
+                now_ms as i64,
+                expires_at,
+            ],
+        )?;
+    }
+    // Bounded retention: drop the oldest ids beyond the cap.
+    transaction.execute(
+        "DELETE FROM pq_one_time_prekeys
+         WHERE syna_id = ?1 AND prekey_id NOT IN (
+             SELECT prekey_id FROM pq_one_time_prekeys
+             WHERE syna_id = ?1
+             ORDER BY prekey_id DESC
+             LIMIT ?2
+         )",
+        params![id, syna_core::prekey::PQ_OPK_MAX_STORED as i64],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Removes expired PQ one-time prekeys in one bounded sweep.
+pub(crate) fn sweep_expired_pq_one_time_prekeys(
+    connection: &Connection,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
+    let removed = connection.execute(
+        "DELETE FROM pq_one_time_prekeys WHERE rowid IN (
+             SELECT rowid FROM pq_one_time_prekeys
+             WHERE expires_at <= ?1
+             ORDER BY expires_at ASC
+             LIMIT ?2
+         )",
+        params![now_ms as i64, OPK_SWEEP_LIMIT as i64],
+    )?;
+    Ok(removed)
+}
+
+/// Returns the unused, unexpired PQ one-time-prekey count for one identity.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn pq_one_time_prekey_count(
+    connection: &Connection,
+    syna_id: SynaId,
+    now_ms: u64,
+) -> Result<u64, StoreError> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM pq_one_time_prekeys
+         WHERE syna_id = ?1 AND expires_at > ?2",
+        params![syna_id.to_hex(), now_ms as i64],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
 /// An avatar row.
@@ -3896,12 +4210,18 @@ pub(crate) fn insert_avatar_upload(
 
 /// Replaces an identity bundle and commits its referenced avatar atomically.
 ///
+/// When `pq_signed_prekey` is present (a v2 bundle) the current PQ signed
+/// prekey mirror is updated in the same transaction, so the stored bundle and
+/// the `pq_signed_prekeys` row can never disagree. A v1 update leaves the
+/// mirror untouched; the API rejects a v2-to-v1 downgrade before calling this.
+///
 /// Returns avatar IDs that are no longer referenced and whose files should be
 /// removed best-effort after the commit.
 pub(crate) fn replace_bundle_and_avatar(
     connection: &Connection,
     syna_id: SynaId,
     bundle: &[u8],
+    pq_signed_prekey: Option<&syna_core::prekey::PqSignedPreKey>,
     avatar_id: Option<&str>,
     avatar_hash: Option<&[u8]>,
     now_ms: u64,
@@ -3913,6 +4233,27 @@ pub(crate) fn replace_bundle_and_avatar(
     )?;
     if changed == 0 {
         return Err(StoreError::NotFound);
+    }
+    if let Some(prekey) = pq_signed_prekey {
+        transaction.execute(
+            "INSERT INTO pq_signed_prekeys
+                (syna_id, prekey_id, pubkey, created_at, expires_at, signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(syna_id) DO UPDATE SET
+                prekey_id = excluded.prekey_id,
+                pubkey = excluded.pubkey,
+                created_at = excluded.created_at,
+                expires_at = excluded.expires_at,
+                signature = excluded.signature",
+            params![
+                syna_id.to_hex(),
+                i64::from(prekey.id),
+                prekey.public.as_slice(),
+                i64::try_from(prekey.created_at).unwrap_or(i64::MAX),
+                i64::try_from(prekey.expires_at).unwrap_or(i64::MAX),
+                prekey.signature.as_slice(),
+            ],
+        )?;
     }
     let mut removed = Vec::new();
     if avatar_id.is_none() {
@@ -4138,6 +4479,14 @@ pub(crate) fn delete_identity(
     transaction.execute("DELETE FROM opk_state WHERE syna_id = ?1", params![id])?;
     transaction.execute(
         "DELETE FROM one_time_prekeys WHERE syna_id = ?1",
+        params![id],
+    )?;
+    transaction.execute(
+        "DELETE FROM pq_one_time_prekeys WHERE syna_id = ?1",
+        params![id],
+    )?;
+    transaction.execute(
+        "DELETE FROM pq_signed_prekeys WHERE syna_id = ?1",
         params![id],
     )?;
     transaction.execute(
@@ -7246,7 +7595,9 @@ mod tests {
     use syna_core::group::GroupMember;
     use syna_core::identity::Identity;
     use syna_core::prekey::{
-        OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
+        OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION,
+        PREKEY_BUNDLE_VERSION_V2, PqOneTimePreKeyRecord, PqSignedPreKeyRecord, PreKeyBundle,
+        SignedPreKeyRecord,
     };
 
     /// Builds a signed bundle for tests. Returns the canonical bytes and the
@@ -7668,6 +8019,261 @@ mod tests {
                 .one_time_prekey_id()
                 .is_none()
         );
+    }
+
+    /// Builds a normalized v2 bundle (no inline one-time prekeys) plus the
+    /// identity used to sign additional PQ prekeys and the current PQSPK.
+    fn stored_v2_test_bundle(
+        spk_id: u32,
+        pqspk_id: u32,
+    ) -> (Vec<u8>, Identity, syna_core::prekey::PqSignedPreKey) {
+        let identity = Identity::generate().unwrap();
+        let doc = identity.document("Pool", None, 0, 1).unwrap();
+        let spk = SignedPreKeyRecord::create(&identity, spk_id, 1, 10_000_000).unwrap();
+        let pqspk = PqSignedPreKeyRecord::create(&identity, pqspk_id, 1, 10_000_000).unwrap();
+        let bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION_V2,
+            syna_id: identity.syna_id(),
+            device_id: 0,
+            identity_doc: doc.to_bytes().unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: None,
+            server_id: [9_u8; 16],
+            pq_signed_prekey: Some(pqspk.public.clone()),
+            pq_one_time_prekey: None,
+        };
+        (bundle.to_bytes().unwrap(), identity, pqspk.public.clone())
+    }
+
+    #[test]
+    fn v2_pq_prekey_pool_claims_are_unique_and_bounded() {
+        let mut connection = open(":memory:").unwrap();
+        let id = SynaId::from_bytes([8_u8; 16]);
+        let (stored, identity, pqspk) = stored_v2_test_bundle(1, 1);
+        register(&mut connection, id, &stored, "member", 1).unwrap();
+        store_pq_signed_prekey(&connection, id, &pqspk).unwrap();
+        assert_eq!(
+            pq_signed_prekey(&connection, id).unwrap(),
+            Some(pqspk.clone())
+        );
+
+        let batch: Vec<_> = (0..3)
+            .map(|offset| {
+                PqOneTimePreKeyRecord::create(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | (10 + offset))
+                    .unwrap()
+                    .public
+            })
+            .collect();
+        store_pq_one_time_prekeys(&connection, id, &batch, 20).unwrap();
+        assert_eq!(pq_one_time_prekey_count(&connection, id, 20).unwrap(), 3);
+
+        let mut claimed = Vec::new();
+        for (index, now) in (21..=23).enumerate() {
+            let served = servable_bundle(&connection, id, now).unwrap().unwrap();
+            let bundle = PreKeyBundle::from_bytes(&served.bundle).unwrap();
+            assert_eq!(bundle.version, PREKEY_BUNDLE_VERSION_V2);
+            assert_eq!(bundle.pq_signed_prekey.as_ref(), Some(&pqspk));
+            claimed.push(served.pq_one_time_prekey_id().expect("pooled PQ key"));
+            assert_eq!(served.remaining_pq_opks, 2 - index as u64);
+        }
+        claimed.sort_unstable();
+        assert_eq!(
+            claimed,
+            vec![
+                PQ_ONE_TIME_PREKEY_ID_FLAG | 10,
+                PQ_ONE_TIME_PREKEY_ID_FLAG | 11,
+                PQ_ONE_TIME_PREKEY_ID_FLAG | 12,
+            ]
+        );
+
+        // Exhaustion keeps the v2 shape: PQSPK last resort, never a v1 bundle.
+        let empty = servable_bundle(&connection, id, 30).unwrap().unwrap();
+        let bundle = PreKeyBundle::from_bytes(&empty.bundle).unwrap();
+        assert!(bundle.is_pqxdh());
+        assert!(bundle.pq_signed_prekey.is_some());
+        assert!(bundle.pq_one_time_prekey.is_none());
+        assert_eq!(empty.remaining_pq_opks, 0);
+
+        // A claimed id is never claimable again, even if it is re-uploaded.
+        let replay = [
+            PqOneTimePreKeyRecord::create(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 10)
+                .unwrap()
+                .public,
+        ];
+        store_pq_one_time_prekeys(&connection, id, &replay, 40).unwrap();
+        assert_eq!(pq_one_time_prekey_count(&connection, id, 40).unwrap(), 0);
+
+        // Unused PQ-OPKs expire after the same 90-day unused TTL as v1 OPKs.
+        let expiring = [
+            PqOneTimePreKeyRecord::create(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 40)
+                .unwrap()
+                .public,
+        ];
+        store_pq_one_time_prekeys(&connection, id, &expiring, 50).unwrap();
+        let past_ttl = 50 + syna_core::prekey::OPK_TTL_MS + 1;
+        let served = servable_bundle(&connection, id, past_ttl).unwrap().unwrap();
+        assert!(served.pq_one_time_prekey_id().is_none());
+        assert_eq!(
+            pq_one_time_prekey_count(&connection, id, past_ttl).unwrap(),
+            0
+        );
+        sweep_expired_pq_one_time_prekeys(&connection, past_ttl).unwrap();
+        let remaining: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pq_one_time_prekeys", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn pq_opk_quota_evicts_oldest_ids() {
+        let mut connection = open(":memory:").unwrap();
+        let id = SynaId::from_bytes([9_u8; 16]);
+        let (stored, identity, _pqspk) = stored_v2_test_bundle(1, 1);
+        register(&mut connection, id, &stored, "member", 1).unwrap();
+        let total = u32::try_from(syna_core::prekey::PQ_OPK_MAX_STORED).unwrap() + 5;
+        let batch: Vec<_> = (0..total)
+            .map(|offset| {
+                PqOneTimePreKeyRecord::create(
+                    &identity,
+                    PQ_ONE_TIME_PREKEY_ID_FLAG | (1_000 + offset),
+                )
+                .unwrap()
+                .public
+            })
+            .collect();
+        store_pq_one_time_prekeys(&connection, id, &batch, 10).unwrap();
+        assert_eq!(
+            pq_one_time_prekey_count(&connection, id, 10).unwrap(),
+            u64::try_from(syna_core::prekey::PQ_OPK_MAX_STORED).unwrap()
+        );
+        // Oldest-id eviction keeps the newest 200 ids and drops the first five.
+        let first = servable_bundle(&connection, id, 11).unwrap().unwrap();
+        assert_eq!(
+            first.pq_one_time_prekey_id(),
+            Some(PQ_ONE_TIME_PREKEY_ID_FLAG | 1_005)
+        );
+        assert_eq!(
+            first.remaining_pq_opks,
+            u64::try_from(syna_core::prekey::PQ_OPK_MAX_STORED - 1).unwrap()
+        );
+    }
+
+    #[test]
+    fn concurrent_pq_opk_claims_are_unique() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("syna.db");
+        let path = path.to_str().unwrap();
+        {
+            let mut connection = open(path).unwrap();
+            let id = SynaId::from_bytes([10_u8; 16]);
+            let (stored, identity, pqspk) = stored_v2_test_bundle(1, 1);
+            register(&mut connection, id, &stored, "member", 1).unwrap();
+            store_pq_signed_prekey(&connection, id, &pqspk).unwrap();
+            let batch: Vec<_> = (0..40)
+                .map(|offset| {
+                    PqOneTimePreKeyRecord::create(
+                        &identity,
+                        PQ_ONE_TIME_PREKEY_ID_FLAG | (100 + offset),
+                    )
+                    .unwrap()
+                    .public
+                })
+                .collect();
+            store_pq_one_time_prekeys(&connection, id, &batch, 10).unwrap();
+        }
+
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next_id = AtomicUsize::new(0);
+        let claimed = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..32 {
+                scope.spawn(|| {
+                    let connection = open_replica(path).unwrap();
+                    let id = SynaId::from_bytes([10_u8; 16]);
+                    let index = next_id.fetch_add(1, Ordering::SeqCst);
+                    let served = servable_bundle(&connection, id, 100).unwrap().unwrap();
+                    if let Some(prekey_id) = served.pq_one_time_prekey_id() {
+                        claimed.lock().unwrap().push((prekey_id, index));
+                    }
+                });
+            }
+        });
+        let claimed = claimed.into_inner().unwrap();
+        assert_eq!(claimed.len(), 32, "every racer must win exactly one PQ key");
+        let mut ids: Vec<u32> = claimed.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 32, "no PQ-OPK may be handed out twice");
+    }
+
+    #[test]
+    fn pq_signed_prekey_mirror_keeps_only_the_current_generation() {
+        let mut connection = open(":memory:").unwrap();
+        let id = SynaId::from_bytes([13_u8; 16]);
+        let (stored, identity, first) = stored_v2_test_bundle(1, 1);
+        register(&mut connection, id, &stored, "member", 1).unwrap();
+        store_pq_signed_prekey(&connection, id, &first).unwrap();
+        let second = PqSignedPreKeyRecord::create(&identity, 2, 2, 10_000_000)
+            .unwrap()
+            .public;
+        store_pq_signed_prekey(&connection, id, &second).unwrap();
+        assert_eq!(pq_signed_prekey(&connection, id).unwrap(), Some(second));
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pq_signed_prekeys", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 1, "only the current PQSPK is retained");
+    }
+
+    #[test]
+    fn v2_bundle_is_never_served_as_v1() {
+        let mut connection = open(":memory:").unwrap();
+        let id = SynaId::from_bytes([11_u8; 16]);
+        let (stored, _identity, _pqspk) = stored_v2_test_bundle(1, 1);
+        register(&mut connection, id, &stored, "member", 1).unwrap();
+        let served = servable_bundle(&connection, id, 10).unwrap().unwrap();
+        let served_bundle = PreKeyBundle::from_bytes(&served.bundle).unwrap();
+        assert_eq!(served_bundle.version, PREKEY_BUNDLE_VERSION_V2);
+        assert!(served_bundle.is_pqxdh());
+        assert!(served_bundle.pq_signed_prekey.is_some());
+        // The stored form itself is v2 even with an empty pool.
+        let stored_again = bundle(&connection, id).unwrap().unwrap();
+        let stored_bundle = PreKeyBundle::from_bytes(&stored_again).unwrap();
+        assert_eq!(stored_bundle.version, PREKEY_BUNDLE_VERSION_V2);
+        assert!(stored_bundle.pq_one_time_prekey.is_none());
+        assert!(
+            stored_bundle.one_time_prekey.is_none(),
+            "a rollback must not replay a classical OPK either"
+        );
+    }
+
+    #[test]
+    fn identity_deletion_removes_pq_prekeys() {
+        let mut connection = open(":memory:").unwrap();
+        let id = SynaId::from_bytes([12_u8; 16]);
+        let (stored, identity, pqspk) = stored_v2_test_bundle(1, 1);
+        register(&mut connection, id, &stored, "member", 1).unwrap();
+        store_pq_signed_prekey(&connection, id, &pqspk).unwrap();
+        let batch = [
+            PqOneTimePreKeyRecord::create(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2)
+                .unwrap()
+                .public,
+        ];
+        store_pq_one_time_prekeys(&connection, id, &batch, 10).unwrap();
+        assert!(pq_signed_prekey(&connection, id).unwrap().is_some());
+
+        delete_identity(&mut connection, id, &[0xAA_u8; 32], 60).unwrap();
+        assert!(pq_signed_prekey(&connection, id).unwrap().is_none());
+        assert_eq!(pq_one_time_prekey_count(&connection, id, 60).unwrap(), 0);
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pq_one_time_prekeys", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[test]
@@ -8093,6 +8699,7 @@ mod tests {
                 .unwrap()
         };
         assert!(columns.iter().any(|column| column == "max_claimed_id"));
+        assert!(columns.iter().any(|column| column == "pq_max_claimed_id"));
         let served = servable_bundle(&connection, id, 10).unwrap().unwrap();
         assert!(served.one_time_prekey_id().is_none());
         // A fresh batch is still claimable after the upgrade.
@@ -9385,6 +9992,7 @@ mod tests {
             &connection,
             owner,
             b"new bundle",
+            None,
             Some(committed_user),
             Some(&committed_hash),
             now + 1,

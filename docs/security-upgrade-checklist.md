@@ -110,12 +110,20 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   Acceptance: ML-KEM-768 KATs; both-direction init; tampered ct/ek/id rejects;
   OPK and PQ-OPK exhaustion paths; last-resort key rotation; v1↔v2 matrix; no
   silent fallback after a v2 session is established.
-- [ ] **PQ-03 PQ prekeys and server ordering.** Server must parse/store v2
+- [x] **PQ-03 PQ prekeys and server ordering.** Server must parse/store v2
   bundles **before** clients ship; add PQ prekey IDs, signatures, quotas,
   replenishment, and expiry. Do not duplicate KEM implementations across core
   and server. Coordinate with PRO-01 atomic OPK pool.
   Acceptance: fetch/replenish/expiry tests; old bundle rejection rules;
   migration ordering documented.
+  Landed: the relay verifies/stores/serves v2 bundles using core types only
+  (`PqSignedPreKey`, `PqOneTimePreKey`), keeps one current PQSPK plus a
+  200-key/90-day PQ-OPK pool with a `DELETE … RETURNING` claim and claim
+  watermark, reports `remaining_pq_opks`/`pq_replenish`, refuses v2→v1
+  downgrades, and stores v2 without inline one-time prekeys so a rollback serves
+  a valid last-resort v2 bundle. Server-before-client ordering and rollback are
+  documented in `docs/server.md`. Remaining for `verified`: Android/FFI
+  end-to-end and a live rollback drill.
 - [ ] **PQ-04 PQ identity and signatures (Ed25519 + ML-DSA-65).** Identity doc
   v2 carries both public keys and **both** signatures; cross-bind both keys in
   both signed payloads so an attacker cannot strip one. Keep the Syna ID
