@@ -387,11 +387,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-08"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Group/profile metadata minimization — assign a phase and owner."
+status = "implemented"
+owner = "metadata agent"
+evidence = ["server/src/api/avatars.rs", "server/src/api/server_avatars.rs", "server/src/api.rs", "server/src/store.rs", "server/tests/avatars.rs", "server/tests/groups.rs", "server/tests/log_redaction.rs", "server/AVATARS.md", "docs/groups.md", "docs/server.md", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-server --lib api::avatars::tests", "cargo test --locked -p syna-server --lib store::tests::", "cargo test --locked -p syna-server --test avatars", "cargo test --locked -p syna-server --test groups", "cargo test --locked -p syna-server --test log_redaction"]
+notes = "Implemented, not verified. Uploads (identity/group/server) are container-sanitized before hashing and storing: JPEG APP1/APP3-APP15/COM (EXIF/XMP/IPTC/comments), PNG eXIf/tEXt/zTXt/iTXt/tIME, and WebP EXIF/XMP are dropped while JPEG APP0 (JFIF), APP2 (ICC), and pixel data are copied without re-encoding; a file with no removable metadata is byte-identical so the upload/hash contract is unchanged for clients that strip locally. Identity avatar fetch now requires the owner, a live group co-member, or a retained envelope exchange (other callers get the same 404 as an unknown avatar), and group avatar fetch remains member-only (404 for non-members and other groups). The owner /v1/members directory returns only syna_id, role, and created_at. Group event history is bounded to the newest 1,000 events and 30 days; the current signed state is never pruned, and the owner-visible view no longer reads identity documents. Logs already identify groups/avatars only through per-boot log_id, and the log-redaction test now includes group and server profile names. Remaining for verified: the unencrypted signed GroupMembership still needs a plaintext groups.name/avatar_id mirror because GET /v1/groups and invite redemption return the current name to wire-compatible clients; the mirror has no index, is never logged, and is never returned to a non-member. Removing it is a protocol change. The relay can still infer a contact/co-membership relation from envelope and group rows, and a brand-new contact sees the glyph until the first message or shared group."
 waiver_reason = ""
 waiver_expires = ""
 

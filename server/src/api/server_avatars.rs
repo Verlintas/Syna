@@ -5,7 +5,8 @@
 //! avatar currently committed by the signed profile.
 
 use super::avatars::{
-    MAX_AVATAR_BYTES, avatar_path, remove_avatar_files, sniff_image_mime, write_avatar_file,
+    MAX_AVATAR_BYTES, avatar_path, remove_avatar_files, sniff_image_mime, strip_image_metadata,
+    write_avatar_file,
 };
 use super::server_profile::ensure_server_profile;
 use super::{ApiError, AppState, authenticate_bearer, hex_encode, now_ms};
@@ -54,6 +55,8 @@ pub(super) async fn upload_server_avatar(
     let mime = sniff_image_mime(&body).ok_or_else(|| {
         ApiError::bad_request("invalid_avatar", "avatar must be JPEG, PNG, or WebP")
     })?;
+    let image = strip_image_metadata(mime, &body);
+    let body = image.bytes;
     state.ensure_disk_space()?;
     {
         let db = state.db()?;
@@ -81,6 +84,7 @@ pub(super) async fn upload_server_avatar(
     tracing::debug!(
         avatar = %log_id(&avatar_id),
         bytes = body.len(),
+        metadata_stripped = image.stripped,
         "stored server avatar"
     );
     Ok(Json(ServerAvatarResponse {

@@ -145,9 +145,14 @@ future features MUST NOT inherit these claims without review.
   retain content. The server can expire queued ciphertext but cannot recall delivered
   copies. Burn receipts are a coordination mechanism, not proof of deletion.
 - **Avatars and server profile.** User, group, and server avatars are server-visible
-  metadata in v1; the server can read and serve them. Server badges are signed
-  attestations from pinned issuer keys, but they are trust signals, not proof that a
-  server is honest, secure, or well moderated. A malicious or compromised server can
+  metadata in v1; the server can read and serve them. The relay strips common container
+  metadata (EXIF/XMP/IPTC/comments and PNG/WebP equivalents) before storing an upload, but
+  this is not a content-safety or anonymity guarantee. Identity avatars are served only to
+  the owner, a shared live-group member, or a retained envelope contact, which stops
+  unrelated members from confirming a Syna ID and reading its picture; the relay still sees
+  those relations. Group and server avatar names/bytes remain server-visible. Server badges
+  are signed attestations from pinned issuer keys, but they are trust signals, not proof
+  that a server is honest, secure, or well moderated. A malicious or compromised server can
   still display misleading UI to its own users.
 - **Coercion.** There is no duress mode, hidden volume, or deniability claim. An optional
   user-initiated panic wipe may destroy local keys/history in a later milestone, but it
@@ -483,7 +488,15 @@ metadata-free. The residual risks a reviewer must keep in view:
 - **Membership visibility.** MLS groups fan out through the relay, so the relay
   sees the exact recipient set per message, the roster, group name/avatar, and
   fan-out counts. Full membership hiding (unlinkable or credential-based
-  membership) or per-member fan-out is out of scope (`MET-09`).
+  membership) or per-member fan-out is out of scope (`MET-09`). The v1 signed
+  `GroupMembership` is not encrypted, so the current name/avatar are also in the
+  relay DB (a plaintext mirror for `GET /v1/groups` and invite redemption), with
+  no index and no non-member access; historical rename/avatar events are pruned
+  after 30 days. Removing that mirror needs a protocol change and is the
+  remaining `MET-08` item. Identity avatars are limited to the owner, a shared
+  group member, or a retained envelope contact, but the relay still learns the
+  relation from the same rows; a brand-new contact shows the glyph until the
+  first message or shared group.
 - **Push and presence.** The relay and a UnifiedPush distributor see wake timing
   and frequency, the device endpoint, and connection patterns; the wake body is
   opaque (`{"wake":true}`), not encrypted content. There is no cover traffic by

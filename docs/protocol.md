@@ -1568,16 +1568,19 @@ use a bearer token. The client crops to a square
 before upload and SHOULD strip EXIF/GPS metadata. The server validates the declared type
 and magic bytes, rejects SVG, HTML, and any other media (`415 unsupported_media`), rejects
 an image over 2 MiB (`413 avatar_too_large`), and enforces square dimensions of 64..4096
-pixels per side (Proposed; outside the range is `400 invalid_request`). It stores the
-exact bytes without re-encoding and returns `{avatar_id, avatar_hash, content_type}`,
-where `avatar_id` is a server-issued random 16-byte ID and `avatar_hash` is `H(exact image
-bytes)`. The client MUST verify that the returned hash matches the bytes it uploaded
-before referencing the avatar in a signed profile. `GET /v1/avatars/{id}` requires the
-bearer token, returns the exact bytes with
+pixels per side (Proposed; outside the range is `400 invalid_request`). Before hashing, it
+removes container metadata without re-encoding (JPEG APP1/APP3–APP15/COM, PNG
+`eXIf`/`tEXt`/`zTXt`/`iTXt`/`tIME`, WebP `EXIF`/`XMP`); a clean file is stored byte-for-byte.
+It stores the resulting bytes and returns `{avatar_id, avatar_hash, content_type}`,
+where `avatar_id` is a server-issued random 16-byte ID and `avatar_hash` is `H(stored image
+bytes)`. The client MUST verify that the returned hash matches the bytes it will reference
+(identical to the uploaded bytes when no metadata was removed). `GET /v1/avatars/{id}`
+requires the bearer token, returns the exact bytes with
 the stored `Content-Type` and `ETag: "<avatar_hash hex>"`, supports
 `If-None-Match`/`304`, and sends `Cache-Control: private, max-age=86400` (Proposed).
-There are no blob grants for avatars. Identity avatars are fetchable by any authenticated
-identity that knows the unguessable avatar ID; group avatars are fetchable only by active
+There are no blob grants for avatars. Identity avatars are fetchable only by the owner, a
+shared live-group member, or an identity with a retained envelope exchange; every other
+caller gets `404`. Group avatars are fetchable only by active
 group members; the current server avatar is public via `GET /v1/server/avatar`. Unknown or
 unauthorized IDs return `404 not_found` to avoid an existence oracle. SVG/HTML content is
 never served.

@@ -2651,9 +2651,6 @@ struct ServerMemberResponse {
     syna_id: String,
     role: String,
     created_at: u64,
-    display_name: String,
-    avatar_id: Option<String>,
-    avatar_hash: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -3793,8 +3790,10 @@ async fn create_ban(
     Ok((status, Json(BanResponse { banned: true })))
 }
 
-/// Returns the owner-visible member directory: identifiers, roles, join time,
-/// and signed display metadata. Message content and contact lists are absent.
+/// Returns the owner-visible member directory: identifiers, roles, and join
+/// time only. Message content, contact lists, signed display names, and avatar
+/// references are deliberately absent so the operator console is not a second
+/// place where profile metadata can be browsed or copied.
 async fn list_members(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3802,32 +3801,16 @@ async fn list_members(
     let _caller = authenticate_owner(&state, &headers)?;
     let db = state.db()?;
     let members = store::list_server_members(&db).map_err(ApiError::from_store)?;
-    let mut response = Vec::with_capacity(members.len());
-    for member in members {
-        let bundle = PreKeyBundle::from_bytes(&member.bundle)
-            .map_err(|_| ApiError::internal("stored member bundle is invalid"))?;
-        let document = IdentityDoc::from_bytes(&bundle.identity_doc)
-            .map_err(|_| ApiError::internal("stored member profile is invalid"))?;
-        if document.syna_id().to_hex() != member.syna_id {
-            return Err(ApiError::internal(
-                "stored member identity does not match its row",
-            ));
-        }
-        let (avatar_id, avatar_hash) = document
-            .avatar
-            .as_ref()
-            .map(|avatar| (Some(hex_encode(&avatar.id)), Some(hex_encode(&avatar.hash))))
-            .unwrap_or((None, None));
-        response.push(ServerMemberResponse {
-            syna_id: member.syna_id,
-            role: member.role,
-            created_at: member.created_at,
-            display_name: document.display_name,
-            avatar_id,
-            avatar_hash,
-        });
-    }
-    Ok(Json(ServerMemberListResponse { members: response }))
+    Ok(Json(ServerMemberListResponse {
+        members: members
+            .into_iter()
+            .map(|member| ServerMemberResponse {
+                syna_id: member.syna_id,
+                role: member.role,
+                created_at: member.created_at,
+            })
+            .collect(),
+    }))
 }
 
 async fn list_bans(

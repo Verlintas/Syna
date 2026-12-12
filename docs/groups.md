@@ -285,11 +285,27 @@ GET /v1/groups/{group_id}/avatars/{avatar_id}
 ```
 
 The upload endpoint accepts the owner or an admin. Fetch returns `404` to
-non-members. Upload
-does not delete the previous image; the old file is deleted only after a signed
-state with action `update-avatar` commits the new reference. Clearing uses a
-signed update-avatar event with both avatar fields absent. Clients verify the
-image SHA-256 against the verified group state before displaying it.
+non-members and to a member of a different group, so the endpoint is not a
+membership or existence oracle. Uploads are container-sanitized before hashing
+and storing: JPEG APP1/APP3–APP15/COM segments (EXIF, XMP, IPTC, comments),
+PNG `eXIf`/`tEXt`/`zTXt`/`iTXt`/`tIME` chunks, and WebP `EXIF`/`XMP` chunks are
+removed. Pixel data is copied without re-encoding. A file with no removable
+metadata is stored byte-for-byte, so the returned `avatar_hash` is unchanged for
+clients that already strip locally.
+
+Upload does not delete the previous image; the old file is deleted only after a
+signed state with action `update-avatar` commits the new reference. Clearing
+uses a signed update-avatar event with both avatar fields absent. Clients verify
+the image SHA-256 against the verified group state before displaying it.
+
+**Metadata residual.** `groups.name`, `groups.avatar_id`, and the signed
+membership bytes are relay-visible, and v1 does not encrypt the signed
+`GroupMembership`. The mirror is required by the shipped wire format
+(`GET /v1/groups` returns the name, and invite redemption returns it to a holder
+of the code) and is not indexed. It is never written to logs (verbose group
+lines carry only `log_id(group_id)`), never returned to a non-member, and only
+the current value is kept in the mirror. Removing the plaintext name/avatar
+mirror needs a protocol change and remains tracked as the remaining MET-08 item.
 
 ### Group invite links and join requests
 
@@ -484,9 +500,16 @@ messages sent before the commit.
   admin. Group message storage is the MLS application log; legacy pairwise group
   storage is not a v1 target.
 - The server stores the latest signed state plus a bounded signed event history
-  (newest 1,000 events per group). Clients verify every historical event's
-  signature and actor binding before displaying it.
+  (newest 1,000 events and at most 30 days per group; older rows are pruned on
+  append). The current signed state is never pruned. Clients verify every
+  historical event's signature and actor binding before displaying it, and a
+  client whose cursor fell behind the window resyncs the current state.
 - Group names are signed but server-visible; the server does not log them.
+- Group member lists are returned only to current members: `GET
+  /v1/groups/{gid}`, the event history, the message log, and group avatars all
+  authorize against `group_members`. The owner-visible `/v1/members` directory
+  lists identities, roles, and join times but deliberately omits signed display
+  names and avatar references.
 - Unicode NFC normalization is not enforced because the core crate does not
   currently depend on a normalization library; controls and bidi overrides are
   rejected.

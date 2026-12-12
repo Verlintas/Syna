@@ -612,6 +612,7 @@ POST   /v1/auth
 POST   /v1/setup
 POST   /v1/invites/redeem
 GET    /v1/bans                      (owner)
+GET    /v1/members                   (owner; ids, roles, join times only)
 POST   /v1/bans                      (owner)
 DELETE /v1/bans/{syna_id}            (owner)
 GET    /v1/audit                     (owner; bounded newest-first audit history)
@@ -669,11 +670,21 @@ the signed `avatar_hash`.
 `PUT /v1/groups/{gid}/profile` accepts a signed group profile from an owner/admin, verifies the
 actor's role against the membership mirror, the signature, monotonic `profile_version`, the
 1-64 scalar/256-byte name bounds, and an avatar in group scope, then stores the exact bytes
-and mirrors `groups.name` for admin surfaces. Clients verify group profiles themselves; the
-server mirror is routing/display metadata, not authority. Both profile endpoints return
-`409 profile_conflict` for a stale version, `422 invalid_profile` for bounds, and
-`403 avatar_not_owned`/`422 avatar_hash_mismatch` for a bad avatar reference. Exact profile CBOR
-is protocol-owned.
+and mirrors `groups.name` for the wire-compatible group list. Clients verify group profiles
+themselves; the server mirror is routing/display metadata, not authority. Both profile
+endpoints return `409 profile_conflict` for a stale version, `422 invalid_profile` for
+bounds, and `403 avatar_not_owned`/`422 avatar_hash_mismatch` for a bad avatar reference.
+Exact profile CBOR is protocol-owned.
+
+**Group/profile metadata residual (MET-08).** The shipped signed `GroupMembership` is
+signed but not encrypted, so its name and avatar reference sit in `groups.state`, with a
+plaintext `groups.name`/`groups.avatar_id` mirror because `GET /v1/groups` and invite
+redemption return the current name to wire-compatible clients. That mirror has no index,
+is never logged, and is never returned to a non-member. Historical rename/avatar events are
+pruned with the 30-day event window; the current value stays in the signed state. Removing
+the plaintext mirror needs a protocol change and is the remaining MET-08 item. The
+owner-visible `GET /v1/members` directory returns only `syna_id`, `role`, and `created_at`;
+display names and avatar references stay in the identity document.
 
 **Avatars.** Avatars are **server-visible metadata, not E2EE**. The M1
 implementation currently uses `GET /v1/avatars/{syna_id}/{avatar_id}`,
@@ -684,9 +695,12 @@ image bytes, validates and stores them, and serves them to authenticated clients
 `POST /v1/avatars` accepts `image/jpeg`, `image/png`, or `image/webp` only, at most 2 MiB, square,
 64-4096 px per side; it rejects SVG, HTML, animated images, mismatched magic bytes, trailing
 polyglot data where detectable, and decompression bombs. Validation uses a memory-safe
-decoder with a pixel cap; v1 does not transcode or strip metadata, so clients crop and strip
-EXIF before upload, and the server must not claim images are cleaned. Uploads are bound to
-the authenticated identity and a scope (`identity`, `group`, or `server`); group/server
+decoder with a pixel cap. Before hashing and storing, the relay removes container metadata
+without re-encoding: JPEG APP1/APP3–APP15/COM segments (EXIF, XMP, IPTC, comments), PNG
+`eXIf`/`tEXt`/`zTXt`/`iTXt`/`tIME` chunks, and WebP `EXIF`/`XMP` chunks. APP0 (JFIF),
+APP2 (ICC), and pixel data are preserved. A file with no removable metadata is stored
+byte-for-byte, so a client that already strips EXIF locally still sees the same
+`avatar_hash`. Uploads are bound to the authenticated identity and a scope (`identity`, `group`, or `server`); group/server
 uploads require owner/admin authority at upload time and are re-checked when a signed
 profile references them. The admin listener exposes `POST /v1/admin/avatars` for the Server
 GUI's server-scope uploads; it applies the same validation, records the local-token/remote-key
@@ -704,8 +718,10 @@ and no public/CDN caching. Unknown,
 purged (`deleted`), or unauthorized avatars return `404 avatar_not_found` to avoid an
 existence oracle; `retired` avatars remain fetchable until their cache grace ends. Group
 avatars are visible to active group members, the current server avatar is public, and
-identity avatars are fetchable by authenticated members by unguessable avatar ID so DM
-contacts can render them without a server-wide directory.
+identity avatars are served only to the owner, a live group co-member, or an identity with a
+retained envelope exchange on this relay. Every other authenticated member gets `404`, so the
+endpoint cannot be used to confirm a Syna ID or read a stranger's picture; the relay can
+still infer the contact/co-membership relation from the same envelope and group rows.
 Replacing a profile avatar marks the old image `retired`, keeps it for 30 days for cached
 clients, then GCs it; avatars do not count against the E2EE blob quota but have a separate
 40 MiB/identity and 20-active-avatar cap. Upload limits: 5/min and 20/day per identity. A profile update that
@@ -1162,7 +1178,7 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Queued/delivered envelope | 30 days (config 7/30/90) |
 | Acked envelope | row deleted by ACK; SQLite pages/WAL are not securely zeroed |
 | Group log ciphertext | 180 days by default (`SYNA_GROUP_LOG_RETENTION_DAYS`; `0` disables); bounded 256-row sweeps; clients keep local history |
-| Group event history | latest 1,000 signed events per group; oldest pruned on append; deleted with the group |
+| Group event history | latest 1,000 signed events and at most 30 days per group; oldest pruned on append; current signed state always retained; deleted with the group |
 | Pending blob | 24 h |
 | Committed blob | 7 days from reservation (`BLOB_TTL_MS`); sweep deletes row, grants, and files |
 | Blob grant | inherits the blob `expires_at`; no per-grant `downloaded_at` in v0.1.2 |
@@ -1648,14 +1664,19 @@ through the authenticated group path. `latest_event_seq` is the newest retained 
 appended in the same SQLite transaction as the `groups`/`group_members` mirror update, so a
 rejected or rolled-back state change leaves no history row.
 
-**Event-log retention.** Each group keeps at most 1,000 signed events. Appending event
-1,001 deletes the oldest rows in the same transaction; sequences remain monotonic and are
-never reused. Deleting a group, including a sole owner's leave-and-delete, removes its event
-rows immediately. This log has no time-based TTL because it is bounded metadata and contains
-no message ciphertext. On upgrade, a group whose `groups` row still has a latest event with
-actor metadata gets one seed row (`event_seq = 1`); later events continue from `2`. A legacy
-row whose latest event lacks actor metadata is not seeded because clients could not verify
-it.
+**Event-log retention.** Each group keeps at most 1,000 signed events and at
+most 30 days of them. Appending an event deletes rows beyond the row cap and
+rows older than `GROUP_EVENT_RETENTION_MS` in the same transaction; the current
+signed state (`groups.state`) and the latest event are never pruned. Sequences
+remain monotonic and are never reused. Deleting a group, including a sole
+owner's leave-and-delete, removes its event rows immediately. The time bound
+also bounds the relay's profile history: rename and avatar events carry the
+historical display name and avatar reference, and older rows are the only place
+that history lived. A client whose cursor falls behind the retained window
+resyncs the current state rather than replaying a gap. On upgrade, a group whose
+`groups` row still has a latest event with actor metadata gets one seed row
+(`event_seq = 1`); later events continue from `2`. A legacy row whose latest
+event lacks actor metadata is not seeded because clients could not verify it.
 
 **Future system messages.** A system notice can carry `{gid, event_seq}` inside its encrypted
 payload or as a lightweight hint. The client fetches with its last verified cursor
