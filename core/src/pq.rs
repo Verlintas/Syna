@@ -84,16 +84,17 @@ impl PqKemKeyPair {
 
     /// Returns the 64-byte seed for encrypted at-rest storage.
     ///
-    /// Callers must zeroize the returned array after use.
+    /// The seed is secret key material and is returned in `Zeroizing` storage
+    /// so callers cannot accidentally leave a copy on the stack.
     #[must_use]
-    pub fn secret_seed(&self) -> [u8; MLKEM768_SEED_LEN] {
+    pub fn secret_seed(&self) -> Zeroizing<[u8; MLKEM768_SEED_LEN]> {
         let seed = self
             .secret
             .to_seed()
             .expect("key pair is always initialized from a seed");
         let mut output = [0_u8; MLKEM768_SEED_LEN];
         output.copy_from_slice(seed.as_slice());
-        output
+        Zeroizing::new(output)
     }
 }
 
@@ -166,7 +167,7 @@ mod tests {
     fn seed_round_trips_and_reconstructs_the_same_public_key() {
         let seed = [7_u8; MLKEM768_SEED_LEN];
         let keypair = PqKemKeyPair::from_seed(&seed);
-        assert_eq!(keypair.secret_seed(), seed);
+        assert_eq!(*keypair.secret_seed(), seed);
         let restored = PqKemKeyPair::from_seed(&keypair.secret_seed());
         assert_eq!(restored.encapsulation_key(), keypair.encapsulation_key());
     }
@@ -189,6 +190,19 @@ mod tests {
         // FIPS 203 implicit rejection returns a different secret rather than an
         // error; the AEAD tag is what rejects the handshake.
         assert_ne!(keypair.decapsulate(&ciphertext).unwrap(), shared);
+    }
+
+    #[test]
+    fn all_zero_ciphertext_is_implicitly_rejected_not_accepted_as_zero() {
+        let keypair = PqKemKeyPair::from_seed(&[3_u8; MLKEM768_SEED_LEN]);
+        let (_, shared) = encapsulate(&keypair.encapsulation_key()).unwrap();
+        let rejected = keypair
+            .decapsulate(&[0_u8; MLKEM768_CT_LEN])
+            .expect("implicit rejection returns a pseudorandom secret");
+        assert_ne!(rejected, shared);
+        // An all-zero shared secret is never produced, even for a malformed
+        // ciphertext: FIPS 203 rejection is pseudorandom.
+        assert!(rejected.iter().any(|byte| *byte != 0));
     }
 
     #[test]

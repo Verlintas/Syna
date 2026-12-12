@@ -750,22 +750,22 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-06"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Key transparency / identity continuity — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/identity_pin.rs", "core/src/safety.rs", "core/tests/identity_continuity.rs", "docs/security/key-transparency.md", "docs/protocol.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-core --test identity_continuity", "cargo test --locked -p syna-core --lib safety::"]
+notes = "The MET-11 decision rules out an AKD/Merkle log for v1, so the shipped continuity mechanisms are implemented instead. Group-event consistency is the already-shipped MET-01 signed checkpoint exchange; PRO-06 adds the per-peer document pin and the document-derived safety number. safety::safety_number_for_documents derives the 12-group value from the two verified documents' Ed25519 keys only, so v1 and v2 documents of one identity compare equal. identity_pin::PinnedIdentity stores the last accepted document, its SHA-256, and the sticky PqSignatureState; check/advance return Unchanged, ProfileUpdated, or PqUpgraded for legitimate successors and IdentityChanged, Equivocation, Rollback, DifferentIdentity, or Verify(Downgrade) for an attack, a relay serving two valid documents, a rollback, or a downgrade. core/tests/identity_continuity.rs covers all four v1/v2 safety-number combinations and every pin outcome. Remaining for verified: Android contact storage and blocking warning UI wiring, and an end-to-end profile/prekey fetch-and-update test on a device."
 waiver_reason = ""
 waiver_expires = ""
 
 [[controls]]
 id = "PRO-07"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "RNG and all-zero checks — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/crypto.rs", "core/src/pq.rs", "core/src/identity.rs", "core/src/pq_sig.rs"]
+tests = ["cargo test --locked -p syna-core --lib rng_failure", "cargo test --locked -p syna-core --lib x25519_rejects_low_order_and_zero_public_keys", "cargo test --locked -p syna-core --lib all_zero_ciphertext"]
+notes = "crypto::random_bytes has a #[cfg(test)] thread-local failure hook serialized by a process-wide mutex. crypto::tests::rng_failure_never_yields_key_material arms it and proves X25519KeyPair::generate, Ed25519KeyPair::generate, AeadKey::generate, Identity::generate, PqSigningKeyPair::generate, PqKemKeyPair::generate, and pq::encapsulate all return CryptoError::Random with no key material, then recover after the guard is dropped. The all-zero and low-order X25519 rejection tests are retained; ML-KEM has an implicit-rejection test proving an all-zero ciphertext does not yield an all-zero or previously valid shared secret, and a malformed encapsulation key is rejected. Remaining for verified: no hardware or OS attestation for a CSPRNG that silently returns zeros without an error, so detection is limited to getrandom errors and the test-only hook."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -774,9 +774,9 @@ id = "PRO-08"
 phase = "P2"
 status = "implemented"
 owner = "security programme (main)"
-evidence = ["core/src/session.rs", "core/src/crypto.rs", "core/tests/secret_hygiene.rs", "ffi/src/lib.rs", "docs/security-upgrade-checklist.md"]
+evidence = ["core/src/session.rs", "core/src/crypto.rs", "core/src/identity.rs", "core/src/pq.rs", "core/src/pq_sig.rs", "core/src/prekey.rs", "core/tests/secret_hygiene.rs", "ffi/src/lib.rs", "docs/security-upgrade-checklist.md"]
 tests = ["cargo test --locked -p syna-core --test secret_hygiene", "cargo test --locked -p syna-ffi --lib secret_ffi_records_redact_debug_output"]
-notes = "Core audit found no Debug on AeadKey, X25519KeyPair, Ed25519KeyPair, Identity, SignedPreKeyRecord/OneTimePreKeyRecord, Session, SessionState, PendingEncryption, or the blob key types. Fixed concrete leaks: handshake DH shared secrets in initiate/accept and the root-DH temporaries in encrypt/decrypt are now Zeroizing, as is the unused HMAC output in kdf_chain; the FFI PreparedEnvelopeFfi (serialized session state) and EncryptedBlobFfi/BlobEncryptionFfi/AttachmentInfo (file keys and nonce prefixes) no longer derive Debug and print [redacted]. core/tests/secret_hygiene.rs is a narrow source scan: it fails a new Debug derive on a type with a secret-named field or private-key type, and fails a secret-looking field interpolated into #[error(...)]. Remaining: no memory locking (mlock/madvise) or allocator hygiene, so swapped/coredumped pages are outside this control; the constant-time argument rests on RustCrypto/dalek primitives and on the public-input all-zero shared-secret rejection, not on a formal secret-independent-branch proof for every wrapper; Android crash-dump/backtrace audit is still PRO-03 work."
+notes = "Core audit found no Debug on AeadKey, X25519KeyPair, Ed25519KeyPair, Identity, SignedPreKeyRecord/OneTimePreKeyRecord, Session, SessionState, PendingEncryption, or the blob key types. Fixed concrete leaks: handshake DH shared secrets in initiate/accept and the root-DH temporaries in encrypt/decrypt are now Zeroizing, as is the unused HMAC output in kdf_chain; the FFI PreparedEnvelopeFfi (serialized session state) and EncryptedBlobFfi/BlobEncryptionFfi/AttachmentInfo (file keys and nonce prefixes) no longer derive Debug and print [redacted]. The PQ-04/PQ-02 audit found no Debug on PqSigningKeyPair, PqKemKeyPair, PqSignedPreKeyRecord, or PqOneTimePreKeyRecord; ML-DSA and ML-KEM seeds are returned in Zeroizing storage, and Identity::generate/from_secrets zeroize the Ed25519 seed copy and the derived PQ seed. The PQ wrappers do not branch on secret bytes: ML-DSA signing is deterministic, ML-KEM decapsulation uses FIPS 203 implicit rejection, and the remaining secret-dependent comparison is inside the dependency. core/tests/secret_hygiene.rs is a narrow source scan: it fails a new Debug derive on a type with a secret-named field or private-key type (now including PQ types, ML-DSA/ML-KEM seeds, and PQ prekey records), and fails a secret-looking field interpolated into #[error(...)]. Remaining: no memory locking (mlock/madvise) or allocator hygiene, so swapped/coredumped pages are outside this control; the constant-time argument rests on RustCrypto/dalek primitives and on the public-input all-zero shared-secret rejection, not on a formal secret-independent-branch proof for every wrapper; Android crash-dump/backtrace audit is still PRO-03 work."
 waiver_reason = ""
 waiver_expires = ""
 

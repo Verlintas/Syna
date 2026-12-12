@@ -728,10 +728,11 @@ impl PqSignedPreKeyRecord {
 
     /// Returns the private seed for encrypted storage.
     ///
-    /// Callers must zeroize the returned array after use.
+    /// The seed is returned in `Zeroizing` storage; callers must not copy it
+    /// into an unguarded array.
     #[must_use]
     pub fn secret_seed(&self) -> Zeroizing<[u8; MLKEM768_SEED_LEN]> {
-        Zeroizing::new(self.keypair.secret_seed())
+        self.keypair.secret_seed()
     }
 }
 
@@ -812,10 +813,11 @@ impl PqOneTimePreKeyRecord {
 
     /// Returns the private seed for encrypted storage.
     ///
-    /// Callers must zeroize the returned array after use.
+    /// The seed is returned in `Zeroizing` storage; callers must not copy it
+    /// into an unguarded array.
     #[must_use]
     pub fn secret_seed(&self) -> Zeroizing<[u8; MLKEM768_SEED_LEN]> {
-        Zeroizing::new(self.keypair.secret_seed())
+        self.keypair.secret_seed()
     }
 }
 

@@ -40,6 +40,18 @@ const SECRET_MARKERS: &[&str] = &[
     "message_key",
     "next_state",
     "nonce_prefix",
+    // PQ-04 / PQ-02 secret-bearing types. The seed and KEM markers make the
+    // scan cover the v2 code even when a field is renamed away from "secret".
+    "PqSigningKeyPair",
+    "PqKemKeyPair",
+    "PqSignedPreKeyRecord",
+    "PqOneTimePreKeyRecord",
+    "DecapsulationKey",
+    "MlDsa65",
+    "MlKem768",
+    "pq_seed",
+    "kem_seed",
+    "signing_seed",
 ];
 
 /// Names that are safe to format even though they are key-adjacent.
@@ -141,6 +153,28 @@ fn attributes_above(source: &str, name: &str) -> String {
     }
     attributes.reverse();
     attributes.join("\n")
+}
+
+#[test]
+fn pq_secret_types_are_covered_by_the_scan() {
+    // A type is scanned when its body contains one of these markers. Keep the
+    // PQ-04/PQ-02 secret types in that set even if a field is renamed.
+    for sample in [
+        "signing: PqSigningKeyPair",
+        "keypair: PqKemKeyPair",
+        "keypair: PqSignedPreKeyRecord",
+        "keypair: PqOneTimePreKeyRecord",
+        "secret: DecapsulationKey<MlKem768>",
+        "signing: SigningKey<MlDsa65>",
+        "pq_seed: [u8; 32]",
+        "kem_seed: [u8; 64]",
+        "signing_seed: [u8; 32]",
+    ] {
+        assert!(
+            contains_secret_marker(sample),
+            "the source scan no longer covers {sample:?}"
+        );
+    }
 }
 
 #[test]

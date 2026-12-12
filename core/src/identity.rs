@@ -38,6 +38,7 @@ use crate::pq_sig::{
 };
 use ciborium::value::Value;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 /// Maximum display-name length in Unicode scalar values.
 pub const MAX_DISPLAY_NAME_SCALARS: usize = 50;
@@ -130,9 +131,12 @@ impl From<PqSignatureError> for IdentityError {
 }
 
 /// Derives the ML-DSA-65 signing seed from the Ed25519 identity seed.
+///
+/// The result is returned in `Zeroizing` storage so the derived secret does not
+/// linger in a stack temporary.
 #[must_use]
-fn identity_pq_seed(ed25519_seed: &[u8; KEY_LEN]) -> [u8; pq_sig::MLDSA65_SEED_LEN] {
-    crypto::hash_labeled("pq-identity-seed", ed25519_seed)
+fn identity_pq_seed(ed25519_seed: &[u8; KEY_LEN]) -> Zeroizing<[u8; pq_sig::MLDSA65_SEED_LEN]> {
+    Zeroizing::new(crypto::hash_labeled("pq-identity-seed", ed25519_seed))
 }
 
 /// A long-term Syna identity.
@@ -146,7 +150,8 @@ impl Identity {
     /// Generates a fresh identity.
     pub fn generate() -> Result<Self, IdentityError> {
         let signing = Ed25519KeyPair::generate()?;
-        let pq_signing = PqSigningKeyPair::from_seed(&identity_pq_seed(&signing.seed_bytes()));
+        let signing_seed = Zeroizing::new(signing.seed_bytes());
+        let pq_signing = PqSigningKeyPair::from_seed(&identity_pq_seed(&signing_seed));
         Ok(Self {
             signing,
             dh: X25519KeyPair::generate()?,
@@ -157,6 +162,8 @@ impl Identity {
     /// Reconstructs an identity from a signing seed and an X25519 secret.
     #[must_use]
     pub fn from_secrets(signing_seed: [u8; KEY_LEN], dh_secret: [u8; KEY_LEN]) -> Self {
+        let signing_seed = Zeroizing::new(signing_seed);
+        let dh_secret = Zeroizing::new(dh_secret);
         let signing = Ed25519KeyPair::from_seed(&signing_seed);
         let pq_signing = PqSigningKeyPair::from_seed(&identity_pq_seed(&signing_seed));
         Self {

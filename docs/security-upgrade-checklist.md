@@ -258,23 +258,52 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   revocation/remote erasure is out of scope and recorded as such. The control
   is `verified` as the reality check the acceptance criterion asks for; it is
   not a claim that removal erases history.
-- [ ] **PRO-06 Key transparency / identity continuity.** Design an append-only
-  identity-key log or gossip mechanism; integrate with safety-number UX and
-  group event verification. See MET-07.
+- [ ] **PRO-06 Key transparency / identity continuity.** Ship the continuity
+  mechanisms the MET-11 decision allows (safety numbers, checkpoints, pinned
+  documents); a full append-only log/AKD remains a later decision. See MET-07.
+  Landed: the MET-11 decision rules out an AKD for v1. Core now derives the
+  safety number from verified documents (`safety::safety_number_for_documents`),
+  so v1 and v2 documents of one identity produce the same value, and
+  `identity_pin::PinnedIdentity` keeps the last accepted document plus the
+  sticky PQ state. It distinguishes a profile update and the v1→v2 upgrade
+  from a different validly signed document for the same Syna ID, an
+  equivocation at one `profile_version`, a rollback, and a v2→v1 downgrade.
+  `core/tests/identity_continuity.rs` covers all four v1/v2 safety-number
+  combinations and every pin outcome; the integration path is documented in
+  `docs/security/key-transparency.md` and `docs/protocol.md` §2. Remaining for
+  `verified`: Android contact storage and warning UI wiring, and an end-to-end
+  fetch/update test on a device.
 - [ ] **PRO-07 RNG and all-zero checks.** Test getrandom failure, all-zero
   X25519/ML-KEM secrets, low-order points, and rejection behavior; never
   generate keys from a degraded RNG.
+  Landed: `crypto::random_bytes` has a `#[cfg(test)]` thread-local failure hook
+  serialized by a test mutex. `crypto::tests::rng_failure_never_yields_key_material`
+  proves that X25519, Ed25519, AEAD, identity, ML-DSA-65, ML-KEM key generation,
+  and ML-KEM encapsulation all return `CryptoError::Random` and produce no key
+  material while the hook is armed, and recover after it is dropped. The
+  existing all-zero and low-order X25519 rejection stays; ML-KEM now also has an
+  implicit-rejection test proving an all-zero ciphertext never yields an
+  all-zero shared secret. Remaining for `verified`: no hardware or OS
+  attestation for a CSPRNG that silently returns zeros; only a `getrandom`
+  error and the test-only hook are detected.
 - [ ] **PRO-08 Constant-time and secret handling.** Keep `forbid(unsafe_code)`
   where possible; review scoped FFI; no secret-dependent branches in new PQ
   code; no secrets in `Debug`/logs; memory locking where practical.
   Landed: `core/src` keeps `#![forbid(unsafe_code)]` and the FFI crate does too.
   Handshake/root DH temporaries and the unused `kdf_chain` HMAC output are now
   `Zeroizing`; the FFI session-state and blob/attachment records redact their
-  key material in `Debug`. `core/tests/secret_hygiene.rs` fails a new `Debug`
-  derive on a secret-bearing type and fails a secret field formatted into an
-  error. Remaining before `verified`: memory locking/allocator hygiene, a
-  formal secret-independent-branch review of the wrapper code, and the Android
-  crash-dump audit (PRO-03).
+  key material in `Debug`. The PQ-04/PQ-02 audit found no `Debug` on
+  `PqSigningKeyPair`, `PqKemKeyPair`, `PqSignedPreKeyRecord`, or
+  `PqOneTimePreKeyRecord`; ML-DSA and ML-KEM seeds are returned in `Zeroizing`
+  storage, and the derived PQ identity seed and generation seeds are zeroized.
+  The PQ wrappers do not branch on secret bytes: ML-DSA signing is deterministic,
+  ML-KEM decapsulation uses FIPS 203 implicit rejection, and the only
+  secret-dependent comparison in the KEM is inside the dependency.
+  `core/tests/secret_hygiene.rs` fails a new `Debug` derive on a secret-bearing
+  type (now including the PQ types and seed fields) and fails a secret field
+  formatted into an error. Remaining before `verified`: memory
+  locking/allocator hygiene, a formal secret-independent-branch review of the
+  wrapper code, and the Android crash-dump audit (PRO-03).
 - [ ] **PRO-09 Decoder fuzzing.** Add persistent fuzz targets for CBOR,
   envelope, message body, prekey bundle, identity doc, group event, and MLS
   wire objects; run a bounded corpus in CI.

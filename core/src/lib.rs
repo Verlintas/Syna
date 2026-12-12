@@ -26,6 +26,7 @@ pub mod encoding;
 pub mod envelope;
 pub mod group;
 pub mod identity;
+pub mod identity_pin;
 pub mod message_body;
 pub mod mls;
 pub mod owner_transfer;
