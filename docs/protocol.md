@@ -759,7 +759,7 @@ The Android client drives the state machine as follows:
    replacing it with one it cannot complete.
 3. The old session is dropped and its `SessionState`/X25519 ratchet key
    zeroize. New traffic is unreadable by the old session.
-4. The UI shows a non-alarming "Secure session refreshed." notice after a
+4. The UI shows a non-alarming "Session refreshed." notice after a
    successful rekey. If the peer cannot rekey, the session stays decrypt-only
    and the client shows a clear warning that new messages wait until the
    contact updates. Neither message claims PQ forward secrecy.

@@ -33,7 +33,7 @@ const val MAX_SESSION_MESSAGES = 10_000L
 const val MAX_SESSION_BYTES = 8L * 1024 * 1024 * 1024
 
 /** Non-alarming notice shown after a successful rekey. */
-const val SESSION_REKEY_NOTICE = "Secure session refreshed."
+const val SESSION_REKEY_NOTICE = "Session refreshed."
 
 /**
  * Clear warning shown when the session is over its lifetime bound and the peer
