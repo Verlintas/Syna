@@ -7,8 +7,15 @@
 
 use crate::cbor::{self, CborError};
 use crate::crypto::{self, CryptoError, ED25519_SIGNATURE_LEN};
+use crate::pq_sig::{self, MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, PqSignatureState};
 use crate::server_identity::server_id_from_public;
 use ciborium::value::Value;
+
+/// Domain label for the v2 ML-DSA-65 server-hello signature.
+///
+/// The Ed25519 signature keeps the existing `server-hello` label; the payload
+/// it covers is the v2 map when `pq_public_key` is present.
+pub const SERVER_HELLO_V2_PQ_SIGNATURE_LABEL: &str = "server-hello-v2-pq";
 
 /// Inputs signed by the server for every `GET /v1/server` response.
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +34,12 @@ pub struct ServerHello<'a> {
     /// present, the challenge is added to the signed map so a recorded hello
     /// cannot be replayed against a later probe with a different challenge.
     pub client_challenge: Option<&'a [u8; 32]>,
+    /// ML-DSA-65 server public key for a v2 hello (PQ-04).
+    ///
+    /// `None` keeps the classic transcript byte for byte. When present, the
+    /// signed map also carries `pq_key_id`, so the Ed25519 signature covers the
+    /// PQ key and the PQ signature covers the Ed25519 key.
+    pub pq_public_key: Option<&'a [u8; MLDSA65_PUBLIC_LEN]>,
 }
 
 impl ServerHello<'_> {
@@ -46,12 +59,85 @@ impl ServerHello<'_> {
         if let Some(challenge) = self.client_challenge {
             entries.push(("client_challenge", cbor::bytes(challenge)));
         }
+        if let Some(pq_public) = self.pq_public_key {
+            entries.push(("pq_public", cbor::bytes(pq_public)));
+            entries.push(("pq_key_id", cbor::bytes(&pq_sig::key_id(pq_public))));
+        }
         let value = cbor::text_map(entries)?;
         cbor::encode(&value)
     }
 
-    /// Verifies a server signature.
+    /// Whether this hello carries ML-DSA-65 material.
+    #[must_use]
+    pub const fn is_v2(&self) -> bool {
+        self.pq_public_key.is_some()
+    }
+
+    /// Verifies a classic (v1) server signature.
+    ///
+    /// A v2 hello is rejected with [`CryptoError::PqSignatureRequired`]: the
+    /// caller must use [`ServerHello::verify_dual`] so the PQ signature cannot
+    /// be silently ignored.
     pub fn verify(&self, signature: &[u8; ED25519_SIGNATURE_LEN]) -> Result<(), CryptoError> {
+        if self.is_v2() {
+            return Err(CryptoError::PqSignatureRequired);
+        }
+        self.verify_ed25519(signature)
+    }
+
+    /// Verifies a v2 hello with both signatures (PQ-04).
+    pub fn verify_dual(
+        &self,
+        ed25519_signature: &[u8; ED25519_SIGNATURE_LEN],
+        pq_signature: &[u8; MLDSA65_SIGNATURE_LEN],
+    ) -> Result<(), CryptoError> {
+        self.verify_dual_with_state(
+            ed25519_signature,
+            pq_signature,
+            PqSignatureState::compatibility(),
+        )
+        .map(|_| ())
+    }
+
+    /// Verifies a classic hello and advances the sticky per-peer state.
+    ///
+    /// A v2 hello requires [`ServerHello::verify_dual_with_state`]; this method
+    /// refuses one so a caller cannot ignore the PQ signature.
+    pub fn verify_with_state(
+        &self,
+        signature: &[u8; ED25519_SIGNATURE_LEN],
+        state: PqSignatureState,
+    ) -> Result<PqSignatureState, CryptoError> {
+        if self.is_v2() {
+            return Err(CryptoError::PqSignatureRequired);
+        }
+        state.check(false).map_err(|_| CryptoError::PqDowngrade)?;
+        self.verify_ed25519(signature)?;
+        Ok(state.observe(false))
+    }
+
+    /// Verifies a dual-signed hello and advances the sticky per-peer state.
+    pub fn verify_dual_with_state(
+        &self,
+        ed25519_signature: &[u8; ED25519_SIGNATURE_LEN],
+        pq_signature: &[u8; MLDSA65_SIGNATURE_LEN],
+        state: PqSignatureState,
+    ) -> Result<PqSignatureState, CryptoError> {
+        let pq_public = self.pq_public_key.ok_or(CryptoError::PqSignatureRequired)?;
+        state.check(true).map_err(|_| CryptoError::PqDowngrade)?;
+        self.verify_ed25519(ed25519_signature)?;
+        let payload = self
+            .signing_bytes()
+            .map_err(|_| CryptoError::InvalidLength)?;
+        pq_sig::verify(
+            pq_public,
+            &crypto::domain_separator(SERVER_HELLO_V2_PQ_SIGNATURE_LABEL, &payload),
+            pq_signature,
+        )?;
+        Ok(state.observe(true))
+    }
+
+    fn verify_ed25519(&self, signature: &[u8; ED25519_SIGNATURE_LEN]) -> Result<(), CryptoError> {
         if server_id_from_public(self.server_pub) != *self.server_id {
             return Err(CryptoError::InvalidLength);
         }
@@ -82,6 +168,7 @@ mod tests {
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
             client_challenge: None,
+            pq_public_key: None,
         };
         let signature = server.sign(&crypto::domain_separator(
             "server-hello",
@@ -120,6 +207,7 @@ mod tests {
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
             client_challenge: None,
+            pq_public_key: None,
         };
         let legacy_signature = server.sign(&crypto::domain_separator(
             "server-hello",

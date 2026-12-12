@@ -596,11 +596,11 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-04"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "PQ identity and signatures (Ed25519 + ML-DSA-65) — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/pq_sig.rs", "core/src/identity.rs", "core/src/prekey.rs", "core/src/server_profile.rs", "core/src/server_hello.rs", "core/src/server_identity.rs", "core/tests/pq_signatures.rs", "docs/protocol.md", "docs/security/capabilities.md"]
+tests = ["cargo test --locked -p syna-core --lib pq_sig::", "cargo test --locked -p syna-core --lib identity::tests::", "cargo test --locked -p syna-core --test pq_signatures"]
+notes = "Core-side composite Ed25519 + ML-DSA-65 identity (PQ-04), capability-gated with no default wire change. Identity document v2 adds pq_pub (1952 B), pq_key_id = SHA-256(pq_pub), and both signatures over one canonical payload (keys 1..11) that names both public keys; the Syna ID stays derived from the Ed25519 key, so IDs, safety numbers, and link identifiers are unchanged. Removing either signature, dropping the PQ material, swapping the PQ key (even with a recomputed pq_key_id and a fresh PQ signature), or mismatching pq_key_id fails closed. PqSignatureState is the sticky per-peer switch: compatibility accepts v1, the first v2 artifact promotes the peer, and every later v1 document, prekey, profile, or hello is rejected with a downgrade error; a caller that negotiated the capability starts in required() and refuses v1 immediately. Dual signatures cover v2 signed/one-time X25519 prekeys, PQSPK/PQ-OPK, the prekey-update transcript, server profiles, and server hellos; a v2 identity requires a PQ signature on every prekey and a v1 identity rejects PQ-signed prekeys, so generations cannot mix. ML-DSA-65 (FIPS 204 final) uses RustCrypto ml-dsa 0.1.1, already in Cargo.lock through openmls_rust_crypto, pinned with zeroize and no getrandom; the wrapper pins 1952/3309-byte sizes and has keygen+signature KATs. PQ signing seeds are derived from the Ed25519 seeds with domain-separated SHA-256, so existing at-rest key material and server state are unchanged. Measured v2 document is 5459 B (5304 B over v1), above the 2953 B version-40 QR capacity, so setup links carry only the 29-character Syna ID and the client fetches the signed document after the scan; the size and growth are pinned in core/tests/pq_signatures.rs. Remaining before verified: Android/FFI v2 verification and storage, relay-side v2 profile/hello/update signing plus dual-document serving so a v2 identity does not break v1 clients, and a device-level QR/setup-link fetch test. The relay also needs a pq_signature column for pooled one-time prekeys and a dual-document serving path before a v2 identity is safe on a live relay."
 waiver_reason = ""
 waiver_expires = ""
 

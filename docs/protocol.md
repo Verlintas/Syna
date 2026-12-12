@@ -129,6 +129,78 @@ pad bit, and the checksum before display.
 `device_id != 0` in v1, and (d) reject malformed names. A mismatch MUST fail closed. The
 DH key is trusted only through the signed document.
 
+### 2.1 Identity document v2 (PQ-04, capability-gated)
+
+A v2 document adds an ML-DSA-65 (FIPS 204) public key and a second signature. It is
+produced only when the `pq-signatures` capability is negotiated; `document()` keeps
+producing v1 and nothing flips by default.
+
+```
+IdentityDocV2 = {
+  1: 2,                          ; version
+  2: ik_sign: bstr .size 32,     ; Ed25519 public key (unchanged Syna ID)
+  3: ik_dh:   bstr .size 32,     ; X25519 public key
+  4: device_id: uint,            ; 0
+  5: display_name: tstr,         ; same rules as v1
+  6: avatar_id: bstr16 / null,
+  7: avatar_hash: bstr32 / null,
+  8: profile_version: uint,
+  9: created_at: u64,
+  10: pq_pub: bstr .size 1952,   ; ML-DSA-65 public key
+  11: pq_key_id: bstr .size 32,  ; SHA-256(pq_pub)
+  12: sig: bstr .size 64,        ; Ed25519 over keys 1..11
+  13: pq_sig: bstr .size 3309    ; ML-DSA-65 over keys 1..11
+}
+sig    = Ed25519.Sign(ik_sign,
+           DS("Syna/v0.1/identity-doc-v2", canonical_cbor(keys 1..11)))
+pq_sig = ML-DSA-65.Sign(pq_priv,
+           DS("Syna/v0.1/identity-doc-v2-pq", canonical_cbor(keys 1..11)))
+```
+
+Both signed payloads are **identical** and name both public keys: `ik_sign` at key 2 and
+`pq_pub` (plus `pq_key_id`) at keys 10/11. Therefore:
+
+- removing key 12 or key 13 is rejected (both signatures are required);
+- replacing `pq_pub` invalidates the Ed25519 signature even if `pq_key_id` is recomputed,
+  and replacing `ik_sign` invalidates the ML-DSA signature;
+- the Syna ID is still `H(ik_sign)[0..16]`, so IDs, safety numbers, and link identifiers
+  do not change between v1 and v2 documents of the same identity;
+- `pq_key_id` MUST equal `SHA-256(pq_pub)`; a mismatch is rejected before any signature
+  check, so an attacker cannot rename a key on its own.
+
+The ML-DSA-65 signing seed is derived from the Ed25519 seed with
+`SHA-256(DS("Syna/v0.1/pq-identity-seed", ik_seed))`, so an existing identity gains the PQ
+key without a new secret at rest. This does not make the PQ key independent of the
+Ed25519 seed: it protects against a future quantum adversary forging the classical
+signature, not against compromise of the device seed.
+
+**Verification order (MUST).** (1) Decode canonical CBOR; reject unknown, duplicate, or
+missing keys and any version other than 1 or 2. A v2 document is never reinterpreted as
+v1: the version byte is read first, and v1's key 10 is a 64-byte signature whereas v2's
+key 10 is the 1952-byte PQ public key. (2) For v2, check lengths, then recompute
+`pq_key_id` and reject a mismatch. (3) Check `device_id = 0`, the name, and the avatar
+pair. (4) Verify `sig` over DS("identity-doc-v2") for v2 or DS("identity-doc") for v1.
+(5) For v2 verify `pq_sig` over DS("identity-doc-v2-pq"). (6) Recompute the Syna ID from
+`ik_sign` and compare it with the expected ID. Failing any step fails closed.
+
+**Compatibility and downgrade.** `verify()` accepts v1 and v2 (compatibility mode).
+`verify_with_state(state)` carries a sticky per-peer state: a peer starts in
+compatibility mode, is promoted after the first valid v2 document, and a later v1
+document from that peer is rejected with `downgrade`. A caller that negotiated
+`pq-signatures` starts in `required()` state and rejects v1 from the first document. A v1
+document MUST NOT carry keys 10–13 in the v2 layout, and a v2 document MUST NOT omit its
+PQ material; both are structural errors, not downgrades.
+
+**QR / setup-link budget.** Measured by `core/tests/pq_signatures.rs`: a v1 document is
+155 bytes and a v2 document is 5459 bytes, a growth of 5304 bytes (~5.2 KiB), almost all
+of it the ML-DSA-65 public key (1952 B) and signature (3309 B). A version-40 QR code at
+the lowest error-correction level holds 2953 binary bytes, so a v2 document cannot be
+embedded in a QR code or setup link. The setup link carries only the Syna ID
+(`syna:xxxxx-…`, 29 characters) plus the pinned server hints; after the scan the client
+fetches the exact signed document from `GET /v1/profiles/{syna_id}` (or the prekey
+bundle) and verifies it as above. Clients MUST NOT invent a shorter "PQ fingerprint" or
+trust a link-provided PQ key before that fetch.
+
 **Profiles.** Display name, avatar ID/hash, and profile version are signed by the identity
 key. `profile_version` starts at 0 at registration, and each accepted `PUT /v1/profile`
 MUST carry exactly the previous version + 1 and a later `created_at`; clients keep the
@@ -301,6 +373,8 @@ PQ adds bytes in three places, all bounded by `core/tests/pq_budget.rs`:
 | ML-KEM-768 ciphertext (`ct`) | 1088 B | pinned FIPS 203 length |
 | Shared secret | 32 B | pinned |
 | v2 bundle worst case (v1 material + PQSPK + one PQ-OPK + signatures) | < 8 KiB | hard test bound |
+| Dual-signed v2 prekeys (four ML-DSA-65 signatures) | +13 KiB | relay body limit only; not in a QR |
+| v2 identity document (PQ public key + signature) | 5459 B (+5304 B over v1) | exceeds a 2953 B QR; fetch after scan |
 | Handshake header growth (`pq_prekey_id` + `pq_ciphertext`) | ~1.1 KiB | 2 KiB hard test bound |
 
 The relay's existing 64 KiB bundle cap is far above the v2 worst case. Measured
@@ -309,6 +383,62 @@ rounds in ~347 ms (~3.5 ms per round for the pair, debug build). That is a
 desktop number, not a phone number; the battery and low-end-device measurement
 remains part of PQ-09 and is not claimed. The KEM cost is paid once per session
 initiation, not per message; the ratchet stays X25519 until PQ-07.
+
+### 3.3 Dual-signed prekeys and update transcripts (PQ-04)
+
+When the `pq-signatures` capability is negotiated and the identity document is v2, every
+prekey carries a second ML-DSA-65 signature in one additional field. The v1 fields keep
+their numbers:
+
+| Object | v2 field | Length |
+| --- | --- | --- |
+| `SignedPreKey` (v1 keys 1..5) | `6: pq_sig` | 3309 |
+| `OneTimePreKey` (v1 keys 1..3) | `4: pq_sig` | 3309 |
+| `PqSignedPreKey` (v1 keys 1..5) | `6: pq_sig` | 3309 |
+| `PqOneTimePreKey` (v1 keys 1..3) | `4: pq_sig` | 3309 |
+
+The dual-signed transcript is a new payload (both signatures cover it, with different
+domain labels) that adds the Ed25519 identity key and `pq_key_id` to the v1 fields:
+
+```
+SPK-v2 payload  = {1: syna_id, 2: device_id, 3: id, 4: pub, 5: created_at,
+                   6: expires_at, 7: ik_sign, 8: pq_key_id}
+OPK-v2 payload  = {1: syna_id, 2: device_id, 3: id, 4: pub, 5: ik_sign, 6: pq_key_id}
+PQSPK-v2 payload= SPK-v2 payload with 4: ek
+PQOPK-v2 payload= OPK-v2 payload with 4: ek
+
+sig    = Ed25519.Sign(ik_sign, DS("Syna/v0.1/<spk|opk|pqspk|pqopk>-v2", payload))
+pq_sig = ML-DSA-65.Sign(pq_priv, DS("Syna/v0.1/<spk|opk|pqspk|pqopk>-v2-pq", payload))
+```
+
+Rules:
+
+- Dual-signed prekeys are allowed only in a `PreKeyBundle` v2. The encoder rejects a v1
+  bundle whose prekeys carry a PQ signature, so a v1-only decoder never sees an unknown
+  field and v1 bundles stay byte-for-byte unchanged.
+- If the bundle's identity document is v2, every prekey MUST carry `pq_sig` and both
+  signatures MUST verify. A v2 identity with a v1-signed prekey is rejected
+  (`missing_pq_signature`), never accepted as a downgrade.
+- If the document is v1, a prekey that carries `pq_sig` is rejected
+  (`pq_signature_not_allowed`); a v1 identity cannot pretend to be v2.
+- Once a peer's v2 bundle has been accepted, a later v1 bundle from that peer is rejected
+  by the sticky `PqSignatureState` (`downgrade`).
+- The prekey/profile **update transcript** (`PUT /v1/keys`, `PUT /v1/profile`) has a v2
+  form with keys `8: ik_sign` and `9: pq_key_id` added to the v1 keys 1..7, signed with
+  `DS("prekey-update-v2")` and `DS("prekey-update-v2-pq")`. The relay still accepts only
+  the v1 single-signature transcript; wiring it is part of the PQ-04 rollout.
+- **Relay gap.** The PQ-03 relay parses prekeys with these types and re-encodes them, so
+  it preserves a dual-signed SPK/PQSPK, but its one-time pool stores only the Ed25519
+  signature column. Until the relay adds a PQ signature column for pooled OPKs, a served
+  v2 OPK would lack `pq_sig` and a v2 verifier would reject it (`missing_pq_signature`)
+  rather than downgrade. Add the column and serve the stored signature before a v2
+  identity publishes dual-signed OPKs.
+
+**Rollout.** The relay must accept and store dual-signed v2 bundles before clients send
+them, exactly like PQ-03. The relay parses prekeys with the core types, so deploying the
+matching relay build is required; an old relay rejects the new prekey field as
+`unknown_field` rather than silently dropping the signature. The Android client and FFI
+do not expose v2 documents yet.
 
 ## 4. 1:1 handshake
 
@@ -498,13 +628,19 @@ tcId 26, decapsulation tcId 86) plus a cross-implementation seed/encaps vector
 checked byte-for-byte against OpenSSL 4.1.0, libcrux-ml-kem 0.0.10, and the
 `ml-kem` 0.3.3 implementation used by core. `core/tests/pqxdh.rs` runs them plus
 the v1/v2 matrix, tamper, exhaustion, and downgrade tests.
+`core/src/pq_sig.rs` pins ML-DSA-65 keygen and deterministic signatures from a fixed
+seed as known-answer tests; `core/tests/pq_signatures.rs` covers the composite identity,
+prekey, profile, and hello strip/swap/downgrade cases and cross-verifies signatures with
+aws-lc-rs 1.19.0 in both directions.
 
 **What this does not provide.** PQXDH protects session establishment. The
 Double-Ratchet-like root/chain ratchet is still classical, so a future quantum
 adversary can derive later root keys after the first ratchet; PQXDH alone is
-**not** PQ forward secrecy. PQ identity signatures (ML-DSA-65), server PQ
-prekey storage, Android wiring, and a PQ ratchet remain separate controls
-(PQ-03/PQ-04/PQ-07/PQ-10).
+**not** PQ forward secrecy. Server PQ prekey storage (PQ-03) and the core
+composite Ed25519 + ML-DSA-65 identity (PQ-04, §2.1 and §3.3) are implemented
+but capability-gated and off by default; Android/FFI wiring, relay-side v2
+profile/hello signing, and a PQ ratchet remain separate controls
+(PQ-04/PQ-05/PQ-07/PQ-10).
 
 ## 5. Ratchet
 
@@ -1542,6 +1678,24 @@ signatures remain compatible. That no-challenge path is replayable by a party ab
 and re-serve an old hello with an unexpired nonce; it is retained only for compatibility and
 the address-change flow MUST use the client-challenge extension.
 
+**Composite server hello (PQ-04).** When the client and server negotiate
+`pq-signatures`, the core signed transcript gains `pq_public: bstr .size 1952` and
+`pq_key_id: bstr .size 32`, and both keys sign the same map:
+
+```
+payload = {server_id, server_pub, nonce, tls_fingerprint,
+           [client_challenge], pq_public, pq_key_id}
+sig    = Ed25519.Sign(server_key, DS("Syna/v0.1/server-hello", payload))
+pq_sig = ML-DSA-65.Sign(server_pq, DS("Syna/v0.1/server-hello-v2-pq", payload))
+```
+
+The Ed25519 signature covers `pq_public` and the PQ signature covers `server_pub`, so
+neither can be stripped or swapped. A v2 hello is rejected by the v1 verifier
+(`pq_signature_required`); the client MUST verify both. As with identity documents, the
+first v2 hello promotes the pinned server to v2 and a later v1 hello is rejected
+(`downgrade`). The shipped relay still serves the classic v1 hello; the client verifier
+and the downgrade state are implemented in core, relay signing is a rollout item.
+
 **Server profile.** The server's name, avatar, description, and admin list are published
 in a signed profile:
 
@@ -1574,6 +1728,24 @@ authority, and clients MUST NOT grant authority from this list. The signature pr
 server key published the values, not that they are honest or moderated. A client verifies
 `server_pub`/`server_id` against its pin and verifies the signature before accepting a
 profile; a mismatch fails closed.
+
+**Core v2 profile signature (PQ-04).** The `syna-core` `ServerProfile` type that clients
+verify carries a second, additive signature layout. v1 keeps keys 1..8 exactly
+(`1: version`, `2: server_id`, `3: name`, `4/5: avatar`, `6: profile_version`,
+`7: updated_at`, `8: Ed25519 sig` over keys 1..7). v2 sets `1: 2` and adds
+`9: server_pub bstr32`, `10: pq_pub bstr1952`, `11: pq_key_id bstr32`,
+`12: pq_sig bstr3309`; both signatures cover keys 1..7 plus 9..11:
+
+```
+sig    = Ed25519.Sign(server_key, DS("Syna/v0.1/server-profile-v2", keys 1..7,9..11))
+pq_sig = ML-DSA-65.Sign(server_pq, DS("Syna/v0.1/server-profile-v2-pq", keys 1..7,9..11))
+```
+
+`server_pub` is repeated in the signed payload so the PQ signature binds the Ed25519 key,
+and `pq_pub`/`pq_key_id` bind the PQ key into the Ed25519 signature. A v2 profile requires
+both; a v1 profile with PQ fields is rejected, and a promoted peer rejects a later v1
+profile. The relay still publishes the v1 profile; wiring `ServerProfile::new_v2` into the
+relay is a rollout item.
 
 `GET /v1/server/profile` requires auth and returns the exact signed `ServerProfile` plus
 the server's badge attestations:

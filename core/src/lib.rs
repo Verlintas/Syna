@@ -31,6 +31,7 @@ pub mod mls;
 pub mod owner_transfer;
 pub mod padding;
 pub mod pq;
+pub mod pq_sig;
 pub mod prekey;
 pub mod receipt;
 pub mod safety;

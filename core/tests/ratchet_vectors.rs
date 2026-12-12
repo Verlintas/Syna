@@ -406,6 +406,7 @@ fn prekey_records(identity: &Identity) -> (SignedPreKeyRecord, OneTimePreKeyReco
         created_at: SPK_CREATED_AT,
         expires_at: SPK_EXPIRES_AT,
         signature: identity.sign_domain("spk", &cbor::encode(&spk_payload).expect("SPK encoding")),
+        pq_signature: None,
     };
     let spk_record = SignedPreKeyRecord::restore(spk, &SPK_SECRET).expect("SPK record");
 
@@ -421,6 +422,7 @@ fn prekey_records(identity: &Identity) -> (SignedPreKeyRecord, OneTimePreKeyReco
         id: OPK_ID,
         public: opk_public,
         signature: identity.sign_domain("opk", &cbor::encode(&opk_payload).expect("OPK encoding")),
+        pq_signature: None,
     };
     let opk_record = OneTimePreKeyRecord::restore(opk, &OPK_SECRET).expect("OPK record");
 

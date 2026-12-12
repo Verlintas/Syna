@@ -91,6 +91,7 @@ fn verify_hello(info: &Value, challenge: Option<&[u8; 32]>) -> Result<(), String
         nonce: &nonce,
         tls_fingerprint: Some(&tls_fingerprint),
         client_challenge: challenge,
+        pq_public_key: None,
     }
     .verify(&signature)
     .map_err(|error| error.to_string())

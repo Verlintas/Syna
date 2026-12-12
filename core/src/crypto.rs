@@ -49,6 +49,16 @@ pub enum CryptoError {
     /// An ML-KEM key or ciphertext was malformed or failed FIPS 203 validation.
     #[error("invalid ML-KEM key material")]
     InvalidPqKey,
+    /// An ML-DSA-65 signature did not verify or was malformed.
+    #[error("ML-DSA-65 signature verification failed")]
+    InvalidPqSignature,
+    /// A v2 artifact was expected but the message carried only an Ed25519
+    /// signature.
+    #[error("ML-DSA-65 signature is required for this peer")]
+    PqSignatureRequired,
+    /// A v1 artifact arrived after the peer upgraded to v2.
+    #[error("refusing a v1 signature after the peer upgraded to ML-DSA-65")]
+    PqDowngrade,
     /// The operating system random source failed.
     #[error("secure random source failed")]
     Random,

@@ -3,17 +3,31 @@
 use crate::crypto::domain_separator;
 use crate::crypto::{self, CryptoError, ED25519_PUBLIC_LEN, Ed25519KeyPair};
 use crate::encoding::EncodingError;
+use crate::pq_sig::{MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, PQ_KEY_ID_LEN, PqSigningKeyPair};
 
-/// A persistent Ed25519 server identity.
+/// A persistent Ed25519 server identity plus its derived ML-DSA-65 key.
+///
+/// The ML-DSA-65 seed is derived from the Ed25519 seed with a domain-separated
+/// SHA-256 (`pq-server-identity-seed`), so existing server state and the
+/// server ID are unchanged while a v2 profile or hello can carry a PQ
+/// signature. No new secret has to be persisted.
 pub struct ServerIdentity {
     signing: Ed25519KeyPair,
+    pq_signing: PqSigningKeyPair,
+}
+
+fn server_pq_seed(seed: &[u8; 32]) -> [u8; crate::pq_sig::MLDSA65_SEED_LEN] {
+    crypto::hash_labeled("pq-server-identity-seed", seed)
 }
 
 impl ServerIdentity {
     /// Generates a fresh server identity.
     pub fn generate() -> Result<Self, CryptoError> {
+        let signing = Ed25519KeyPair::generate()?;
+        let pq_signing = PqSigningKeyPair::from_seed(&server_pq_seed(&signing.seed_bytes()));
         Ok(Self {
-            signing: Ed25519KeyPair::generate()?,
+            signing,
+            pq_signing,
         })
     }
 
@@ -22,6 +36,7 @@ impl ServerIdentity {
     pub fn from_seed(seed: &[u8; 32]) -> Self {
         Self {
             signing: Ed25519KeyPair::from_seed(seed),
+            pq_signing: PqSigningKeyPair::from_seed(&server_pq_seed(seed)),
         }
     }
 
@@ -47,6 +62,24 @@ impl ServerIdentity {
     #[must_use]
     pub fn sign(&self, label: &str, data: &[u8]) -> [u8; 64] {
         self.signing.sign(&domain_separator(label, data))
+    }
+
+    /// Returns the derived ML-DSA-65 public key for v2 profiles and hellos.
+    #[must_use]
+    pub fn pq_public_bytes(&self) -> [u8; MLDSA65_PUBLIC_LEN] {
+        self.pq_signing.public_key()
+    }
+
+    /// Returns `SHA-256(pq_public_bytes)`.
+    #[must_use]
+    pub fn pq_key_id(&self) -> [u8; PQ_KEY_ID_LEN] {
+        self.pq_signing.key_id()
+    }
+
+    /// Signs a domain-separated message with the derived ML-DSA-65 key.
+    #[must_use]
+    pub fn sign_pq(&self, label: &str, data: &[u8]) -> [u8; MLDSA65_SIGNATURE_LEN] {
+        self.pq_signing.sign(&domain_separator(label, data))
     }
 }
 

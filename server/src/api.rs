@@ -3038,6 +3038,10 @@ async fn server_info(
             nonce: &nonce,
             tls_fingerprint: Some(fingerprint),
             client_challenge: client_challenge.as_ref(),
+            // PQ-04: the relay still signs the classic hello. v2 hello signing
+            // is a remaining rollout item; clients reject a downgraded hello
+            // once they have pinned a v2 key.
+            pq_public_key: None,
         };
         let payload = hello
             .signing_bytes()

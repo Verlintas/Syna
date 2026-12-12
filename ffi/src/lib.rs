@@ -1714,6 +1714,7 @@ pub fn verify_server_hello(
         nonce: &nonce,
         tls_fingerprint: Some(&tls_fingerprint),
         client_challenge: None,
+        pq_public_key: None,
     }
     .verify(&signature)
     .map_err(|error| FfiError::protocol(error.to_string()))
@@ -1747,6 +1748,7 @@ pub fn verify_server_hello_with_challenge(
         nonce: &nonce,
         tls_fingerprint: Some(&tls_fingerprint),
         client_challenge: Some(&challenge),
+        pq_public_key: None,
     }
     .verify(&signature)
     .map_err(|error| FfiError::protocol(error.to_string()))
@@ -3714,6 +3716,7 @@ mod tests {
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
             client_challenge: None,
+            pq_public_key: None,
         };
         let payload = hello.signing_bytes().unwrap();
         let signature = server.sign(&crypto::domain_separator("server-hello", &payload));
@@ -3743,6 +3746,7 @@ mod tests {
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
             client_challenge: None,
+            pq_public_key: None,
         };
         let forged_payload = forged.signing_bytes().unwrap();
         let forged_signature =
@@ -3775,6 +3779,7 @@ mod tests {
             nonce: &nonce,
             tls_fingerprint: Some(&fingerprint),
             client_challenge: None,
+            pq_public_key: None,
         };
         let legacy_signature = server.sign(&crypto::domain_separator(
             "server-hello",

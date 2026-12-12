@@ -3,7 +3,7 @@
 Generated from `docs/security/controls.toml` on 2026-12-12. Do not edit by
 hand; run `python3 scripts/security-program.py --write-status`.
 
-**107 controls** — 73 verified, 0 waived, 3 not applicable, 12 implemented, 3 in progress, 16 planned.
+**107 controls** — 73 verified, 0 waived, 3 not applicable, 13 implemented, 3 in progress, 15 planned.
 
 ## Gates
 

@@ -125,6 +125,7 @@ fn verify_hello(hello: &Hello) -> Result<(), String> {
         nonce: &hello.nonce,
         tls_fingerprint: Some(&hello.tls_fingerprint),
         client_challenge: None,
+        pq_public_key: None,
     }
     .verify(&hello.signature)
     .map_err(|error| error.to_string())
@@ -254,6 +255,7 @@ async fn fresh_key_signed_hello_cannot_replace_the_pinned_identity() {
         nonce: &nonce,
         tls_fingerprint: Some(&tls_fingerprint),
         client_challenge: None,
+        pq_public_key: None,
     };
     let signature = attacker.sign(&crypto::domain_separator(
         "server-hello",

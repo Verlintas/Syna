@@ -26,7 +26,7 @@ status is tracked by SUP-01/SUP-11.
 
 ## Rust workspace
 
-- `Cargo.lock` SHA-256: `590079e3615b0f3f59b90bb5f96eb48d2fbcca02960d5ce23e84d256078eb8aa`
+- `Cargo.lock` SHA-256: `7b708da96a8ec280b2530f0885bc6a6fb922b772425f2e291667ae41c9644ebc`
 - Resolved packages: 432
 
 ## Resolved cryptographic crates
@@ -66,6 +66,7 @@ version lists every resolved version. Compare this table across releases when
 | `libcrux-sha2` | `0.0.8` |
 | `libcrux-sha3` | `0.0.10` |
 | `libcrux-traits` | `0.0.8` |
+| `ml-dsa` | `0.1.1` |
 | `ml-kem` | `0.3.3` |
 | `openmls` | `0.9.2` |
 | `openmls_basic_credential` | `0.6.0` |
@@ -88,9 +89,11 @@ version lists every resolved version. Compare this table across releases when
   with `rustls-pki-types` `PemObject`.
 - `openmls 0.9.2` is the patched release for GHSA-94v4-rg25-x625 and
   GHSA-p276-g3f3-wwgh; do not float it.
-- `ml-kem` is pulled in transitively; PQXDH/PQ identity are not implemented
-  (see `docs/protocol.md` and `docs/threat-model.md`). A resolved crate is
-  not a protocol feature and is not a post-quantum claim.
+- `ml-kem` and `ml-dsa` are resolved through the OpenMLS stack and are pinned
+  as direct dependencies for the capability-gated PQXDH (PQ-02/PQ-03) and
+  composite identity (PQ-04). A resolved crate is not a default and not a
+  post-quantum claim: PQ stays opt-in and unaudited (see `docs/protocol.md` and
+  `docs/security/capabilities.md`).
 
 ## Release build info
 
