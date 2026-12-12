@@ -16,9 +16,11 @@ import com.syna.core.BlobEncryptSession
 import com.syna.core.FfiException
 import com.syna.core.LocalIdentity
 import com.syna.core.MlsHandle
+import com.syna.core.PreparedEnvelopeFfi
 import com.syna.core.mlsImportState
 import com.syna.core.RatchetSession
 import com.syna.core.RustTransport
+import com.syna.core.acceptRekeySession
 import com.syna.core.acceptSession
 import com.syna.core.addGroupMember
 import com.syna.core.clearGroupAvatar
@@ -47,6 +49,7 @@ import com.syna.core.messageBodyKind
 import com.syna.core.GroupChainEventFfi
 import com.syna.core.GroupInfo
 import com.syna.core.inspectEnvelope
+import com.syna.core.initiateRekeySession
 import com.syna.core.initiateSession
 import com.syna.core.normalizeSynaId
 import com.syna.core.restoreLocalIdentity
@@ -7174,9 +7177,10 @@ class SynaRepository(context: Context) {
         current = current.copy(messages = appendMessageLocked(pending))
         publishLocked()
         try {
-            val session = sessions[peerIdHex] ?: establishSessionLocked(client, id, contact.synaIdHex)
-            val prepared = try {
-                session.prepareEncrypt(bodyBytes, nowMs().toULong())
+            val currentSession =
+                sessions[peerIdHex] ?: establishSessionLocked(client, id, contact.synaIdHex)
+            val (session, prepared) = try {
+                prepareWithRekeyLocked(client, id, peerIdHex, currentSession, bodyBytes)
             } finally {
                 bodyBytes.wipe()
             }
@@ -7234,6 +7238,26 @@ class SynaRepository(context: Context) {
         } catch (cancelled: CancellationException) {
             inFlightEnvelopeId?.let { inFlightEnvelopeIds -= it }
             throw cancelled
+        } catch (unavailable: RekeyUnavailableException) {
+            inFlightEnvelopeId?.let { inFlightEnvelopeIds -= it }
+            if (!current.serverIdHex.equals(sendServerId, ignoreCase = true)) throw unavailable
+            // The peer cannot rekey: the session stays decrypt-only. Keep the
+            // bubble visible with a clear warning instead of silently retrying
+            // an init the peer cannot accept.
+            current = current.copy(
+                messages = current.messages.map { message ->
+                    if (message.id == messageId) {
+                        message.copy(status = MessageStatus.FAILED)
+                    } else {
+                        message
+                    }
+                },
+            )
+            error = null
+            notice = unavailable.message ?: SESSION_READ_ONLY_WARNING
+            persistLocked()
+            publishLocked()
+            throw unavailable
         } catch (failure: Exception) {
             inFlightEnvelopeId?.let { inFlightEnvelopeIds -= it }
             if (!current.serverIdHex.equals(sendServerId, ignoreCase = true)) throw failure
@@ -7273,11 +7297,11 @@ class SynaRepository(context: Context) {
             )
         }
         ensureAuthLocked(client, selfId)
-        val session = sessions[chatIdHex]
+        val currentSession = sessions[chatIdHex]
             ?: establishSessionLocked(client, selfId, chatIdHex)
         val body = encodeReactionMessage(targetRef, emoji)
-        val prepared = try {
-            session.prepareEncrypt(body, nowMs().toULong())
+        val (session, prepared) = try {
+            prepareWithRekeyLocked(client, selfId, chatIdHex, currentSession, body)
         } finally {
             body.wipe()
         }
@@ -7311,6 +7335,15 @@ class SynaRepository(context: Context) {
             error = null
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (unavailable: RekeyUnavailableException) {
+            // The session is decrypt-only; a reaction can never be encrypted
+            // until the peer updates, so do not queue it forever.
+            current = current.copy(
+                pendingReactions = current.pendingReactions.filterNot { it.id == pending.id },
+            )
+            error = null
+            notice = unavailable.message ?: SESSION_READ_ONLY_WARNING
+            if (BuildConfig.DEBUG) Log.w(TAG, "Direct reaction dropped: peer cannot rekey", unavailable)
         } catch (failure: ApiException) {
             if (isPermanentControlFailure(failure)) {
                 current = current.copy(
@@ -7452,11 +7485,11 @@ class SynaRepository(context: Context) {
             )
         }
         ensureAuthLocked(client, selfId)
-        val session = sessions[chatIdHex]
+        val currentSession = sessions[chatIdHex]
             ?: establishSessionLocked(client, selfId, chatIdHex)
         val body = encodeEditMessage(targetRef, text)
-        val prepared = try {
-            session.prepareEncrypt(body, nowMs().toULong())
+        val (session, prepared) = try {
+            prepareWithRekeyLocked(client, selfId, chatIdHex, currentSession, body)
         } finally {
             body.wipe()
         }
@@ -7490,6 +7523,15 @@ class SynaRepository(context: Context) {
             error = null
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (unavailable: RekeyUnavailableException) {
+            // The session is decrypt-only; an edit can never be encrypted
+            // until the peer updates, so do not queue it forever.
+            current = current.copy(
+                pendingEdits = current.pendingEdits.filterNot { it.id == pending.id },
+            )
+            error = null
+            notice = unavailable.message ?: SESSION_READ_ONLY_WARNING
+            if (BuildConfig.DEBUG) Log.w(TAG, "Direct edit dropped: peer cannot rekey", unavailable)
         } catch (failure: ApiException) {
             if (isPermanentControlFailure(failure)) {
                 current = current.copy(
@@ -8223,10 +8265,20 @@ class SynaRepository(context: Context) {
         try {
             val prepared = mutableListOf<Triple<String, ByteArray, RatchetSession>>()
             for (peerId in targets) {
-                val session = sessions[peerId] ?: continue
-                val envelope = runCatching {
+                var session = sessions[peerId] ?: continue
+                val envelope = try {
                     session.encrypt(body, nowMs().toULong())
-                }.getOrNull() ?: continue
+                } catch (rekey: FfiException.RekeyRequired) {
+                    session = try {
+                        rekeySessionLocked(client, id, peerId, session)
+                    } catch (unavailable: RekeyUnavailableException) {
+                        notice = unavailable.message ?: SESSION_READ_ONLY_WARNING
+                        continue
+                    }
+                    session.encrypt(body, nowMs().toULong())
+                } catch (_: Exception) {
+                    continue
+                }
                 prepared += Triple(peerId, envelope, session)
             }
             // Peers without a session, or whose session cannot encrypt right
@@ -8325,6 +8377,117 @@ class SynaRepository(context: Context) {
         } finally {
             bundle.wipe()
         }
+    }
+
+    /**
+     * Replaces a bounded session with a fresh explicit rekey (PQ-07).
+     *
+     * The caller has already seen [`FfiException.RekeyRequired`] from
+     * `prepareEncrypt*`. This fetches the peer's bundle, sends a marked
+     * SESSION_INIT, persists the new session before exposing it, and tears down
+     * and zeroizes the old one. The new session has a new session ID; the old
+     * one is no longer used for new traffic.
+     *
+     * A peer that cannot rekey (no `session-rekey` capability, or a suite-2
+     * downgrade) raises [RekeyUnavailableException]; the caller must warn and
+     * leave the session decrypt-only instead of retrying.
+     */
+    private suspend fun rekeySessionLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        peerIdHex: String,
+        existing: RatchetSession,
+    ): RatchetSession {
+        val bundle = client.fetchBundle(peerIdHex, current.token)
+        try {
+            val peer = verifyPeerPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+            val existingContact = current.contactFor(peer.synaIdHex)
+            val avatar = resolveAvatarLocked(
+                client,
+                peer.synaIdHex,
+                peer.avatarId,
+                peer.avatarHash,
+                existingContact,
+            )
+            upsertContactLocked(
+                peer.synaIdHex,
+                peer.displayName,
+                peer.synaIdHuman,
+                peer.signingPublic.toBase64Url(),
+                avatar.id,
+                avatar.hash,
+                avatar.path,
+                peer.profileVersion.toLong(),
+                pqSignatures = peer.pqSignatures,
+            )
+            persistLocked()
+            publishLocked()
+            val existingState = existing.stateBytes()
+            val initiation = try {
+                initiateRekeySession(
+                    id,
+                    bundle,
+                    current.serverIdHex,
+                    nowMs().toULong(),
+                    SESSION_REKEY_CAPABILITY,
+                    existingState,
+                )
+            } catch (failure: FfiException) {
+                when (failure) {
+                    is FfiException.RekeyNotNegotiated,
+                    is FfiException.DowngradeRejected,
+                    is FfiException.RekeyMarkerMissing,
+                    -> throw RekeyUnavailableException(cause = failure)
+                    else -> throw failure
+                }
+            } finally {
+                existingState.wipe()
+            }
+            try {
+                client.sendEnvelope(
+                    secureRandomBytes(16).toHex(),
+                    peerIdHex,
+                    initiation.envelope(),
+                    current.token,
+                )
+            } catch (failure: Exception) {
+                runCatching { initiation.session().close() }
+                throw failure
+            }
+            val session = initiation.session()
+            if (BuildConfig.DEBUG) Log.d(TAG, "Rekeyed session with $peerIdHex")
+            sessions[peerIdHex]?.close()
+            sessions[peerIdHex] = session
+            current = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
+            persistLocked()
+            notice = SESSION_REKEY_NOTICE
+            error = null
+            publishLocked()
+            return session
+        } finally {
+            bundle.wipe()
+        }
+    }
+
+    /**
+     * Encrypts a payload, rekeying once when the session is over its bound.
+     *
+     * The first attempt that returns [`FfiException.RekeyRequired`] left the
+     * session state unchanged, so the payload can be encrypted again with the
+     * fresh session. The caller persists `prepared.nextState` before sending
+     * either envelope.
+     */
+    private suspend fun prepareWithRekeyLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        peerIdHex: String,
+        session: RatchetSession,
+        payload: ByteArray,
+    ): Pair<RatchetSession, PreparedEnvelopeFfi> = try {
+        session to session.prepareEncrypt(payload, nowMs().toULong())
+    } catch (rekey: FfiException.RekeyRequired) {
+        val fresh = rekeySessionLocked(client, id, peerIdHex, session)
+        fresh to fresh.prepareEncrypt(payload, nowMs().toULong())
     }
 
     private suspend fun ensureAuthLocked(
@@ -9367,6 +9530,10 @@ class SynaRepository(context: Context) {
         blocked: Boolean = false,
     ) {
         val prekeys = current.prekeys ?: throw IllegalStateException("Local prekeys are missing.")
+        if (info.rekey) {
+            acceptRekeyInitLocked(client, id, envelope, info, prekeys, blocked)
+            return
+        }
         val signedSecret = prekeys.signedPrekeySecret.base64UrlBytes()
         val oneTimeSecret = if (info.usesOneTimePrekey) {
             prekeys.oneTimePrekeySecret?.base64UrlBytes()
@@ -9433,6 +9600,165 @@ class SynaRepository(context: Context) {
                 } catch (failure: Exception) {
                     syncError = "New prekeys could not be uploaded: ${displayError(failure)}"
                 }
+            }
+        } finally {
+            signedSecret.wipe()
+            oneTimeSecret?.wipe()
+        }
+    }
+
+    /**
+     * Accepts an explicit rekey SESSION_INIT (PQ-07).
+     *
+     * The marker is authenticated by the envelope AAD and the core accept path
+     * validates it together with the `session-rekey` capability. A suite-2
+     * session is never downgraded to classic. A duplicate init (same session
+     * ID, or a replayed/stale init) is idempotent and ignored; the old session
+     * is torn down and zeroized only after the new one is accepted.
+     */
+    private suspend fun acceptRekeyInitLocked(
+        client: SynaApi,
+        id: LocalIdentity,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+        prekeys: StoredPrekeys,
+        blocked: Boolean,
+    ) {
+        val peerIdHex = info.senderIdHex
+        val existing = sessions[peerIdHex]
+        if (existing == null) {
+            // A rekey marker is not a fresh init: without the session it
+            // replaces there is nothing to authenticate it against.
+            if (BuildConfig.DEBUG) {
+                Log.w(TAG, "Ignored rekey init without an existing session from $peerIdHex")
+            }
+            return
+        }
+        val decision = rekeyAcceptDecision(
+            isRekey = info.rekey,
+            peerSupportsRekey = peerSupportsSessionRekey(SESSION_REKEY_CAPABILITY),
+            existingSuite = existing.suite().toInt(),
+            initSuite = info.suite.toInt(),
+            existingSessionIdHex = existing.sessionIdHex(),
+            incomingSessionIdHex = info.sessionIdHex,
+        )
+        when (decision) {
+            RekeyAcceptDecision.ACCEPT -> Unit
+            RekeyAcceptDecision.IGNORE_DUPLICATE,
+            RekeyAcceptDecision.NOT_A_REKEY,
+            -> return
+            RekeyAcceptDecision.REJECT_NOT_NEGOTIATED,
+            RekeyAcceptDecision.REJECT_DOWNGRADE,
+            -> {
+                error = null
+                notice = SESSION_READ_ONLY_WARNING
+                publishLocked()
+                return
+            }
+        }
+        if (info.suite.toInt() != SESSION_SUITE_CLASSIC) {
+            // This build stores only classical prekeys, so it cannot
+            // decapsulate a suite-2 rekey. Never replace a working session
+            // with one we cannot complete.
+            error = null
+            notice = "A contact tried to refresh this chat with PQXDH, but this " +
+                "build cannot accept it yet. Existing messages stay readable."
+            publishLocked()
+            return
+        }
+        val signedSecret = prekeys.signedPrekeySecret.base64UrlBytes()
+        val oneTimeSecret = if (info.usesOneTimePrekey) {
+            prekeys.oneTimePrekeySecret?.base64UrlBytes()
+                ?: throw IllegalStateException(
+                    "The one-time prekey for this session refresh was already used.",
+                )
+        } else {
+            null
+        }
+        val existingState = existing.stateBytes()
+        try {
+            val session = try {
+                acceptRekeySession(
+                    id,
+                    prekeys.bundle.base64UrlBytes(),
+                    current.serverIdHex,
+                    signedSecret,
+                    oneTimeSecret,
+                    envelope,
+                    nowMs().toULong(),
+                    existingState,
+                    SESSION_REKEY_CAPABILITY,
+                )
+            } finally {
+                existingState.wipe()
+            }
+            existing.close()
+            sessions[peerIdHex] = session
+            if (!blocked) {
+                val existingContact = current.contactFor(peerIdHex)
+                val avatar = resolveAvatarLocked(
+                    client,
+                    peerIdHex,
+                    info.senderAvatarId,
+                    info.senderAvatarHash,
+                    existingContact,
+                )
+                upsertContactLocked(
+                    peerIdHex,
+                    info.senderDisplayName ?: existingContact?.displayName ?: "Syna user",
+                    runCatching { synaIdHuman(peerIdHex) }.getOrDefault(peerIdHex),
+                    info.senderSigningPublic?.toBase64Url(),
+                    avatar.id,
+                    avatar.hash,
+                    avatar.path,
+                    info.senderProfileVersion?.toLong() ?: existingContact?.profileVersion ?: 0,
+                    visible = true,
+                )
+            }
+            var updated = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
+            if (info.usesOneTimePrekey) {
+                updated = updated.copy(
+                    prekeys = updated.prekeys?.copy(
+                        oneTimePrekeyId = null,
+                        oneTimePrekeySecret = null,
+                    ),
+                )
+            }
+            current = updated
+            persistLocked()
+            notice = SESSION_REKEY_NOTICE
+            error = null
+            publishLocked()
+            if (BuildConfig.DEBUG) Log.d(TAG, "Accepted rekey init from $peerIdHex")
+            if (info.usesOneTimePrekey) {
+                try {
+                    ensurePrekeysLocked(client, id)
+                } catch (failure: Exception) {
+                    syncError = "New prekeys could not be uploaded: ${displayError(failure)}"
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: FfiException) {
+            when (failure) {
+                is FfiException.InitReplay,
+                is FfiException.StaleInit,
+                -> {
+                    // A duplicate or older rekey init is idempotent: the active
+                    // session already reflects it, or a newer one does.
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Ignored duplicate rekey init from $peerIdHex")
+                    }
+                }
+                is FfiException.DowngradeRejected,
+                is FfiException.RekeyNotNegotiated,
+                is FfiException.RekeyMarkerMissing,
+                -> {
+                    error = null
+                    notice = SESSION_READ_ONLY_WARNING
+                    publishLocked()
+                }
+                else -> throw failure
             }
         } finally {
             signedSecret.wipe()

@@ -23,7 +23,7 @@ const val SYNA_CAPABILITIES_HEADER = "X-Syna-Capabilities"
  * does gets the offer and answers with v2 encodings. The offer is additive, so
  * an old relay ignores it and old clients never send it.
  */
-const val CLIENT_CAPABILITIES = PQ_SIGNATURES_CAPABILITY
+const val CLIENT_CAPABILITIES = "$PQ_SIGNATURES_CAPABILITY,$SESSION_REKEY_CAPABILITY"
 
 /**
  * True only for the exact `pq-signatures` token in a comma-separated relay
