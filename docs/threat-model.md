@@ -466,11 +466,14 @@ metadata-free. The residual risks a reviewer must keep in view:
   event logs or profiles to different members, or withhold events. `prev_hash`
   detects inconsistency only within one client's chain. Members now exchange
   signed `GroupCheckpoint` control messages (`MET-01`), so two members who see
-  different history detect the fork and stop sending. There is still no
-  transparency log or gossip network (`PRO-06`): a relay that partitions every
-  client consistently, or blocks the peer exchange, is not detected, and a
-  client cannot prove consistency to a third party. The v1 scope decision,
-  residual risks, and reopen triggers are in
+  different history detect the fork and stop sending. A client also pins the
+  last verified identity document for each contact (`PRO-06`), so a relay that
+  serves two different valid documents for one Syna ID, a rollback, or a v2→v1
+  downgrade is detected by that client. There is still no transparency log or
+  gossip network (`PRO-06`): a relay that partitions every client
+  consistently, or blocks the peer exchange, is not detected, and a client
+  cannot prove consistency to a third party. The v1 scope decision, residual
+  risks, and reopen triggers are in
   `docs/security/key-transparency.md` (`MET-11`).
 - **Linkage at rest.** Envelope and group rows persist a stable sender identity;
   a database dump can map ciphertext to a sender and build the graph

@@ -233,7 +233,21 @@ decimal digits for out-of-band comparison. A `syna://verify` link MAY carry iden
 hints, but the client MUST compute the safety number locally from the verified identity
 keys and compare it out of band. It MUST NOT trust a link-provided safety number or an
 `n` parameter. A custom URL scheme can be claimed by another app, so link handling is a
-convenience and never a security boundary.
+convenience and never a security boundary. The number depends only on the two Ed25519
+signing keys, so v1 and v2 documents for one identity produce the same value
+(`safety::safety_number_for_documents`); display name, avatar, profile version, and the
+ML-DSA-65 key are excluded.
+
+**Identity continuity pin.** A client SHOULD store the last verified identity document
+for each contact and check every later fetch against it (`identity_pin::PinnedIdentity`).
+The same Syna ID with different signing or DH key material is an attack, not a key
+update. Two different valid documents with the same `profile_version` are an
+equivocation, and an older `profile_version` is a rollback; both MUST fail closed or be
+ignored. A higher `profile_version` with unchanged keys is a profile update, and a v2
+document replacing a v1 document with unchanged profile metadata is the PQ upgrade. A
+v1 document after a v2 document is a downgrade and MUST be rejected. This check is
+client-local: it detects inconsistency seen by one client, not a relay that shows every
+client a stable view.
 
 **Device key in v1.** v1 uses one device: `device_id = 0`, and the device key is the
 identity signing key `ik_sign`. There is no separate device certificate or device signing

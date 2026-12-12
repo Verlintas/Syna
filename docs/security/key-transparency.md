@@ -48,13 +48,44 @@ explicit.
 | Mechanism | What it proves | Where |
 | --- | --- | --- |
 | Self-authenticating `IdentityDoc` | The document's `ik_sign` hashes to the claimed `SynaId` and the document is signed by that key. The relay serves the exact signed bytes and cannot rewrite them undetected. | `docs/protocol.md` §2, `core/src/identity.rs`, `core/src/prekey.rs` |
-| Safety numbers | Two people who compare the 12-group value out of band share the same view of both identity keys. The value is computed locally from verified keys, never trusted from a link. | `docs/protocol.md` §2, `core/src/safety.rs` |
+| Safety numbers | Two people who compare the 12-group value out of band share the same view of both identity keys. The value is computed locally from verified keys, never trusted from a link. It is identical for v1 and v2 documents of one identity. | `docs/protocol.md` §2, `core/src/safety.rs` |
+| Pinned peer document | A client that pinned the last verified document detects a different validly signed document for the same Syna ID, a rollback, or an equivocation. A legitimate profile update and the v1→v2 upgrade are distinguished from an attack. | `docs/protocol.md` §2, `core/src/identity_pin.rs` |
 | Group event hash chain | Within one client, every membership event binds its predecessor, so a fork or replay inside the observed chain is detected. | `docs/protocol.md` §7, `core/src/group.rs` |
 | Signed `GroupCheckpoint` exchange | Two members who exchange a checkpoint can detect that the relay showed them different history (`Diverged`) or that one is behind. A divergence names the peer and blocks sends. The relay also publishes `latest_event_hash`, and a mismatch with the local chain is a fork. | `docs/protocol.md` §7, `core/src/consistency.rs`, `core/src/message_body.rs` |
 
 The checkpoint exchange is a peer control message, not a gossip network and not
 a log. It is rate-limited, enabled only for MLS groups, and a missing or
 unverifiable checkpoint is never treated as a pass.
+
+### Client continuity checks (PRO-06)
+
+The safety number is the stable fingerprint for one identity: it hashes the two
+Ed25519 signing keys only, so display-name/avatar/profile changes and the v1→v2
+PQ upgrade do not change it. `safety::safety_number_for_documents` takes two
+verified `IdentityDoc`s and returns the same 12 groups as
+`safety::safety_number` on the raw keys; `core/tests/identity_continuity.rs`
+checks all four v1/v2 combinations.
+
+`identity_pin::PinnedIdentity` stores the last accepted document plus its
+`SHA-256` and the peer's sticky `PqSignatureState`. On each later fetch or
+prekey-bundle update the client calls `advance`:
+
+| Result | Meaning | Client action |
+| --- | --- | --- |
+| `Unchanged` | Exact pinned bytes. | Continue. |
+| `ProfileUpdated` | Same identity keys, higher `profile_version`. | Adopt, then show the new name/avatar. |
+| `PqUpgraded` | Same keys and profile metadata, document gained ML-DSA-65. | Adopt and keep the sticky upgrade state. |
+| `IdentityChanged` | Signing or DH key differs for the same Syna ID. | Fail closed; treat as an attack, never a key update. |
+| `Equivocation` | Two different valid documents claim the same profile version. | Fail closed; warn the user. |
+| `Rollback` | Older profile version than the pin. | Ignore or fail closed; never downgrade. |
+| `Verify(Downgrade)` | v1 document after a v2 document, or v1 under a negotiated PQ peer. | Fail closed. |
+
+The pin is client-local state, not a network protocol. Android integration is a
+contact-record field holding the document bytes (or the pin's fields), a call to
+`PinnedIdentity::advance` after `GET /v1/profiles/{syna_id}` or a prekey-bundle
+fetch, and a blocking warning on every error. It must not be presented as key
+transparency: a relay that shows each client one stable view is still
+undetected, and a lone client has nothing to compare.
 
 ## Residual risk
 
@@ -120,4 +151,5 @@ consistency and safety tests:
 python3 -I scripts/check-key-transparency-scope.py
 cargo test --locked -p syna-core consistency::
 cargo test --locked -p syna-core safety::
+cargo test --locked -p syna-core --test identity_continuity
 ```

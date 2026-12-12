@@ -111,8 +111,56 @@ pub fn hkdf_expand(
     Ok(output)
 }
 
+/// Test-only injectable failure for the operating-system CSPRNG (PRO-07).
+///
+/// The failure is thread-local so a test that forces it cannot make unrelated
+/// tests that generate keys in parallel fail. A process-wide mutex serializes
+/// the tests that use the hook, so two of them cannot interleave on one thread
+/// pool. Production builds do not contain any of this code.
+#[cfg(test)]
+pub(crate) mod test_rng {
+    use std::cell::Cell;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    thread_local! {
+        static FAILING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    /// Holds the serialization lock and clears the failure on drop.
+    pub(crate) struct FailureGuard {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for FailureGuard {
+        fn drop(&mut self) {
+            FAILING.with(|failing| failing.set(false));
+        }
+    }
+
+    /// Returns whether the current thread should simulate an RNG failure.
+    pub(crate) fn failing() -> bool {
+        FAILING.with(Cell::get)
+    }
+
+    /// Forces every RNG call on this thread to fail until the guard is dropped.
+    pub(crate) fn fail() -> FailureGuard {
+        let lock = LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        FAILING.with(|failing| failing.set(true));
+        FailureGuard { _lock: lock }
+    }
+}
+
 /// Fills an array with bytes from the operating system CSPRNG.
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
+    #[cfg(test)]
+    if test_rng::failing() {
+        return Err(CryptoError::Random);
+    }
     let mut output = [0_u8; N];
     let mut rng = OsRng;
     rng.try_fill_bytes(&mut output)
@@ -207,7 +255,8 @@ pub struct X25519KeyPair {
 impl X25519KeyPair {
     /// Generates a fresh X25519 key pair.
     pub fn generate() -> Result<Self, CryptoError> {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let seed = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+        let secret = StaticSecret::from(*seed);
         let public = PublicKey::from(&secret);
         Ok(Self { secret, public })
     }
@@ -264,7 +313,8 @@ pub struct Ed25519KeyPair {
 impl Ed25519KeyPair {
     /// Generates a fresh Ed25519 key pair.
     pub fn generate() -> Result<Self, CryptoError> {
-        let signing = SigningKey::generate(&mut OsRng);
+        let seed = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+        let signing = SigningKey::from_bytes(&seed);
         let verifying = signing.verifying_key();
         Ok(Self { signing, verifying })
     }
@@ -392,6 +442,49 @@ mod tests {
         // sample is a cheap canary for a completely broken source.
         let value = random_bytes::<32>().unwrap();
         assert!(value.iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn rng_failure_never_yields_key_material() {
+        // Build non-secret inputs before the failure is armed.
+        let kem_public = crate::pq::PqKemKeyPair::from_seed(&[3_u8; crate::pq::MLKEM768_SEED_LEN])
+            .encapsulation_key();
+
+        let guard = test_rng::fail();
+        assert!(matches!(random_bytes::<32>(), Err(CryptoError::Random)));
+        assert!(matches!(AeadKey::generate(), Err(CryptoError::Random)));
+        assert!(matches!(
+            X25519KeyPair::generate(),
+            Err(CryptoError::Random)
+        ));
+        assert!(matches!(
+            Ed25519KeyPair::generate(),
+            Err(CryptoError::Random)
+        ));
+        assert!(matches!(
+            crate::identity::Identity::generate(),
+            Err(crate::identity::IdentityError::Crypto(CryptoError::Random))
+        ));
+        assert!(matches!(
+            crate::pq_sig::PqSigningKeyPair::generate(),
+            Err(CryptoError::Random)
+        ));
+        assert!(matches!(
+            crate::pq::PqKemKeyPair::generate(),
+            Err(CryptoError::Random)
+        ));
+        // ML-KEM encapsulation draws the FIPS 203 message `m` from the RNG; a
+        // failure must propagate instead of encapsulating a predictable value.
+        assert!(matches!(
+            crate::pq::encapsulate(&kem_public),
+            Err(CryptoError::Random)
+        ));
+
+        // Once the guard is dropped the real source is used again, so the hook
+        // cannot leave the process in a degraded state.
+        drop(guard);
+        assert!(random_bytes::<32>().is_ok());
+        assert!(X25519KeyPair::generate().is_ok());
     }
 
     #[test]
