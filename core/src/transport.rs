@@ -10,9 +10,11 @@
 //! exporter cover the same channel as the authenticated request.
 //!
 //! The client is compiled only with `--features rust-transport`; the shipped
-//! OkHttp path and the wire format are unchanged. This is the first half of
-//! ADR 0005 stage 2: the relay still cannot recompute the exporter, so
-//! advertising a `tls-exporter` capability remains forbidden. See
+//! OkHttp path and the wire format are unchanged. The relay half is now in
+//! place: its own `tokio-rustls` listener recomputes the exporter from the
+//! accepted connection for every authenticated request and advertises
+//! `tls-exporter` only then. The shipped client default is still the OkHttp
+//! fingerprint path until ADR 0005 stage 4. See
 //! [`crate::transport_binding`] and `docs/transport.md` §11.
 
 /// Key-exchange offer order, most preferred first.

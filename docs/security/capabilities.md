@@ -39,6 +39,7 @@ mode), never a silent default.
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
 | 5 | `header-confidentiality` | recipient-encrypted envelope headers | no |
+| 6 | `tls-exporter` | peer derives/verifies the RFC 9266 `tls-exporter` channel binding | relay: yes, only when it terminates TLS itself; client: Rust transport only (off by default) |
 
 The relay advertises its set in `GET /v1/server` as a comma-separated
 `capabilities` string. A test asserts it never lists a capability the relay does

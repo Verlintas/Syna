@@ -432,8 +432,8 @@ async fn rate_limited_auth_does_not_consume_nonce() {
 
 /// A relay that terminates TLS itself can require a real exporter binding and
 /// reject the shipped certificate-fingerprint (and development) bindings
-/// (SRV-01). It still cannot recompute the exporter until transport moves into
-/// Rust, so an exporter-shaped value is accepted and the docs say so.
+/// (SRV-01). An exporter-shaped value with no TLS session to verify it against
+/// fails closed too.
 #[tokio::test]
 async fn requiring_an_exporter_rejects_fingerprint_and_development_bindings() {
     let directory = tempfile::tempdir().expect("temporary server directory");
@@ -489,13 +489,10 @@ async fn requiring_an_exporter_rejects_fingerprint_and_development_bindings() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{response:?}");
     assert_eq!(response["code"], "exporter_required");
 
-    // Exporter-shaped: non-zero and not the pin. Accepted as a binding, with
-    // the documented limitation that the relay cannot verify it yet.
+    // Exporter-shaped but unverifiable: the in-process router has no TLS
+    // session, so a relay that requires the exporter must fail closed rather
+    // than accept a value it cannot recompute.
     let (status, response) = auth_with_exporter(&state, &owner, [0x22_u8; 32]).await;
-    assert_eq!(status, StatusCode::OK, "{response:?}");
-    assert!(
-        response["token"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty())
-    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{response:?}");
+    assert_eq!(response["code"], "exporter_required");
 }

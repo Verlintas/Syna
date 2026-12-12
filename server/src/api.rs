@@ -141,6 +141,10 @@ pub struct AppState {
     metrics_exposure: MetricsExposure,
     /// Which TLS channel binding the relay accepts (SRV-01).
     binding_policy: syna_core::transport_binding::BindingPolicy,
+    /// Whether this process terminates TLS itself and can recompute the RFC
+    /// 9266 exporter on each connection (SRV-01). Only such a relay may
+    /// advertise the `tls-exporter` capability.
+    tls_exporter_active: bool,
 }
 
 /// Optional source address supplied by axum's `ConnectInfo`.
@@ -162,6 +166,28 @@ where
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|info| info.0.ip()),
+        ))
+    }
+}
+
+/// The TLS session that carried this request, when the relay terminated TLS.
+///
+/// The rustls listener injects [`crate::tls::TlsExporter`] into every request.
+/// A router mounted over plain HTTP (development mode, in-process tests) has
+/// none, and the extractor must never reject: such a relay cannot verify an
+/// exporter and does not advertise the capability.
+#[derive(Clone)]
+struct ConnectionExporter(Option<crate::tls::TlsExporter>);
+
+impl<S> FromRequestParts<S> for ConnectionExporter
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts.extensions.get::<crate::tls::TlsExporter>().cloned(),
         ))
     }
 }
@@ -734,7 +760,25 @@ impl AppState {
             binding_policy: syna_core::transport_binding::BindingPolicy::from_env_value(
                 std::env::var("SYNA_REQUIRE_TLS_EXPORTER").ok().as_deref(),
             ),
+            tls_exporter_active: false,
         })
+    }
+
+    /// Records that this process terminates TLS with the relay's own rustls
+    /// listener, which is what makes exporter verification possible.
+    ///
+    /// Call this before serving: it flips the advertised `tls-exporter`
+    /// capability and makes the `authenticate` handler recompute the exporter
+    /// from each TLS connection. A relay that does not call it never advertises
+    /// a capability it cannot honour.
+    pub fn enable_tls_exporter(&mut self) {
+        self.tls_exporter_active = true;
+    }
+
+    /// Whether the relay recomputes and verifies the RFC 9266 exporter.
+    #[must_use]
+    pub const fn tls_exporter_active(&self) -> bool {
+        self.tls_exporter_active
     }
 
     /// Returns the one-time owner setup code printed at startup.
@@ -2988,7 +3032,7 @@ async fn server_info(
         claimed,
         versions: vec![1],
         suites: vec![1],
-        capabilities: relay_capabilities().as_str(),
+        capabilities: relay_capabilities(&state).as_str(),
         setup_required: !claimed,
         tls_fingerprint: tls_fingerprint.map(|value| hex_encode(&value)),
         hello_sig,
@@ -2999,14 +3043,23 @@ async fn server_info(
 /// Capabilities this relay build offers (PQ-01).
 ///
 /// Only what the relay itself performs: hybrid TLS is offered by the transport,
-/// and group consistency checkpoints are published. PQXDH, PQ signatures, MLS
-/// PQ ciphersuites, and header confidentiality are not implemented, so they
-/// must not appear here.
-fn relay_capabilities() -> syna_core::capability::Capabilities {
-    use syna_core::capability::{CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_TLS, Capabilities};
-    Capabilities::none()
+/// group consistency checkpoints are published, and `tls-exporter` appears only
+/// when this process terminates TLS itself and can recompute the exporter for
+/// every authenticated request (SRV-01). PQXDH, PQ signatures, MLS PQ
+/// ciphersuites, and header confidentiality are not implemented, so they must
+/// not appear here.
+fn relay_capabilities(state: &AppState) -> syna_core::capability::Capabilities {
+    use syna_core::capability::{
+        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_TLS, CAPABILITY_TLS_EXPORTER, Capabilities,
+    };
+    let capabilities = Capabilities::none()
         .with(CAPABILITY_PQ_TLS)
-        .with(CAPABILITY_GROUP_CHECKPOINT)
+        .with(CAPABILITY_GROUP_CHECKPOINT);
+    if state.tls_exporter_active {
+        capabilities.with(CAPABILITY_TLS_EXPORTER)
+    } else {
+        capabilities
+    }
 }
 
 /// Returns whether `syna_id` is registered with `role` and the exact bundle.
@@ -4087,9 +4140,14 @@ fn invalid_admission() -> ApiError {
     ApiError::bad_request("invalid_admission", "invalid admission signature")
 }
 
+fn exporter_required(message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::UNAUTHORIZED, "exporter_required", message)
+}
+
 async fn authenticate(
     State(state): State<Arc<AppState>>,
     ip: ClientIp,
+    exporter: ConnectionExporter,
     Json(body): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
     state.check_ip_rate(
@@ -4114,12 +4172,32 @@ async fn authenticate(
         None | Some("") => [0_u8; 32],
         Some(value) => parse_array::<32>(value, "invalid_tls_exporter")?,
     };
+    // SRV-01: when the relay terminates TLS itself, recompute the exporter from
+    // this exact connection for the server nonce the client used. This runs on
+    // every authenticated request, not only when the value looks like an
+    // exporter: a connection whose exporter cannot be read is not a channel the
+    // relay can vouch for.
+    let derived = match exporter.0.as_ref() {
+        Some(exporter) => match exporter.exporter(&nonce_s) {
+            Some(value) => Some(value),
+            None => {
+                crate::api::record_auth_failure();
+                tracing::warn!("auth rejected: the TLS connection did not yield an exporter");
+                return Err(exporter_required(
+                    "the relay could not derive an exporter from this TLS connection",
+                ));
+            }
+        },
+        None => None,
+    };
     // SRV-01: classify the binding before checking it, because the two policies
     // accept different values. The default keeps the shipped behaviour: the
-    // value must equal the pinned fingerprint (or zeroes in HTTP mode). A relay
-    // that owns its TLS session can require an exporter instead; it cannot
-    // recompute that exporter until transport moves into Rust, so it accepts an
-    // exporter-shaped value and the docs say exactly that.
+    // value must equal the pinned fingerprint (or zeroes in HTTP mode) unless it
+    // is an exporter that the relay can verify against the live connection. A
+    // relay that owns its TLS session derives the exporter above and compares
+    // it in constant time. Only a router served without the TLS listener (plain
+    // HTTP development, in-process tests) has no exporter to compare against;
+    // that process never advertises the `tls-exporter` capability.
     let binding = syna_core::transport_binding::TransportBinding::classify(
         &tls_exporter,
         state.tls_fingerprint.as_ref(),
@@ -4127,9 +4205,31 @@ async fn authenticate(
     match state.binding_policy {
         syna_core::transport_binding::BindingPolicy::AllowFingerprint => {
             let expected = state.tls_fingerprint.unwrap_or([0_u8; 32]);
-            if tls_exporter != expected {
-                crate::api::record_auth_failure();
-                return Err(ApiError::unauthorized("invalid TLS channel binding"));
+            match (binding, derived) {
+                (
+                    syna_core::transport_binding::TransportBinding::Exporter(value),
+                    Some(derived),
+                ) => {
+                    if !constant_time_eq(&value, &derived) {
+                        crate::api::record_auth_failure();
+                        tracing::warn!(
+                            binding = binding.kind(),
+                            "auth rejected: TLS exporter does not match this connection"
+                        );
+                        return Err(exporter_required(
+                            "the TLS exporter does not match this connection",
+                        ));
+                    }
+                }
+                _ => {
+                    // Legacy path: the value must still be the pinned
+                    // fingerprint (or zeroes in plain HTTP). An exporter-shaped
+                    // value that the relay cannot verify is not accepted.
+                    if tls_exporter != expected {
+                        crate::api::record_auth_failure();
+                        return Err(ApiError::unauthorized("invalid TLS channel binding"));
+                    }
+                }
             }
         }
         syna_core::transport_binding::BindingPolicy::RequireExporter => {
@@ -4139,11 +4239,36 @@ async fn authenticate(
                     binding = binding.kind(),
                     "auth rejected: relay requires a TLS exporter binding"
                 );
-                return Err(ApiError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "exporter_required",
+                return Err(exporter_required(
                     "this relay requires an RFC 9266 TLS exporter channel binding",
                 ));
+            }
+            match (binding, derived) {
+                (
+                    syna_core::transport_binding::TransportBinding::Exporter(value),
+                    Some(derived),
+                ) => {
+                    if !constant_time_eq(&value, &derived) {
+                        crate::api::record_auth_failure();
+                        tracing::warn!(
+                            "auth rejected: TLS exporter does not match this connection"
+                        );
+                        return Err(exporter_required(
+                            "the TLS exporter does not match this connection",
+                        ));
+                    }
+                }
+                // Fail closed: requiring an exporter without a TLS session to
+                // verify it would accept an unproven value.
+                _ => {
+                    crate::api::record_auth_failure();
+                    tracing::warn!(
+                        "auth rejected: relay requires an exporter but this connection has none"
+                    );
+                    return Err(exporter_required(
+                        "the relay could not verify a TLS exporter on this connection",
+                    ));
+                }
             }
         }
     }

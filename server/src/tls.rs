@@ -253,6 +253,212 @@ fn fingerprint_from_pem(path: &Path) -> Result<[u8; 32], Box<dyn Error + Send + 
     Ok(sha256(certificate.as_ref()))
 }
 
+/// Label for the RFC 9266 exporter, shared with the client.
+pub const EXPORTER_LABEL: &[u8] = syna_core::transport::EXPORTER_LABEL;
+
+/// Length in bytes of the exporter used as the auth channel binding.
+pub const EXPORTER_LEN: usize = syna_core::transport::EXPORTER_LEN;
+
+/// Handle to one accepted TLS session, injected into every request.
+///
+/// The relay terminates TLS itself, so the `authenticate` handler can
+/// recompute `export_keying_material(EXPORTER_LABEL, server_nonce, 32)` for the
+/// exact connection the request arrived on and compare it with the value the
+/// client signed. The rustls session lives inside the connection's IO wrapper,
+/// which hyper owns, so this handle and the wrapper share one mutex. The lock
+/// is held only for short non-blocking polls and the synchronous exporter call,
+/// never across an await.
+#[derive(Clone)]
+pub struct TlsExporter {
+    stream:
+        std::sync::Arc<std::sync::Mutex<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>>,
+}
+
+impl std::fmt::Debug for TlsExporter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TlsExporter")
+    }
+}
+
+impl TlsExporter {
+    /// Recomputes the exporter for `context` from the live TLS session.
+    ///
+    /// `context` is the server nonce from `GET /v1/server`, exactly the bytes
+    /// the client passed to `export_keying_material`. Returns `None` when the
+    /// session is gone or rustls cannot derive the exporter (for example,
+    /// before the handshake completed).
+    #[must_use]
+    pub fn exporter(&self, context: &[u8]) -> Option<[u8; EXPORTER_LEN]> {
+        let mut stream = self.stream.lock().ok()?;
+        stream
+            .get_mut()
+            .1
+            .export_keying_material([0_u8; EXPORTER_LEN], EXPORTER_LABEL, Some(context))
+            .ok()
+    }
+}
+
+/// The TLS stream as hyper sees it, sharing the rustls session with
+/// [`TlsExporter`].
+struct SharedTlsStream {
+    stream:
+        std::sync::Arc<std::sync::Mutex<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>>,
+}
+
+fn poisoned_stream() -> std::io::Error {
+    std::io::Error::other("TLS connection lock poisoned")
+}
+
+impl tokio::io::AsyncRead for SharedTlsStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let mut stream = match self.stream.lock() {
+            Ok(stream) => stream,
+            Err(_) => return std::task::Poll::Ready(Err(poisoned_stream())),
+        };
+        tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut *stream), context, buffer)
+    }
+}
+
+impl tokio::io::AsyncWrite for SharedTlsStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let mut stream = match self.stream.lock() {
+            Ok(stream) => stream,
+            Err(_) => return std::task::Poll::Ready(Err(poisoned_stream())),
+        };
+        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut *stream), context, buffer)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let mut stream = match self.stream.lock() {
+            Ok(stream) => stream,
+            Err(_) => return std::task::Poll::Ready(Err(poisoned_stream())),
+        };
+        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut *stream), context)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let mut stream = match self.stream.lock() {
+            Ok(stream) => stream,
+            Err(_) => return std::task::Poll::Ready(Err(poisoned_stream())),
+        };
+        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut *stream), context)
+    }
+
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffers: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let mut stream = match self.stream.lock() {
+            Ok(stream) => stream,
+            Err(_) => return std::task::Poll::Ready(Err(poisoned_stream())),
+        };
+        tokio::io::AsyncWrite::poll_write_vectored(
+            std::pin::Pin::new(&mut *stream),
+            context,
+            buffers,
+        )
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream
+            .lock()
+            .map(|stream| tokio::io::AsyncWrite::is_write_vectored(&*stream))
+            .unwrap_or(false)
+    }
+}
+
+/// Serves `router` over TLS 1.3 on an already-bound listener.
+///
+/// This replaces `axum-server`'s accept loop so every request carries a
+/// [`TlsExporter`] for its own connection plus `ConnectInfo` for the peer
+/// address. It keeps the relay's `server_config` (TLS 1.3 only, Syna's
+/// key-exchange order, pinned certificate) and drains live connections for up
+/// to ten seconds after Ctrl-C.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    config: std::sync::Arc<rustls::ServerConfig>,
+    router: axum::Router,
+) -> std::io::Result<()> {
+    let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    let mut connections = tokio::task::JoinSet::new();
+    let mut shutdown = Box::pin(tokio::signal::ctrl_c());
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => {
+                tracing::info!("TLS listener stopping; no new connections accepted");
+                break;
+            }
+            accepted = listener.accept() => {
+                let (tcp, peer) = accepted?;
+                let acceptor = acceptor.clone();
+                let router = router.clone();
+                connections.spawn(async move {
+                    if let Err(error) = serve_connection(acceptor, tcp, peer, router).await {
+                        tracing::debug!(%peer, error = %error, "TLS connection ended");
+                    }
+                });
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+    let drain = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(std::time::Duration::from_secs(10), drain)
+        .await
+        .is_err()
+    {
+        tracing::warn!("TLS connections did not drain within 10s; aborting them");
+        connections.abort_all();
+    }
+    Ok(())
+}
+
+async fn serve_connection(
+    acceptor: tokio_rustls::TlsAcceptor,
+    tcp: tokio::net::TcpStream,
+    peer: std::net::SocketAddr,
+    router: axum::Router,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let _ = tcp.set_nodelay(true);
+    let stream = acceptor.accept(tcp).await?;
+    let stream = std::sync::Arc::new(std::sync::Mutex::new(stream));
+    let exporter = TlsExporter {
+        stream: std::sync::Arc::clone(&stream),
+    };
+    let io = hyper_util::rt::TokioIo::new(SharedTlsStream { stream });
+    let service =
+        hyper::service::service_fn(move |request: axum::http::Request<hyper::body::Incoming>| {
+            let router = router.clone();
+            let exporter = exporter.clone();
+            async move {
+                let mut request = request.map(axum::body::Body::new);
+                request.extensions_mut().insert(exporter);
+                request
+                    .extensions_mut()
+                    .insert(axum::extract::ConnectInfo(peer));
+                tower::ServiceExt::oneshot(router, request).await
+            }
+        });
+    hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+        .serve_connection_with_upgrades(io, service)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     // `std::env::set_var` is unsafe in edition 2024; the scenarios are

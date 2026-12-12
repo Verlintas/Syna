@@ -73,10 +73,11 @@ fun relayAdvertisesTlsExporter(capabilities: String?): Boolean =
  * 3. the persisted client flag is on **and** the relay advertises
  *    `tls-exporter`.
  *
- * Until the relay recomputes and verifies the exporter it does not advertise
- * the capability, so a release build keeps the fingerprint binding. The debug
- * override exists to exercise the Rust path against a relay that does not
- * advertise it yet and must never be enabled in a release build.
+ * A relay that terminates TLS with its own rustls listener now advertises the
+ * capability and verifies the exporter; relays that do not (older builds, or a
+ * deployment behind a TLS terminator) leave the release build on the
+ * fingerprint binding. The debug override exercises the Rust path against such
+ * a relay and must never be enabled in a release build.
  */
 fun chooseAuthTransport(
     isHttps: Boolean,
