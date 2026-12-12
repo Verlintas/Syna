@@ -651,11 +651,11 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-09"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Performance and size budget — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/tests/pq_budget.rs", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-core --test pq_budget -- --nocapture"]
+notes = "FIPS 203 lengths, v2 bundle (<8 KiB), and handshake-header growth (~1.1 KiB, 2 KiB bound) are pinned as hard test limits; ML-KEM encaps+decaps measured at ~3.5 ms per pair on the development host (debug). Device battery and low-end latency measurement remain, so implemented."
 waiver_reason = ""
 waiver_expires = ""
 

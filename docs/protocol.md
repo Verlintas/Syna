@@ -277,6 +277,25 @@ silently. A caller can ask the relay to enforce this with `GET /v1/keys/{id}?req
 which fails closed with `409 prekey_unavailable` instead of returning `opk: null`. A lost
 prekey response loses that OPK; the initiator MUST NOT retry in a tight loop.
 
+### 3.2 Size and cost budget (PQ-09)
+
+PQ adds bytes in three places, all bounded by `core/tests/pq_budget.rs`:
+
+| Part | Size | Bound |
+| --- | --- | --- |
+| ML-KEM-768 encapsulation key (`ek`) | 1184 B | pinned FIPS 203 length |
+| ML-KEM-768 ciphertext (`ct`) | 1088 B | pinned FIPS 203 length |
+| Shared secret | 32 B | pinned |
+| v2 bundle worst case (v1 material + PQSPK + one PQ-OPK + signatures) | < 8 KiB | hard test bound |
+| Handshake header growth (`pq_prekey_id` + `pq_ciphertext`) | ~1.1 KiB | 2 KiB hard test bound |
+
+The relay's existing 64 KiB bundle cap is far above the v2 worst case. Measured
+on 2026-12-12 on the development host: ML-KEM-768 encaps+decaps completes 100
+rounds in ~347 ms (~3.5 ms per round for the pair, debug build). That is a
+desktop number, not a phone number; the battery and low-end-device measurement
+remains part of PQ-09 and is not claimed. The KEM cost is paid once per session
+initiation, not per message; the ratchet stays X25519 until PQ-07.
+
 ## 4. 1:1 handshake
 
 Roles: **A** is initiator, **B** is responder. The construction is X3DH-like; the
