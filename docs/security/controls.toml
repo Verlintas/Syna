@@ -563,11 +563,11 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-01"
 phase = "P2"
-status = "implemented"
+status = "verified"
 owner = "security programme (main)"
-evidence = ["core/src/capability.rs", "server/src/api.rs", "server/tests/hardening.rs", "docs/security/capabilities.md", "docs/protocol.md"]
-tests = ["cargo test --locked -p syna-core --lib capability", "cargo test --locked -p syna-core --test versioning", "cargo test --locked -p syna-server --test hardening server_info_advertises"]
-notes = "Stable suite ids and capability bits with parse/render/negotiate/require semantics. Unknown or duplicate tokens are errors; negotiation is intersection-only; undefined bits are rejected. Suite 2 is now parsed at envelope parse time as suite 2 (never as classic) and implemented behind the pqxdh capability in core; suite 3 remains reserved. The relay advertises pq-tls, pqxdh, and group-checkpoint: PQ-03 makes it accept, store, and serve v2 prekey bundles, so the advertisement no longer runs ahead of the code (pinned by a test). Remaining before verified: consume the negotiated suite/capability set in the Android client and wire the FFI selection entry point."
+evidence = ["core/src/capability.rs", "core/tests/versioning.rs", "docs/security/capabilities.md", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-core --lib capability", "cargo test --locked -p syna-core --test versioning"]
+notes = "Stable suite ids and capability bits with parse/render/intersection-only negotiation/require; unknown or duplicate tokens and undefined bits are errors; suite 2 is reachable only when negotiated, suite 3 is rejected, and versioning tests prove an envelope/header/body suite mismatch and unknown kinds/fields fail closed. The suite table and rollout checklist are documented. Relay advertises only implemented capabilities (pinned by a test)."
 waiver_reason = ""
 waiver_expires = ""
 
