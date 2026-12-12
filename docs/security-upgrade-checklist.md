@@ -423,6 +423,19 @@ at rest**, and **traffic shape**—not key substitution.
   `Models.kt`, `docs/groups.md`.
   Acceptance: no name index/plaintext group name in relay DB; avatar access
   control; EXIF test.
+  **Update (2026-12-12, MET-08 implemented):** identity/group/server uploads
+  are container-sanitized before hashing (JPEG APP1/APP3–APP15/COM, PNG
+  `eXIf`/text/time chunks, WebP `EXIF`/`XMP`; pixel data copied, no re-encode).
+  Identity avatar fetch is limited to the owner, a live group co-member, or a
+  retained envelope contact; group avatars stay member-only (`404` otherwise).
+  The owner `/v1/members` view no longer returns display names or avatar
+  references, group names are never logged, and group rename/avatar event
+  history is pruned to the newest 1,000 events and 30 days while the current
+  signed state is retained. `groups.name`/avatar columns still mirror the
+  unencrypted signed state because `GET /v1/groups` and invite redemption need
+  the current name for wire compatibility; the mirror has no index, is never
+  logged, and is never exposed to a non-member. Removing it needs a protocol
+  change, so the control is `implemented`, not `verified`.
 - [ ] **MET-09 Group membership hiding (research).** Full hiding needs
   Signal-style anonymous credentials or per-member fan-out; MLS under server
   fan-out cannot hide the roster. Keep as P2/XL; document that membership and

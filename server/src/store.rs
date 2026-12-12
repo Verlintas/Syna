@@ -134,6 +134,14 @@ pub(crate) const MAX_GROUP_MESSAGES: i64 = 10_000;
 pub(crate) const MAX_GROUP_MESSAGES_PER_SENDER: i64 = MAX_GROUP_MESSAGES / 2;
 /// Hard cap on signed membership events retained per group.
 pub(crate) const MAX_GROUP_EVENTS_PER_GROUP: i64 = 1_000;
+/// Maximum age of a retained group event row.
+///
+/// Group events carry the historical display name and avatar reference, so the
+/// sync log is also the relay's only profile history. Keep the current signed
+/// state forever (in `groups.state`) and the newest 30 days of events; older
+/// name/avatar history is pruned on append. Clients that fall behind resync the
+/// current state, exactly as they already do when the 1,000-row window moves.
+pub(crate) const GROUP_EVENT_RETENTION_MS: u64 = 30 * DAY_MS;
 /// Maximum number of group events returned by one history page.
 pub(crate) const MAX_GROUP_EVENT_PAGE: u32 = 100;
 /// Hard cap on one group's stored ciphertext bytes (before SQLite overhead).
@@ -485,11 +493,14 @@ pub(crate) struct StoredBan {
 }
 
 /// One active identity in the relay's bounded owner-visible member directory.
+///
+/// The directory intentionally carries identifiers, roles, and join times only.
+/// Signed display names and avatar references stay inside the identity document
+/// and are not copied into the owner view.
 pub(crate) struct StoredServerMember {
     pub syna_id: String,
     pub role: String,
     pub created_at: u64,
-    pub bundle: Vec<u8>,
 }
 
 /// One active UnifiedPush wake endpoint for an identity.
@@ -1023,6 +1034,16 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             PRIMARY KEY (blob_id, syna_id)
         ) STRICT;
 
+        -- Relay-visible group mirror. `state` is the exact signed
+        -- `SignedGroupState` whose `GroupMembership` already carries `name` and
+        -- the avatar reference; `name` and `avatar_id`/`avatar_hash` are a
+        -- plaintext mirror of that wire object, not a second source of truth.
+        -- MET-08 residual: v1 does not encrypt the signed group state, and
+        -- `GET /v1/groups` plus invite redemption need the current name for
+        -- wire-compatible clients, so the mirror cannot be removed without a
+        -- protocol change. The name is never logged (verbose group logs use
+        -- `log_id(group_id)` only), has no index, and is never exposed to a
+        -- non-member. Removing the mirror is the tracked remaining MET-08 item.
         CREATE TABLE IF NOT EXISTS groups (
             group_id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -1279,6 +1300,11 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
 
         CREATE INDEX IF NOT EXISTS group_avatars_group_id
             ON group_avatars (group_id);
+
+        -- Time-based pruning of the signed-event sync log. The log also holds
+        -- the historical rename/avatar events kept for MET-08.
+        CREATE INDEX IF NOT EXISTS group_event_log_group_created
+            ON group_event_log (group_id, created_at);
 
         CREATE TABLE IF NOT EXISTS group_members (
             group_id TEXT NOT NULL,
@@ -4218,6 +4244,55 @@ pub(crate) fn pq_one_time_prekey_count(
     Ok(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
+/// Returns whether `viewer` may fetch `owner`'s identity avatar.
+///
+/// The allowed audience is deliberately narrow: the owner, an identity that
+/// currently shares a live group with the owner, or an identity with a retained
+/// envelope exchange in either direction. The relay already knows both
+/// relations, so this does not add a new data source; it only stops an
+/// unrelated authenticated member from using the avatar endpoint to confirm a
+/// Syna ID and read its picture.
+///
+/// Residual: the relay can still infer contact/co-membership from these same
+/// rows (and from routing), and an expired or acknowledged envelope removes the
+/// relation until the next message. A client adding a brand-new contact before
+/// the first message sees the generated glyph instead of an avatar.
+pub(crate) fn identity_avatar_visible(
+    connection: &Connection,
+    viewer: SynaId,
+    owner: SynaId,
+) -> Result<bool, StoreError> {
+    if viewer == owner {
+        return Ok(true);
+    }
+    let shared_group: i64 = connection.query_row(
+        "SELECT EXISTS(
+             SELECT 1
+             FROM group_members mine
+             JOIN group_members theirs ON theirs.group_id = mine.group_id
+             JOIN groups g ON g.group_id = mine.group_id
+             WHERE mine.syna_id = ?1
+               AND theirs.syna_id = ?2
+               AND g.archived_at IS NULL
+         )",
+        params![viewer.to_hex(), owner.to_hex()],
+        |row| row.get(0),
+    )?;
+    if shared_group != 0 {
+        return Ok(true);
+    }
+    let exchanged: i64 = connection.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM envelopes
+             WHERE (mailbox_id = ?1 AND sender = ?2)
+                OR (mailbox_id = ?2 AND sender = ?1)
+         )",
+        params![viewer.to_hex(), owner.to_hex()],
+        |row| row.get(0),
+    )?;
+    Ok(exchanged != 0)
+}
+
 /// An avatar row.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredAvatar {
@@ -5189,7 +5264,7 @@ pub(crate) fn list_server_members(
     connection: &Connection,
 ) -> Result<Vec<StoredServerMember>, StoreError> {
     let mut statement = connection.prepare(
-        "SELECT syna_id, role, created_at, bundle
+        "SELECT syna_id, role, created_at
          FROM identities
          ORDER BY created_at ASC, syna_id ASC
          LIMIT 1000",
@@ -5199,17 +5274,15 @@ pub(crate) fn list_server_members(
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, i64>(2)?,
-            row.get::<_, Vec<u8>>(3)?,
         ))
     })?;
     let mut members = Vec::new();
     for row in rows {
-        let (syna_id, role, created_at, bundle) = row?;
+        let (syna_id, role, created_at) = row?;
         members.push(StoredServerMember {
             syna_id,
             role,
             created_at: u64::try_from(created_at).map_err(|_| StoreError::Conflict)?,
-            bundle,
         });
     }
     Ok(members)
@@ -7085,6 +7158,18 @@ fn append_group_event(
         transaction.execute(
             "DELETE FROM group_event_log WHERE group_id = ?1 AND event_seq <= ?2",
             params![group_id, cutoff],
+        )?;
+    }
+    // Bound the profile history in time as well as by row count. Rename and
+    // avatar events carry plaintext display metadata; only the current signed
+    // state (and the newest 30 days of events) needs to stay. `created_at` is
+    // the state's update clock, so a clock rollback only keeps rows longer.
+    let age_cutoff =
+        i64::try_from(created_at.saturating_sub(GROUP_EVENT_RETENTION_MS)).unwrap_or(i64::MAX);
+    if age_cutoff > 0 {
+        transaction.execute(
+            "DELETE FROM group_event_log WHERE group_id = ?1 AND created_at <= ?2",
+            params![group_id, age_cutoff],
         )?;
     }
     Ok(())
@@ -9782,6 +9867,182 @@ mod tests {
             "limit above the page cap returns at most 100 events"
         );
         assert_eq!(page[0].event_seq, 2);
+    }
+
+    #[test]
+    fn group_event_log_is_pruned_to_the_profile_retention_window() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xC3; 16]);
+        let group_id = GroupId::from_bytes([0xC4; 16]);
+        let now = 100 * DAY_MS;
+        let old = now - GROUP_EVENT_RETENTION_MS - DAY_MS;
+        let membership = test_membership(owner, group_id, now);
+        insert_group(
+            &mut connection,
+            &membership,
+            b"state",
+            Some(b"create"),
+            Some(&owner.to_hex()),
+            Some(&[1_u8; 32]),
+            now,
+        )
+        .unwrap();
+        // A rename event older than the retention window is profile history
+        // that no longer needs to be relayed.
+        connection
+            .execute(
+                "INSERT INTO group_event_log
+                    (group_id, event_seq, event, event_actor,
+                     event_actor_public, created_at)
+                 VALUES (?1, 2, ?2, ?3, ?4, ?5)",
+                params![
+                    group_id.to_hex(),
+                    b"old-rename".as_slice(),
+                    owner.to_hex(),
+                    vec![1_u8; 32],
+                    i64::try_from(old).unwrap()
+                ],
+            )
+            .unwrap();
+
+        let updated = GroupMembership::new(
+            group_id,
+            "Renamed",
+            1,
+            vec![GroupMember::new(owner, GroupRole::Owner, now)],
+            now,
+            now + 1,
+            1,
+        )
+        .unwrap();
+        update_group(
+            &mut connection,
+            &updated,
+            b"newest",
+            Some(b"newest"),
+            Some(&owner.to_hex()),
+            Some(&[9_u8; 32]),
+            now + 1,
+        )
+        .unwrap();
+
+        let old_rows: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM group_event_log
+                 WHERE group_id = ?1 AND event_seq = 2",
+                params![group_id.to_hex()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_rows, 0, "profile events older than 30 days are pruned");
+
+        let (state, name): (Vec<u8>, String) = connection
+            .query_row(
+                "SELECT state, name FROM groups WHERE group_id = ?1",
+                params![group_id.to_hex()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, b"newest", "the current signed state is never pruned");
+        assert_eq!(name, "Renamed");
+
+        let (events, latest) = group_event_history(&connection, group_id, 0, 10).unwrap();
+        assert_eq!(latest, 3);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.event_seq)
+                .collect::<Vec<_>>(),
+            vec![1, 3],
+            "only the retained window and the newest event remain"
+        );
+    }
+
+    #[test]
+    fn group_name_and_avatar_have_no_relay_index() {
+        let connection = open(":memory:").unwrap();
+        let mut statement = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'groups'")
+            .unwrap();
+        let indexes: Vec<String> = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for index in indexes {
+            let quoted = index.replace('\'', "''");
+            let mut info = connection
+                .prepare(&format!("PRAGMA index_info('{quoted}')"))
+                .unwrap();
+            let columns: Vec<String> = info
+                .query_map([], |row| row.get::<_, String>(2))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                !columns.iter().any(|column| column == "name"),
+                "group name must not be indexed: {index} {columns:?}"
+            );
+            assert!(
+                !columns.iter().any(|column| column.starts_with("avatar")),
+                "group avatar metadata must not be indexed: {index} {columns:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn identity_avatar_visibility_requires_self_contact_or_shared_group() {
+        let mut connection = open(":memory:").unwrap();
+        let now = 1_000_u64;
+        let alice = SynaId::from_bytes([0xA1; 16]);
+        let bob = SynaId::from_bytes([0xB1; 16]);
+        let carol = SynaId::from_bytes([0xC1; 16]);
+        for id in [alice, bob, carol] {
+            register(&mut connection, id, b"bundle", "member", now).unwrap();
+        }
+        assert!(identity_avatar_visible(&connection, alice, alice).unwrap());
+        assert!(
+            !identity_avatar_visible(&connection, bob, alice).unwrap(),
+            "an unrelated relay member must not read another identity's avatar"
+        );
+
+        // A retained envelope in either direction establishes the contact
+        // relation the relay already needs for delivery.
+        send(&mut connection, bob, alice, "aa", b"envelope", now + 1).unwrap();
+        assert!(identity_avatar_visible(&connection, bob, alice).unwrap());
+        assert!(identity_avatar_visible(&connection, alice, bob).unwrap());
+
+        // Group co-membership works in both directions too.
+        let group_id = GroupId::from_bytes([0xD1; 16]);
+        let membership = GroupMembership::new(
+            group_id,
+            "Visible",
+            0,
+            vec![
+                GroupMember::new(alice, GroupRole::Owner, now),
+                GroupMember::new(carol, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group(
+            &mut connection,
+            &membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(identity_avatar_visible(&connection, alice, carol).unwrap());
+        assert!(identity_avatar_visible(&connection, carol, alice).unwrap());
+        assert!(
+            !identity_avatar_visible(&connection, bob, carol).unwrap(),
+            "a member of another conversation must not see the avatar"
+        );
     }
 
     #[test]

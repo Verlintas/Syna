@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
+use syna_core::group::{GroupId, GroupMember, GroupMembership, GroupRole};
 use syna_core::identity::{AvatarRef, Identity};
 use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
@@ -93,6 +94,7 @@ struct TestServer {
     avatars: TempDir,
     state: Arc<AppState>,
     alice: Party,
+    bob: Party,
     alice_token: String,
     bob_token: String,
 }
@@ -128,6 +130,7 @@ async fn test_server() -> TestServer {
         avatars,
         state,
         alice,
+        bob,
         alice_token,
         bob_token,
     }
@@ -356,6 +359,19 @@ async fn upload_and_fetch_round_trip() {
     let (status, response) = commit_avatar(&server, avatar_id, avatar_hash, 1).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
 
+    // The owner may always read the current avatar.
+    let (status, content_type, bytes) =
+        fetch(&server.state, Some(&server.alice_token), &owner, avatar_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type.as_deref(), Some("image/png"));
+    assert_eq!(bytes, PNG);
+
+    // An unrelated relay member gets the same 404 as an unknown avatar.
+    let (status, _, _) = fetch(&server.state, Some(&server.bob_token), &owner, avatar_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A shared group is the co-member relation the protocol allows.
+    let _group_id = create_group_with_members(&server, &[server.bob.identity.syna_id()]).await;
     let (status, content_type, bytes) =
         fetch(&server.state, Some(&server.bob_token), &owner, avatar_id).await;
     assert_eq!(status, StatusCode::OK);
@@ -373,6 +389,68 @@ async fn upload_and_fetch_round_trip() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn upload_strips_exif_before_hashing_and_storing() {
+    let server = test_server().await;
+    let owner = server.alice.identity.syna_id().to_hex();
+
+    let exif_payload = b"Exif\0\0GPSLatitude=51.5N;GPSLongitude=0.1W";
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend_from_slice(&u16::try_from(exif_payload.len() + 2).unwrap().to_be_bytes());
+    jpeg.extend_from_slice(exif_payload);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    let sanitized = [0xFF_u8, 0xD8, 0xFF, 0xD9];
+
+    let (status, body) = upload(&server.state, Some(&server.alice_token), &jpeg).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["avatar_hash"],
+        encode_hex(&crypto::sha256(&sanitized)),
+        "the signed hash must commit to the sanitized bytes"
+    );
+    assert_ne!(body["avatar_hash"], encode_hex(&crypto::sha256(&jpeg)));
+
+    let avatar_id = body["avatar_id"].as_str().expect("avatar id");
+    let avatar_hash = body["avatar_hash"].as_str().expect("avatar hash");
+    let (status, response) = commit_avatar(&server, avatar_id, avatar_hash, 1).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    let (status, _, bytes) =
+        fetch(&server.state, Some(&server.alice_token), &owner, avatar_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, sanitized, "stored bytes must not carry EXIF");
+}
+
+#[tokio::test]
+async fn owner_member_directory_omits_profile_metadata() {
+    let server = test_server().await;
+    let request = Request::builder()
+        .method("GET")
+        .uri("/v1/members")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", server.alice_token),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, bytes) = call(&server.state, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json_body(&bytes);
+    let members = body["members"].as_array().expect("member array");
+    assert!(!members.is_empty());
+    for member in members {
+        assert!(member["syna_id"].is_string());
+        assert!(member["role"].is_string());
+        assert!(member.get("created_at").is_some());
+        for field in ["display_name", "avatar_id", "avatar_hash"] {
+            assert!(
+                member.get(field).is_none(),
+                "owner member view must not expose {field}: {member}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -484,7 +562,7 @@ async fn pending_uploads_are_pruned_without_touching_the_committed_avatar() {
 
     let (status, _, bytes) = fetch(
         &server.state,
-        Some(&server.bob_token),
+        Some(&server.alice_token),
         &owner,
         &committed_id,
     )
@@ -508,6 +586,53 @@ async fn repeated_avatar_uploads_are_rate_limited() {
         assert_eq!(status, StatusCode::OK, "upload {index}: {body}");
     }
     assert!(limited, "repeated avatar writes never hit the rate limit");
+}
+
+async fn create_group_with_members(server: &TestServer, members: &[syna_core::SynaId]) -> GroupId {
+    let created_at = now_ms();
+    let mut roster = vec![GroupMember::new(
+        server.alice.identity.syna_id(),
+        GroupRole::Owner,
+        created_at,
+    )];
+    for member in members {
+        roster.push(GroupMember::new(*member, GroupRole::Member, created_at));
+    }
+    let group_id = GroupId::generate().expect("group ID");
+    let membership = GroupMembership::new(
+        group_id,
+        "Avatar Audience",
+        0,
+        roster,
+        created_at,
+        created_at,
+        0,
+    )
+    .expect("group membership");
+    let signed = membership
+        .sign(&server.alice.identity)
+        .expect("signed state");
+    let body = json!({
+        "state": encode_b64(&signed.to_bytes().expect("group state bytes")),
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/groups")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", server.alice_token),
+        )
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (status, _, bytes) = call(&server.state, request).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "group create failed: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    group_id
 }
 
 async fn put_bundle(

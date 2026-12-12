@@ -390,6 +390,17 @@ async fn signed_group_mirror_flow() {
         StatusCode::FORBIDDEN,
         "a non-member must not fetch the group"
     );
+    let history_uri = format!("/v1/groups/{group_id}/events/history");
+    let (status, _) = call(
+        &state,
+        request("GET", &history_uri, Some(member.token()), None),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a non-member must not fetch the member event history"
+    );
 
     let (status, response) = call(&state, request("GET", &uri, Some(owner.token()), None)).await;
     assert_eq!(status, StatusCode::OK, "owner fetch failed: {response}");
@@ -569,6 +580,12 @@ async fn signed_group_mirror_flow() {
         status,
         StatusCode::NOT_FOUND,
         "cross-group avatar fetch must fail"
+    );
+    let (status, _, _) = fetch_group_avatar(&state, other_id, &avatar_id, member.token()).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a non-member of the group must not fetch its avatar"
     );
 
     let mut clear_event = GroupEvent::update_avatar(

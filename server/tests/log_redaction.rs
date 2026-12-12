@@ -401,9 +401,10 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
 
     let created_at = now_ms();
     let group_id = GroupId::generate().expect("group ID");
+    let group_name = "Log Team Secret Name";
     let membership = GroupMembership::new(
         group_id,
-        "Log Team",
+        group_name,
         0,
         vec![GroupMember::new(
             owner.identity.syna_id(),
@@ -416,7 +417,7 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
     )
     .expect("initial membership");
     let signed = membership.sign(&owner.identity).expect("signed state");
-    let mut create = GroupEvent::create(group_id, "Log Team", owner.identity.syna_id(), created_at)
+    let mut create = GroupEvent::create(group_id, group_name, owner.identity.syna_id(), created_at)
         .expect("create event");
     create.sign(&owner.identity).expect("signed create event");
     let body = json!({
@@ -444,6 +445,24 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "group message failed: {response}");
+
+    // A signed server-profile rename is logged by length only, never by name.
+    let server_name = "SecSrvName";
+    let (status, response) = call(
+        &state,
+        request(
+            "PUT",
+            "/v1/server/profile",
+            Some(&owner_token),
+            Some(&json!({ "name": server_name })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "server profile update failed: {response}"
+    );
 
     // Ban and unban exercise identity-scoped debug lines.
     let (status, response) = call(
@@ -485,7 +504,9 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
     let output =
         String::from_utf8(capture.0.lock().expect("capture lock").clone()).expect("UTF-8 logs");
     assert!(
-        output.contains("created member invite") && output.contains("recorded identity ban"),
+        output.contains("created member invite")
+            && output.contains("recorded identity ban")
+            && output.contains("updated server profile"),
         "the capture saw no representative debug output:\n{output}"
     );
     assert!(
@@ -501,6 +522,8 @@ async fn debug_logs_carry_no_raw_identifiers_or_tokens() {
         member_token,
         push_endpoint.to_owned(),
         group_hex,
+        group_name.to_owned(),
+        server_name.to_owned(),
         setup_code,
         encode_hex(&state.server_id()),
     ];

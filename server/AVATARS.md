@@ -40,8 +40,19 @@ nosniff`, and no public caching.
 The handler checks that `avatar_id` is the identity's current avatar; a replaced
 or removed avatar returns `404 not_found`. Clients should compare the downloaded
 bytes with the `avatar_hash` from the verified identity document. The fetch path
-is authenticated only; all admitted members may fetch an avatar if they know its
-locator.
+is authenticated and limited to the owner, an identity that shares a live group,
+or an identity with a retained envelope exchange on this relay. Every other
+caller gets `404`, the same response as an unknown avatar, so the endpoint does
+not confirm that a Syna ID exists or has a picture. A brand-new contact has no
+relay-visible relation until the first message or shared group, so the client
+shows the generated glyph until then.
+
+Uploads are sanitized before hashing and storing. JPEG APP1 (EXIF/XMP),
+APP3–APP15, and COM segments, PNG `eXIf`/`tEXt`/`zTXt`/`iTXt`/`tIME` chunks, and
+WebP `EXIF`/`XMP` chunks are removed; JPEG APP0 (JFIF) and APP2 (ICC), and all
+image/pixel data, are copied verbatim. There is no re-encode. A file without
+removable metadata is stored byte-for-byte, so a client that already strips
+locally sees the same `avatar_hash` it computed.
 
 `DELETE` returns `204 No Content` and is idempotent. Replacement deletes the
 previous file.
@@ -56,13 +67,14 @@ POST /v1/groups/{group_id}/avatars
 GET  /v1/groups/{group_id}/avatars/{avatar_id}
 ```
 
-The upload endpoint requires the caller to be the group owner. Fetch requires
-the caller to be a current member and returns `404` to non-members. There is no
-DELETE endpoint: the owner clears the avatar with a signed `update-avatar` group
-state, and the server removes the previous file after committing that state.
-Group files live under `SYNA_AVATARS/groups/` so identity and group namespaces
-cannot collide. The signed membership state carries the avatar ID and SHA-256;
-clients verify the hash before display.
+The upload endpoint requires the caller to be the group owner or an admin.
+Fetch requires the caller to be a current member and returns `404` to
+non-members and to members of another group. There is no DELETE endpoint: the
+owner clears the avatar with a signed `update-avatar` group state, and the server
+removes the previous file after committing that state. Group files live under
+`SYNA_AVATARS/groups/` so identity and group namespaces cannot collide. The
+signed membership state carries the avatar ID and SHA-256; clients verify the
+hash before display. The same container sanitizer runs on group uploads.
 
 ## Server profile and avatar
 
@@ -82,7 +94,8 @@ and increments `profile_version` by one. An uploaded avatar becomes current only
 when the signed profile references it; replacement/clear removes the previous
 server avatar after commit. Server avatar files live under
 `SYNA_AVATARS/server/`. The server name is 1–10 Unicode scalars and is visible
-metadata, not E2EE.
+metadata, not E2EE. Server avatar uploads use the same container sanitizer;
+fetch remains public because the server avatar is branding.
 
 ## Storage
 
@@ -92,7 +105,10 @@ avatar ID and written through a temporary file plus rename; stale `.tmp` files
 are removed at startup. Uploading a new avatar deletes the previous file after
 the database row is replaced.
 
-The server does not transcode images or strip metadata. The Android client
-keeps the complete frame, fits it into a 512 px square over a dimmed
-edge-to-edge copy, re-encodes as JPEG, and strips EXIF before upload. Do not
-treat stored avatars as sanitized content.
+The server strips container metadata as described above but does not transcode
+or re-encode images. The Android client keeps the complete frame, fits it into a
+512 px square over a dimmed edge-to-edge copy, re-encodes as JPEG, and strips
+EXIF before upload. Server-side stripping is a second layer for other clients,
+not a claim that every byte of pixel-adjacent metadata is analysed. Stored
+avatars are untrusted content to every client; render them only after the signed
+hash verifies.
