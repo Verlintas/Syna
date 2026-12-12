@@ -376,11 +376,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-07"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
+status = "in-progress"
+owner = "security programme (main)"
+evidence = ["docs/security/sealed-sender.md"]
 tests = []
-notes = "Sealed sender (opt-in, contacts-only) — assign a phase and owner."
+notes = "Decision record written: v1 keeps the current model (relay sees sender/recipient/timing/size); the first post-v1 privacy release ships Signal-style sealed sender, opt-in and contacts-only, only after MET-03/MET-13, per-token rate limits/blocklists/revocation, a documented anonymity-set/residual-metadata threat model, and a default-off toggle. Anonymous credentials are out of scope. No code, so in-progress; do not claim the relay cannot see the sender."
 waiver_reason = ""
 waiver_expires = ""
 
