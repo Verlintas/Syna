@@ -51,17 +51,18 @@ import com.syna.core.initiateSession
 import com.syna.core.normalizeSynaId
 import com.syna.core.restoreLocalIdentity
 import com.syna.core.synaIdHuman
-import com.syna.core.verifyPrekeyBundle
+import com.syna.core.PeerInfo
+import com.syna.core.ServerProfileInfo
+import com.syna.core.verifyPrekeyBundleV2
 import com.syna.core.groupEventHash
 import com.syna.core.groupStateOwnerId
 import com.syna.core.signAdmission
 import com.syna.core.signOwnerTransfer
 import com.syna.core.verifyGroupState
 import com.syna.core.verifyGroupLeaveUpdate
-import com.syna.core.verifyIdentityDoc
-import com.syna.core.verifyServerHello
-import com.syna.core.verifyServerHelloWithChallenge
-import com.syna.core.verifyServerProfile
+import com.syna.core.verifyIdentityDocV2
+import com.syna.core.verifyServerHelloV2
+import com.syna.core.verifyServerProfileV2
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -481,6 +482,7 @@ class SynaRepository(context: Context) {
                     signingSeed = secrets.signingSeed.toBase64Url(),
                     dhSecret = secrets.dhSecret.toBase64Url(),
                     identityDoc = secrets.identityDoc.toBase64Url(),
+                    identityDocV2 = secrets.identityDocV2?.toBase64Url().orEmpty(),
                     displayName = name,
                 )
                 secrets.signingSeed.wipe()
@@ -504,7 +506,7 @@ class SynaRepository(context: Context) {
         val profileBytes = response.profile.base64UrlBytes()
         val serverPub = response.serverPub.hexToBytes()
         try {
-            val info = verifyServerProfile(profileBytes, serverPub)
+            val info = verifyRelayProfile(profileBytes, serverPub)
             requireServerPublicKeyIdentity(
                 serverPublicKey = serverPub,
                 expectedServerId = current.serverIdHex,
@@ -597,7 +599,7 @@ class SynaRepository(context: Context) {
         val profileBytes = response.profile.base64UrlBytes()
         val serverPub = response.serverPub.hexToBytes()
         try {
-            val info = verifyServerProfile(profileBytes, serverPub)
+            val info = verifyRelayProfile(profileBytes, serverPub)
             requireServerPublicKeyIdentity(
                 serverPublicKey = serverPub,
                 expectedServerId = current.serverIdHex,
@@ -840,6 +842,7 @@ class SynaRepository(context: Context) {
                     signingSeed = secrets.signingSeed.toBase64Url(),
                     dhSecret = secrets.dhSecret.toBase64Url(),
                     identityDoc = secrets.identityDoc.toBase64Url(),
+                    identityDocV2 = secrets.identityDocV2?.toBase64Url().orEmpty(),
                     displayName = updated.displayName(),
                     avatarId = avatarId,
                     avatarHash = avatarHash,
@@ -941,7 +944,14 @@ class SynaRepository(context: Context) {
                 expectedServerId = info.serverId,
                 expectedFingerprint = info.fingerprint,
             )
-            val profile = verifyServerProfile(profileBytes, serverPublicKey)
+            // A not-yet-active server starts in compatibility mode: the sticky
+            // flag belongs to the currently active relay, not this preview.
+            val profile = verifyRelayProfile(
+                profileBytes = profileBytes,
+                serverPub = serverPublicKey,
+                trackSticky = false,
+                requirePq = false,
+            )
             require(profile.serverIdHex.equals(info.serverId, ignoreCase = true) &&
                 response.serverId.equals(info.serverId, ignoreCase = true)
             ) {
@@ -2219,7 +2229,7 @@ class SynaRepository(context: Context) {
                 val existing = current.contactFor(peerId)
                 val bundle = client.fetchBundle(peerId, current.token)
                 try {
-                    val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+                    val peer = verifyPeerPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
                     val avatar = resolveAvatarLocked(
                         client,
                         peer.synaIdHex,
@@ -2261,7 +2271,7 @@ class SynaRepository(context: Context) {
                 val bundle = client.fetchBundle(peerId, current.token)
                 val bundleBytes = bundle
                 try {
-                    val peer = verifyPrekeyBundle(bundleBytes, current.serverIdHex, nowMs().toULong())
+                    val peer = verifyPeerPrekeyBundle(bundleBytes, current.serverIdHex, nowMs().toULong())
                     val avatar = resolveAvatarLocked(
                         client,
                         peer.synaIdHex,
@@ -2278,6 +2288,7 @@ class SynaRepository(context: Context) {
                         avatar.hash,
                         avatar.path,
                         peer.profileVersion.toLong(),
+                        pqSignatures = peer.pqSignatures,
                         visible = true,
                     )
                     error = null
@@ -2310,7 +2321,7 @@ class SynaRepository(context: Context) {
                 ensureAuthLocked(client, id)
                 val bundle = client.fetchBundle(peerIdHex, current.token)
                 try {
-                    val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+                    val peer = verifyPeerPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
                     val avatar = resolveAvatarLocked(
                         client,
                         peer.synaIdHex,
@@ -2327,6 +2338,7 @@ class SynaRepository(context: Context) {
                         avatar.hash,
                         avatar.path,
                         peer.profileVersion.toLong(),
+                        pqSignatures = peer.pqSignatures,
                         visible = true,
                     )
                     error = null
@@ -5083,7 +5095,7 @@ class SynaRepository(context: Context) {
         return runCatching {
             val bundle = client.fetchBundle(senderIdHex, current.token)
             val peer = try {
-                verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+                verifyPeerPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
             } finally {
                 bundle.wipe()
             }
@@ -6751,6 +6763,9 @@ class SynaRepository(context: Context) {
                     stored.signingSeed.base64UrlBytes(),
                     stored.dhSecret.base64UrlBytes(),
                     stored.identityDoc.base64UrlBytes(),
+                    stored.identityDocV2
+                        .takeIf { it.isNotEmpty() }
+                        ?.base64UrlBytes(),
                 )
             }
             reloadMlsHandleLocked()
@@ -8270,7 +8285,7 @@ class SynaRepository(context: Context) {
     ): RatchetSession {
         val bundle = client.fetchBundle(peerIdHex, current.token)
         try {
-            val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+            val peer = verifyPeerPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
             val avatar = resolveAvatarLocked(
                 client,
                 peer.synaIdHex,
@@ -8287,6 +8302,7 @@ class SynaRepository(context: Context) {
                 avatar.hash,
                 avatar.path,
                 peer.profileVersion.toLong(),
+                pqSignatures = peer.pqSignatures,
             )
             persistLocked()
             publishLocked()
@@ -8442,27 +8458,16 @@ class SynaRepository(context: Context) {
             )
         }
         val serverPublicKey = info.serverPub.hexToBytes()
-        if (clientChallengeHex == null) {
-            verifyServerHello(
-                serverPublicKey,
-                info.serverId.hexToBytes(),
-                info.nonce.hexToBytes(),
-                actual,
-                signature.hexToBytes(),
-            )
-        } else {
-            // A challenge-bound verifier rejects a hello that was signed
-            // without this exact client challenge, including a replayed
-            // legacy hello or a response signed for another probe.
-            verifyServerHelloWithChallenge(
-                serverPublicKey,
-                info.serverId.hexToBytes(),
-                info.nonce.hexToBytes(),
-                actual,
-                clientChallengeHex,
-                signature.hexToBytes(),
-            )
-        }
+        // A challenge-bound verifier rejects a hello that was signed without
+        // this exact client challenge, including a replayed legacy hello or a
+        // response signed for another probe. A negotiated v2 hello verifies both
+        // signatures.
+        verifyRelayHello(
+            info = info,
+            actualFingerprint = actual,
+            signature = signature.hexToBytes(),
+            clientChallengeHex = clientChallengeHex,
+        )
         // The signature only proves that whoever holds this Ed25519 key signed
         // the fields. Derive the identity from the key as well, so a new key
         // cannot impersonate a pinned server by copying its stored IDs.
@@ -8564,12 +8569,12 @@ class SynaRepository(context: Context) {
         val signature = info.helloSig
             ?: throw IllegalStateException("The server did not sign its hello.")
         val serverPublicKey = info.serverPub.hexToBytes()
-        verifyServerHello(
-            serverPublicKey,
-            info.serverId.hexToBytes(),
-            info.nonce.hexToBytes(),
-            observed,
-            signature.hexToBytes(),
+        verifyRelayHello(
+            info = info,
+            actualFingerprint = observed,
+            signature = signature.hexToBytes(),
+            clientChallengeHex = null,
+            trackSticky = false,
         )
         // A probe has no trusted TLS pin yet, so the hello's self-declared
         // server_id is not enough. Derive the ID and fingerprint from the signed
@@ -8686,7 +8691,10 @@ class SynaRepository(context: Context) {
             throw IOException("The Rust TLS transport could not connect.", failure)
         }
         transport.use {
-            val serverResponse = transport.get("/v1/server")
+            val serverResponse = transport.getWithCapabilities(
+                "/v1/server",
+                CLIENT_CAPABILITIES,
+            )
             val info = client.decodeServerInfoBody(
                 client.decodeRustTransportBody(serverResponse.status.toInt(), serverResponse.body),
             )
@@ -9559,7 +9567,7 @@ class SynaRepository(context: Context) {
         if (decoded != null && decoded.kind == "profile") {
             val doc = decoded.profileDoc
                 ?: throw IllegalStateException("Profile update missing identity document.")
-            val peer = verifyIdentityDoc(doc)
+            val peer = verifyPeerIdentityDoc(doc)
             if (peer.synaIdHex != info.senderIdHex) {
                 throw IllegalStateException("Profile update sender mismatch.")
             }
@@ -9594,6 +9602,7 @@ class SynaRepository(context: Context) {
                 avatar.hash,
                 avatar.path,
                 version,
+                pqSignatures = peer.pqSignatures,
                 visible = true,
             )
             current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
@@ -9737,7 +9746,7 @@ class SynaRepository(context: Context) {
                             ?: runCatching {
                                 val bundle = client.fetchBundle(actorHex, current.token)
                                 try {
-                                    verifyPrekeyBundle(
+                                    verifyPeerPrekeyBundle(
                                         bundle,
                                         current.serverIdHex,
                                         nowMs().toULong(),
@@ -9937,7 +9946,7 @@ class SynaRepository(context: Context) {
                     ?: runCatching {
                         val bundle = client.fetchBundle(actorHex, current.token)
                         try {
-                            verifyPrekeyBundle(
+                            verifyPeerPrekeyBundle(
                                 bundle,
                                 current.serverIdHex,
                                 nowMs().toULong(),
@@ -10610,7 +10619,7 @@ class SynaRepository(context: Context) {
             )
         val ownerBundle = client.fetchBundle(expectedOwnerId, current.token)
         val ownerPeer = try {
-            verifyPrekeyBundle(ownerBundle, current.serverIdHex, nowMs().toULong())
+            verifyPeerPrekeyBundle(ownerBundle, current.serverIdHex, nowMs().toULong())
         } finally {
             ownerBundle.wipe()
         }
@@ -10674,6 +10683,7 @@ class SynaRepository(context: Context) {
                 ownerPeer.displayName,
                 ownerPeer.synaIdHuman,
                 ownerPeer.signingPublic.toBase64Url(),
+                pqSignatures = ownerPeer.pqSignatures,
             )
             persistLocked()
             return info
@@ -10694,13 +10704,14 @@ class SynaRepository(context: Context) {
         val ownerId = groupStateOwnerId(stateBytes)
         val bundle = client.fetchBundle(ownerId, current.token)
         return try {
-            val peer = verifyPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
+            val peer = verifyPeerPrekeyBundle(bundle, current.serverIdHex, nowMs().toULong())
             val info = verifyGroupState(stateBytes, peer.signingPublic)
             upsertContactLocked(
                 peer.synaIdHex,
                 peer.displayName,
                 peer.synaIdHuman,
                 peer.signingPublic.toBase64Url(),
+                pqSignatures = peer.pqSignatures,
             )
             persistLocked()
             info
@@ -11027,6 +11038,108 @@ class SynaRepository(context: Context) {
         session: RatchetSession,
     ): List<SessionRecord> = upsertSessionRecord(current.sessions, peerIdHex, session)
 
+    /**
+     * Verifies a peer's prekey bundle with PQ-04 dual signatures.
+     *
+     * Rust always verifies both signatures when the bundle is v2; this wrapper
+     * adds the sticky per-peer check so a peer that already showed a composite
+     * artifact can never silently fall back to v1.
+     */
+    private fun verifyPeerPrekeyBundle(
+        bundle: ByteArray,
+        serverIdHex: String,
+        now: ULong,
+    ): PeerInfo {
+        val peer = verifyPrekeyBundleV2(bundle, serverIdHex, now, false)
+        val previous = current.contactFor(peer.synaIdHex)?.pqSignatures == true
+        if (pqDowngradeDetected(previous, peer.pqSignatures)) {
+            throw IllegalStateException(
+                "A peer that used PQ signatures sent a v1 prekey bundle.",
+            )
+        }
+        return peer
+    }
+
+    /** Verifies a signed identity document with the sticky peer upgrade. */
+    private fun verifyPeerIdentityDoc(document: ByteArray): PeerInfo {
+        val peer = verifyIdentityDocV2(document, false)
+        val previous = current.contactFor(peer.synaIdHex)?.pqSignatures == true
+        if (pqDowngradeDetected(previous, peer.pqSignatures)) {
+            throw IllegalStateException(
+                "A peer that used PQ signatures sent a v1 identity document.",
+            )
+        }
+        return peer
+    }
+
+    /**
+     * Verifies the relay's own signed profile.
+     *
+     * Once this relay showed a v2 profile, a v1 one is refused. A preview of a
+     * different server does not advance the active relay's sticky state.
+     */
+    private fun verifyRelayProfile(
+        profileBytes: ByteArray,
+        serverPub: ByteArray,
+        trackSticky: Boolean = true,
+        requirePq: Boolean = current.serverPqSignatures,
+    ): ServerProfileInfo {
+        val required = requirePq
+        val info = verifyServerProfileV2(profileBytes, serverPub, required)
+        if (trackSticky) {
+            current = current.copy(
+                serverPqSignatures = nextPqUpgraded(required, info.pqSignatures),
+            )
+        }
+        return info
+    }
+
+    /**
+     * Verifies the relay's signed hello, dual-signed when negotiated.
+     *
+     * Both signatures are checked whenever the relay sends ML-DSA-65 material;
+     * a relay that advertised `pq-signatures` but answered with a v1 hello is a
+     * downgrade. The Rust transport gets the same capability offer, so the
+     * pinned fast path negotiates identically to OkHttp.
+     */
+    private fun verifyRelayHello(
+        info: ServerInfoDto,
+        actualFingerprint: String,
+        signature: ByteArray,
+        clientChallengeHex: String?,
+        trackSticky: Boolean = true,
+    ) {
+        // The sticky flag is per relay: a different server identity starts in
+        // compatibility mode, even while another server on this device is v2.
+        val sameServer = current.serverIdHex.isNotBlank() &&
+            current.serverIdHex.equals(info.serverId, ignoreCase = true)
+        val decision = choosePqVerification(
+            info.capabilities,
+            previouslyUpgraded = sameServer && current.serverPqSignatures,
+        )
+        if (decision.requirePqSignatures && (info.pqServerPub == null || info.pqHelloSig == null)) {
+            throw IllegalStateException(
+                "The relay offered PQ signatures but sent a v1 hello.",
+            )
+        }
+        val upgraded = verifyServerHelloV2(
+            serverPub = info.serverPub.hexToBytes(),
+            serverId = info.serverId.hexToBytes(),
+            nonce = info.nonce.hexToBytes(),
+            tlsFingerprintHex = actualFingerprint,
+            challengeHex = clientChallengeHex.orEmpty(),
+            pqServerPub = info.pqServerPub?.hexToBytes() ?: ByteArray(0),
+            signature = signature,
+            pqSignature = info.pqHelloSig?.hexToBytes() ?: ByteArray(0),
+            requirePqSignatures = decision.requirePqSignatures,
+        )
+        if (trackSticky && sameServer) {
+            current = current.copy(
+                serverPqSignatures = nextPqUpgraded(current.serverPqSignatures, upgraded),
+            )
+        }
+    }
+
     private fun upsertContactLocked(
         peerIdHex: String,
         displayName: String,
@@ -11037,6 +11150,7 @@ class SynaRepository(context: Context) {
         avatarPath: String = "",
         profileVersion: Long = 0,
         visible: Boolean? = null,
+        pqSignatures: Boolean = false,
     ) {
         val existing = current.contacts.firstOrNull { it.synaIdHex == peerIdHex }
         if (existing != null && profileVersion < existing.profileVersion) {
@@ -11066,6 +11180,7 @@ class SynaRepository(context: Context) {
                 avatarPath = avatarPath,
                 profileVersion = profileVersion,
                 hidden = hidden,
+                pqSignatures = pqSignatures,
             )
         } else {
             existing.copy(
@@ -11079,6 +11194,7 @@ class SynaRepository(context: Context) {
                 avatarPath = avatarPath,
                 profileVersion = profileVersion,
                 hidden = hidden,
+                pqSignatures = existing.pqSignatures || pqSignatures,
             )
         }
         current = current.copy(

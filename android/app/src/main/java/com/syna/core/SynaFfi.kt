@@ -835,13 +835,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_identity_doc(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_identity_doc_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_prekey_bundle(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_prekey_bundle_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_server_hello(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_server_hello_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_server_hello_with_challenge(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_verify_server_profile(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_verify_server_profile_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_blobdecryptsession_decrypt(
     ): Int
@@ -864,6 +872,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_method_localidentity_display_name(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_identity_doc(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_localidentity_identity_doc_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_rebuild_prekey_bundle(
     ): Int
@@ -953,6 +963,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_rusttransport_get(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_rusttransport_get_with_capabilities(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_rusttransport_negotiated_group(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_rusttransport_post_json(
@@ -1029,6 +1041,8 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_method_localidentity_display_name(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_identity_doc(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_localidentity_identity_doc_v2(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle(`ptr`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1136,6 +1150,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_rusttransport_get(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_rusttransport_get_with_capabilities(`ptr`: Long,`path`: RustBuffer.ByValue,`capabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_rusttransport_negotiated_group(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_rusttransport_post_json(`ptr`: Long,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1206,7 +1222,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_repair_owned_group_state(`identity`: Long,`previousState`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`previousOwnerPublic`: RustBuffer.ByValue,`transitionSignerPublic`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_restore_local_identity(`signingSeed`: RustBuffer.ByValue,`dhSecret`: RustBuffer.ByValue,`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_syna_ffi_fn_func_restore_local_identity(`signingSeed`: RustBuffer.ByValue,`dhSecret`: RustBuffer.ByValue,`identityDoc`: RustBuffer.ByValue,`identityDocV2`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_safety_number(`firstSigningPublic`: RustBuffer.ByValue,`secondSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1240,13 +1256,21 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_identity_doc(`identityDoc`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_verify_identity_doc_v2(`identityDoc`: RustBuffer.ByValue,`requirePqSignatures`: Byte,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_prekey_bundle(`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_verify_prekey_bundle_v2(`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`requirePqSignatures`: Byte,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_verify_server_hello(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
+    external fun uniffi_syna_ffi_fn_func_verify_server_hello_v2(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`challengeHex`: RustBuffer.ByValue,`pqServerPub`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,`pqSignature`: RustBuffer.ByValue,`requirePqSignatures`: Byte,uniffi_out_err: Pointer,
+    ): Byte
     external fun uniffi_syna_ffi_fn_func_verify_server_hello_with_challenge(`serverPub`: RustBuffer.ByValue,`serverId`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`tlsFingerprintHex`: RustBuffer.ByValue,`challengeHex`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
     external fun uniffi_syna_ffi_fn_func_verify_server_profile(`profileBytes`: RustBuffer.ByValue,`serverPub`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_verify_server_profile_v2(`profileBytes`: RustBuffer.ByValue,`serverPub`: RustBuffer.ByValue,`requirePqSignatures`: Byte,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun ffi_syna_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1466,7 +1490,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_repair_owned_group_state() and 0xFFFF) != 32294) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_restore_local_identity() and 0xFFFF) != 42019) {
+    if ((lib.uniffi_syna_ffi_checksum_func_restore_local_identity() and 0xFFFF) != 30621) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_safety_number() and 0xFFFF) != 32663) {
@@ -1517,16 +1541,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_verify_identity_doc() and 0xFFFF) != 42626) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_identity_doc_v2() and 0xFFFF) != 35362) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_prekey_bundle() and 0xFFFF) != 51502) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_prekey_bundle_v2() and 0xFFFF) != 1510) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_server_hello() and 0xFFFF) != 48666) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_server_hello_v2() and 0xFFFF) != 637) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_server_hello_with_challenge() and 0xFFFF) != 7652) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_verify_server_profile() and 0xFFFF) != 28271) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_verify_server_profile_v2() and 0xFFFF) != 33602) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_blobdecryptsession_decrypt() and 0xFFFF) != 11519) {
@@ -1560,6 +1596,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_identity_doc() and 0xFFFF) != 58504) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_localidentity_identity_doc_v2() and 0xFFFF) != 34274) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_rebuild_prekey_bundle() and 0xFFFF) != 52231) {
@@ -1692,6 +1731,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_get() and 0xFFFF) != 19846) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_get_with_capabilities() and 0xFFFF) != 9490) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_negotiated_group() and 0xFFFF) != 57712) {
@@ -3113,6 +3155,14 @@ public interface LocalIdentityInterface {
     fun `identityDoc`(): kotlin.ByteArray
 
     /**
+     * Canonical composite (v2) identity document.
+     *
+     * Publishing it is still gated: the caller sends this document only after
+     * `pq-signatures` is negotiated, and keeps the v1 document as the default.
+     */
+    fun `identityDocV2`(): kotlin.ByteArray
+
+    /**
      * Rebinds an existing prekey bundle to the current signed identity document.
      */
     fun `rebuildPrekeyBundle`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String): kotlin.ByteArray
@@ -3351,6 +3401,26 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_identity_doc(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Canonical composite (v2) identity document.
+     *
+     * Publishing it is still gated: the caller sends this document only after
+     * `pq-signatures` is negotiated, and keeps the v1 document as the default.
+     */
+    @Throws(FfiException::class)override fun `identityDocV2`(): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_localidentity_identity_doc_v2(
         it,
         _status)
 }
@@ -5083,6 +5153,15 @@ public interface RustTransportInterface {
     fun `get`(`path`: kotlin.String): RustTransportResponse
 
     /**
+     * Issues `GET path` with the client's capability offer on the open
+     * connection.
+     *
+     * The relay serves PQ-04 v2 documents only to a client that offers
+     * `pq-signatures` here; an empty string keeps the classic response.
+     */
+    fun `getWithCapabilities`(`path`: kotlin.String, `capabilities`: kotlin.String): RustTransportResponse
+
+    /**
      * Returns the negotiated key-exchange group, e.g. `X25519MLKEM768`.
      */
     fun `negotiatedGroup`(): kotlin.String
@@ -5251,6 +5330,29 @@ open class RustTransport: Disposable, AutoCloseable, RustTransportInterface
         it,
 
         FfiConverterString.lower(`path`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Issues `GET path` with the client's capability offer on the open
+     * connection.
+     *
+     * The relay serves PQ-04 v2 documents only to a client that offers
+     * `pq-signatures` here; an empty string keeps the classic response.
+     */
+    @Throws(FfiException::class)override fun `getWithCapabilities`(`path`: kotlin.String, `capabilities`: kotlin.String): RustTransportResponse {
+            return FfiConverterTypeRustTransportResponse.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_rusttransport_get_with_capabilities(
+        it,
+
+        FfiConverterString.lower(`path`),
+        FfiConverterString.lower(`capabilities`),_status)
 }
     }
     )
@@ -6317,9 +6419,18 @@ data class IdentitySecrets (
     var `dhSecret`: kotlin.ByteArray
     ,
     /**
-     * Canonical signed identity document.
+     * Canonical signed identity document (v1).
      */
     var `identityDoc`: kotlin.ByteArray
+    ,
+    /**
+     * Canonical composite identity document (v2), stored alongside v1.
+     *
+     * It is never published by default: a client sends it only after the
+     * `pq-signatures` capability is negotiated. Keeping both documents means a
+     * restore can still verify whichever one the peer or relay served.
+     */
+    var `identityDocV2`: kotlin.ByteArray?
 
 ){
 
@@ -6339,19 +6450,22 @@ public object FfiConverterTypeIdentitySecrets: FfiConverterRustBuffer<IdentitySe
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
         )
     }
 
     override fun allocationSize(value: IdentitySecrets) = (
             FfiConverterByteArray.allocationSize(value.`signingSeed`) +
             FfiConverterByteArray.allocationSize(value.`dhSecret`) +
-            FfiConverterByteArray.allocationSize(value.`identityDoc`)
+            FfiConverterByteArray.allocationSize(value.`identityDoc`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`identityDocV2`)
     )
 
     override fun write(value: IdentitySecrets, buf: ByteBuffer) {
             FfiConverterByteArray.write(value.`signingSeed`, buf)
             FfiConverterByteArray.write(value.`dhSecret`, buf)
             FfiConverterByteArray.write(value.`identityDoc`, buf)
+            FfiConverterOptionalByteArray.write(value.`identityDocV2`, buf)
     }
 }
 
@@ -6663,6 +6777,15 @@ data class PeerInfo (
      * Signed monotonic profile version.
      */
     var `profileVersion`: kotlin.ULong
+    ,
+    /**
+     * Whether the verified artifact carried ML-DSA-65 composite signatures.
+     *
+     * A client stores this per peer: once true, a later v1 artifact is a
+     * downgrade and must be rejected by passing `require_pq_signatures = true`
+     * on the next verification.
+     */
+    var `pqSignatures`: kotlin.Boolean
 
 ){
 
@@ -6686,6 +6809,7 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -6696,7 +6820,8 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
             FfiConverterByteArray.allocationSize(value.`signingPublic`) +
             FfiConverterOptionalByteArray.allocationSize(value.`avatarId`) +
             FfiConverterOptionalByteArray.allocationSize(value.`avatarHash`) +
-            FfiConverterULong.allocationSize(value.`profileVersion`)
+            FfiConverterULong.allocationSize(value.`profileVersion`) +
+            FfiConverterBoolean.allocationSize(value.`pqSignatures`)
     )
 
     override fun write(value: PeerInfo, buf: ByteBuffer) {
@@ -6707,6 +6832,7 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
             FfiConverterOptionalByteArray.write(value.`avatarId`, buf)
             FfiConverterOptionalByteArray.write(value.`avatarHash`, buf)
             FfiConverterULong.write(value.`profileVersion`, buf)
+            FfiConverterBoolean.write(value.`pqSignatures`, buf)
     }
 }
 
@@ -6914,6 +7040,11 @@ data class ServerProfileInfo (
      * Last update time in Unix milliseconds.
      */
     var `updatedAt`: kotlin.ULong
+    ,
+    /**
+     * Whether the verified profile carried ML-DSA-65 composite signatures.
+     */
+    var `pqSignatures`: kotlin.Boolean
 
 ){
 
@@ -6936,6 +7067,7 @@ public object FfiConverterTypeServerProfileInfo: FfiConverterRustBuffer<ServerPr
             FfiConverterOptionalString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -6945,7 +7077,8 @@ public object FfiConverterTypeServerProfileInfo: FfiConverterRustBuffer<ServerPr
             FfiConverterOptionalString.allocationSize(value.`avatarIdHex`) +
             FfiConverterOptionalString.allocationSize(value.`avatarHashHex`) +
             FfiConverterULong.allocationSize(value.`profileVersion`) +
-            FfiConverterULong.allocationSize(value.`updatedAt`)
+            FfiConverterULong.allocationSize(value.`updatedAt`) +
+            FfiConverterBoolean.allocationSize(value.`pqSignatures`)
     )
 
     override fun write(value: ServerProfileInfo, buf: ByteBuffer) {
@@ -6955,6 +7088,7 @@ public object FfiConverterTypeServerProfileInfo: FfiConverterRustBuffer<ServerPr
             FfiConverterOptionalString.write(value.`avatarHashHex`, buf)
             FfiConverterULong.write(value.`profileVersion`, buf)
             FfiConverterULong.write(value.`updatedAt`, buf)
+            FfiConverterBoolean.write(value.`pqSignatures`, buf)
     }
 }
 
@@ -8009,7 +8143,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         /**
          * Restores an identity from the encrypted local store.
          */
-    @Throws(FfiException::class) fun `restoreLocalIdentity`(`signingSeed`: kotlin.ByteArray, `dhSecret`: kotlin.ByteArray, `identityDoc`: kotlin.ByteArray): LocalIdentity {
+    @Throws(FfiException::class) fun `restoreLocalIdentity`(`signingSeed`: kotlin.ByteArray, `dhSecret`: kotlin.ByteArray, `identityDoc`: kotlin.ByteArray, `identityDocV2`: kotlin.ByteArray?): LocalIdentity {
             return FfiConverterTypeLocalIdentity.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_restore_local_identity(
@@ -8017,7 +8151,8 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
         FfiConverterByteArray.lower(`signingSeed`),
         FfiConverterByteArray.lower(`dhSecret`),
-        FfiConverterByteArray.lower(`identityDoc`),_status)
+        FfiConverterByteArray.lower(`identityDoc`),
+        FfiConverterOptionalByteArray.lower(`identityDocV2`),_status)
 }
     )
     }
@@ -8389,6 +8524,25 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Verifies a signed identity document with PQ-04 dual signatures.
+         *
+         * `require_pq_signatures` rejects a v1 document once the peer promoted; a v2
+         * document always requires both the Ed25519 and ML-DSA-65 signatures.
+         */
+    @Throws(FfiException::class) fun `verifyIdentityDocV2`(`identityDoc`: kotlin.ByteArray, `requirePqSignatures`: kotlin.Boolean): PeerInfo {
+            return FfiConverterTypePeerInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_identity_doc_v2(
+
+
+        FfiConverterByteArray.lower(`identityDoc`),
+        FfiConverterBoolean.lower(`requirePqSignatures`),_status)
+}
+    )
+    }
+
+
+        /**
          * Verifies and describes a prekey bundle returned by the server.
          */
     @Throws(FfiException::class) fun `verifyPrekeyBundle`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong): PeerInfo {
@@ -8400,6 +8554,29 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterByteArray.lower(`bundleBytes`),
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterULong.lower(`nowMs`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Verifies a prekey bundle with PQ-04 dual signatures.
+         *
+         * `require_pq_signatures` is the sticky per-peer state: `false` accepts v1 and
+         * promotes a v2 bundle, `true` rejects any v1 document, prekey, or PQ prekey
+         * as a downgrade. Both signatures are always verified when the bundle is v2;
+         * Kotlin never implements this check itself.
+         */
+    @Throws(FfiException::class) fun `verifyPrekeyBundleV2`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong, `requirePqSignatures`: kotlin.Boolean): PeerInfo {
+            return FfiConverterTypePeerInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_prekey_bundle_v2(
+
+
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterBoolean.lower(`requirePqSignatures`),_status)
 }
     )
     }
@@ -8421,6 +8598,34 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterByteArray.lower(`signature`),_status)
 }
 
+
+
+        /**
+         * Verifies a v2 server hello, returning whether the relay is promoted.
+         *
+         * An empty `pq_server_pub` selects the classic transcript (and is refused when
+         * `require_pq_signatures` is true). A present ML-DSA-65 key verifies **both**
+         * signatures over the same v2 transcript, so a relay cannot drop its PQ
+         * signature after the client pinned the capability.
+         */
+    @Throws(FfiException::class) fun `verifyServerHelloV2`(`serverPub`: kotlin.ByteArray, `serverId`: kotlin.ByteArray, `nonce`: kotlin.ByteArray, `tlsFingerprintHex`: kotlin.String, `challengeHex`: kotlin.String, `pqServerPub`: kotlin.ByteArray, `signature`: kotlin.ByteArray, `pqSignature`: kotlin.ByteArray, `requirePqSignatures`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_server_hello_v2(
+
+
+        FfiConverterByteArray.lower(`serverPub`),
+        FfiConverterByteArray.lower(`serverId`),
+        FfiConverterByteArray.lower(`nonce`),
+        FfiConverterString.lower(`tlsFingerprintHex`),
+        FfiConverterString.lower(`challengeHex`),
+        FfiConverterByteArray.lower(`pqServerPub`),
+        FfiConverterByteArray.lower(`signature`),
+        FfiConverterByteArray.lower(`pqSignature`),
+        FfiConverterBoolean.lower(`requirePqSignatures`),_status)
+}
+    )
+    }
 
 
         /**
@@ -8457,6 +8662,27 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
         FfiConverterByteArray.lower(`profileBytes`),
         FfiConverterByteArray.lower(`serverPub`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Verifies a signed server profile with PQ-04 dual signatures.
+         *
+         * `require_pq_signatures` rejects a v1 profile after the relay negotiated the
+         * capability, so a relay that silently drops its ML-DSA-65 signature fails
+         * closed.
+         */
+    @Throws(FfiException::class) fun `verifyServerProfileV2`(`profileBytes`: kotlin.ByteArray, `serverPub`: kotlin.ByteArray, `requirePqSignatures`: kotlin.Boolean): ServerProfileInfo {
+            return FfiConverterTypeServerProfileInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_verify_server_profile_v2(
+
+
+        FfiConverterByteArray.lower(`profileBytes`),
+        FfiConverterByteArray.lower(`serverPub`),
+        FfiConverterBoolean.lower(`requirePqSignatures`),_status)
 }
     )
     }

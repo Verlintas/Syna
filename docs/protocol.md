@@ -423,22 +423,38 @@ Rules:
   (`pq_signature_not_allowed`); a v1 identity cannot pretend to be v2.
 - Once a peer's v2 bundle has been accepted, a later v1 bundle from that peer is rejected
   by the sticky `PqSignatureState` (`downgrade`).
-- The prekey/profile **update transcript** (`PUT /v1/keys`, `PUT /v1/profile`) has a v2
-  form with keys `8: ik_sign` and `9: pq_key_id` added to the v1 keys 1..7, signed with
-  `DS("prekey-update-v2")` and `DS("prekey-update-v2-pq")`. The relay still accepts only
-  the v1 single-signature transcript; wiring it is part of the PQ-04 rollout.
-- **Relay gap.** The PQ-03 relay parses prekeys with these types and re-encodes them, so
-  it preserves a dual-signed SPK/PQSPK, but its one-time pool stores only the Ed25519
-  signature column. Until the relay adds a PQ signature column for pooled OPKs, a served
-  v2 OPK would lack `pq_sig` and a v2 verifier would reject it (`missing_pq_signature`)
-  rather than downgrade. Add the column and serve the stored signature before a v2
-  identity publishes dual-signed OPKs.
+- The prekey/profile **update transcript** has a v2 form with keys `8: ik_sign` and
+  `9: pq_key_id` added to the v1 keys 1..7, signed with `DS("prekey-update-v2")` and
+  `DS("prekey-update-v2-pq")`. `PUT /v1/devices/0/prekeys` carries the Ed25519 signature in
+  `signature` and the ML-DSA-65 signature in the additive `signature_pq` hex field
+  (6618 hex characters). The relay **requires** the dual transcript when the uploaded
+  identity document is v2, and refuses a v1-only transcript from a device that already
+  published v2 (`401 invalid_prekey_signature`), so the upgrade is sticky on the upload
+  path too. A v1 device omits `signature_pq` and its wire bytes are unchanged.
+- **Relay pooled signatures (PQ-04).** `one_time_prekeys`, `pq_one_time_prekeys`, and the
+  `pq_signed_prekeys` mirror carry a nullable `pq_signature` column. The relay stores the
+  ML-DSA-65 signature with every dual-signed key and returns it in the v2 bundle, so a
+  served PQ-OPK verifies instead of failing closed. A NULL column means a v1-signed row,
+  which is only ever served in the classical view below.
+
+**Dual-document serving (PQ-04).** A v2 identity is not served to a client that did not
+negotiate `pq-signatures`. `GET /v1/keys/{id}` and `GET /v1/server/profile` read the
+client's offer from the additive `X-Syna-Capabilities` request header. A client that
+offers `pq-signatures` receives the stored v2 bundle and the v2 profile; any other client
+receives the exact v1 response it received before PQ-04. When an identity upgrades from
+v1 to v2, the relay retains its last v1 bundle (`identity_v1_bundles`) and serves that
+classical view, with only v1-signed pooled keys, to non-negotiating clients. If the
+identity was v2 from its first admission there is no classical view and the relay fails
+closed with `409 pq_signatures_required` rather than handing a v1 client a v2 document it
+cannot parse.
 
 **Rollout.** The relay must accept and store dual-signed v2 bundles before clients send
 them, exactly like PQ-03. The relay parses prekeys with the core types, so deploying the
 matching relay build is required; an old relay rejects the new prekey field as
-`unknown_field` rather than silently dropping the signature. The Android client and FFI
-do not expose v2 documents yet.
+`unknown_field` rather than silently dropping the signature. The FFI exposes v2 identity,
+prekey, profile, and hello verification and stores both identity documents; the Android
+client keeps publishing v1 documents and v1 bundles by default, so no wire default moves
+until a caller deliberately switches to the v2 creation paths.
 
 ## 4. 1:1 handshake
 
@@ -1693,8 +1709,14 @@ The Ed25519 signature covers `pq_public` and the PQ signature covers `server_pub
 neither can be stripped or swapped. A v2 hello is rejected by the v1 verifier
 (`pq_signature_required`); the client MUST verify both. As with identity documents, the
 first v2 hello promotes the pinned server to v2 and a later v1 hello is rejected
-(`downgrade`). The shipped relay still serves the classic v1 hello; the client verifier
-and the downgrade state are implemented in core, relay signing is a rollout item.
+(`downgrade`).
+
+Negotiation is carried on the request: a client that offers `pq-signatures` in
+`X-Syna-Capabilities` receives the v2 transcript fields in the `GET /v1/server` response
+as `pq_server_pub` (1952-byte ML-DSA-65 key, hex) and `pq_hello_sig` (3309-byte signature,
+hex), beside the existing `hello_sig`. A client that omits the header receives the classic
+response with neither field, byte-for-byte unchanged. `GET /v1/server` advertises
+`pq-signatures` in `capabilities` only because the relay can sign both encodings.
 
 **Server profile.** The server's name, avatar, description, and admin list are published
 in a signed profile:
@@ -1744,8 +1766,10 @@ pq_sig = ML-DSA-65.Sign(server_pq, DS("Syna/v0.1/server-profile-v2-pq", keys 1..
 `server_pub` is repeated in the signed payload so the PQ signature binds the Ed25519 key,
 and `pq_pub`/`pq_key_id` bind the PQ key into the Ed25519 signature. A v2 profile requires
 both; a v1 profile with PQ fields is rejected, and a promoted peer rejects a later v1
-profile. The relay still publishes the v1 profile; wiring `ServerProfile::new_v2` into the
-relay is a rollout item.
+profile. The relay derives the v2 encoding from the stored v1 profile fields (same
+`profile_version`, name, and avatar), so the two documents can never disagree, and serves
+it only to a client that offered `pq-signatures`; every other client keeps receiving the
+v1 profile.
 
 `GET /v1/server/profile` requires auth and returns the exact signed `ServerProfile` plus
 the server's badge attestations:
@@ -2099,14 +2123,17 @@ authenticated so unauthenticated clients cannot drain OPKs.
 
 ```
 PUT /v1/devices/{device_id}/prekeys
+  X-Syna-Capabilities: pq-signatures                    ; optional client offer
   {"bundle": base64url(PreKeyBundle),
    "nonce": hex64, "signature": hex128,
+   "signature_pq": hex6618,                             ; v2 transcript signature
    "update_kind": "prekey" | "profile", "clear_one_time_prekey": bool,
    "one_time_prekeys": [base64url(OneTimePreKey), ...],       ; additive batch
    "pq_one_time_prekeys": [base64url(PqOneTimePreKey), ...]}  ; v2 additive batch
   -> 204
 
 GET /v1/keys/{syna_id}[?require_opk=true][&require_pq_opk=true]
+  X-Syna-Capabilities: pq-signatures       ; optional; v2 document when offered
   -> {"bundle": base64url(PreKeyBundle),   ; at most one OPK of each kind
       "remaining_opks": n, "replenish": bool,
       "remaining_pq_opks": n, "pq_replenish": bool,
@@ -2128,13 +2155,16 @@ and `remaining_opks: 0`; the initiator applies the §3 fail-closed policy, or pa
 requester/target (Proposed: 3 per pair per day). A lost OPK response loses that OPK; the
 initiator must re-fetch subject to the limit or fail, not downgrade.
 
-A v2 upload uses the same route and body with a v2 `bundle`; the relay also accepts the
-additive `pq_one_time_prekeys` batch (up to 200 canonical `PqOneTimePreKey` values) and
-the PQ-OPK inside `bundle`. The PQ pool follows the same 200-key/90-day/atomic-claim
-rules and reports `remaining_pq_opks` / `pq_replenish`; `require_pq_opk=true` fails
-closed with `409 pq_prekey_unavailable` instead of a PQSPK-only last resort. A relay
-serves v2 whenever the stored bundle is v2 and never rewrites it as v1; a v2 device
-cannot be downgraded to a v1 bundle (`409 prekey_version_rollback`).
+A v2 upload uses the same route and body with a v2 `bundle` and the ML-DSA-65 update
+signature in `signature_pq`; the relay also accepts the additive `pq_one_time_prekeys`
+batch (up to 200 canonical `PqOneTimePreKey` values) and the PQ-OPK inside `bundle`. The
+PQ pool follows the same 200-key/90-day/atomic-claim rules and reports
+`remaining_pq_opks` / `pq_replenish`; `require_pq_opk=true` fails closed with
+`409 pq_prekey_unavailable` instead of a PQSPK-only last resort. The relay serves the
+stored v2 bundle only to a client that offered `pq-signatures`; other clients get the
+retained classical view, or `409 pq_signatures_required` when the identity never had one.
+A v2 device cannot be downgraded to a v1 bundle (`409 prekey_version_rollback`), and a v2
+identity document cannot be replaced by a v1 one through an update.
 
 **Profiles and avatars.** Avatar upload and fetch use the §8 surface:
 

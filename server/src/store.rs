@@ -926,6 +926,10 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             prekey_id INTEGER NOT NULL,
             pubkey BLOB NOT NULL,
             signature BLOB NOT NULL,
+            -- ML-DSA-65 signature of a PQ-04 dual-signed one-time prekey.
+            -- NULL for a v1-signed row, so a downgraded v1 view never serves a
+            -- PQ-signed key to a client that cannot verify it.
+            pq_signature BLOB,
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL,
             PRIMARY KEY (syna_id, prekey_id)
@@ -940,6 +944,7 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             prekey_id INTEGER NOT NULL,
             pubkey BLOB NOT NULL,
             signature BLOB NOT NULL,
+            pq_signature BLOB,
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL,
             PRIMARY KEY (syna_id, prekey_id)
@@ -954,7 +959,19 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             pubkey BLOB NOT NULL,
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL,
-            signature BLOB NOT NULL
+            signature BLOB NOT NULL,
+            pq_signature BLOB
+        ) STRICT;
+
+        -- The last v1 prekey bundle an identity published before it upgraded to
+        -- PQXDH. It is the relay's dual-document serving path: a client that did
+        -- not negotiate `pq-signatures` is served this classical view instead of
+        -- a v2 document it cannot parse. The view keeps serving the classical
+        -- one-time-prekey pool, so it drains as v1 senders claim keys and can
+        -- never replay one.
+        CREATE TABLE IF NOT EXISTS identity_v1_bundles (
+            syna_id TEXT PRIMARY KEY,
+            bundle BLOB NOT NULL
         ) STRICT;
 
         -- Identity avatars. Rows with a NULL `committed_at` are uploaded but not
@@ -1336,6 +1353,12 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         "pq_max_claimed_id",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    // PQ-04: pooled one-time prekeys and the PQSPK mirror carry their
+    // ML-DSA-65 signature. Old rows stay NULL and remain v1-only, so serving a
+    // v1 view never hands a client a key it cannot verify.
+    ensure_column(&connection, "one_time_prekeys", "pq_signature", "BLOB")?;
+    ensure_column(&connection, "pq_one_time_prekeys", "pq_signature", "BLOB")?;
+    ensure_column(&connection, "pq_signed_prekeys", "pq_signature", "BLOB")?;
     ensure_column(&connection, "avatars", "size", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(
         &connection,
@@ -1966,6 +1989,39 @@ pub(crate) fn bundle(
     Ok(connection
         .query_row(
             "SELECT bundle FROM identities WHERE syna_id = ?1",
+            params![syna_id.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Saves the last v1 bundle an identity published before upgrading to PQXDH.
+///
+/// The first call wins: later v2 updates must not overwrite the classical view
+/// with newer material, because the whole point is to keep serving exactly what
+/// a v1 client could verify before the upgrade. The view is the relay's
+/// dual-document serving path for clients that did not negotiate
+/// `pq-signatures`.
+pub(crate) fn save_identity_v1_bundle(
+    connection: &Connection,
+    syna_id: SynaId,
+    bundle: &[u8],
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT OR IGNORE INTO identity_v1_bundles (syna_id, bundle) VALUES (?1, ?2)",
+        params![syna_id.to_hex(), bundle],
+    )?;
+    Ok(())
+}
+
+/// Returns the retained v1 bundle view for an identity, if one exists.
+pub(crate) fn identity_v1_bundle(
+    connection: &Connection,
+    syna_id: SynaId,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(connection
+        .query_row(
+            "SELECT bundle FROM identity_v1_bundles WHERE syna_id = ?1",
             params![syna_id.to_hex()],
             |row| row.get(0),
         )
@@ -3526,6 +3582,53 @@ impl ServableBundle {
     }
 }
 
+/// The outcome of looking up a bundle for a specific client.
+pub(crate) enum BundleLookup {
+    /// No identity with that ID.
+    Missing,
+    /// The stored bundle is v2, the client did not negotiate `pq-signatures`,
+    /// and no classical view was retained before the upgrade. Serving v2 would
+    /// hand the client bytes it cannot verify, so the caller fails closed.
+    RequiresPqSignatures,
+    /// A bundle the client can parse and verify.
+    Found(ServableBundle),
+}
+
+/// Claims one-time prekeys for a bundle served to one client.
+///
+/// `pq_signatures` selects which document the client negotiated: a client that
+/// did not negotiate `pq-signatures` gets the retained v1 view (and therefore
+/// v1-signed keys), while a v2 client gets the stored v2 bundle. Both pools are
+/// shared, so the claim order prefers the matching signature kind and falls back
+/// to any row rather than silently starving the pool.
+pub(crate) fn servable_bundle_for_client(
+    connection: &Connection,
+    syna_id: SynaId,
+    now_ms: u64,
+    pq_signatures: bool,
+) -> Result<BundleLookup, StoreError> {
+    let Some(stored) = bundle(connection, syna_id)? else {
+        return Ok(BundleLookup::Missing);
+    };
+    let stored_is_v2 =
+        syna_core::prekey::PreKeyBundle::from_bytes(&stored).is_ok_and(|bundle| bundle.is_pqxdh());
+    if !stored_is_v2 {
+        // A v1 peer is served exactly as before, even to a v2 client: a v2
+        // client verifies in compatibility mode and promotes the peer on the
+        // first genuinely v2 artifact.
+        return servable_bundle_inner(connection, syna_id, &stored, now_ms, false)
+            .map(BundleLookup::Found);
+    }
+    if pq_signatures {
+        return servable_bundle_inner(connection, syna_id, &stored, now_ms, true)
+            .map(BundleLookup::Found);
+    }
+    let Some(view) = identity_v1_bundle(connection, syna_id)? else {
+        return Ok(BundleLookup::RequiresPqSignatures);
+    };
+    servable_bundle_inner(connection, syna_id, &view, now_ms, false).map(BundleLookup::Found)
+}
+
 /// Returns a bundle with at most one atomically-claimed one-time prekey per kind.
 ///
 /// The claims are single `DELETE ... RETURNING` statements inside one
@@ -3542,6 +3645,7 @@ impl ServableBundle {
 /// A v2 bundle is always served as v2: the stored PQ signed prekey is preserved
 /// and only the PQ one-time prekey is taken from its pool. A v2 bundle is never
 /// rewritten as v1, and a v1 bundle never gains PQ fields.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn servable_bundle(
     connection: &Connection,
     syna_id: SynaId,
@@ -3550,6 +3654,18 @@ pub(crate) fn servable_bundle(
     let Some(stored) = bundle(connection, syna_id)? else {
         return Ok(None);
     };
+    let prefer_pq =
+        syna_core::prekey::PreKeyBundle::from_bytes(&stored).is_ok_and(|bundle| bundle.is_pqxdh());
+    servable_bundle_inner(connection, syna_id, &stored, now_ms, prefer_pq).map(Some)
+}
+
+fn servable_bundle_inner(
+    connection: &Connection,
+    syna_id: SynaId,
+    stored: &[u8],
+    now_ms: u64,
+    prefer_pq: bool,
+) -> Result<ServableBundle, StoreError> {
     let transaction =
         rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
     let id = syna_id.to_hex();
@@ -3575,19 +3691,19 @@ pub(crate) fn servable_bundle(
         params![id, now_ms as i64, OPK_SWEEP_LIMIT as i64],
     )?;
 
-    let mut parsed = match syna_core::prekey::PreKeyBundle::from_bytes(&stored) {
+    let mut parsed = match syna_core::prekey::PreKeyBundle::from_bytes(stored) {
         Ok(parsed) => parsed,
         Err(_) => {
             // A stored bundle that no longer decodes is served verbatim, as
             // before, but never claims or seeds pool rows.
             transaction.commit()?;
-            return Ok(Some(ServableBundle {
-                bundle: stored,
+            return Ok(ServableBundle {
+                bundle: stored.to_vec(),
                 remaining_opks: 0,
                 remaining_pq_opks: 0,
                 spk_expires_at: 0,
                 spk_created_at: 0,
-            }));
+            });
         }
     };
     let is_v2 = parsed.is_pqxdh();
@@ -3613,9 +3729,9 @@ pub(crate) fn servable_bundle(
         )?;
     }
 
-    let claimed = claim_one_time_prekey(&transaction, &id, now_ms)?;
+    let claimed = claim_one_time_prekey(&transaction, &id, now_ms, prefer_pq)?;
     let pq_claimed = if is_v2 {
-        claim_pq_one_time_prekey(&transaction, &id, now_ms)?
+        claim_pq_one_time_prekey(&transaction, &id, now_ms, prefer_pq)?
     } else {
         None
     };
@@ -3631,24 +3747,44 @@ pub(crate) fn servable_bundle(
     )?;
     transaction.commit()?;
 
-    parsed.one_time_prekey = claimed.map(one_time_prekey_from_row).transpose()?;
+    parsed.one_time_prekey = match claimed.map(one_time_prekey_from_row).transpose()? {
+        // A dual-signed row cannot be verified as part of a v1 document. Drop
+        // the claim (it is already deleted) instead of falling back to stale
+        // bytes that could re-serve the same one-time key.
+        Some(prekey) if !is_v2 && prekey.pq_signature.is_some() => None,
+        other => other,
+    };
     if is_v2 {
         // The stored v2 form has no inline PQ-OPK; replacing key 9 with the
         // atomic claim also stops a raw bundle's key from being served twice.
         parsed.pq_one_time_prekey = pq_claimed.map(pq_one_time_prekey_from_row).transpose()?;
     }
-    let bundle = parsed.to_bytes().unwrap_or(stored);
-    Ok(Some(ServableBundle {
+    let bundle = parsed.to_bytes().unwrap_or_else(|_| stored.to_vec());
+    Ok(ServableBundle {
         bundle,
         remaining_opks: u64::try_from(remaining_opks).unwrap_or(u64::MAX),
         remaining_pq_opks: u64::try_from(remaining_pq_opks).unwrap_or(u64::MAX),
         spk_expires_at: parsed.signed_prekey.expires_at,
         spk_created_at: parsed.signed_prekey.created_at,
-    }))
+    })
 }
 
-/// One claimed pooled prekey row: `(prekey_id, pubkey, signature)`.
-type ClaimedPrekey = (i64, Vec<u8>, Vec<u8>);
+/// One claimed pooled prekey row: `(prekey_id, pubkey, signature, pq_signature)`.
+type ClaimedPrekey = (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+
+/// Returns the id-selection order that prefers rows whose signature kind
+/// matches the client being served.
+///
+/// A v2 client can only verify a dual-signed key; a v1 view can only verify a
+/// v1-signed one. Preferring the matching kind keeps both pools usable, and the
+/// `prekey_id` tie-break keeps the claim deterministic.
+fn pq_signature_order(prefer_pq: bool) -> &'static str {
+    if prefer_pq {
+        "pq_signature IS NULL"
+    } else {
+        "pq_signature IS NOT NULL"
+    }
+}
 
 /// Atomically claims the oldest unexpired classical OPK and advances the
 /// claim watermark so a re-upload can never make the id claimable again.
@@ -3656,28 +3792,30 @@ fn claim_one_time_prekey(
     transaction: &rusqlite::Transaction<'_>,
     id: &str,
     now_ms: u64,
+    prefer_pq: bool,
 ) -> Result<Option<ClaimedPrekey>, StoreError> {
+    let sql = format!(
+        "DELETE FROM one_time_prekeys
+         WHERE syna_id = ?1 AND prekey_id = (
+             SELECT prekey_id FROM one_time_prekeys
+             WHERE syna_id = ?1 AND expires_at > ?2
+             ORDER BY {}, prekey_id ASC
+             LIMIT 1
+         )
+         RETURNING prekey_id, pubkey, signature, pq_signature",
+        pq_signature_order(prefer_pq)
+    );
     let claimed = transaction
-        .query_row(
-            "DELETE FROM one_time_prekeys
-             WHERE syna_id = ?1 AND prekey_id = (
-                 SELECT prekey_id FROM one_time_prekeys
-                 WHERE syna_id = ?1 AND expires_at > ?2
-                 ORDER BY prekey_id ASC
-                 LIMIT 1
-             )
-             RETURNING prekey_id, pubkey, signature",
-            params![id, now_ms as i64],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            },
-        )
+        .query_row(&sql, params![id, now_ms as i64], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })
         .optional()?;
-    if let Some((prekey_id, _, _)) = &claimed {
+    if let Some((prekey_id, _, _, _)) = &claimed {
         transaction.execute(
             "INSERT INTO opk_state (syna_id, max_claimed_id) VALUES (?1, ?2)
              ON CONFLICT(syna_id) DO UPDATE SET
@@ -3693,28 +3831,30 @@ fn claim_pq_one_time_prekey(
     transaction: &rusqlite::Transaction<'_>,
     id: &str,
     now_ms: u64,
+    prefer_pq: bool,
 ) -> Result<Option<ClaimedPrekey>, StoreError> {
+    let sql = format!(
+        "DELETE FROM pq_one_time_prekeys
+         WHERE syna_id = ?1 AND prekey_id = (
+             SELECT prekey_id FROM pq_one_time_prekeys
+             WHERE syna_id = ?1 AND expires_at > ?2
+             ORDER BY {}, prekey_id ASC
+             LIMIT 1
+         )
+         RETURNING prekey_id, pubkey, signature, pq_signature",
+        pq_signature_order(prefer_pq)
+    );
     let claimed = transaction
-        .query_row(
-            "DELETE FROM pq_one_time_prekeys
-             WHERE syna_id = ?1 AND prekey_id = (
-                 SELECT prekey_id FROM pq_one_time_prekeys
-                 WHERE syna_id = ?1 AND expires_at > ?2
-                 ORDER BY prekey_id ASC
-                 LIMIT 1
-             )
-             RETURNING prekey_id, pubkey, signature",
-            params![id, now_ms as i64],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            },
-        )
+        .query_row(&sql, params![id, now_ms as i64], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })
         .optional()?;
-    if let Some((prekey_id, _, _)) = &claimed {
+    if let Some((prekey_id, _, _, _)) = &claimed {
         transaction.execute(
             "INSERT INTO opk_state (syna_id, pq_max_claimed_id) VALUES (?1, ?2)
              ON CONFLICT(syna_id) DO UPDATE SET
@@ -3728,24 +3868,28 @@ fn claim_pq_one_time_prekey(
 fn one_time_prekey_from_row(
     row: ClaimedPrekey,
 ) -> Result<syna_core::prekey::OneTimePreKey, StoreError> {
-    let (prekey_id, pubkey, signature) = row;
+    let (prekey_id, pubkey, signature, pq_signature) = row;
     Ok(syna_core::prekey::OneTimePreKey {
         id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
         public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
         signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
-        pq_signature: None,
+        pq_signature: pq_signature
+            .map(|bytes| bytes.try_into().map_err(|_| StoreError::Conflict))
+            .transpose()?,
     })
 }
 
 fn pq_one_time_prekey_from_row(
     row: ClaimedPrekey,
 ) -> Result<syna_core::prekey::PqOneTimePreKey, StoreError> {
-    let (prekey_id, pubkey, signature) = row;
+    let (prekey_id, pubkey, signature, pq_signature) = row;
     Ok(syna_core::prekey::PqOneTimePreKey {
         id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
         public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
         signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
-        pq_signature: None,
+        pq_signature: pq_signature
+            .map(|bytes| bytes.try_into().map_err(|_| StoreError::Conflict))
+            .transpose()?,
     })
 }
 
@@ -3762,14 +3906,15 @@ fn seed_one_time_prekey(
         i64::try_from(now_ms.saturating_add(syna_core::prekey::OPK_TTL_MS)).unwrap_or(i64::MAX);
     transaction.execute(
         "INSERT OR REPLACE INTO one_time_prekeys
-            (syna_id, prekey_id, pubkey, signature, created_at, expires_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6
-         WHERE (SELECT COUNT(*) FROM one_time_prekeys WHERE syna_id = ?1) < ?7",
+            (syna_id, prekey_id, pubkey, signature, pq_signature, created_at, expires_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE (SELECT COUNT(*) FROM one_time_prekeys WHERE syna_id = ?1) < ?8",
         params![
             id,
             i64::from(prekey.id),
             prekey.public.as_slice(),
             prekey.signature.as_slice(),
+            prekey.pq_signature.as_ref().map(|value| value.as_slice()),
             now_ms as i64,
             expires_at,
             syna_core::prekey::OPK_MAX_STORED as i64,
@@ -3814,17 +3959,19 @@ pub(crate) fn store_one_time_prekeys(
         }
         transaction.execute(
             "INSERT INTO one_time_prekeys
-                (syna_id, prekey_id, pubkey, signature, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                (syna_id, prekey_id, pubkey, signature, pq_signature, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(syna_id, prekey_id) DO UPDATE SET
                 pubkey = excluded.pubkey,
                 signature = excluded.signature,
+                pq_signature = excluded.pq_signature,
                 expires_at = excluded.expires_at",
             params![
                 id,
                 i64::from(prekey.id),
                 prekey.public.as_slice(),
                 prekey.signature.as_slice(),
+                prekey.pq_signature.as_ref().map(|value| value.as_slice()),
                 now_ms as i64,
                 expires_at,
             ],
@@ -3907,14 +4054,15 @@ pub(crate) fn store_pq_signed_prekey(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO pq_signed_prekeys
-            (syna_id, prekey_id, pubkey, created_at, expires_at, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            (syna_id, prekey_id, pubkey, created_at, expires_at, signature, pq_signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(syna_id) DO UPDATE SET
             prekey_id = excluded.prekey_id,
             pubkey = excluded.pubkey,
             created_at = excluded.created_at,
             expires_at = excluded.expires_at,
-            signature = excluded.signature",
+            signature = excluded.signature,
+            pq_signature = excluded.pq_signature",
         params![
             syna_id.to_hex(),
             i64::from(prekey.id),
@@ -3922,13 +4070,15 @@ pub(crate) fn store_pq_signed_prekey(
             i64::try_from(prekey.created_at).unwrap_or(i64::MAX),
             i64::try_from(prekey.expires_at).unwrap_or(i64::MAX),
             prekey.signature.as_slice(),
+            prekey.pq_signature.as_ref().map(|value| value.as_slice()),
         ],
     )?;
     Ok(())
 }
 
-/// One stored PQSPK row: `(prekey_id, pubkey, created_at, expires_at, signature)`.
-type StoredPqSignedRow = (i64, Vec<u8>, i64, i64, Vec<u8>);
+/// One stored PQSPK row:
+/// `(prekey_id, pubkey, created_at, expires_at, signature, pq_signature)`.
+type StoredPqSignedRow = (i64, Vec<u8>, i64, i64, Vec<u8>, Option<Vec<u8>>);
 
 /// Returns the current PQ signed prekey mirror, if one was stored.
 pub(crate) fn pq_signed_prekey(
@@ -3937,7 +4087,7 @@ pub(crate) fn pq_signed_prekey(
 ) -> Result<Option<syna_core::prekey::PqSignedPreKey>, StoreError> {
     let row: Option<StoredPqSignedRow> = connection
         .query_row(
-            "SELECT prekey_id, pubkey, created_at, expires_at, signature
+            "SELECT prekey_id, pubkey, created_at, expires_at, signature, pq_signature
              FROM pq_signed_prekeys WHERE syna_id = ?1",
             params![syna_id.to_hex()],
             |row| {
@@ -3947,11 +4097,12 @@ pub(crate) fn pq_signed_prekey(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((prekey_id, pubkey, created_at, expires_at, signature)) = row else {
+    let Some((prekey_id, pubkey, created_at, expires_at, signature, pq_signature)) = row else {
         return Ok(None);
     };
     Ok(Some(syna_core::prekey::PqSignedPreKey {
@@ -3960,7 +4111,9 @@ pub(crate) fn pq_signed_prekey(
         created_at: u64::try_from(created_at).map_err(|_| StoreError::Conflict)?,
         expires_at: u64::try_from(expires_at).map_err(|_| StoreError::Conflict)?,
         signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
-        pq_signature: None,
+        pq_signature: pq_signature
+            .map(|bytes| bytes.try_into().map_err(|_| StoreError::Conflict))
+            .transpose()?,
     }))
 }
 
@@ -3999,17 +4152,19 @@ pub(crate) fn store_pq_one_time_prekeys(
         }
         transaction.execute(
             "INSERT INTO pq_one_time_prekeys
-                (syna_id, prekey_id, pubkey, signature, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                (syna_id, prekey_id, pubkey, signature, pq_signature, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(syna_id, prekey_id) DO UPDATE SET
                 pubkey = excluded.pubkey,
                 signature = excluded.signature,
+                pq_signature = excluded.pq_signature,
                 expires_at = excluded.expires_at",
             params![
                 id,
                 i64::from(prekey.id),
                 prekey.public.as_slice(),
                 prekey.signature.as_slice(),
+                prekey.pq_signature.as_ref().map(|value| value.as_slice()),
                 now_ms as i64,
                 expires_at,
             ],
@@ -4240,14 +4395,15 @@ pub(crate) fn replace_bundle_and_avatar(
     if let Some(prekey) = pq_signed_prekey {
         transaction.execute(
             "INSERT INTO pq_signed_prekeys
-                (syna_id, prekey_id, pubkey, created_at, expires_at, signature)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                (syna_id, prekey_id, pubkey, created_at, expires_at, signature, pq_signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(syna_id) DO UPDATE SET
                 prekey_id = excluded.prekey_id,
                 pubkey = excluded.pubkey,
                 created_at = excluded.created_at,
                 expires_at = excluded.expires_at,
-                signature = excluded.signature",
+                signature = excluded.signature,
+                pq_signature = excluded.pq_signature",
             params![
                 syna_id.to_hex(),
                 i64::from(prekey.id),
@@ -4255,6 +4411,7 @@ pub(crate) fn replace_bundle_and_avatar(
                 i64::try_from(prekey.created_at).unwrap_or(i64::MAX),
                 i64::try_from(prekey.expires_at).unwrap_or(i64::MAX),
                 prekey.signature.as_slice(),
+                prekey.pq_signature.as_ref().map(|value| value.as_slice()),
             ],
         )?;
     }
@@ -4490,6 +4647,10 @@ pub(crate) fn delete_identity(
     )?;
     transaction.execute(
         "DELETE FROM pq_signed_prekeys WHERE syna_id = ?1",
+        params![id],
+    )?;
+    transaction.execute(
+        "DELETE FROM identity_v1_bundles WHERE syna_id = ?1",
         params![id],
     )?;
     transaction.execute(
@@ -8869,6 +9030,84 @@ mod tests {
         assert_eq!(removed, vec![reserved_id.to_owned()]);
         assert!(blob_upload(&connection, reserved_id).unwrap().is_none());
         assert!(sweep_expired_blobs(&connection, 301).unwrap().is_empty());
+    }
+
+    /// PQ-04: databases created before the pooled signature column gain it in
+    /// place, and the stored ML-DSA-65 signature survives the write/read path.
+    #[test]
+    fn pq_signature_columns_are_migrated_for_legacy_pools() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("syna.db");
+        let path = path.to_str().unwrap();
+        {
+            let connection = Connection::open(path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE one_time_prekeys (
+                        syna_id TEXT NOT NULL,
+                        prekey_id INTEGER NOT NULL,
+                        pubkey BLOB NOT NULL,
+                        signature BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        PRIMARY KEY (syna_id, prekey_id)
+                    ) STRICT;
+                    CREATE TABLE pq_one_time_prekeys (
+                        syna_id TEXT NOT NULL,
+                        prekey_id INTEGER NOT NULL,
+                        pubkey BLOB NOT NULL,
+                        signature BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        PRIMARY KEY (syna_id, prekey_id)
+                    ) STRICT;
+                    CREATE TABLE pq_signed_prekeys (
+                        syna_id TEXT PRIMARY KEY,
+                        prekey_id INTEGER NOT NULL,
+                        pubkey BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        signature BLOB NOT NULL
+                    ) STRICT;",
+                )
+                .unwrap();
+        }
+
+        let connection = open(path).unwrap();
+        let identity = Identity::generate().unwrap();
+        let id = identity.syna_id();
+        let opk = OneTimePreKeyRecord::create_v2(&identity, 7).unwrap();
+        let expected = opk.public.pq_signature.expect("dual-signed OPK");
+        store_one_time_prekeys(&connection, id, std::slice::from_ref(&opk.public), 100).unwrap();
+        let stored: Vec<u8> = connection
+            .query_row(
+                "SELECT pq_signature FROM one_time_prekeys
+                 WHERE syna_id = ?1 AND prekey_id = 7",
+                params![id.to_hex()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, expected);
+
+        let pqopk =
+            PqOneTimePreKeyRecord::create_v2(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 8).unwrap();
+        let expected = pqopk.public.pq_signature.expect("dual-signed PQ-OPK");
+        store_pq_one_time_prekeys(&connection, id, std::slice::from_ref(&pqopk.public), 100)
+            .unwrap();
+        let stored: Vec<u8> = connection
+            .query_row(
+                "SELECT pq_signature FROM pq_one_time_prekeys
+                 WHERE syna_id = ?1 AND prekey_id = ?2",
+                params![id.to_hex(), i64::from(pqopk.public.id)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, expected);
+
+        let pqspk = PqSignedPreKeyRecord::create_v2(&identity, 1, 100, 1_000).unwrap();
+        store_pq_signed_prekey(&connection, id, &pqspk.public).unwrap();
+        let mirror = pq_signed_prekey(&connection, id).unwrap().unwrap();
+        assert_eq!(mirror.pq_signature, pqspk.public.pq_signature);
     }
 
     #[test]

@@ -249,6 +249,13 @@ data class StoredIdentity(
     val signingSeed: String,
     val dhSecret: String,
     val identityDoc: String,
+    /**
+     * Composite v2 identity document stored alongside [identityDoc].
+     *
+     * Empty for stores written before PQ-04 and for a client that never
+     * negotiated the capability. It is never published on the v1 wire path.
+     */
+    val identityDocV2: String = "",
     val displayName: String = "",
     val avatarId: String = "",
     val avatarHash: String = "",
@@ -281,6 +288,11 @@ data class Contact(
     val avatarPath: String = "",
     val profileVersion: Long = 0,
     val hidden: Boolean = false,
+    /**
+     * Sticky PQ-04 upgrade marker: true after this peer showed a composite v2
+     * document or prekey bundle. A later v1 artifact is then a downgrade.
+     */
+    val pqSignatures: Boolean = false,
     val keyChangedAt: Long = 0,
 )
 
@@ -903,6 +915,11 @@ data class PersistedServerState(
     val tlsPinSource: TlsPinSource = TlsPinSource.NONE,
     val serverRole: String = "",
     val serverProfileVersion: Long = 0,
+    /**
+     * Sticky PQ-04 upgrade marker for this relay: true after a dual-signed v2
+     * hello or profile was accepted. A later v1 relay document is a downgrade.
+     */
+    val serverPqSignatures: Boolean = false,
     val serverAvatarId: String = "",
     val serverAvatarHash: String = "",
     val serverAvatarPath: String = "",
@@ -1091,6 +1108,11 @@ data class PersistedState(
     val tlsPinSource: TlsPinSource = TlsPinSource.NONE,
     val serverRole: String = "",
     val serverProfileVersion: Long = 0,
+    /**
+     * Sticky PQ-04 upgrade marker for this relay: true after a dual-signed v2
+     * hello or profile was accepted. A later v1 relay document is a downgrade.
+     */
+    val serverPqSignatures: Boolean = false,
     val serverAvatarId: String = "",
     val serverAvatarHash: String = "",
     val serverAvatarPath: String = "",
@@ -1406,6 +1428,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     tlsPinSource = tlsPinSource,
     serverRole = serverRole,
     serverProfileVersion = serverProfileVersion,
+    serverPqSignatures = serverPqSignatures,
     serverAvatarId = serverAvatarId,
     serverAvatarHash = serverAvatarHash,
     serverAvatarPath = serverAvatarPath,
@@ -1452,6 +1475,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     tlsPinSource = state.tlsPinSource,
     serverRole = state.serverRole,
     serverProfileVersion = state.serverProfileVersion,
+    serverPqSignatures = state.serverPqSignatures,
     serverAvatarId = state.serverAvatarId,
     serverAvatarHash = state.serverAvatarHash,
     serverAvatarPath = state.serverAvatarPath,

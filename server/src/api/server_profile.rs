@@ -72,9 +72,38 @@ pub(super) fn ensure_server_profile(state: &AppState) -> Result<Vec<u8>, ApiErro
 
 pub(super) async fn get_server_profile(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<ServerProfileResponse>, ApiError> {
     let profile = ensure_server_profile(&state)?;
+    let profile = maybe_v2_profile(&state, &profile, &headers)?;
     Ok(Json(profile_response(&state, &profile)))
+}
+
+/// Serves the v2 encoding only to a client that negotiated `pq-signatures`.
+///
+/// The v1 profile stays the canonical stored document; the v2 encoding is
+/// derived from its fields, so both always name the same profile version,
+/// name, and avatar. A client that did not negotiate the capability receives
+/// the exact v1 bytes it received before PQ-04.
+fn maybe_v2_profile(
+    state: &AppState,
+    v1_bytes: &[u8],
+    headers: &HeaderMap,
+) -> Result<Vec<u8>, ApiError> {
+    if !super::client_negotiated_pq_signatures(headers) {
+        return Ok(v1_bytes.to_vec());
+    }
+    let v1 = ServerProfile::from_bytes(v1_bytes)
+        .map_err(|_| ApiError::internal("stored server profile is invalid"))?;
+    ServerProfile::new_v2(
+        &state.identity,
+        v1.name,
+        v1.avatar,
+        v1.profile_version,
+        v1.updated_at,
+    )
+    .and_then(|profile| profile.to_bytes())
+    .map_err(|_| ApiError::internal("server profile encoding failed"))
 }
 
 pub(super) async fn update_server_profile(
@@ -191,6 +220,7 @@ pub(super) async fn update_server_profile(
         name_chars = profile.name.chars().count(),
         "updated server profile"
     );
+    let bytes = maybe_v2_profile(&state, &bytes, &headers)?;
     Ok(Json(profile_response(&state, &bytes)))
 }
 

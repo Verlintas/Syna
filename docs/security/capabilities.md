@@ -35,7 +35,7 @@ mode), never a silent default.
 | --- | --- | --- | --- |
 | 0 | `pq-tls` | transport offers `X25519MLKEM768` | relay: yes; client: yes (bundled Conscrypt 2.10.0) |
 | 1 | `pqxdh` | PQXDH-style 1:1 handshake (suite 2) | core spike; relay: yes (v2 prekey storage/serving); Android not wired |
-| 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | core: yes (identity v2, dual-signed prekeys/profile/hello); relay signing, Android/FFI, and QR rollout: no |
+| 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | core: yes (identity v2, dual-signed prekeys/profile/hello); relay: yes (v2 profile/hello and dual-signed updates, capability-gated); FFI/Android: verify both and store v2 by default, publish v1 until switched; device QR fetch: not yet |
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
 | 5 | `header-confidentiality` | recipient-encrypted envelope headers | no |
@@ -88,9 +88,17 @@ prekeys, the prekey/profile update transcript, server profiles, and server hello
 - A v2 identity requires a PQ signature on every prekey it publishes. A v1 identity with a
   PQ-signed prekey is rejected, so neither side can mix generations.
 - The Syna ID still derives from Ed25519. QR codes and setup links keep the 29-character
-  Syna ID; a v2 identity document is fetched after the scan (see protocol §2.1). Do not
-  advertise the capability from the relay until it signs v2 profiles/hellos and the
-  Android/FFI path can verify and store v2 documents.
+  Syna ID; a v2 identity document is fetched after the scan (see protocol §2.1).
+- Negotiation is explicit. A client offers `pq-signatures` in the additive
+  `X-Syna-Capabilities` request header; the relay serves v2 profiles and hellos and the
+  v2 bundle only when it is offered, and keeps serving v1 to every other client. The
+  relay advertises `pq-signatures` because it can sign both encodings, and keeps a
+  retained v1 view for peers that upgraded (`identity_v1_bundles`).
+- The FFI exposes `verify_identity_doc_v2`, `verify_prekey_bundle_v2`,
+  `verify_server_profile_v2`, and `verify_server_hello_v2`; all return whether the
+  artifact was composite so the client can keep a sticky per-peer/per-relay flag, and
+  accept `require_pq_signatures` to reject a v1 artifact after promotion. Android stores
+  the v2 identity document alongside v1 but still creates and publishes v1 by default.
 
 Suite 3 (`hybrid-pq-signatures`) remains reserved: these signatures protect identities and
 prekey metadata, not envelope contents, and `suite_supported(SUITE_HYBRID_PQ_SIGNATURES)` is
