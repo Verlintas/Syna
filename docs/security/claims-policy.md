@@ -44,7 +44,7 @@ be phrased as a mechanism, not a guarantee.
 | Claim | Needs |
 | --- | --- |
 | "Metadata-minimised" with a specific list | A leakage test (`TST-05`) that scans DB, logs, push, and wire output for the named fields |
-| "TLS exporter / channel binding" | An RFC 9266 exporter implementation and an interop/negative test (`SRV-01`); the current fingerprint binding does not qualify |
+| ~~"TLS exporter / channel binding"~~ | Shipped (`SRV-01`): the default client derives a per-connection RFC 9266 exporter whenever the relay advertises `tls-exporter`, and the relay verifies it; the OkHttp fingerprint fallback does not qualify for that claim |
 | "Encrypted backups" | An authenticated archive implementation plus a restore drill (`BKP-01`/`BKP-03`) |
 | "Post-quantum handshake" | PQXDH KATs, downgrade tests, and a negotiated-suite check (`PQ-02`, `TST-04`) |
 | "Post-quantum forward secrecy" | A PQ ratchet design and tests (`PQ-07`); PQXDH alone is establishment only |

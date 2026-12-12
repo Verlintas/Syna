@@ -3,7 +3,7 @@
 Generated from `docs/security/controls.toml` on 2026-12-12. Do not edit by
 hand; run `python3 scripts/security-program.py --write-status`.
 
-**107 controls** — 72 verified, 0 waived, 3 not applicable, 13 implemented, 3 in progress, 16 planned.
+**107 controls** — 73 verified, 0 waived, 3 not applicable, 12 implemented, 3 in progress, 16 planned.
 
 ## Gates
 
@@ -12,7 +12,7 @@ hand; run `python3 scripts/security-program.py --write-status`.
 | G0 — Baseline, claims, and documentation truth | READY | 8/8 | 0 |
 | G1 — Supply chain and release integrity | open | 11/13 | 2 |
 | G2 — Data protection at rest: backup, keys, restore | READY | 7/7 | 0 |
-| G3 — Transport and server identity | open | 11/12 | 1 |
+| G3 — Transport and server identity | READY | 12/12 | 0 |
 | G4 — Android endpoint hardening | READY | 11/11 | 0 |
 | G5 — Metadata and traffic-analysis privacy | open | 6/13 | 7 |
 | G6 — Protocol and key lifecycle | open | 5/22 | 17 |
@@ -25,7 +25,7 @@ _None. Every Phase 0 control is verified, waived, or not applicable._
 ## By phase
 
 - **P0** — Phase 0 — next 30 days, no protocol break: 32/32
-- **P1** — Phase 1 — 1–3 months, contained design work: 39/53
+- **P1** — Phase 1 — 1–3 months, contained design work: 40/53
 - **P2** — Phase 2 — 3–6 months, protocol/privacy migration: 4/20
 - **P3** — Phase 3 — 6–12 months, research and default flips: 0/2
 

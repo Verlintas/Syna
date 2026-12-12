@@ -3,11 +3,12 @@ package com.syna.app.data
 /**
  * Which client stack carries the `GET /v1/server` + `POST /v1/auth` exchange.
  *
- * [OKHTTP] is the shipped 0.1.x path: JSSE owns TLS and the transcript's
- * `tls_exporter` field carries the pinned certificate fingerprint. [RUST] uses
- * `core::transport` through `ffi::RustTransport`, which owns the TLS 1.3
- * connection and derives a real RFC 9266 exporter from it (SRV-01, ADR 0005
- * stage 2).
+ * [RUST] uses `core::transport` through `ffi::RustTransport`, which owns the
+ * TLS 1.3 connection and derives a real RFC 9266 exporter from it (SRV-01,
+ * ADR 0005 stage 4). [OKHTTP] is the compatibility path: JSSE owns TLS and the
+ * transcript's `tls_exporter` field carries the pinned certificate fingerprint.
+ * It is selected only for relays that do not advertise `tls-exporter`, for
+ * plain-HTTP development, or while no pinned fingerprint is known.
  */
 enum class AuthTransport {
     OKHTTP,
@@ -22,13 +23,10 @@ enum class AuthTransportReason {
     /** No usable pinned SHA-256 fingerprint is available yet. */
     NO_PINNED_FINGERPRINT,
 
-    /** The persisted client capability flag is off (the default). */
-    CLIENT_FLAG_OFF,
-
-    /** The relay does not advertise `tls-exporter`. */
+    /** The relay does not advertise `tls-exporter`, so it keeps the legacy binding. */
     RELAY_DOES_NOT_ADVERTISE,
 
-    /** The relay advertises `tls-exporter` and the client flag is on. */
+    /** The relay advertises `tls-exporter`, so auth binds to the live channel. */
     RELAY_ADVERTISES,
 
     /** A debug build forced the Rust transport for local testing. */
@@ -65,25 +63,26 @@ fun relayAdvertisesTlsExporter(capabilities: String?): Boolean =
 /**
  * Chooses the auth transport without changing the wire format.
  *
- * The default is always [AuthTransport.OKHTTP]. The Rust stack is selected
- * only when all of the following hold:
+ * The Rust stack is the default whenever authentication can be bound to the
+ * TLS channel: the URL is HTTPS, a pinned SHA-256 fingerprint is known, and the
+ * relay advertises the exact `tls-exporter` capability. The relay advertises
+ * that capability only when its own rustls listener can recompute and verify
+ * the exporter, so the advertisement cannot outrun the verifier.
  *
- * 1. the server is HTTPS and a pinned fingerprint is known;
- * 2. either a debug build sets the explicit override, or
- * 3. the persisted client flag is on **and** the relay advertises
- *    `tls-exporter`.
+ * A relay that does not advertise the capability keeps the OkHttp fingerprint
+ * binding. That is what lets old relays (and a deployment behind a TLS
+ * terminator) keep working without a version gate: the client follows the
+ * relay's capability, and only the relays that can verify an exporter receive
+ * one.
  *
- * A relay that terminates TLS with its own rustls listener now advertises the
- * capability and verifies the exporter; relays that do not (older builds, or a
- * deployment behind a TLS terminator) leave the release build on the
- * fingerprint binding. The debug override exercises the Rust path against such
- * a relay and must never be enabled in a release build.
+ * [debugOverride] exists only so debug builds and tests can exercise the Rust
+ * path against a relay that does not advertise the capability yet; a release
+ * build must never set it.
  */
 fun chooseAuthTransport(
     isHttps: Boolean,
     pinnedFingerprint: String?,
     relayCapabilities: String?,
-    clientEnabled: Boolean,
     debugOverride: Boolean,
 ): AuthTransportDecision {
     if (!isHttps) {
@@ -97,9 +96,6 @@ fun chooseAuthTransport(
     }
     if (debugOverride) {
         return AuthTransportDecision(AuthTransport.RUST, AuthTransportReason.DEBUG_OVERRIDE)
-    }
-    if (!clientEnabled) {
-        return AuthTransportDecision(AuthTransport.OKHTTP, AuthTransportReason.CLIENT_FLAG_OFF)
     }
     if (!relayAdvertisesTlsExporter(relayCapabilities)) {
         return AuthTransportDecision(

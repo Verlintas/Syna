@@ -1,11 +1,13 @@
 > **M1 implementation note (2026-11-30, updated 2026-12-12).** The Rust relay
 > terminates TLS 1.3 with a persisted self-signed certificate. Clients pin the
 > SHA-256 certificate fingerprint on first use, verify a signed `ServerHello`,
-> and the relay now **recomputes and verifies the RFC 9266 exporter** on every
+> and the relay **recomputes and verifies the RFC 9266 exporter** on every
 > authenticated request it serves over its own rustls listener (see §11). The
-> shipped Android default still sends the certificate fingerprint, because the
-> Rust transport remains behind a capability-gated flag; the relay accepts that
-> legacy binding by default and rejects it under `SYNA_REQUIRE_TLS_EXPORTER=1`.
+> shipped Android client now sends that exporter by default whenever
+> `GET /v1/server` advertises `tls-exporter`; a relay that does not advertise
+> it (an older build, or a deployment behind a TLS terminator) keeps the
+> certificate-fingerprint binding. A default relay still accepts the legacy
+> fingerprint for old clients, and `SYNA_REQUIRE_TLS_EXPORTER=1` rejects it.
 > Mailbox notifications use `GET /v1/events` as a TLS WebSocket authenticated
 > with the short-lived bearer token; REST polling remains the fallback.
 >
@@ -336,22 +338,37 @@ Remaining risks and work:
 
 ## 11. RFC 9266 exporter binding — gap and paths (SRV-01)
 
-**Current state (2026-12-12).** Auth is challenge-response signed by the device
-identity key. When the relay terminates TLS itself, the `tls_exporter` field of
-the auth transcript is a real RFC 9266 channel binding: the relay derives
-`export_keying_material(b"syna-tls-exporter", server_nonce, 32)` from the
-accepted connection, recomputes it for every `POST /v1/auth` on that same
-connection, and compares it with the signed value in constant time. A mismatch
-is `401 exporter_required`. The shipped Android default still sends the pinned
-certificate fingerprint (`SynaRepository.exporterFor(...)`), which is a static,
-per-certificate value; the relay accepts it by default and rejects it when
-`SYNA_REQUIRE_TLS_EXPORTER=1`. Because the relay can now honour it, the relay
-advertises the `tls-exporter` capability, but only when its own rustls listener
-is active.
+**Current state (2026-12-12, stage 4).** Auth is challenge-response signed by
+the device identity key. When the relay terminates TLS itself, the
+`tls_exporter` field of the auth transcript is a real RFC 9266 channel binding:
+the relay derives `export_keying_material(b"syna-tls-exporter", server_nonce,
+32)` from the accepted connection, recomputes it for every `POST /v1/auth` on
+that same connection, and compares it with the signed value in constant time.
+A mismatch is `401 exporter_required`. The relay advertises the `tls-exporter`
+capability exactly while its own rustls listener is active.
 
-Since 2026-12-11 the Android client *can* use the Rust transport for the auth
-exchange, but only behind an off-by-default flag; the shipped default is still
-the fingerprint path above. See "Android wiring" below.
+The shipped Android client now follows that advertisement. It selects the Rust
+transport by default for an HTTPS connection with a pinned SHA-256 fingerprint
+when the relay lists the exact `tls-exporter` token, derives the exporter from
+the live connection, and signs the transcript with it. A relay that does not
+advertise the capability keeps the OkHttp path, whose `tls_exporter` field is
+the static pinned certificate fingerprint (`SynaRepository.exporterFor(...)`).
+That is the compatibility boundary:
+
+- **Old relay (no advertisement):** the default client keeps the fingerprint
+  binding. Nothing changes for it, and no version gate is needed.
+- **New relay (advertises `tls-exporter`):** the default client sends a
+  per-connection exporter, and the relay verifies it against the connection
+  that carries the auth request. A fingerprint binding from an old client is
+  still accepted under the default `SYNA_REQUIRE_TLS_EXPORTER` policy;
+  `SYNA_REQUIRE_TLS_EXPORTER=1` makes the relay fail closed (`401
+  exporter_required`) for fingerprint and development bindings.
+- **Rust failure:** the client logs and shows a non-fatal warning, then retries
+  the unchanged OkHttp fingerprint path rather than locking the user out (ADR
+  0005 rollback). Cancellation is never swallowed.
+
+The user-facing `Settings.rustTransportEnabled` switch is gone. A debug-only
+override remains for tests; see "Android wiring" below.
 
 **Why it is hard to fix in the current Android stack.** An RFC 9266 exporter is
 obtained from the finished handshake (`SSL_get_peer_finished` / the Java
@@ -432,7 +449,7 @@ The differential tests prove, over real loopback sockets and the relay's real
 (`connect`, `negotiated_group`, `exporter`, `get`, `post_json`) behind the
 `rust-transport` feature so Android can drive the auth flow without OkHttp.
 
-**Android wiring (2026-12-11).** The feature is now built for the Android
+**Android wiring (stage 4, 2026-12-12).** The feature is built for the Android
 targets: `android/scripts/build-rust.sh` passes `--features rust-transport`, and
 `android/scripts/generate-bindings.sh` builds and runs bindgen with the same
 feature so `com.syna.core.RustTransport` stays in the checked-in
@@ -443,40 +460,46 @@ version, and the response/auth JSON are unchanged; the Rust path reuses
 Selection is a pure, unit-tested policy
 (`android/app/src/main/java/com/syna/app/data/AuthTransportPolicy.kt`):
 
-- default: OkHttp + fingerprint binding (0.1.7 behaviour);
-- Rust: only when the URL is HTTPS, a pinned SHA-256 fingerprint exists, the
-  persisted `Settings.rustTransportEnabled` flag is on, and the relay's
-  `GET /v1/server` `capabilities` list contains the exact `tls-exporter`
-  token;
-- a debug-only override (`System.getProperty("syna.transport.rust") == "1"` or
+- **Rust (default whenever it can bind the channel):** the URL is HTTPS, a
+  pinned SHA-256 fingerprint exists, and the relay's `GET /v1/server`
+  `capabilities` list contains the exact `tls-exporter` token;
+- **OkHttp + fingerprint binding:** plain HTTP, no pinned fingerprint yet, or a
+  relay that does not advertise `tls-exporter` (old relays and TLS-terminating
+  deployments);
+- a debug-only override
+  (`System.getProperty("syna.transport.rust") == "1"` or
   `SYNA_RUST_TRANSPORT=1`, honored only when `BuildConfig.DEBUG`) exercises the
-  Rust path against a relay that does not advertise the capability yet.
+  Rust path against a relay that does not advertise the capability yet. There is
+  no user-facing switch; old saves that contain `rustTransportEnabled` are
+  ignored by the state codec.
 
 The Rust exchange opens one pinned connection, fetches `GET /v1/server`, derives
 `export_keying_material(b"syna-tls-exporter", server_nonce, 32)`, asserts the
 value is neither the pin nor all-zero, signs the transcript with it, and posts
 `POST /v1/auth` on the same connection. Any Rust failure (other than
-cancellation) logs a warning and retries the unchanged OkHttp fingerprint
-path, so a relay that rejects the new binding cannot lock the user out (ADR
-0005 rollback). `AuthTransportPolicyTest` covers the flag/capability/override
-matrix; the Rust differential test additionally asserts the exporter differs
-from the certificate pin. The debug Settings row is the only UI switch.
+cancellation) logs, shows a non-fatal notice, and retries the unchanged OkHttp
+fingerprint path, so a relay that rejects the new binding cannot lock the user
+out (ADR 0005 rollback). `AuthTransportPolicyTest` covers the
+capability/override matrix; the Rust differential and relay tests additionally
+prove the exporter differs from the certificate pin and that the relay accepts
+only the value derived from the live connection.
 
-**What remains.** Relay-side verification shipped, so SRV-01 is `verified` for
-the relay half: the relay recomputes the exporter from its own TLS session on
-every authenticated request, rejects a mismatch or a replay from another
-connection, and advertises `tls-exporter` only then. The release default is
-still OkHttp with the fingerprint binding, so the client half remains staged:
+**What remains.** Both halves of SRV-01 have shipped: the relay recomputes the
+exporter from its own TLS session on every authenticated request, rejects a
+mismatch or a replay from another connection, and advertises `tls-exporter`
+only then; the default Android client now sends that exporter to any relay
+that advertises it. The remaining stage-4 sunset work does not gate this
+control:
 
-- make the Rust transport the default for one release (the client flag already
-  requires the exact `tls-exporter` capability);
-- remove the OkHttp fallback and bump the minimum client version in
-  [compatibility.toml](compatibility.toml);
-- keep the fingerprint path accepted only while a supported client version still
-  sends it (or turn `SYNA_REQUIRE_TLS_EXPORTER=1` on for a stricter deployment).
+- remove the OkHttp fallback and the fingerprint binding from the client;
+- bump the minimum supported client version in
+  [compatibility.toml](compatibility.toml) at that point. The default flip
+  itself needs no version gate: the capability advertisement is the gate, so
+  old relays keep the fingerprint path and old clients remain accepted by a
+  default relay.
 
 The migration plan (options, stages, rollback, acceptance) is
-[ADR 0005](adr/0005-transport-ownership.md). SRV-01 is `verified` for the relay
-side: a recomputed exporter is checked on every authenticated request, with
-positive, mismatch, fingerprint-policy, and cross-connection replay tests. The
-client default and OkHttp sunset are tracked in ADR 0005 stage 4.
+[ADR 0005](adr/0005-transport-ownership.md). SRV-01 is `verified`: a
+recomputed exporter is checked on every authenticated request, with positive,
+mismatch, fingerprint-policy, old-client compatibility, and cross-connection
+replay tests, and the default client selects that path.
