@@ -5,7 +5,9 @@
 //! same pairwise ratchet with group routing fields in the authenticated header;
 //! there is no group key or group ratchet.
 
-use crate::capability::{CAPABILITY_PQXDH, CAPABILITY_SESSION_REKEY, Capabilities};
+use crate::capability::{
+    CAPABILITY_HEADER_CONFIDENTIALITY, CAPABILITY_PQXDH, CAPABILITY_SESSION_REKEY, Capabilities,
+};
 use crate::cbor::{self, CborError};
 use crate::crypto::{
     self, AeadKey, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN, X25519KeyPair, domain_separator,
@@ -13,7 +15,7 @@ use crate::crypto::{
 };
 use crate::encoding::EncodingError;
 use crate::envelope::{
-    ENVELOPE_VERSION, Envelope, EnvelopeError, EnvelopeType, HandshakeHeader, Header,
+    ENVELOPE_VERSION, Envelope, EnvelopeError, EnvelopeType, EnvelopeV2, HandshakeHeader, Header,
     RatchetHeader, SUITE_CLASSIC, SUITE_HYBRID, V1_DEVICE_ID,
 };
 use crate::identity::{Identity, IdentityDoc, IdentityError};
@@ -234,6 +236,20 @@ pub enum SessionError {
     /// downgrade after suite 2 was established.
     #[error("rekey would downgrade a PQXDH session to classic; refusing silent downgrade")]
     DowngradeRejected,
+    /// Header confidentiality was requested for a peer that did not advertise it.
+    ///
+    /// This is the capability gate for envelope v2: refusing is the default,
+    /// and there is no fallback that silently sends a plaintext header.
+    #[error("header confidentiality is not negotiated for this peer")]
+    HeaderConfidentialityNotNegotiated,
+    /// The envelope layout does not match the session's header-confidentiality
+    /// setting.
+    ///
+    /// A header-confidential session only accepts [`EnvelopeV2`], and a legacy
+    /// session only accepts [`Envelope`]. This is the no-silent-downgrade
+    /// boundary for MET-13.
+    #[error("envelope layout does not match the session's header confidentiality")]
+    EnvelopeVersionMismatch,
 }
 
 /// A newly initiated session and its SESSION_INIT envelope.
@@ -242,6 +258,14 @@ pub struct Initiation {
     pub session: Session,
     /// SESSION_INIT envelope to send to the responder.
     pub envelope: Envelope,
+}
+
+/// A newly initiated header-confidential session and its v2 SESSION_INIT.
+pub struct InitiationV2 {
+    /// Established initiator session (`header_confidentiality() == true`).
+    pub session: Session,
+    /// SESSION_INIT envelope v2 to send to the responder.
+    pub envelope: EnvelopeV2,
 }
 
 /// A prepared encryption together with the session state that follows it.
@@ -270,6 +294,30 @@ impl PendingEncryption {
         self.next_state.zeroize();
         self.envelope
     }
+}
+
+/// A prepared header-confidential encryption and the state that follows it.
+///
+/// The persist-before-send rule is identical to [`PendingEncryption`].
+pub struct PendingEncryptionV2 {
+    /// Envelope v2 to send.
+    pub envelope: EnvelopeV2,
+    /// Self-contained serialized session state after this encryption.
+    pub next_state: Zeroizing<Vec<u8>>,
+}
+
+impl PendingEncryptionV2 {
+    fn into_envelope(mut self) -> EnvelopeV2 {
+        self.next_state.zeroize();
+        self.envelope
+    }
+}
+
+/// Internal result of staging an encryption before committing ratchet state.
+struct PreparedEncryption {
+    envelope: Envelope,
+    sealed: Option<EnvelopeV2>,
+    next_state: Zeroizing<Vec<u8>>,
 }
 
 struct GroupRouting {
@@ -408,6 +456,13 @@ pub struct Session {
     state: SessionState,
     accepted_init: Option<AcceptedInit>,
     lifetime: SessionLifetime,
+    /// Whether this session uses envelope v2 (recipient-wrapped header).
+    ///
+    /// Set only by the capability-gated v2 initiation/acceptance paths. A v1
+    /// session keeps this `false`, and its serialized state is unchanged.
+    header_confidentiality: bool,
+    /// Peer identity DH public key used to seal outgoing headers, if v2.
+    peer_dh_public: Option<[u8; KEY_LEN]>,
 }
 
 impl Session {
@@ -430,6 +485,25 @@ impl Session {
     #[must_use]
     pub fn peer_id(&self) -> SynaId {
         self.peer_id
+    }
+
+    /// Whether this session uses envelope v2 with a recipient-wrapped header.
+    ///
+    /// A header-confidential session rejects v1 envelopes and a v1 session
+    /// rejects v2 envelopes; the setting is fixed when the session is created
+    /// and serialized with the ratchet state.
+    #[must_use]
+    pub const fn header_confidentiality(&self) -> bool {
+        self.header_confidentiality
+    }
+
+    /// Returns the peer identity DH public key used for header wrapping.
+    ///
+    /// `None` for a v1 session. It is the peer's signed identity DH key, not a
+    /// ratchet or prekey.
+    #[must_use]
+    pub const fn peer_dh_public(&self) -> Option<[u8; KEY_LEN]> {
+        self.peer_dh_public
     }
 
     /// Returns the SESSION_INIT metadata retained by this session, when known.
@@ -598,6 +672,69 @@ impl Session {
         now_ms: u64,
         group: Option<GroupRouting>,
     ) -> Result<PendingEncryption, SessionError> {
+        let prepared = self.prepare_encrypt_checked(kind, payload, now_ms, group, None)?;
+        Ok(PendingEncryption {
+            envelope: prepared.envelope,
+            next_state: prepared.next_state,
+        })
+    }
+
+    /// Encrypts a payload into a header-confidential [`EnvelopeV2`].
+    ///
+    /// Requires a session created by [`initiate_envelope_v2`] or
+    /// [`accept_envelope_v2`]. `expires_at` is the relay expiry hint sealed into
+    /// the authenticated routing prefix; pass zero for the relay default.
+    pub fn encrypt_envelope_v2(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+        expires_at: u64,
+    ) -> Result<EnvelopeV2, SessionError> {
+        self.prepare_encrypt_envelope_v2(payload, now_ms, expires_at)
+            .map(PendingEncryptionV2::into_envelope)
+    }
+
+    /// Encrypts a payload and returns the session state after encryption.
+    ///
+    /// The persist-before-send rule is identical to [`Session::prepare_encrypt`].
+    pub fn prepare_encrypt_envelope_v2(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+        expires_at: u64,
+    ) -> Result<PendingEncryptionV2, SessionError> {
+        let peer_dh = self
+            .peer_dh_public
+            .ok_or(SessionError::EnvelopeVersionMismatch)?;
+        let prepared = self.prepare_encrypt_checked(
+            EnvelopeType::Ratchet,
+            payload,
+            now_ms,
+            None,
+            Some((peer_dh, expires_at)),
+        )?;
+        let envelope = prepared
+            .sealed
+            .ok_or(SessionError::EnvelopeVersionMismatch)?;
+        Ok(PendingEncryptionV2 {
+            envelope,
+            next_state: prepared.next_state,
+        })
+    }
+
+    fn prepare_encrypt_checked(
+        &mut self,
+        kind: EnvelopeType,
+        payload: &[u8],
+        now_ms: u64,
+        group: Option<GroupRouting>,
+        seal: Option<([u8; KEY_LEN], u64)>,
+    ) -> Result<PreparedEncryption, SessionError> {
+        // No silent layout switch: a v1 session never emits v2 and a v2 session
+        // never emits a plaintext header.
+        if self.header_confidentiality != seal.is_some() {
+            return Err(SessionError::EnvelopeVersionMismatch);
+        }
         // Refuse new traffic once the session is over its bound. Decryption
         // keeps working so in-flight envelopes are not lost, but a caller that
         // sees this error must establish a fresh session.
@@ -675,6 +812,17 @@ impl Session {
             ciphertext,
             signature: None,
         };
+        // Seal before committing state so a wrapping failure leaves both the
+        // envelope and the ratchet untouched.
+        let sealed = match seal {
+            Some((peer_dh, expires_at)) => Some(EnvelopeV2::seal(
+                &envelope.header,
+                &peer_dh,
+                envelope.ciphertext.clone(),
+                expires_at,
+            )?),
+            None => None,
+        };
         lifetime = lifetime.after_step(payload.len());
         let next_state = Zeroizing::new(self.state_bytes_with(
             &state,
@@ -687,8 +835,9 @@ impl Session {
         if let Some(ratchet) = new_ratchet {
             self.send_ratchet_priv = Some(ratchet);
         }
-        Ok(PendingEncryption {
+        Ok(PreparedEncryption {
             envelope,
+            sealed,
             next_state,
         })
     }
@@ -699,7 +848,34 @@ impl Session {
     /// AEAD tag authenticates. On any error the session state is unchanged,
     /// including skipped message keys.
     pub fn decrypt(&mut self, envelope: &Envelope) -> Result<Vec<u8>, SessionError> {
-        let header = &envelope.header;
+        if self.header_confidentiality {
+            return Err(SessionError::EnvelopeVersionMismatch);
+        }
+        self.decrypt_inner(&envelope.header, &envelope.ciphertext)
+    }
+
+    /// Decrypts a header-confidential [`EnvelopeV2`].
+    ///
+    /// The sealed header is opened with the local identity DH key and then
+    /// feeds the same ratchet path as [`Session::decrypt`]. Requires a session
+    /// created by [`initiate_envelope_v2`] or [`accept_envelope_v2`].
+    pub fn decrypt_envelope_v2(
+        &mut self,
+        identity: &Identity,
+        envelope: &EnvelopeV2,
+    ) -> Result<Vec<u8>, SessionError> {
+        if !self.header_confidentiality {
+            return Err(SessionError::EnvelopeVersionMismatch);
+        }
+        let header = envelope.open(identity)?;
+        self.decrypt_inner(&header, &envelope.ciphertext)
+    }
+
+    fn decrypt_inner(
+        &mut self,
+        header: &Header,
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, SessionError> {
         if !matches!(
             header.kind,
             EnvelopeType::Ratchet | EnvelopeType::Receipt | EnvelopeType::Typing
@@ -774,7 +950,7 @@ impl Session {
         let key = AeadKey::from_slice(&message_key);
         message_key.zeroize();
         let mut padded = key?
-            .open(&nonce, &aad, &envelope.ciphertext)
+            .open(&nonce, &aad, ciphertext)
             .map_err(|_| SessionError::Authentication)?;
         let payload = unpad_payload(&padded).map(|bytes| bytes.to_vec());
         padded.zeroize();
@@ -901,6 +1077,15 @@ impl Session {
                 ])?,
             ));
         }
+        // Key 19 is additive. v1 states omit it so their serialization is
+        // byte-for-byte unchanged; a header-confidential session must carry it
+        // and the peer identity DH key used for wrapping.
+        if self.header_confidentiality {
+            let peer_dh = self
+                .peer_dh_public
+                .ok_or(SessionError::EnvelopeVersionMismatch)?;
+            entries.push((19, cbor::map(vec![(1, cbor::bytes(&peer_dh))])?));
+        }
         let mut value = cbor::map(entries)?;
         let encoded = cbor::encode(&value);
         // The canonical value holds copies of the root, chain, skipped, and
@@ -1022,6 +1207,17 @@ impl Session {
                 bytes: cbor::require_uint(entry, 3)?,
             },
         };
+        // Legacy states omit key 19 and are v1 by definition.
+        let (header_confidentiality, peer_dh_public) = match cbor::get(&state, 19) {
+            None | Some(Value::Null) => (false, None),
+            Some(entry) => {
+                cbor::require_allowed_keys(entry, &[1])?;
+                (
+                    true,
+                    Some(fixed_bytes::<KEY_LEN>(cbor::require_bytes(entry, 1)?)?),
+                )
+            }
+        };
         Ok(Self {
             session_id,
             self_id,
@@ -1042,6 +1238,8 @@ impl Session {
             },
             accepted_init,
             lifetime,
+            header_confidentiality,
+            peer_dh_public,
         })
     }
 }
@@ -1353,6 +1551,8 @@ fn initiate_inner(
                 messages: 0,
                 bytes: 0,
             },
+            header_confidentiality: false,
+            peer_dh_public: None,
         },
         envelope: Envelope {
             header,
@@ -1488,6 +1688,8 @@ pub fn accept(
             messages: 0,
             bytes: 0,
         },
+        header_confidentiality: false,
+        peer_dh_public: None,
     })
 }
 
@@ -1661,6 +1863,8 @@ fn initiate_pqxdh_inner(
                 messages: 0,
                 bytes: 0,
             },
+            header_confidentiality: false,
+            peer_dh_public: None,
         },
         envelope: Envelope {
             header,
@@ -1836,6 +2040,8 @@ pub fn accept_pqxdh(
             messages: 0,
             bytes: 0,
         },
+        header_confidentiality: false,
+        peer_dh_public: None,
     })
 }
 
@@ -1871,6 +2077,116 @@ pub fn initiate_negotiated(
         return initiate(identity, identity_doc, &legacy, server_id, now_ms);
     }
     initiate(identity, identity_doc, bundle, server_id, now_ms)
+}
+
+/// Initiates a header-confidential session (envelope v2, MET-13).
+///
+/// Requires [`CAPABILITY_HEADER_CONFIDENTIALITY`] on the peer; without it the
+/// call fails with [`SessionError::HeaderConfidentialityNotNegotiated`] and no
+/// fallback to a plaintext header is attempted. The suite follows the same
+/// negotiation as [`initiate_negotiated`] (classic v1 bundle, or PQXDH when a
+/// v2 bundle and `pqxdh` are both present).
+///
+/// `expires_at` is the relay expiry hint sealed into the authenticated routing
+/// prefix; pass zero for the relay default.
+#[allow(clippy::too_many_arguments)]
+pub fn initiate_envelope_v2(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    peer_capabilities: Capabilities,
+    expires_at: u64,
+) -> Result<InitiationV2, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        return Err(SessionError::HeaderConfidentialityNotNegotiated);
+    }
+    let mut initiation = initiate_negotiated(
+        identity,
+        identity_doc,
+        bundle,
+        server_id,
+        now_ms,
+        peer_capabilities,
+        false,
+    )?;
+    let peer_doc = bundle.verify(server_id, now_ms)?;
+    initiation.session.header_confidentiality = true;
+    initiation.session.peer_dh_public = Some(peer_doc.dh_public);
+    let envelope = EnvelopeV2::seal(
+        &initiation.envelope.header,
+        &peer_doc.dh_public,
+        initiation.envelope.ciphertext,
+        expires_at,
+    )?;
+    Ok(InitiationV2 {
+        session: initiation.session,
+        envelope,
+    })
+}
+
+/// Accepts a header-confidential SESSION_INIT (envelope v2, MET-13).
+///
+/// The outer header is opened with the local identity DH key before the normal
+/// handshake runs, so a v1 init can never establish a v2 session and a v2 init
+/// is never interpreted as v1. Requires the sender's negotiated
+/// [`CAPABILITY_HEADER_CONFIDENTIALITY`].
+#[allow(clippy::too_many_arguments)]
+pub fn accept_envelope_v2(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    pq_signed_prekey: Option<&PqSignedPreKeyRecord>,
+    pq_one_time_prekey: Option<&PqOneTimePreKeyRecord>,
+    initiation: &EnvelopeV2,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    peer_capabilities: Capabilities,
+) -> Result<Session, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        return Err(SessionError::HeaderConfidentialityNotNegotiated);
+    }
+    let header = initiation.open(identity)?;
+    let inner = Envelope {
+        header,
+        ciphertext: initiation.ciphertext.clone(),
+        signature: None,
+    };
+    let mut session = match inner.header.suite {
+        SUITE_CLASSIC => accept(
+            identity,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            &inner,
+            server_id,
+            now_ms,
+        )?,
+        SUITE_HYBRID => accept_pqxdh(
+            identity,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            pq_signed_prekey.ok_or(SessionError::PreKey(PreKeyError::MissingPqPreKey))?,
+            pq_one_time_prekey,
+            &inner,
+            server_id,
+            now_ms,
+        )?,
+        _ => return Err(SessionError::SuiteMismatch),
+    };
+    let handshake = inner
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    let peer_doc = IdentityDoc::from_bytes(&handshake.identity_doc)?;
+    peer_doc.verify()?;
+    session.header_confidentiality = true;
+    session.peer_dh_public = Some(peer_doc.dh_public);
+    Ok(session)
 }
 
 /// Accepts a SESSION_INIT for a peer that already has a session.

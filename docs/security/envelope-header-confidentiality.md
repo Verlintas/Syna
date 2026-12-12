@@ -1,8 +1,10 @@
 # Envelope header confidentiality (MET-13)
 
-Status: design proposal, not implemented. This page records the problem, the
-options, and the recommended format so the work can be reviewed before any code
-lands. Do not claim "the relay cannot see who sent what" until this ships.
+Status: core step implemented (envelope v2 wire format, capability-gated session
+init/ratchet, KATs); relay and Android wiring, size-class re-measurement, and
+multi-device wrapping remain. This page records the problem, the options, and
+the shipped format. Do not claim "the relay cannot see who sent what" until the
+relay stores v2 opaquely and the client sends it by default.
 
 ## Problem
 
@@ -157,3 +159,23 @@ envelope_v2 = { 1: routing, 2: wrapped, 3: ciphertext }
 - Legacy v1 envelopes still decrypt for the documented window.
 - A downgrade from v2 to v1 after agreement fails closed and warns.
 - Padding classes are re-measured; tests assert no size-class regression.
+
+## Implementation status (core step)
+
+`core/src/envelope.rs` now implements `EnvelopeV2`, `Routing`, `WrappedHeader`,
+the 64-byte header padding, and the X25519 + HKDF-SHA256 + AES-256-GCM wrapper
+with routing CBOR as AAD. `core/src/session.rs` adds
+`initiate_envelope_v2`/`accept_envelope_v2` and
+`Session::encrypt_envelope_v2`/`decrypt_envelope_v2`, requires
+`CAPABILITY_HEADER_CONFIDENTIALITY`, and rejects any v1/v2 mix. The flag and the
+peer identity DH key are serialized under session-state key 19; v1 state bytes
+are unchanged. `core/tests/envelope_v2.rs` covers the capability gate, two-way
+init/ratchet, tampering, wrong recipient, v1↔v2 parsing and session rejection,
+size classes, and state round trips; `core/src/envelope.rs` pins deterministic
+routing/wrapped/sha256 vectors.
+
+The acceptance above is **not** fully met: the relay does not accept or store v2
+yet, Android does not send it, the MET-05/MET-12 size buckets have not been
+re-measured with the wrapper overhead, and multi-device wrapping is unimplemented.
+Accordingly `docs/security/controls.toml` records MET-13 as `implemented`, not
+`verified`.

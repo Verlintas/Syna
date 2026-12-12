@@ -5,11 +5,17 @@
 //! associated data. The reserved group-invite type is the only signed envelope.
 
 use crate::cbor::{self, CborError};
-use crate::crypto::{self, CryptoError, ED25519_SIGNATURE_LEN, KEY_LEN};
+use crate::crypto::{
+    self, AeadKey, CryptoError, ED25519_SIGNATURE_LEN, KEY_LEN, NONCE_LEN, TAG_LEN, X25519KeyPair,
+    domain_separator, hkdf_sha256, random_bytes,
+};
+use crate::identity::Identity;
+use crate::padding::bucket_for_len;
 use crate::pq::MLKEM768_CT_LEN;
 use crate::{MESSAGE_ID_BYTES, MessageId, SYNA_ID_BYTES, SynaId};
 use ciborium::value::Value;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 /// Current envelope version.
 ///
@@ -22,6 +28,16 @@ pub const SUITE_CLASSIC: u16 = 1;
 pub const SUITE_HYBRID: u16 = 2;
 /// v1 device identifier.
 pub const V1_DEVICE_ID: u16 = 0;
+/// Plaintext header padding class for [`EnvelopeV2`] (MET-13).
+///
+/// The decrypted header plus its four-byte length suffix is zero-padded to the
+/// next multiple of this value, so the wrapped header length does not reveal
+/// small differences in header contents.
+pub const HEADER_PAD_CLASS: usize = 64;
+/// Domain label for the per-envelope header key.
+pub const HEADER_KEY_LABEL: &str = "envelope-header";
+/// Domain label for the routing prefix bound as header AEAD associated data.
+pub const HEADER_AAD_LABEL: &str = "envelope-header-aad";
 
 // Exact v0.1 envelope, header, and nested-header key sets.
 const ENVELOPE_KEYS: &[u64] = &[1, 2, 3];
@@ -178,6 +194,15 @@ pub enum EnvelopeError {
     /// The envelope signature was invalid.
     #[error("invalid envelope signature")]
     InvalidSignature,
+    /// The decrypted header is not the one the routing prefix commits to.
+    #[error("envelope v2 routing does not match the sealed header")]
+    RoutingMismatch,
+    /// The declared size class does not match the ciphertext length.
+    #[error("envelope v2 size class does not match the ciphertext")]
+    SizeClassMismatch,
+    /// The sealed header padding suffix was malformed.
+    #[error("invalid envelope v2 header padding")]
+    InvalidHeaderPadding,
 }
 
 impl Header {
@@ -503,6 +528,325 @@ impl Envelope {
     }
 }
 
+/// Routing prefix visible to the relay for an [`EnvelopeV2`] (MET-13).
+///
+/// The prefix carries only what the relay needs to route, deduplicate, and
+/// account for a message. It is bound as associated data to the sealed header,
+/// so it cannot be swapped between envelopes without failing authentication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Routing {
+    /// Recipient mailbox (the recipient Syna ID).
+    pub mailbox: SynaId,
+    /// Random per-envelope message identifier.
+    pub message_id: MessageId,
+    /// Smallest protocol padding bucket that holds the ciphertext, in bytes.
+    pub size_class: u64,
+    /// Relay expiry hint in Unix milliseconds; zero means the relay default.
+    pub expires_at: u64,
+}
+
+impl Routing {
+    /// Encodes the routing prefix as canonical CBOR.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, EnvelopeError> {
+        Ok(cbor::encode(&self.to_value()?)?)
+    }
+
+    /// Encodes the routing prefix as a CBOR value.
+    pub fn to_value(&self) -> Result<Value, EnvelopeError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.mailbox.as_bytes())),
+            (2, cbor::bytes(self.message_id.as_bytes())),
+            (3, cbor::uint(self.size_class)),
+            (4, cbor::uint(self.expires_at)),
+        ])?)
+    }
+
+    /// Decodes a routing prefix from a CBOR value.
+    pub fn from_value(value: &Value) -> Result<Self, EnvelopeError> {
+        cbor::require_allowed_keys(value, &[1, 2, 3, 4])?;
+        let mailbox = cbor::require_bytes(value, 1)?
+            .try_into()
+            .map_err(|_| EnvelopeError::InvalidField)?;
+        let message_id = cbor::require_bytes(value, 2)?
+            .try_into()
+            .map_err(|_| EnvelopeError::InvalidField)?;
+        Ok(Self {
+            mailbox: SynaId::from_bytes(mailbox),
+            message_id: MessageId::from_bytes(message_id),
+            size_class: cbor::require_uint(value, 3)?,
+            expires_at: cbor::require_uint(value, 4)?,
+        })
+    }
+}
+
+/// Sealed header bytes of an [`EnvelopeV2`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrappedHeader {
+    /// One-time X25519 public key for this envelope.
+    pub ephemeral_public: [u8; KEY_LEN],
+    /// AES-256-GCM nonce.
+    pub nonce: [u8; NONCE_LEN],
+    /// AEAD ciphertext and tag over the padded header.
+    pub ciphertext_and_tag: Vec<u8>,
+}
+
+impl WrappedHeader {
+    /// Encodes the wrapped header as a CBOR value.
+    pub fn to_value(&self) -> Result<Value, EnvelopeError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(&self.ephemeral_public)),
+            (2, cbor::bytes(&self.nonce)),
+            (3, cbor::bytes(&self.ciphertext_and_tag)),
+        ])?)
+    }
+
+    /// Decodes a wrapped header from a CBOR value.
+    pub fn from_value(value: &Value) -> Result<Self, EnvelopeError> {
+        cbor::require_allowed_keys(value, &[1, 2, 3])?;
+        let ephemeral_public = cbor::require_bytes(value, 1)?
+            .try_into()
+            .map_err(|_| EnvelopeError::InvalidField)?;
+        let nonce = cbor::require_bytes(value, 2)?
+            .try_into()
+            .map_err(|_| EnvelopeError::InvalidField)?;
+        Ok(Self {
+            ephemeral_public,
+            nonce,
+            ciphertext_and_tag: cbor::require_bytes(value, 3)?.to_vec(),
+        })
+    }
+}
+
+/// Envelope v2: a recipient-wrapped header with a plaintext routing prefix.
+///
+/// The wire shape is
+///
+/// ```text
+/// { 1: routing, 2: wrapped, 3: ciphertext }
+/// ```
+///
+/// It is an **alternative** outer encoding, selected only when both peers
+/// negotiated `header-confidentiality`. It does not replace v1, does not change
+/// [`ENVELOPE_VERSION`], and is not emitted by any default path. The inner
+/// header is the unchanged v1 [`Header`], so the ratchet reads the same fields
+/// after [`EnvelopeV2::open`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvelopeV2 {
+    /// Relay-visible routing prefix.
+    pub routing: Routing,
+    /// Header sealed to the recipient's identity DH key.
+    pub wrapped: WrappedHeader,
+    /// Ratchet ciphertext (AEAD tag appended), unchanged from v1.
+    pub ciphertext: Vec<u8>,
+}
+
+impl EnvelopeV2 {
+    /// Seals a header to `recipient_dh_public` and builds an envelope v2.
+    ///
+    /// A fresh ephemeral X25519 key and a fresh nonce are generated per call.
+    /// `expires_at` is the relay expiry hint sealed into the authenticated
+    /// routing prefix; pass zero for the relay default.
+    pub fn seal(
+        header: &Header,
+        recipient_dh_public: &[u8; KEY_LEN],
+        ciphertext: Vec<u8>,
+        expires_at: u64,
+    ) -> Result<Self, EnvelopeError> {
+        let ephemeral = X25519KeyPair::generate()?;
+        let nonce = random_bytes::<NONCE_LEN>()?;
+        Self::seal_with_ephemeral(
+            header,
+            recipient_dh_public,
+            &ephemeral,
+            &nonce,
+            ciphertext,
+            expires_at,
+        )
+    }
+
+    /// Deterministic sealing used by known-answer tests.
+    fn seal_with_ephemeral(
+        header: &Header,
+        recipient_dh_public: &[u8; KEY_LEN],
+        ephemeral: &X25519KeyPair,
+        nonce: &[u8; NONCE_LEN],
+        ciphertext: Vec<u8>,
+        expires_at: u64,
+    ) -> Result<Self, EnvelopeError> {
+        header.validate()?;
+        if ciphertext.is_empty() {
+            return Err(EnvelopeError::InvalidField);
+        }
+        let size_class = bucket_for_len(ciphertext.len()).ok_or(EnvelopeError::InvalidField)?;
+        let routing = Routing {
+            mailbox: header.recipient,
+            message_id: header.message_id,
+            size_class: u64::try_from(size_class).map_err(|_| EnvelopeError::InvalidField)?,
+            expires_at,
+        };
+        let padded = pad_header(&header.to_bytes()?)?;
+        let shared = Zeroizing::new(ephemeral.diffie_hellman(recipient_dh_public)?);
+        let key = header_key(&shared, &ephemeral.public_bytes(), recipient_dh_public)?;
+        let aad = routing_aad(&routing)?;
+        let ciphertext_and_tag = key.seal(nonce, &aad, &padded)?;
+        let envelope = Self {
+            routing,
+            wrapped: WrappedHeader {
+                ephemeral_public: ephemeral.public_bytes(),
+                nonce: *nonce,
+                ciphertext_and_tag,
+            },
+            ciphertext,
+        };
+        envelope.validate_wire()?;
+        Ok(envelope)
+    }
+
+    /// Opens the sealed header with the recipient's identity DH key.
+    ///
+    /// Fails when the routing prefix was changed, the wrapping was tampered
+    /// with, the envelope is addressed to another identity, or the decrypted
+    /// header does not match the routing prefix.
+    pub fn open(&self, identity: &Identity) -> Result<Header, EnvelopeError> {
+        self.validate_wire()?;
+        let shared = Zeroizing::new(identity.identity_dh(&self.wrapped.ephemeral_public)?);
+        let key = header_key(
+            &shared,
+            &self.wrapped.ephemeral_public,
+            &identity.dh_public(),
+        )?;
+        let aad = routing_aad(&self.routing)?;
+        let padded = key.open(&self.wrapped.nonce, &aad, &self.wrapped.ciphertext_and_tag)?;
+        let header_bytes = unpad_header(&padded)?;
+        let header = Header::from_value(&cbor::decode(header_bytes)?)?;
+        if header.recipient != self.routing.mailbox || header.message_id != self.routing.message_id
+        {
+            return Err(EnvelopeError::RoutingMismatch);
+        }
+        Ok(header)
+    }
+
+    /// Encodes the envelope as canonical CBOR.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, EnvelopeError> {
+        Ok(cbor::encode(&self.to_value()?)?)
+    }
+
+    /// Encodes the envelope as a CBOR value.
+    pub fn to_value(&self) -> Result<Value, EnvelopeError> {
+        Ok(cbor::map(vec![
+            (1, self.routing.to_value()?),
+            (2, self.wrapped.to_value()?),
+            (3, cbor::bytes(&self.ciphertext)),
+        ])?)
+    }
+
+    /// Decodes an envelope v2 from canonical CBOR.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EnvelopeError> {
+        Self::from_value(&cbor::decode(bytes)?)
+    }
+
+    /// Decodes an envelope v2 from a CBOR value.
+    pub fn from_value(value: &Value) -> Result<Self, EnvelopeError> {
+        cbor::require_allowed_keys(value, &[1, 2, 3])?;
+        let envelope = Self {
+            routing: Routing::from_value(
+                cbor::get(value, 1).ok_or(EnvelopeError::Cbor(CborError::MissingField))?,
+            )?,
+            wrapped: WrappedHeader::from_value(
+                cbor::get(value, 2).ok_or(EnvelopeError::Cbor(CborError::MissingField))?,
+            )?,
+            ciphertext: cbor::require_bytes(value, 3)?.to_vec(),
+        };
+        envelope.validate_wire()?;
+        Ok(envelope)
+    }
+
+    fn validate_wire(&self) -> Result<(), EnvelopeError> {
+        if self.ciphertext.is_empty() {
+            return Err(EnvelopeError::InvalidField);
+        }
+        let bucket = bucket_for_len(self.ciphertext.len()).ok_or(EnvelopeError::InvalidField)?;
+        if u64::try_from(bucket).ok() != Some(self.routing.size_class) {
+            return Err(EnvelopeError::SizeClassMismatch);
+        }
+        let wrapped_len = self.wrapped.ciphertext_and_tag.len();
+        if wrapped_len < HEADER_PAD_CLASS + TAG_LEN
+            || !(wrapped_len - TAG_LEN).is_multiple_of(HEADER_PAD_CLASS)
+        {
+            return Err(EnvelopeError::InvalidField);
+        }
+        Ok(())
+    }
+}
+
+/// Pads a header to the next [`HEADER_PAD_CLASS`] multiple.
+fn pad_header(header: &[u8]) -> Result<Vec<u8>, EnvelopeError> {
+    let needed = header
+        .len()
+        .checked_add(crate::padding::PAD_LEN_BYTES)
+        .ok_or(EnvelopeError::InvalidField)?;
+    let blocks = needed
+        .checked_add(HEADER_PAD_CLASS - 1)
+        .ok_or(EnvelopeError::InvalidField)?
+        / HEADER_PAD_CLASS;
+    let class = blocks
+        .checked_mul(HEADER_PAD_CLASS)
+        .ok_or(EnvelopeError::InvalidField)?;
+    let pad_len = class - needed;
+    let mut padded = Vec::with_capacity(class);
+    padded.extend_from_slice(header);
+    padded.resize(padded.len() + pad_len, 0);
+    padded.extend_from_slice(
+        &u32::try_from(pad_len)
+            .map_err(|_| EnvelopeError::InvalidField)?
+            .to_be_bytes(),
+    );
+    Ok(padded)
+}
+
+/// Validates and removes header padding.
+fn unpad_header(padded: &[u8]) -> Result<&[u8], EnvelopeError> {
+    if padded.len() < HEADER_PAD_CLASS || !padded.len().is_multiple_of(HEADER_PAD_CLASS) {
+        return Err(EnvelopeError::InvalidHeaderPadding);
+    }
+    let suffix = &padded[padded.len() - crate::padding::PAD_LEN_BYTES..];
+    let pad_len = u32::from_be_bytes(
+        suffix
+            .try_into()
+            .map_err(|_| EnvelopeError::InvalidHeaderPadding)?,
+    ) as usize;
+    if pad_len > padded.len() - crate::padding::PAD_LEN_BYTES {
+        return Err(EnvelopeError::InvalidHeaderPadding);
+    }
+    let payload_len = padded.len() - crate::padding::PAD_LEN_BYTES - pad_len;
+    if padded[payload_len..padded.len() - crate::padding::PAD_LEN_BYTES]
+        .iter()
+        .any(|byte| *byte != 0)
+    {
+        return Err(EnvelopeError::InvalidHeaderPadding);
+    }
+    Ok(&padded[..payload_len])
+}
+
+/// Derives the per-envelope header key from the X25519 shared secret.
+fn header_key(
+    shared: &[u8; KEY_LEN],
+    ephemeral_public: &[u8; KEY_LEN],
+    recipient_dh_public: &[u8; KEY_LEN],
+) -> Result<AeadKey, EnvelopeError> {
+    let mut input = Vec::with_capacity(KEY_LEN * 2);
+    input.extend_from_slice(ephemeral_public);
+    input.extend_from_slice(recipient_dh_public);
+    let info = domain_separator(HEADER_KEY_LABEL, &input);
+    let key_bytes = Zeroizing::new(hkdf_sha256(None, shared, &info, KEY_LEN)?);
+    Ok(AeadKey::from_slice(&key_bytes)?)
+}
+
+/// Associated data that binds the sealed header to the routing prefix.
+fn routing_aad(routing: &Routing) -> Result<Vec<u8>, EnvelopeError> {
+    Ok(domain_separator(HEADER_AAD_LABEL, &routing.to_bytes()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,5 +1113,93 @@ mod tests {
         assert_eq!(decoded, envelope);
         assert_eq!(decoded.to_bytes().unwrap(), bytes);
         assert!(decoded.signature.is_none());
+    }
+
+    fn v2_header() -> (Identity, Header) {
+        let recipient = Identity::from_secrets([0x42; 32], [0x24; 32]);
+        let mut header = header();
+        header.recipient = recipient.syna_id();
+        header.message_id = MessageId::from_bytes([0x33; 16]);
+        (recipient, header)
+    }
+
+    /// Deterministic known-answer vector for the v2 header wrapper.
+    ///
+    /// The constants were generated once from this implementation with the
+    /// fixed identity, ephemeral secret, nonce, header, and 512-byte
+    /// ciphertext below. They are regression pins, not proofs of security.
+    #[test]
+    fn v2_header_wrap_known_answer() {
+        let (recipient, header) = v2_header();
+        let ephemeral = X25519KeyPair::from_secret_bytes(&[0x11; 32]);
+        let nonce = [0x22; 12];
+        let envelope = EnvelopeV2::seal_with_ephemeral(
+            &header,
+            &recipient.dh_public(),
+            &ephemeral,
+            &nonce,
+            vec![0xcc; 512],
+            1_700_000_060_000,
+        )
+        .unwrap();
+
+        let encoded = envelope.to_bytes().unwrap();
+        let routing = hex::encode(envelope.routing.to_bytes().unwrap());
+        let wrapped = hex::encode(cbor::encode(&envelope.wrapped.to_value().unwrap()).unwrap());
+        let digest = hex::encode(crypto::sha256(&encoded));
+        assert_eq!(
+            routing,
+            "a401503097e2dee2cb4a34b53840cdb705aed702503333333333333333333333333333333303190200041b0000018bcfe65260"
+        );
+        assert_eq!(
+            wrapped,
+            "a30158207b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13024c2222222222222222222222220358d05be7fa523c4d253f51ea97b0541c523b254b7d4b0b64e2124a7b7aaf0f646fc108b220bdbd04343a3998a5af147ec89325dfe4d6fa87bee7bb41c89dce01993cd072d8aee527a04ae882d1a7691ce03a27166f91f458879c369a355d90ecae1293ac0906ad8250ff1b9f0dcf9dd4993c9c0f640e39392f93be181efee82dac18c97e76597745a5d8253492427433f4f3fcf1df3a8d98d7a0b3decdbfeca1d5dedd3b9741371904fbe250f51e60eb6a9e9bd5e8ea7c17f7189a4e45aa799bd6020538e11ee84a6db54fddb4ff58bf3fed"
+        );
+        assert_eq!(
+            digest,
+            "86e219668f0fd682c16937bba5cf3baa6994476db83f8b486a3a18d95a9c3fab"
+        );
+        assert_eq!(envelope.routing.size_class, 512);
+        assert_eq!(envelope.wrapped.ephemeral_public, ephemeral.public_bytes());
+
+        let decoded = EnvelopeV2::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, envelope);
+        assert_eq!(decoded.open(&recipient).unwrap(), header);
+
+        // The routing prefix is the header AEAD associated data.
+        let mut tampered = envelope.clone();
+        tampered.routing.expires_at += 1;
+        assert!(tampered.open(&recipient).is_err());
+    }
+
+    #[test]
+    fn v2_header_pads_to_a_64_byte_class() {
+        for header_len in [1_usize, 5, 59, 60, 61, 100, 1_000] {
+            let padded = pad_header(&vec![0x5a; header_len]).unwrap();
+            assert_eq!(padded.len() % HEADER_PAD_CLASS, 0);
+            assert!(padded.len() >= header_len + crate::padding::PAD_LEN_BYTES);
+            assert_eq!(unpad_header(&padded).unwrap().len(), header_len);
+        }
+        assert!(unpad_header(&[0_u8; HEADER_PAD_CLASS - 1]).is_err());
+    }
+
+    #[test]
+    fn v2_size_class_must_match_ciphertext() {
+        let (recipient, header) = v2_header();
+        let ephemeral = X25519KeyPair::from_secret_bytes(&[0x11; 32]);
+        let mut envelope = EnvelopeV2::seal_with_ephemeral(
+            &header,
+            &recipient.dh_public(),
+            &ephemeral,
+            &[0x22; 12],
+            vec![0xcc; 512],
+            0,
+        )
+        .unwrap();
+        envelope.routing.size_class = 1_024;
+        assert!(matches!(
+            EnvelopeV2::from_value(&envelope.to_value().unwrap()),
+            Err(EnvelopeError::SizeClassMismatch)
+        ));
     }
 }
