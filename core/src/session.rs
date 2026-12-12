@@ -5,7 +5,7 @@
 //! same pairwise ratchet with group routing fields in the authenticated header;
 //! there is no group key or group ratchet.
 
-use crate::capability::{CAPABILITY_PQXDH, Capabilities};
+use crate::capability::{CAPABILITY_PQXDH, CAPABILITY_SESSION_REKEY, Capabilities};
 use crate::cbor::{self, CborError};
 use crate::crypto::{
     self, AeadKey, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN, X25519KeyPair, domain_separator,
@@ -40,6 +40,111 @@ pub const MAX_TOTAL_SKIP: usize = 2_000;
 /// not specify a bound; this value only needs to cover realistic network
 /// reordering while keeping serialized session state small.
 pub const MAX_USED_RATCHET_PUBS: usize = 256;
+
+/// Maximum age of a 1:1 session before it must be rekeyed (30 days).
+///
+/// PQXDH protects establishment only. The root/chain ratchet remains
+/// classical, so a quantum adversary that records a session can derive later
+/// keys after the first ratchet. Bounding the session lifetime bounds that
+/// exposure window; it does **not** provide PQ forward secrecy.
+pub const MAX_SESSION_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+/// Maximum ratchet steps (sent plus received) in one 1:1 session.
+///
+/// Counting both directions makes the bound depend on the session, not on one
+/// peer's send volume. Control envelopes (receipt/typing) consume a chain step
+/// too, so they count.
+pub const MAX_SESSION_MESSAGES: u64 = 10_000;
+/// Maximum plaintext bytes (sent plus received) in one 1:1 session (8 GiB).
+pub const MAX_SESSION_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// The pure session-lifetime policy.
+///
+/// This type is the single place the client and the tests agree on a bound.
+/// The default is used by [`Session`]; a test or a client with a stricter
+/// policy can evaluate [`SessionLifetimePolicy::exceeds`] directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionLifetimePolicy {
+    /// Maximum age in milliseconds.
+    pub max_age_ms: u64,
+    /// Maximum ratchet steps in either direction.
+    pub max_messages: u64,
+    /// Maximum plaintext bytes in either direction.
+    pub max_bytes: u64,
+}
+
+impl SessionLifetimePolicy {
+    /// The shipped policy: 30 days, 10,000 ratchet steps, or 8 GiB.
+    pub const DEFAULT: Self = Self {
+        max_age_ms: MAX_SESSION_AGE_MS,
+        max_messages: MAX_SESSION_MESSAGES,
+        max_bytes: MAX_SESSION_BYTES,
+    };
+
+    /// Returns whether `lifetime` is over any bound at `now_ms`.
+    ///
+    /// A legacy serialized state (`established_at_ms == 0`) is not tracked yet
+    /// and reports `false`; the first new operation stamps it and from then on
+    /// the bound applies. An untracked state must not be treated as infinitely
+    /// old, or an upgrade would brick every live session.
+    #[must_use]
+    pub const fn exceeds(self, lifetime: SessionLifetime, now_ms: u64) -> bool {
+        if lifetime.established_at_ms == 0 {
+            return false;
+        }
+        let age_ms = now_ms.saturating_sub(lifetime.established_at_ms);
+        age_ms >= self.max_age_ms
+            || lifetime.messages >= self.max_messages
+            || lifetime.bytes >= self.max_bytes
+    }
+}
+
+impl Default for SessionLifetimePolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Per-session lifetime counters, serialized with the ratchet state (key 18).
+///
+/// `established_at_ms` is the SESSION_INIT timestamp, so both peers agree on
+/// the age. `messages` and `bytes` count ratchet steps and plaintext in both
+/// directions. Zero means "legacy state, not tracked yet".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionLifetime {
+    /// Unix milliseconds of the accepted SESSION_INIT, or 0 for a legacy state.
+    pub established_at_ms: u64,
+    /// Ratchet steps in both directions.
+    pub messages: u64,
+    /// Plaintext bytes in both directions.
+    pub bytes: u64,
+}
+
+impl SessionLifetime {
+    /// Stamps a legacy state at `now_ms` on first use.
+    fn tracked_at(self, now_ms: u64) -> Self {
+        if self.established_at_ms == 0 {
+            Self {
+                established_at_ms: now_ms,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    fn after_step(self, plaintext_len: usize) -> Self {
+        Self {
+            messages: self.messages.saturating_add(1),
+            bytes: self
+                .bytes
+                .saturating_add(u64::try_from(plaintext_len).unwrap_or(u64::MAX)),
+            ..self
+        }
+    }
+}
+
+/// The policy used by live [`Session`] values.
+const SESSION_LIFETIME_POLICY: SessionLifetimePolicy = SessionLifetimePolicy::DEFAULT;
 
 type SkippedKeyId = ([u8; KEY_LEN], u32);
 type SkippedKey = ([u8; KEY_LEN], [u8; NONCE_LEN]);
@@ -109,6 +214,26 @@ pub enum SessionError {
     /// capability.
     #[error("PQXDH is not negotiated for this peer")]
     PqxdhNotNegotiated,
+    /// The session reached its lifetime bound and must be rekeyed.
+    ///
+    /// The session still decrypts in-flight traffic; only new encryption is
+    /// refused. Callers MUST establish a fresh session instead of silently
+    /// continuing past the bound.
+    #[error("session lifetime bound reached; a rekey is required")]
+    RekeyRequired,
+    /// The peer did not negotiate the session-rekey capability.
+    #[error("session rekey is not negotiated for this peer")]
+    RekeyNotNegotiated,
+    /// A rekey SESSION_INIT was missing the authenticated rekey marker.
+    #[error("SESSION_INIT is not an explicit rekey")]
+    RekeyMarkerMissing,
+    /// A rekey would downgrade an established PQXDH session to classic.
+    ///
+    /// This is intentionally a distinct, user-visible error: the client must
+    /// warn and require an explicit decision rather than accept a silent
+    /// downgrade after suite 2 was established.
+    #[error("rekey would downgrade a PQXDH session to classic; refusing silent downgrade")]
+    DowngradeRejected,
 }
 
 /// A newly initiated session and its SESSION_INIT envelope.
@@ -282,6 +407,7 @@ pub struct Session {
     send_ratchet_priv: Option<X25519KeyPair>,
     state: SessionState,
     accepted_init: Option<AcceptedInit>,
+    lifetime: SessionLifetime,
 }
 
 impl Session {
@@ -310,6 +436,23 @@ impl Session {
     #[must_use]
     pub fn accepted_init(&self) -> Option<AcceptedInit> {
         self.accepted_init
+    }
+
+    /// Returns the session lifetime counters.
+    #[must_use]
+    pub const fn lifetime(&self) -> SessionLifetime {
+        self.lifetime
+    }
+
+    /// Returns whether the session is over its lifetime policy at `now_ms`.
+    ///
+    /// A session that reports `true` still decrypts in-flight traffic but
+    /// refuses new encryption with [`SessionError::RekeyRequired`]. Callers
+    /// should establish a fresh session with [`initiate_rekey`] and
+    /// [`accept_rekey`]/[`accept_rekey_pqxdh`].
+    #[must_use]
+    pub fn rekey_required(&self, now_ms: u64) -> bool {
+        SESSION_LIFETIME_POLICY.exceeds(self.lifetime.tracked_at(now_ms), now_ms)
     }
 
     /// Checks whether a SESSION_INIT is a replay or older than the accepted init.
@@ -455,6 +598,13 @@ impl Session {
         now_ms: u64,
         group: Option<GroupRouting>,
     ) -> Result<PendingEncryption, SessionError> {
+        // Refuse new traffic once the session is over its bound. Decryption
+        // keeps working so in-flight envelopes are not lost, but a caller that
+        // sees this error must establish a fresh session.
+        let mut lifetime = self.lifetime.tracked_at(now_ms);
+        if SESSION_LIFETIME_POLICY.exceeds(lifetime, now_ms) {
+            return Err(SessionError::RekeyRequired);
+        }
         let mut state = self.state.snapshot();
         let mut new_ratchet = None;
 
@@ -525,12 +675,15 @@ impl Session {
             ciphertext,
             signature: None,
         };
+        lifetime = lifetime.after_step(payload.len());
         let next_state = Zeroizing::new(self.state_bytes_with(
             &state,
             new_ratchet.as_ref().or(self.send_ratchet_priv.as_ref()),
+            lifetime,
         )?);
 
         self.state = state;
+        self.lifetime = lifetime;
         if let Some(ratchet) = new_ratchet {
             self.send_ratchet_priv = Some(ratchet);
         }
@@ -633,6 +786,13 @@ impl Session {
             key.zeroize();
             nonce.zeroize();
         }
+        // Receiving never refuses traffic: the bound gates new encryption only.
+        // Counting happens after authentication so a forged envelope cannot
+        // advance the lifetime counters.
+        self.lifetime = self
+            .lifetime
+            .tracked_at(header.timestamp)
+            .after_step(payload.len());
         self.state = state;
         Ok(payload)
     }
@@ -642,13 +802,14 @@ impl Session {
     /// The output is secret material. Callers must encrypt it at rest and
     /// zeroize the buffer after use.
     pub fn to_state_bytes(&self) -> Result<Vec<u8>, SessionError> {
-        self.state_bytes_with(&self.state, self.send_ratchet_priv.as_ref())
+        self.state_bytes_with(&self.state, self.send_ratchet_priv.as_ref(), self.lifetime)
     }
 
     fn state_bytes_with(
         &self,
         state: &SessionState,
         send_ratchet_priv: Option<&X25519KeyPair>,
+        lifetime: SessionLifetime,
     ) -> Result<Vec<u8>, SessionError> {
         let mut skipped = Vec::with_capacity(state.skipped.len());
         for ((dh_public, message_number), (key, nonce)) in &state.skipped {
@@ -726,6 +887,19 @@ impl Session {
         // byte-for-byte unchanged; a v2 state must carry it.
         if self.suite != SUITE_CLASSIC {
             entries.push((17, cbor::uint(u64::from(self.suite))));
+        }
+        // Key 18 is additive. A legacy state that predates lifetime tracking
+        // omits it; the first new operation stamps it and from then on the
+        // bound is enforced and serialized.
+        if lifetime.established_at_ms != 0 {
+            entries.push((
+                18,
+                cbor::map(vec![
+                    (1, cbor::uint(lifetime.established_at_ms)),
+                    (2, cbor::uint(lifetime.messages)),
+                    (3, cbor::uint(lifetime.bytes)),
+                ])?,
+            ));
         }
         let mut value = cbor::map(entries)?;
         let encoded = cbor::encode(&value);
@@ -838,6 +1012,16 @@ impl Session {
         if !matches!(suite, SUITE_CLASSIC | SUITE_HYBRID) {
             return Err(SessionError::InvalidHandshake);
         }
+        // Legacy states omit key 18 and are untracked until their first new
+        // operation (see `SessionLifetimePolicy::exceeds`).
+        let lifetime = match cbor::get(&state, 18) {
+            None | Some(Value::Null) => SessionLifetime::default(),
+            Some(entry) => SessionLifetime {
+                established_at_ms: cbor::require_uint(entry, 1)?,
+                messages: cbor::require_uint(entry, 2)?,
+                bytes: cbor::require_uint(entry, 3)?,
+            },
+        };
         Ok(Self {
             session_id,
             self_id,
@@ -857,6 +1041,7 @@ impl Session {
                 used_ratchet_pubs,
             },
             accepted_init,
+            lifetime,
         })
     }
 }
@@ -1023,6 +1208,17 @@ pub fn initiate(
     server_id: &[u8; 16],
     now_ms: u64,
 ) -> Result<Initiation, SessionError> {
+    initiate_inner(identity, identity_doc, bundle, server_id, now_ms, false)
+}
+
+fn initiate_inner(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    rekey: bool,
+) -> Result<Initiation, SessionError> {
     // `initiate` is the classic v1 path. A v2 bundle requires the explicit
     // `initiate_pqxdh`/`initiate_negotiated` call, so a v2 bundle cannot be
     // silently used as v1 here.
@@ -1112,6 +1308,7 @@ pub fn initiate(
             ratchet_public: ratchet.public_bytes(),
             pq_prekey_id: None,
             pq_ciphertext: None,
+            rekey,
         }),
     };
     let aad = domain_separator("envelope-aad", &header.to_bytes()?);
@@ -1151,6 +1348,11 @@ pub fn initiate(
                 init_nonce,
                 timestamp: now_ms,
             }),
+            lifetime: SessionLifetime {
+                established_at_ms: now_ms,
+                messages: 0,
+                bytes: 0,
+            },
         },
         envelope: Envelope {
             header,
@@ -1281,6 +1483,11 @@ pub fn accept(
             init_nonce: handshake.init_nonce,
             timestamp: initiation.header.timestamp,
         }),
+        lifetime: SessionLifetime {
+            established_at_ms: initiation.header.timestamp,
+            messages: 0,
+            bytes: 0,
+        },
     })
 }
 
@@ -1300,6 +1507,17 @@ pub fn initiate_pqxdh(
     bundle: &PreKeyBundle,
     server_id: &[u8; 16],
     now_ms: u64,
+) -> Result<Initiation, SessionError> {
+    initiate_pqxdh_inner(identity, identity_doc, bundle, server_id, now_ms, false)
+}
+
+fn initiate_pqxdh_inner(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    rekey: bool,
 ) -> Result<Initiation, SessionError> {
     if bundle.version != PREKEY_BUNDLE_VERSION_V2 {
         return Err(SessionError::PreKey(PreKeyError::UnsupportedVersion));
@@ -1399,6 +1617,7 @@ pub fn initiate_pqxdh(
             ratchet_public: ratchet.public_bytes(),
             pq_prekey_id: Some(pq_prekey_id),
             pq_ciphertext: Some(pq_ciphertext.to_vec()),
+            rekey,
         }),
     };
     let aad = domain_separator("envelope-aad", &header.to_bytes()?);
@@ -1437,6 +1656,11 @@ pub fn initiate_pqxdh(
                 init_nonce,
                 timestamp: now_ms,
             }),
+            lifetime: SessionLifetime {
+                established_at_ms: now_ms,
+                messages: 0,
+                bytes: 0,
+            },
         },
         envelope: Envelope {
             header,
@@ -1607,6 +1831,11 @@ pub fn accept_pqxdh(
             init_nonce: handshake.init_nonce,
             timestamp: initiation.header.timestamp,
         }),
+        lifetime: SessionLifetime {
+            established_at_ms: initiation.header.timestamp,
+            messages: 0,
+            bytes: 0,
+        },
     })
 }
 
@@ -1675,6 +1904,154 @@ pub fn accept_replacing(
         server_id,
         now_ms,
     )
+}
+
+/// Initiates an explicit rekey of an established 1:1 session.
+///
+/// The new SESSION_INIT carries the authenticated [`crate::envelope::HandshakeHeader`]
+/// rekey marker (key 9). A suite-2 session rekeys only to suite 2: if the peer
+/// no longer advertises [`CAPABILITY_PQXDH`] or the fetched bundle is v1, this
+/// returns [`SessionError::DowngradeRejected`] instead of silently falling back
+/// to classic. A classic session may rekey to suite 2 when both sides support
+/// it, or to classic from a v1 bundle.
+///
+/// PQXDH re-establishes the session, so a compromise of the old root/chain
+/// state does not decrypt the new session. This bounds exposure; it is **not**
+/// PQ forward secrecy, because the new session is still protected by the
+/// classical root ratchet after establishment.
+///
+/// Ordering: the caller must persist the new session state (and must not keep
+/// using the old one) before sending the SESSION_INIT. The old session is
+/// expected to be dropped; its [`SessionState`] and ratchet key zeroize on
+/// drop.
+pub fn initiate_rekey(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    peer_capabilities: Capabilities,
+    existing: &Session,
+) -> Result<Initiation, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_SESSION_REKEY) {
+        return Err(SessionError::RekeyNotNegotiated);
+    }
+    if existing.self_id != identity.syna_id() || existing.peer_id != bundle.syna_id {
+        return Err(SessionError::InvalidHandshake);
+    }
+    if existing.suite == SUITE_HYBRID {
+        if !pq::supported()
+            || !peer_capabilities.supports(CAPABILITY_PQXDH)
+            || bundle.version != PREKEY_BUNDLE_VERSION_V2
+        {
+            return Err(SessionError::DowngradeRejected);
+        }
+        return initiate_pqxdh_inner(identity, identity_doc, bundle, server_id, now_ms, true);
+    }
+    if bundle.version == PREKEY_BUNDLE_VERSION_V2 {
+        if pq::supported() && peer_capabilities.supports(CAPABILITY_PQXDH) {
+            return initiate_pqxdh_inner(identity, identity_doc, bundle, server_id, now_ms, true);
+        }
+        // A v2 bundle without the PQXDH capability is a visible downgrade
+        // decision, never a silent classic rekey.
+        return Err(SessionError::PqxdhNotNegotiated);
+    }
+    initiate_inner(identity, identity_doc, bundle, server_id, now_ms, true)
+}
+
+/// Accepts a classic rekey SESSION_INIT and replaces `existing`.
+///
+/// The marker and [`CAPABILITY_SESSION_REKEY`] are required. A suite-2
+/// `existing` session is never replaced by a classic rekey; that path returns
+/// [`SessionError::DowngradeRejected`] and the caller MUST surface a warning.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_rekey(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    initiation: &Envelope,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    peer_capabilities: Capabilities,
+) -> Result<Session, SessionError> {
+    require_rekey_marker(initiation)?;
+    if !peer_capabilities.supports(CAPABILITY_SESSION_REKEY) {
+        return Err(SessionError::RekeyNotNegotiated);
+    }
+    if existing.suite == SUITE_HYBRID {
+        return Err(SessionError::DowngradeRejected);
+    }
+    accept_replacing(
+        identity,
+        identity_doc,
+        signed_prekey,
+        one_time_prekey,
+        initiation,
+        server_id,
+        now_ms,
+        existing,
+        true,
+    )
+}
+
+/// Accepts a PQXDH rekey SESSION_INIT and replaces `existing`.
+///
+/// This is the suite-2 replacement path. The marker and both capabilities are
+/// required; a suite-1 init is rejected by [`accept_pqxdh`]. A classic
+/// `existing` session may upgrade to suite 2 here.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_rekey_pqxdh(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    pq_signed_prekey: &PqSignedPreKeyRecord,
+    pq_one_time_prekey: Option<&PqOneTimePreKeyRecord>,
+    initiation: &Envelope,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    peer_capabilities: Capabilities,
+) -> Result<Session, SessionError> {
+    require_rekey_marker(initiation)?;
+    if !peer_capabilities.supports(CAPABILITY_SESSION_REKEY) {
+        return Err(SessionError::RekeyNotNegotiated);
+    }
+    if !peer_capabilities.supports(CAPABILITY_PQXDH) || !pq::supported() {
+        return Err(SessionError::PqxdhNotNegotiated);
+    }
+    if existing.suite == SUITE_HYBRID && initiation.header.suite != SUITE_HYBRID {
+        return Err(SessionError::DowngradeRejected);
+    }
+    existing.check_init_replay(initiation)?;
+    accept_pqxdh(
+        identity,
+        identity_doc,
+        signed_prekey,
+        one_time_prekey,
+        pq_signed_prekey,
+        pq_one_time_prekey,
+        initiation,
+        server_id,
+        now_ms,
+    )
+}
+
+fn require_rekey_marker(initiation: &Envelope) -> Result<(), SessionError> {
+    if initiation.header.kind != EnvelopeType::Init {
+        return Err(SessionError::InvalidHandshake);
+    }
+    let handshake = initiation
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    if !handshake.rekey {
+        return Err(SessionError::RekeyMarkerMissing);
+    }
+    Ok(())
 }
 
 fn session_id(sk: &[u8], transcript_hash: &[u8; 32]) -> [u8; 16] {
