@@ -18,6 +18,10 @@ ciborium = "0.2"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hkdf = "0.12"
 hmac = "0.12"
+# FIPS 204 ML-DSA-65, used only for the capability-gated identity
+# signatures (PQ-04). Pinned to the version already in Cargo.lock through
+# openmls_rust_crypto; pure Rust so the Android build needs no C toolchain.
+ml-dsa = { version = "=0.1.1", default-features = false, features = ["alloc", "zeroize"] }
 # FIPS 203 ML-KEM-768, used only by the capability-gated PQXDH spike (PQ-02).
 # Pinned to the version already in Cargo.lock through OpenMLS.
 ml-kem = { version = "=0.3.3", features = ["zeroize"] }
@@ -35,6 +39,9 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+# Independent verifier for the ML-DSA-65 interoperability KAT. Already in the
+# lock through rustls; used by tests only.
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 hex = "0.4"
 rcgen = "0.14"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }

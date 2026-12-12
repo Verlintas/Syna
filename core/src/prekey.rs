@@ -12,6 +12,10 @@ use crate::crypto::{
 use crate::encoding::EncodingError;
 use crate::identity::{Identity, IdentityDoc, IdentityError};
 use crate::pq::{self, MLKEM768_EK_LEN, MLKEM768_SEED_LEN, PqKemKeyPair};
+use crate::pq_sig::{
+    self, CompositeSignature, MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, PQ_KEY_ID_LEN,
+    PqSignatureState,
+};
 use ciborium::value::Value;
 use ed25519_dalek::{Signature, VerifyingKey};
 use thiserror::Error;
@@ -78,6 +82,27 @@ pub const OPK_REPLENISH_THRESHOLD: u64 = 20;
 /// The full separator is `Syna/v0.1/prekey-update`.
 pub const PREKEY_UPDATE_DOMAIN: &str = "prekey-update";
 
+/// Domain label for the dual-signed v2 prekey transcript Ed25519 signature.
+pub const PREKEY_UPDATE_V2_DOMAIN: &str = "prekey-update-v2";
+/// Domain label for the dual-signed v2 prekey transcript ML-DSA-65 signature.
+pub const PREKEY_UPDATE_V2_PQ_DOMAIN: &str = "prekey-update-v2-pq";
+/// Domain label for the dual-signed v2 signed-prekey Ed25519 signature.
+pub const SPK_V2_DOMAIN: &str = "spk-v2";
+/// Domain label for the dual-signed v2 signed-prekey ML-DSA-65 signature.
+pub const SPK_V2_PQ_DOMAIN: &str = "spk-v2-pq";
+/// Domain label for the dual-signed v2 one-time-prekey Ed25519 signature.
+pub const OPK_V2_DOMAIN: &str = "opk-v2";
+/// Domain label for the dual-signed v2 one-time-prekey ML-DSA-65 signature.
+pub const OPK_V2_PQ_DOMAIN: &str = "opk-v2-pq";
+/// Domain label for the dual-signed v2 PQ signed-prekey Ed25519 signature.
+pub const PQSPK_V2_DOMAIN: &str = "pqspk-v2";
+/// Domain label for the dual-signed v2 PQ signed-prekey ML-DSA-65 signature.
+pub const PQSPK_V2_PQ_DOMAIN: &str = "pqspk-v2-pq";
+/// Domain label for the dual-signed v2 PQ one-time-prekey Ed25519 signature.
+pub const PQOPK_V2_DOMAIN: &str = "pqopk-v2";
+/// Domain label for the dual-signed v2 PQ one-time-prekey ML-DSA-65 signature.
+pub const PQOPK_V2_PQ_DOMAIN: &str = "pqopk-v2-pq";
+
 /// Reason a signed prekey bundle is being uploaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrekeyUpdateKind {
@@ -135,10 +160,13 @@ pub struct PrekeyUpdateTranscript<'a> {
 const BUNDLE_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7];
 // v2 adds the PQ signed prekey (8) and the optional PQ one-time prekey (9).
 const BUNDLE_V2_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
-const SIGNED_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4, 5];
-const ONE_TIME_PREKEY_KEYS: &[u64] = &[1, 2, 3];
-const PQ_SIGNED_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4, 5];
-const PQ_ONE_TIME_PREKEY_KEYS: &[u64] = &[1, 2, 3];
+// Dual-signed prekeys append one ML-DSA-65 signature field. The v1 fields keep
+// their numbers and meaning, so a v1-only decoder sees an unknown field rather
+// than a reinterpreted one.
+const SIGNED_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6];
+const ONE_TIME_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4];
+const PQ_SIGNED_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6];
+const PQ_ONE_TIME_PREKEY_KEYS: &[u64] = &[1, 2, 3, 4];
 
 /// A signed X25519 prekey.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +181,8 @@ pub struct SignedPreKey {
     pub expires_at: u64,
     /// Ed25519 signature over the signed transcript.
     pub signature: [u8; crypto::ED25519_SIGNATURE_LEN],
+    /// Optional ML-DSA-65 signature over the dual-signed transcript (PQ-04).
+    pub pq_signature: Option<[u8; MLDSA65_SIGNATURE_LEN]>,
 }
 
 /// A one-time X25519 prekey.
@@ -164,6 +194,8 @@ pub struct OneTimePreKey {
     pub public: [u8; KEY_LEN],
     /// Ed25519 signature over the signed transcript.
     pub signature: [u8; crypto::ED25519_SIGNATURE_LEN],
+    /// Optional ML-DSA-65 signature over the dual-signed transcript (PQ-04).
+    pub pq_signature: Option<[u8; MLDSA65_SIGNATURE_LEN]>,
 }
 
 /// A signed ML-KEM-768 prekey (PQSPK, last resort).
@@ -179,6 +211,8 @@ pub struct PqSignedPreKey {
     pub expires_at: u64,
     /// Ed25519 signature over the PQ signed-prekey transcript.
     pub signature: [u8; crypto::ED25519_SIGNATURE_LEN],
+    /// Optional ML-DSA-65 signature over the dual-signed transcript (PQ-04).
+    pub pq_signature: Option<[u8; MLDSA65_SIGNATURE_LEN]>,
 }
 
 /// A one-time ML-KEM-768 prekey (PQ-OPK).
@@ -190,6 +224,8 @@ pub struct PqOneTimePreKey {
     pub public: [u8; MLKEM768_EK_LEN],
     /// Ed25519 signature over the PQ one-time-prekey transcript.
     pub signature: [u8; crypto::ED25519_SIGNATURE_LEN],
+    /// Optional ML-DSA-65 signature over the dual-signed transcript (PQ-04).
+    pub pq_signature: Option<[u8; MLDSA65_SIGNATURE_LEN]>,
 }
 
 /// A public prekey bundle returned by the server.
@@ -289,6 +325,15 @@ pub enum PreKeyError {
     /// A PQ prekey id has the wrong kind flag or is otherwise invalid.
     #[error("invalid PQ prekey identifier")]
     InvalidPqPreKeyId,
+    /// A v2 prekey is missing its ML-DSA-65 signature.
+    #[error("ML-DSA-65 prekey signature is required")]
+    MissingPqSignature,
+    /// A v1 prekey carried an ML-DSA-65 signature.
+    #[error("ML-DSA-65 prekey signature is not allowed in v1")]
+    PqSignatureNotAllowed,
+    /// A v1 prekey arrived after the peer upgraded to v2.
+    #[error("refusing a v1 prekey after the peer upgraded to ML-DSA-65")]
+    Downgrade,
 }
 
 /// Errors returned by prekey-update transcript operations.
@@ -359,6 +404,68 @@ impl PrekeyUpdateTranscript<'_> {
         key.verify_strict(&bytes, &signature)
             .map_err(|_| PrekeyUpdateError::InvalidSignature)
     }
+
+    /// Returns the canonical v2 payload covered by both signatures.
+    ///
+    /// Keys 1..7 are identical to v1; 8 adds the Ed25519 identity key and 9 the
+    /// `pq_key_id`, so neither signature can be moved to another identity or
+    /// survive a PQ key swap.
+    pub fn payload_bytes_v2(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        pq_key_id: &[u8; PQ_KEY_ID_LEN],
+    ) -> Result<Vec<u8>, PrekeyUpdateError> {
+        let value = cbor::map(vec![
+            (1, cbor::bytes(self.server_id)),
+            (2, cbor::bytes(self.syna_id.as_bytes())),
+            (3, cbor::uint(u64::from(self.device_id))),
+            (4, cbor::bytes(self.nonce)),
+            (5, cbor::text(self.update_kind.as_str())),
+            (6, cbor::bytes(self.bundle_sha256)),
+            (7, cbor::uint(u64::from(self.clear_one_time_prekey))),
+            (8, cbor::bytes(identity_public)),
+            (9, cbor::bytes(pq_key_id)),
+        ])
+        .map_err(PrekeyUpdateError::Cbor)?;
+        Ok(cbor::encode(&value)?)
+    }
+
+    /// Signs the transcript with both identity keys (PQ-04).
+    pub fn sign_v2(&self, identity: &Identity) -> Result<CompositeSignature, PrekeyUpdateError> {
+        let payload = self.payload_bytes_v2(&identity.signing_public(), &identity.pq_key_id())?;
+        Ok(CompositeSignature {
+            ed25519: identity.sign_domain(PREKEY_UPDATE_V2_DOMAIN, &payload),
+            pq: identity.sign_domain_pq(PREKEY_UPDATE_V2_PQ_DOMAIN, &payload),
+        })
+    }
+
+    /// Verifies a dual-signed transcript.
+    ///
+    /// The Ed25519 key must derive the transcript's Syna ID and both signatures
+    /// must verify; a missing or invalid PQ signature fails closed.
+    pub fn verify_v2(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        pq_public: &[u8; MLDSA65_PUBLIC_LEN],
+        signature: &CompositeSignature,
+    ) -> Result<(), PrekeyUpdateError> {
+        if SynaId::from_public_key(identity_public) != *self.syna_id {
+            return Err(PrekeyUpdateError::IdentityMismatch);
+        }
+        let payload = self.payload_bytes_v2(identity_public, &pq_sig::key_id(pq_public))?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator(PREKEY_UPDATE_V2_DOMAIN, &payload),
+            &signature.ed25519,
+        )
+        .map_err(|_| PrekeyUpdateError::InvalidSignature)?;
+        pq_sig::verify(
+            pq_public,
+            &crypto::domain_separator(PREKEY_UPDATE_V2_PQ_DOMAIN, &payload),
+            &signature.pq,
+        )
+        .map_err(|_| PrekeyUpdateError::InvalidSignature)
+    }
 }
 
 impl SignedPreKeyRecord {
@@ -388,6 +495,46 @@ impl SignedPreKeyRecord {
                 created_at,
                 expires_at,
                 signature,
+                pq_signature: None,
+            },
+            keypair,
+        })
+    }
+
+    /// Generates and dual-signs a fresh signed prekey (PQ-04).
+    ///
+    /// Both signatures cover the same v2 transcript, which names the Ed25519
+    /// identity key and the `pq_key_id`, so the PQ signature cannot be lifted
+    /// onto another identity and the Ed25519 signature cannot survive a PQ key
+    /// swap.
+    pub fn create_v2(
+        identity: &Identity,
+        id: u32,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<Self, PreKeyError> {
+        let keypair = X25519KeyPair::generate()?;
+        let public = keypair.public_bytes();
+        let payload = SignedPreKeyV2Payload {
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            id,
+            public,
+            created_at,
+            expires_at,
+            identity_public: identity.signing_public(),
+            pq_key_id: identity.pq_key_id(),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        Ok(Self {
+            public: SignedPreKey {
+                id,
+                public,
+                created_at,
+                expires_at,
+                signature: identity.sign_domain(SPK_V2_DOMAIN, &bytes),
+                pq_signature: Some(identity.sign_domain_pq(SPK_V2_PQ_DOMAIN, &bytes)),
             },
             keypair,
         })
@@ -434,6 +581,32 @@ impl OneTimePreKeyRecord {
                 id,
                 public,
                 signature,
+                pq_signature: None,
+            },
+            keypair,
+        })
+    }
+
+    /// Generates and dual-signs a fresh one-time prekey (PQ-04).
+    pub fn create_v2(identity: &Identity, id: u32) -> Result<Self, PreKeyError> {
+        let keypair = X25519KeyPair::generate()?;
+        let public = keypair.public_bytes();
+        let payload = OneTimePreKeyV2Payload {
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            id,
+            public,
+            identity_public: identity.signing_public(),
+            pq_key_id: identity.pq_key_id(),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        Ok(Self {
+            public: OneTimePreKey {
+                id,
+                public,
+                signature: identity.sign_domain(OPK_V2_DOMAIN, &bytes),
+                pq_signature: Some(identity.sign_domain_pq(OPK_V2_PQ_DOMAIN, &bytes)),
             },
             keypair,
         })
@@ -491,6 +664,43 @@ impl PqSignedPreKeyRecord {
                 created_at,
                 expires_at,
                 signature,
+                pq_signature: None,
+            },
+            keypair,
+        })
+    }
+
+    /// Generates and dual-signs a fresh signed PQ prekey (PQ-04).
+    pub fn create_v2(
+        identity: &Identity,
+        id: u32,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<Self, PreKeyError> {
+        if id & PQ_ONE_TIME_PREKEY_ID_FLAG != 0 {
+            return Err(PreKeyError::InvalidPqPreKeyId);
+        }
+        let keypair = PqKemKeyPair::generate()?;
+        let payload = PqSignedPreKeyV2Payload {
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            id,
+            public: keypair.encapsulation_key(),
+            created_at,
+            expires_at,
+            identity_public: identity.signing_public(),
+            pq_key_id: identity.pq_key_id(),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        Ok(Self {
+            public: PqSignedPreKey {
+                id,
+                public: keypair.encapsulation_key(),
+                created_at,
+                expires_at,
+                signature: identity.sign_domain(PQSPK_V2_DOMAIN, &bytes),
+                pq_signature: Some(identity.sign_domain_pq(PQSPK_V2_PQ_DOMAIN, &bytes)),
             },
             keypair,
         })
@@ -546,6 +756,35 @@ impl PqOneTimePreKeyRecord {
                 id,
                 public,
                 signature,
+                pq_signature: None,
+            },
+            keypair,
+        })
+    }
+
+    /// Generates and dual-signs a fresh one-time PQ prekey (PQ-04).
+    pub fn create_v2(identity: &Identity, id: u32) -> Result<Self, PreKeyError> {
+        if id & PQ_ONE_TIME_PREKEY_ID_FLAG == 0 {
+            return Err(PreKeyError::InvalidPqPreKeyId);
+        }
+        let keypair = PqKemKeyPair::generate()?;
+        let public = keypair.encapsulation_key();
+        let payload = PqOneTimePreKeyV2Payload {
+            syna_id: identity.syna_id(),
+            device_id: V1_DEVICE_ID,
+            id,
+            public,
+            identity_public: identity.signing_public(),
+            pq_key_id: identity.pq_key_id(),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        Ok(Self {
+            public: PqOneTimePreKey {
+                id,
+                public,
+                signature: identity.sign_domain(PQOPK_V2_DOMAIN, &bytes),
+                pq_signature: Some(identity.sign_domain_pq(PQOPK_V2_PQ_DOMAIN, &bytes)),
             },
             keypair,
         })
@@ -594,14 +833,9 @@ impl SignedPreKey {
         device_id: u16,
         now_ms: u64,
     ) -> Result<(), PreKeyError> {
-        if self.expires_at <= self.created_at {
-            return Err(PreKeyError::Expired);
-        }
-        if self.expires_at.saturating_sub(self.created_at) > SPK_MAX_VALIDITY_MS {
-            return Err(PreKeyError::Expired);
-        }
-        if now_ms > self.expires_at.saturating_add(SPK_MAX_CLOCK_SKEW_MS) {
-            return Err(PreKeyError::Expired);
+        self.verify_expiry(now_ms)?;
+        if self.pq_signature.is_some() {
+            return Err(PreKeyError::PqSignatureNotAllowed);
         }
         let payload = SignedPreKeyPayload {
             syna_id,
@@ -620,15 +854,72 @@ impl SignedPreKey {
         .map_err(|_| PreKeyError::InvalidSignature)
     }
 
+    /// Verifies a dual-signed (PQ-04) prekey.
+    ///
+    /// Both signatures must verify over the v2 transcript, and the PQ signature
+    /// must be present. A v2 identity therefore cannot use a v1-signed prekey.
+    pub fn verify_v2(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        pq_public: &[u8; MLDSA65_PUBLIC_LEN],
+        syna_id: SynaId,
+        device_id: u16,
+        now_ms: u64,
+    ) -> Result<(), PreKeyError> {
+        self.verify_expiry(now_ms)?;
+        let pq_signature = self
+            .pq_signature
+            .as_ref()
+            .ok_or(PreKeyError::MissingPqSignature)?;
+        let payload = SignedPreKeyV2Payload {
+            syna_id,
+            device_id,
+            id: self.id,
+            public: self.public,
+            created_at: self.created_at,
+            expires_at: self.expires_at,
+            identity_public: *identity_public,
+            pq_key_id: pq_sig::key_id(pq_public),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator(SPK_V2_DOMAIN, &bytes),
+            &self.signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)?;
+        pq_sig::verify(
+            pq_public,
+            &crypto::domain_separator(SPK_V2_PQ_DOMAIN, &bytes),
+            pq_signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)
+    }
+
+    fn verify_expiry(&self, now_ms: u64) -> Result<(), PreKeyError> {
+        if self.expires_at <= self.created_at
+            || self.expires_at.saturating_sub(self.created_at) > SPK_MAX_VALIDITY_MS
+            || now_ms > self.expires_at.saturating_add(SPK_MAX_CLOCK_SKEW_MS)
+        {
+            return Err(PreKeyError::Expired);
+        }
+        Ok(())
+    }
+
     /// Encodes the public prekey.
     pub fn to_value(&self) -> Result<Value, PreKeyError> {
-        Ok(cbor::map(vec![
+        let mut entries = vec![
             (1, cbor::uint(u64::from(self.id))),
             (2, cbor::bytes(&self.public)),
             (3, cbor::uint(self.created_at)),
             (4, cbor::uint(self.expires_at)),
             (5, cbor::bytes(&self.signature)),
-        ])?)
+        ];
+        if let Some(pq_signature) = &self.pq_signature {
+            entries.push((6, cbor::bytes(pq_signature)));
+        }
+        Ok(cbor::map(entries)?)
     }
 
     /// Decodes a public prekey.
@@ -645,6 +936,9 @@ impl SignedPreKey {
             signature: cbor::require_bytes(value, 5)?
                 .try_into()
                 .map_err(|_| PreKeyError::InvalidSignature)?,
+            pq_signature: cbor::optional_bytes(value, 6)?
+                .map(|bytes| bytes.try_into().map_err(|_| PreKeyError::InvalidSignature))
+                .transpose()?,
         })
     }
 }
@@ -657,6 +951,9 @@ impl OneTimePreKey {
         syna_id: SynaId,
         device_id: u16,
     ) -> Result<(), PreKeyError> {
+        if self.pq_signature.is_some() {
+            return Err(PreKeyError::PqSignatureNotAllowed);
+        }
         let payload = OneTimePreKeyPayload {
             syna_id,
             device_id,
@@ -672,13 +969,53 @@ impl OneTimePreKey {
         .map_err(|_| PreKeyError::InvalidSignature)
     }
 
+    /// Verifies a dual-signed (PQ-04) one-time prekey.
+    pub fn verify_v2(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        pq_public: &[u8; MLDSA65_PUBLIC_LEN],
+        syna_id: SynaId,
+        device_id: u16,
+    ) -> Result<(), PreKeyError> {
+        let pq_signature = self
+            .pq_signature
+            .as_ref()
+            .ok_or(PreKeyError::MissingPqSignature)?;
+        let payload = OneTimePreKeyV2Payload {
+            syna_id,
+            device_id,
+            id: self.id,
+            public: self.public,
+            identity_public: *identity_public,
+            pq_key_id: pq_sig::key_id(pq_public),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator(OPK_V2_DOMAIN, &bytes),
+            &self.signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)?;
+        pq_sig::verify(
+            pq_public,
+            &crypto::domain_separator(OPK_V2_PQ_DOMAIN, &bytes),
+            pq_signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)
+    }
+
     /// Encodes the public prekey.
     pub fn to_value(&self) -> Result<Value, PreKeyError> {
-        Ok(cbor::map(vec![
+        let mut entries = vec![
             (1, cbor::uint(u64::from(self.id))),
             (2, cbor::bytes(&self.public)),
             (3, cbor::bytes(&self.signature)),
-        ])?)
+        ];
+        if let Some(pq_signature) = &self.pq_signature {
+            entries.push((4, cbor::bytes(pq_signature)));
+        }
+        Ok(cbor::map(entries)?)
     }
 
     /// Decodes a public prekey.
@@ -693,6 +1030,9 @@ impl OneTimePreKey {
             signature: cbor::require_bytes(value, 3)?
                 .try_into()
                 .map_err(|_| PreKeyError::InvalidSignature)?,
+            pq_signature: cbor::optional_bytes(value, 4)?
+                .map(|bytes| bytes.try_into().map_err(|_| PreKeyError::InvalidSignature))
+                .transpose()?,
         })
     }
 }
@@ -715,6 +1055,9 @@ impl PqSignedPreKey {
         {
             return Err(PreKeyError::Expired);
         }
+        if self.pq_signature.is_some() {
+            return Err(PreKeyError::PqSignatureNotAllowed);
+        }
         let payload = PqSignedPreKeyPayload {
             syna_id,
             device_id,
@@ -732,15 +1075,67 @@ impl PqSignedPreKey {
         .map_err(|_| PreKeyError::InvalidSignature)
     }
 
+    /// Verifies a dual-signed (PQ-04) PQ signed prekey.
+    pub fn verify_v2(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        pq_public: &[u8; MLDSA65_PUBLIC_LEN],
+        syna_id: SynaId,
+        device_id: u16,
+        now_ms: u64,
+    ) -> Result<(), PreKeyError> {
+        if self.id & PQ_ONE_TIME_PREKEY_ID_FLAG != 0 {
+            return Err(PreKeyError::InvalidPqPreKeyId);
+        }
+        if self.expires_at <= self.created_at
+            || self.expires_at.saturating_sub(self.created_at) > SPK_MAX_VALIDITY_MS
+            || now_ms > self.expires_at.saturating_add(SPK_MAX_CLOCK_SKEW_MS)
+        {
+            return Err(PreKeyError::Expired);
+        }
+        let pq_signature = self
+            .pq_signature
+            .as_ref()
+            .ok_or(PreKeyError::MissingPqSignature)?;
+        let payload = PqSignedPreKeyV2Payload {
+            syna_id,
+            device_id,
+            id: self.id,
+            public: self.public,
+            created_at: self.created_at,
+            expires_at: self.expires_at,
+            identity_public: *identity_public,
+            pq_key_id: pq_sig::key_id(pq_public),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator(PQSPK_V2_DOMAIN, &bytes),
+            &self.signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)?;
+        pq_sig::verify(
+            pq_public,
+            &crypto::domain_separator(PQSPK_V2_PQ_DOMAIN, &bytes),
+            pq_signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)
+    }
+
     /// Encodes the public PQ signed prekey.
     pub fn to_value(&self) -> Result<Value, PreKeyError> {
-        Ok(cbor::map(vec![
+        let mut entries = vec![
             (1, cbor::uint(u64::from(self.id))),
             (2, cbor::bytes(&self.public)),
             (3, cbor::uint(self.created_at)),
             (4, cbor::uint(self.expires_at)),
             (5, cbor::bytes(&self.signature)),
-        ])?)
+        ];
+        if let Some(pq_signature) = &self.pq_signature {
+            entries.push((6, cbor::bytes(pq_signature)));
+        }
+        Ok(cbor::map(entries)?)
     }
 
     /// Decodes a public PQ signed prekey.
@@ -757,6 +1152,9 @@ impl PqSignedPreKey {
             signature: cbor::require_bytes(value, 5)?
                 .try_into()
                 .map_err(|_| PreKeyError::InvalidSignature)?,
+            pq_signature: cbor::optional_bytes(value, 6)?
+                .map(|bytes| bytes.try_into().map_err(|_| PreKeyError::InvalidSignature))
+                .transpose()?,
         })
     }
 }
@@ -771,6 +1169,9 @@ impl PqOneTimePreKey {
     ) -> Result<(), PreKeyError> {
         if self.id & PQ_ONE_TIME_PREKEY_ID_FLAG == 0 {
             return Err(PreKeyError::InvalidPqPreKeyId);
+        }
+        if self.pq_signature.is_some() {
+            return Err(PreKeyError::PqSignatureNotAllowed);
         }
         let payload = PqOneTimePreKeyPayload {
             syna_id,
@@ -787,13 +1188,56 @@ impl PqOneTimePreKey {
         .map_err(|_| PreKeyError::InvalidSignature)
     }
 
+    /// Verifies a dual-signed (PQ-04) one-time PQ prekey.
+    pub fn verify_v2(
+        &self,
+        identity_public: &[u8; crypto::ED25519_PUBLIC_LEN],
+        pq_public: &[u8; MLDSA65_PUBLIC_LEN],
+        syna_id: SynaId,
+        device_id: u16,
+    ) -> Result<(), PreKeyError> {
+        if self.id & PQ_ONE_TIME_PREKEY_ID_FLAG == 0 {
+            return Err(PreKeyError::InvalidPqPreKeyId);
+        }
+        let pq_signature = self
+            .pq_signature
+            .as_ref()
+            .ok_or(PreKeyError::MissingPqSignature)?;
+        let payload = PqOneTimePreKeyV2Payload {
+            syna_id,
+            device_id,
+            id: self.id,
+            public: self.public,
+            identity_public: *identity_public,
+            pq_key_id: pq_sig::key_id(pq_public),
+        }
+        .to_value()?;
+        let bytes = cbor::encode(&payload)?;
+        crypto::verify_ed25519(
+            identity_public,
+            &crypto::domain_separator(PQOPK_V2_DOMAIN, &bytes),
+            &self.signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)?;
+        pq_sig::verify(
+            pq_public,
+            &crypto::domain_separator(PQOPK_V2_PQ_DOMAIN, &bytes),
+            pq_signature,
+        )
+        .map_err(|_| PreKeyError::InvalidSignature)
+    }
+
     /// Encodes the public one-time PQ prekey.
     pub fn to_value(&self) -> Result<Value, PreKeyError> {
-        Ok(cbor::map(vec![
+        let mut entries = vec![
             (1, cbor::uint(u64::from(self.id))),
             (2, cbor::bytes(&self.public)),
             (3, cbor::bytes(&self.signature)),
-        ])?)
+        ];
+        if let Some(pq_signature) = &self.pq_signature {
+            entries.push((4, cbor::bytes(pq_signature)));
+        }
+        Ok(cbor::map(entries)?)
     }
 
     /// Decodes a public one-time PQ prekey.
@@ -808,6 +1252,9 @@ impl PqOneTimePreKey {
             signature: cbor::require_bytes(value, 3)?
                 .try_into()
                 .map_err(|_| PreKeyError::InvalidSignature)?,
+            pq_signature: cbor::optional_bytes(value, 4)?
+                .map(|bytes| bytes.try_into().map_err(|_| PreKeyError::InvalidSignature))
+                .transpose()?,
         })
     }
 }
@@ -851,6 +1298,17 @@ impl PreKeyBundle {
             PREKEY_BUNDLE_VERSION => {
                 if self.pq_signed_prekey.is_some() || self.pq_one_time_prekey.is_some() {
                     return Err(PreKeyError::PqPreKeyNotAllowed);
+                }
+                // A classic bundle keeps the v1 prekey wire format byte for
+                // byte. Dual-signed prekeys require bundle v2 so an old client
+                // never sees an unknown field.
+                if self.signed_prekey.pq_signature.is_some()
+                    || self
+                        .one_time_prekey
+                        .as_ref()
+                        .is_some_and(|prekey| prekey.pq_signature.is_some())
+                {
+                    return Err(PreKeyError::PqSignatureNotAllowed);
                 }
             }
             PREKEY_BUNDLE_VERSION_V2 => {
@@ -938,11 +1396,36 @@ impl PreKeyBundle {
     }
 
     /// Verifies the identity document, prekey signatures, expiry, and server.
+    ///
+    /// Compatibility mode: v1 documents and v1-signed prekeys verify exactly as
+    /// before, and a v2 document must carry both signatures and dual-signed
+    /// prekeys. Use [`PreKeyBundle::verify_with_state`] for a sticky per-peer
+    /// upgrade.
     pub fn verify(
         &self,
         expected_server_id: &[u8; 16],
         now_ms: u64,
     ) -> Result<IdentityDoc, PreKeyError> {
+        self.verify_with_state(
+            expected_server_id,
+            now_ms,
+            PqSignatureState::compatibility(),
+        )
+        .map(|(doc, _)| doc)
+    }
+
+    /// Verifies the bundle and advances the per-peer sticky state.
+    ///
+    /// Once a v2 identity document has been accepted, a later v1 document or a
+    /// v1-signed prekey from the same peer is rejected. A v2 document requires
+    /// an ML-DSA-65 signature on every prekey it carries; a v1 document rejects
+    /// any prekey that carries one.
+    pub fn verify_with_state(
+        &self,
+        expected_server_id: &[u8; 16],
+        now_ms: u64,
+        state: PqSignatureState,
+    ) -> Result<(IdentityDoc, PqSignatureState), PreKeyError> {
         match self.version {
             PREKEY_BUNDLE_VERSION => {
                 if self.pq_signed_prekey.is_some() || self.pq_one_time_prekey.is_some() {
@@ -960,22 +1443,56 @@ impl PreKeyBundle {
             return Err(PreKeyError::ServerMismatch);
         }
         let doc = IdentityDoc::from_bytes(&self.identity_doc)?;
-        doc.verify()?;
+        let state = match doc.verify_with_state(state) {
+            Ok(state) => state,
+            Err(IdentityError::Downgrade) => return Err(PreKeyError::Downgrade),
+            Err(error) => return Err(PreKeyError::Identity(error)),
+        };
         if doc.syna_id() != self.syna_id || doc.device_id != self.device_id {
             return Err(PreKeyError::IdentityMismatch);
         }
-        self.signed_prekey
-            .verify(&doc.signing_public, self.syna_id, self.device_id, now_ms)?;
-        if let Some(prekey) = &self.one_time_prekey {
-            prekey.verify(&doc.signing_public, self.syna_id, self.device_id)?;
+        if let Some(pq_public) = doc.pq_public_key() {
+            self.signed_prekey.verify_v2(
+                &doc.signing_public,
+                pq_public,
+                self.syna_id,
+                self.device_id,
+                now_ms,
+            )?;
+            if let Some(prekey) = &self.one_time_prekey {
+                prekey.verify_v2(&doc.signing_public, pq_public, self.syna_id, self.device_id)?;
+            }
+            if let Some(pq_signed) = &self.pq_signed_prekey {
+                pq_signed.verify_v2(
+                    &doc.signing_public,
+                    pq_public,
+                    self.syna_id,
+                    self.device_id,
+                    now_ms,
+                )?;
+            }
+            if let Some(pq_one_time) = &self.pq_one_time_prekey {
+                pq_one_time.verify_v2(
+                    &doc.signing_public,
+                    pq_public,
+                    self.syna_id,
+                    self.device_id,
+                )?;
+            }
+        } else {
+            self.signed_prekey
+                .verify(&doc.signing_public, self.syna_id, self.device_id, now_ms)?;
+            if let Some(prekey) = &self.one_time_prekey {
+                prekey.verify(&doc.signing_public, self.syna_id, self.device_id)?;
+            }
+            if let Some(pq_signed) = &self.pq_signed_prekey {
+                pq_signed.verify(&doc.signing_public, self.syna_id, self.device_id, now_ms)?;
+            }
+            if let Some(pq_one_time) = &self.pq_one_time_prekey {
+                pq_one_time.verify(&doc.signing_public, self.syna_id, self.device_id)?;
+            }
         }
-        if let Some(pq_signed) = &self.pq_signed_prekey {
-            pq_signed.verify(&doc.signing_public, self.syna_id, self.device_id, now_ms)?;
-        }
-        if let Some(pq_one_time) = &self.pq_one_time_prekey {
-            pq_one_time.verify(&doc.signing_public, self.syna_id, self.device_id)?;
-        }
-        Ok(doc)
+        Ok((doc, state))
     }
 }
 
@@ -1063,6 +1580,110 @@ impl PqOneTimePreKeyPayload {
     }
 }
 
+// Dual-signed (PQ-04) transcripts. The v1 fields keep their numbers; keys 7/8
+// (or 5/6 for one-time prekeys) add the Ed25519 identity key and the
+// `pq_key_id`, so both signatures in a dual-signed prekey bind both keys.
+
+#[derive(Clone, Copy)]
+struct SignedPreKeyV2Payload {
+    syna_id: SynaId,
+    device_id: u16,
+    id: u32,
+    public: [u8; KEY_LEN],
+    created_at: u64,
+    expires_at: u64,
+    identity_public: [u8; crypto::ED25519_PUBLIC_LEN],
+    pq_key_id: [u8; PQ_KEY_ID_LEN],
+}
+
+impl SignedPreKeyV2Payload {
+    fn to_value(self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.syna_id.as_bytes())),
+            (2, cbor::uint(u64::from(self.device_id))),
+            (3, cbor::uint(u64::from(self.id))),
+            (4, cbor::bytes(&self.public)),
+            (5, cbor::uint(self.created_at)),
+            (6, cbor::uint(self.expires_at)),
+            (7, cbor::bytes(&self.identity_public)),
+            (8, cbor::bytes(&self.pq_key_id)),
+        ])?)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OneTimePreKeyV2Payload {
+    syna_id: SynaId,
+    device_id: u16,
+    id: u32,
+    public: [u8; KEY_LEN],
+    identity_public: [u8; crypto::ED25519_PUBLIC_LEN],
+    pq_key_id: [u8; PQ_KEY_ID_LEN],
+}
+
+impl OneTimePreKeyV2Payload {
+    fn to_value(self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.syna_id.as_bytes())),
+            (2, cbor::uint(u64::from(self.device_id))),
+            (3, cbor::uint(u64::from(self.id))),
+            (4, cbor::bytes(&self.public)),
+            (5, cbor::bytes(&self.identity_public)),
+            (6, cbor::bytes(&self.pq_key_id)),
+        ])?)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PqSignedPreKeyV2Payload {
+    syna_id: SynaId,
+    device_id: u16,
+    id: u32,
+    public: [u8; MLKEM768_EK_LEN],
+    created_at: u64,
+    expires_at: u64,
+    identity_public: [u8; crypto::ED25519_PUBLIC_LEN],
+    pq_key_id: [u8; PQ_KEY_ID_LEN],
+}
+
+impl PqSignedPreKeyV2Payload {
+    fn to_value(self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.syna_id.as_bytes())),
+            (2, cbor::uint(u64::from(self.device_id))),
+            (3, cbor::uint(u64::from(self.id))),
+            (4, cbor::bytes(&self.public)),
+            (5, cbor::uint(self.created_at)),
+            (6, cbor::uint(self.expires_at)),
+            (7, cbor::bytes(&self.identity_public)),
+            (8, cbor::bytes(&self.pq_key_id)),
+        ])?)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PqOneTimePreKeyV2Payload {
+    syna_id: SynaId,
+    device_id: u16,
+    id: u32,
+    public: [u8; MLKEM768_EK_LEN],
+    identity_public: [u8; crypto::ED25519_PUBLIC_LEN],
+    pq_key_id: [u8; PQ_KEY_ID_LEN],
+}
+
+impl PqOneTimePreKeyV2Payload {
+    fn to_value(self) -> Result<Value, PreKeyError> {
+        Ok(cbor::map(vec![
+            (1, cbor::bytes(self.syna_id.as_bytes())),
+            (2, cbor::uint(u64::from(self.device_id))),
+            (3, cbor::uint(u64::from(self.id))),
+            (4, cbor::bytes(&self.public)),
+            (5, cbor::bytes(&self.identity_public)),
+            (6, cbor::bytes(&self.pq_key_id)),
+        ])?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,14 +1762,14 @@ mod tests {
         let bundle = bundle();
 
         let mut value = bundle.signed_prekey.to_value().unwrap();
-        push_field(&mut value, 6);
+        push_field(&mut value, 7);
         assert!(matches!(
             SignedPreKey::from_value(&value),
             Err(PreKeyError::Cbor(CborError::UnknownField))
         ));
 
         let mut value = bundle.one_time_prekey.as_ref().unwrap().to_value().unwrap();
-        push_field(&mut value, 4);
+        push_field(&mut value, 5);
         assert!(matches!(
             OneTimePreKey::from_value(&value),
             Err(PreKeyError::Cbor(CborError::UnknownField))
@@ -1162,7 +1783,7 @@ mod tests {
         ));
 
         let mut value = bundle.to_value().unwrap();
-        push_field(nested_mut(&mut value, 5), 6);
+        push_field(nested_mut(&mut value, 5), 7);
         assert!(matches!(
             PreKeyBundle::from_value(&value),
             Err(PreKeyError::Cbor(CborError::UnknownField))

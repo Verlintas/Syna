@@ -1976,6 +1976,7 @@ dependencies = [
  "pkcs8 0.11.0",
  "shake",
  "signature 3.0.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -3195,11 +3196,13 @@ name = "syna-core"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
+ "aws-lc-rs",
  "ciborium",
  "ed25519-dalek",
  "hex",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "ml-dsa",
  "ml-kem",
  "openmls",
  "openmls_basic_credential",

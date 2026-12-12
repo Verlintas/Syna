@@ -35,7 +35,7 @@ mode), never a silent default.
 | --- | --- | --- | --- |
 | 0 | `pq-tls` | transport offers `X25519MLKEM768` | relay: yes; client: yes (bundled Conscrypt 2.10.0) |
 | 1 | `pqxdh` | PQXDH-style 1:1 handshake (suite 2) | core spike; relay: yes (v2 prekey storage/serving); Android not wired |
-| 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | no |
+| 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | core: yes (identity v2, dual-signed prekeys/profile/hello); relay signing, Android/FFI, and QR rollout: no |
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
 | 5 | `header-confidentiality` | recipient-encrypted envelope headers | no |
@@ -69,6 +69,32 @@ never rewritten as v2, and a v2 upload is never served as v1. Deploy the relay
 first (PQ-03); a client that uploads v2 must still handle a v1-only relay's
 `400 unsupported_version` during the rollout window. Rolling the relay back is
 safe because stored v2 bundles carry no inline one-time prekeys.
+
+## PQ composite signatures (bit 2, PQ-04)
+
+`CAPABILITY_PQ_SIGNATURES` gates the v2 identity document and the second signature on
+prekeys, the prekey/profile update transcript, server profiles, and server hellos.
+
+- Defaults do not move. `Identity::document`, `SignedPreKeyRecord::create`,
+  `ServerProfile::new`, and the classic server hello keep producing v1 bytes; only the
+  `*_v2` constructors add ML-DSA-65 material.
+- A v1 document verifies in compatibility mode. A v2 document requires **both**
+  signatures, and both signed payloads name both public keys, so removing either
+  signature or swapping the PQ key fails closed.
+- `PqSignatureState` is the sticky per-peer switch: compatibility until a v2 artifact is
+  accepted, then `required`. A caller that negotiated the capability starts in
+  `required()`, so a peer that claims the capability but sends v1 is rejected on the first
+  message, not silently downgraded.
+- A v2 identity requires a PQ signature on every prekey it publishes. A v1 identity with a
+  PQ-signed prekey is rejected, so neither side can mix generations.
+- The Syna ID still derives from Ed25519. QR codes and setup links keep the 29-character
+  Syna ID; a v2 identity document is fetched after the scan (see protocol §2.1). Do not
+  advertise the capability from the relay until it signs v2 profiles/hellos and the
+  Android/FFI path can verify and store v2 documents.
+
+Suite 3 (`hybrid-pq-signatures`) remains reserved: these signatures protect identities and
+prekey metadata, not envelope contents, and `suite_supported(SUITE_HYBRID_PQ_SIGNATURES)` is
+still `false`.
 
 ## Rules for callers
 

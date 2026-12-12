@@ -3733,6 +3733,7 @@ fn one_time_prekey_from_row(
         id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
         public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
         signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
+        pq_signature: None,
     })
 }
 
@@ -3744,6 +3745,7 @@ fn pq_one_time_prekey_from_row(
         id: u32::try_from(prekey_id).map_err(|_| StoreError::Conflict)?,
         public: pubkey.try_into().map_err(|_| StoreError::Conflict)?,
         signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
+        pq_signature: None,
     })
 }
 
@@ -3958,6 +3960,7 @@ pub(crate) fn pq_signed_prekey(
         created_at: u64::try_from(created_at).map_err(|_| StoreError::Conflict)?,
         expires_at: u64::try_from(expires_at).map_err(|_| StoreError::Conflict)?,
         signature: signature.try_into().map_err(|_| StoreError::Conflict)?,
+        pq_signature: None,
     }))
 }
 

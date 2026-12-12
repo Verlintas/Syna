@@ -124,7 +124,7 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   a valid last-resort v2 bundle. Server-before-client ordering and rollback are
   documented in `docs/server.md`. Remaining for `verified`: Android/FFI
   end-to-end and a live rollback drill.
-- [ ] **PQ-04 PQ identity and signatures (Ed25519 + ML-DSA-65).** Identity doc
+- [x] **PQ-04 PQ identity and signatures (Ed25519 + ML-DSA-65).** Identity doc
   v2 carries both public keys and **both** signatures; cross-bind both keys in
   both signed payloads so an attacker cannot strip one. Keep the Syna ID
   derived from Ed25519 to avoid breaking IDs/QRs; bind the PQ key via
@@ -138,6 +138,21 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   per-peer upgrade (once v2 seen, refuse v1); QR/setup-link size budget.
   Note: ML-DSA-65 signatures (~3.3 KB) and public keys (~1.9 KB) make identity
   docs/QRs large; fetch PQ material after scan instead of embedding it.
+  Landed: core identity document v2 carries `pq_pub` (1952 B), `pq_key_id`
+  (`SHA-256(pq_pub)`), and both signatures over one payload that names both
+  public keys; the Syna ID stays Ed25519-derived and the PQ seed is derived
+  from the Ed25519 seed. `PqSignatureState` gives the sticky per-peer upgrade
+  and rejects v1 after v2. Dual-signed v2 prekeys, the update transcript,
+  server profiles, and server hellos verify both signatures and reject a
+  missing PQ signature or a v1-signed prekey under a v2 identity. ML-DSA-65
+  wrappers and KATs use the RustCrypto `ml-dsa` 0.1.1 already in the lock
+  (pure Rust, no new build toolchain) and cross-verify with aws-lc-rs 1.19.0; `core/tests/pq_signatures.rs` covers
+  strip/swap/downgrade and pins the 5459 B v2 document (5304 B growth, over the
+  2953 B QR capacity, so the link carries only the Syna ID and the client
+  fetches after scan). Remaining for `verified`: Android/FFI verification and
+  storage, relay-side v2 profile/hello/update signing and dual-document
+  serving (including a `pq_signature` column for pooled one-time prekeys), and
+  an end-to-end QR/setup-link fetch test on a device.
 - [ ] **PQ-05 PQ server identity/hello.** Add ML-DSA-65 to the relay's signed
   server hello alongside Ed25519; keep the TLS pin binding and rotation lineage.
   Old clients verify v1; upgraded clients refuse a downgraded v1 hello.
