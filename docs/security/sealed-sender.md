@@ -11,8 +11,10 @@ lands.
   the 1:1 envelope header carries `sender`/`sender_device` in plaintext (see
   [envelope-header-confidentiality.md](envelope-header-confidentiality.md)).
   Group MLS messages hide the sender inside the ciphertext, but the relay still
-  learns it from the authenticated connection and, today, from
-  `group_messages.sender_id`.
+  learns it from the authenticated connection. At rest, MET-03 (2026-12-12)
+  stores only a per-relay keyed `sender_tag` in the group index and a
+  non-indexed sealed value for the response; the raw sender is no longer a
+  group index column.
 - **To whom, when, how much**: recipient mailbox, timing, ciphertext size class,
   and connection metadata (IP) are all visible.
 - **What it cannot read**: message bodies, attachment bytes, group ciphertext,

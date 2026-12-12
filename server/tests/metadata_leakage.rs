@@ -13,12 +13,14 @@
 //!   headers;
 //! * the aggregate metrics document must not contain 16/32/64-hex values.
 //!
-//! **Known gaps are failures too.** `envelopes.sender`, `group_messages.sender_id`
-//! and `group_log_sender_usage.sender_id` still store the raw sender Syna ID.
-//! That is tracked by MET-03 (keyed tags) and MET-13 (sender-bearing header is
-//! inside the plaintext envelope). The `known_gaps` block asserts the leak is
-//! *present*, so fixing the control forces this file to be updated rather than
-//! letting a silent assertion start passing for the wrong reason.
+//! **Known gaps are failures too.** The sender index columns now hold a
+//! per-relay keyed tag (`envelopes.sender_tag`, `group_messages.sender_tag`,
+//! `group_log_sender_usage.sender_tag`) and the group sender needed by the wire
+//! response is sealed (MET-03). The 1:1 envelope *body* still carries the raw
+//! sender header the recipient must decrypt, so `envelopes.envelope` names the
+//! sender until MET-13. The `known_gaps` block asserts the remaining leak is
+//! *present* and that the closed index leaks are *absent*, so fixing or
+//! regressing either forces this file to be updated.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -319,7 +321,7 @@ async fn test_server() -> TestServer {
     .await;
     assert_eq!(status, StatusCode::OK, "group message failed: {response}");
 
-    // One queued 1:1 envelope, so envelopes.sender has a real row.
+    // One queued 1:1 envelope, so envelopes.sender_tag has a real row.
     let envelope = Envelope {
         header: Header {
             version: 1,
@@ -469,6 +471,37 @@ fn all_tables(database_path: &str) -> Vec<String> {
         .expect("table names")
         .collect::<Result<_, _>>()
         .expect("read table names")
+}
+
+fn table_columns(database_path: &str, table: &str) -> Vec<String> {
+    let connection = Connection::open(database_path).expect("open test database");
+    let mut statement = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .expect("prepare column list");
+    statement
+        .query_map([], |row| row.get(1))
+        .expect("column names")
+        .collect::<Result<_, _>>()
+        .expect("read column names")
+}
+
+fn column_values(database_path: &str, table: &str, column: &str) -> Vec<String> {
+    let connection = Connection::open(database_path).expect("open test database");
+    let mut statement = connection
+        .prepare(&format!("SELECT {column} FROM {table}"))
+        .expect("prepare column query");
+    statement
+        .query_map([], |row| row.get(0))
+        .expect("column rows")
+        .collect::<Result<_, _>>()
+        .expect("read column rows")
+}
+
+fn is_lower_hex_32(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn has_run_of_hex(text: &str, length: usize) -> bool {
@@ -637,28 +670,62 @@ async fn known_sender_leaks_are_explicit_not_silently_passed() {
     let envelopes = dump_table(&server.database_path, "envelopes");
     let group_messages = dump_table(&server.database_path, "group_messages");
     let sender_usage = dump_table(&server.database_path, "group_log_sender_usage");
+    let sender_storage = dump_table(&server.database_path, "storage_sender_ledger");
 
-    // MET-03 / MET-13: the raw sender is still persisted at rest. If this list
-    // starts failing because the gap is closed, remove the entry here and update
-    // MET-03's evidence — do not delete the assertion to make it green.
-    let known_gaps = [
-        (
-            "envelopes.sender stores the raw sender Syna ID (MET-03, complete fix MET-13)",
-            envelopes.contains(&sender),
-        ),
-        (
-            "group_messages.sender_id stores the raw sender Syna ID (MET-03, complete fix MET-13)",
-            group_messages.contains(&sender),
-        ),
-        (
-            "group_log_sender_usage.sender_id stores the raw sender Syna ID (MET-03)",
-            sender_usage.contains(&sender),
-        ),
-    ];
+    let envelope_columns = table_columns(&server.database_path, "envelopes");
+    let group_columns = table_columns(&server.database_path, "group_messages");
+    let usage_columns = table_columns(&server.database_path, "group_log_sender_usage");
+
+    // MET-03 closed the index leak: the raw sender no longer appears in any
+    // index, quota, or storage column, and the old column names are gone.
+    assert!(!envelope_columns.iter().any(|column| column == "sender"));
+    assert!(envelope_columns.iter().any(|column| column == "sender_tag"));
+    assert!(!group_columns.iter().any(|column| column == "sender_id"));
+    assert!(group_columns.iter().any(|column| column == "sender_tag"));
+    assert!(group_columns.iter().any(|column| column == "sender_sealed"));
+    assert!(!usage_columns.iter().any(|column| column == "sender_id"));
+    assert!(usage_columns.iter().any(|column| column == "sender_tag"));
+    for (table, dump) in [
+        ("group_messages", &group_messages),
+        ("group_log_sender_usage", &sender_usage),
+        ("storage_sender_ledger", &sender_storage),
+    ] {
+        assert!(
+            !dump.contains(&sender),
+            "the keyed index in {table} still stores the raw sender Syna ID"
+        );
+    }
+
+    // Tags are deterministic 32-hex values, but they are not the Syna ID and a
+    // raw read cannot invert them without `server_meta.sender_tag_key`.
+    for tag in column_values(&server.database_path, "envelopes", "sender_tag")
+        .into_iter()
+        .chain(column_values(
+            &server.database_path,
+            "group_messages",
+            "sender_tag",
+        ))
+        .chain(column_values(
+            &server.database_path,
+            "group_log_sender_usage",
+            "sender_tag",
+        ))
+    {
+        assert!(is_lower_hex_32(&tag), "sender tag is not 32 lowercase hex");
+        assert_ne!(tag, sender, "sender tag equals the raw Syna ID");
+    }
+
+    // MET-13 is still open: the 1:1 envelope body carries the sender header in
+    // the clear inside the stored bytes. If this assertion starts failing, the
+    // body no longer leaks the sender and this record must be updated.
+    let known_gaps = [(
+        "envelopes.envelope still carries the raw sender header (MET-13)",
+        envelopes.contains(&sender),
+    )];
     for (gap, present) in known_gaps {
         assert!(
             present,
-            "known gap no longer reproduces; remove it from known_gaps and update MET-03: {gap}"
+            "known gap no longer reproduces; update MET-03/MET-13 and this record: {gap}"
         );
     }
 }

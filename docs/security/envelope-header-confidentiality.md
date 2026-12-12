@@ -110,8 +110,10 @@ envelope_v2 = { 1: routing, 2: wrapped, 3: ciphertext }
 - Padding: pad the header to the next 64-byte class so header size does not
   identify the message kind (text vs receipt vs typing).
 - Group messages: MLS already encrypts the sender inside `PrivateMessage`; the
-  group envelope header should carry only the group id and epoch. Removing
-  `group_messages.sender_id` is MET-03's half and can ship first.
+  group envelope header should carry only the group id and epoch. MET-03
+  (2026-12-12) already replaced `group_messages.sender_id` with a keyed
+  `sender_tag` plus a non-indexed sealed value for the wire field, so this part
+  can ship independently.
 
 ### Downgrade protection
 

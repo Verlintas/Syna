@@ -2427,6 +2427,11 @@ impl ApiError {
                 ),
             ),
             StoreError::CodeHash => Self::internal("code hashing failed"),
+            StoreError::SenderTagKeyMissing
+            | StoreError::SenderTagDowngrade
+            | StoreError::SenderTagMigrationMismatch => {
+                Self::internal("sender index metadata is unavailable")
+            }
         }
     }
 }
@@ -8330,6 +8335,7 @@ mod tests {
                 now,
             )
             .unwrap();
+            let sender_tag = store::load_sender_tag_key(&connection).unwrap().tag(owner);
             for (seq, created_at) in [
                 (1_i64, i64::try_from(now - 181 * day).unwrap()),
                 (2_i64, i64::try_from(now - 1_000).unwrap()),
@@ -8337,12 +8343,14 @@ mod tests {
                 connection
                     .execute(
                         "INSERT INTO group_messages
-                            (group_id, seq, sender_id, epoch, ciphertext, created_at, kind)
-                         VALUES (?1, ?2, ?3, 0, ?4, ?5, 'application')",
+                            (group_id, seq, sender_tag, sender_sealed, epoch, ciphertext,
+                             created_at, kind)
+                         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 'application')",
                         params![
                             group_id.to_hex(),
                             seq,
-                            owner.to_hex(),
+                            sender_tag,
+                            Vec::<u8>::new(),
                             b"ciphertext".as_slice(),
                             created_at
                         ],

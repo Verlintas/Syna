@@ -1172,6 +1172,23 @@ async fn group_log_quota_exhaustion_returns_documented_status() {
     let group_hex = group_id.to_hex();
     let connection = connection(&env);
 
+    // One real append gives the test the per-relay sender tag without needing
+    // the key; the quota rows are then forced to their caps directly.
+    let (status, response) = post_group_message(&env, group_id, b"seed").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "seed group message failed: {response}"
+    );
+    let sender_tag: String = connection
+        .query_row(
+            "SELECT sender_tag FROM group_messages WHERE group_id = ?1
+             ORDER BY seq DESC LIMIT 1",
+            rusqlite::params![group_hex],
+            |row| row.get(0),
+        )
+        .expect("read sender tag");
+
     // Sit exactly at the aggregate byte cap; the next append is refused before
     // the insert, with the documented 409.
     connection
@@ -1194,10 +1211,10 @@ async fn group_log_quota_exhaustion_returns_documented_status() {
         .expect("reset group log usage");
     connection
         .execute(
-            "INSERT INTO group_log_sender_usage (group_id, sender_id, rows, bytes)
+            "INSERT INTO group_log_sender_usage (group_id, sender_tag, rows, bytes)
              VALUES (?1, ?2, 5000, 0)
-             ON CONFLICT(group_id, sender_id) DO UPDATE SET rows = excluded.rows",
-            rusqlite::params![group_hex, env.party.identity.syna_id().to_hex()],
+             ON CONFLICT(group_id, sender_tag) DO UPDATE SET rows = excluded.rows",
+            rusqlite::params![group_hex, sender_tag],
         )
         .expect("fill sender usage");
     let (status, response) = post_group_message(&env, group_id, b"one more").await;

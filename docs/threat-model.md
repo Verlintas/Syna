@@ -497,11 +497,21 @@ metadata-free. The residual risks a reviewer must keep in view:
   cannot prove consistency to a third party. The v1 scope decision, residual
   risks, and reopen triggers are in
   `docs/security/key-transparency.md` (`MET-11`).
-- **Linkage at rest.** Envelope and group rows persist a stable sender identity;
-  a database dump can map ciphertext to a sender and build the graph
-  (`MET-03`). The Android state DB stores peer/group IDs, timestamps, direction,
-  kind, and expiry in clear, so a copied database reveals the social graph and
-  timing even without plaintext (§7.1, `MET-02`).
+- **Linkage at rest.** Group-message and envelope indexes no longer persist a
+  stable sender identity: `envelopes.sender_tag`, `group_messages.sender_tag`,
+  and `group_log_sender_usage.sender_tag` hold a per-relay keyed
+  `HMAC-SHA256` tag (`MET-03`). The group fetch wire field is served by
+  decrypting a non-indexed sealed sender, and group-log/storage quota counters
+  use the same tag. A partial dump or ordinary query view of the row tables
+  therefore cannot map a row to a Syna ID without `server_meta.sender_tag_key`;
+  a dump that includes that key, or the running relay, can recompute tags for
+  candidate IDs and decrypt the sealed group sender. The 1:1 envelope body still
+  carries the sender in the plaintext CBOR header the recipient must receive, so
+  a full dump still maps 1:1 ciphertext to a sender until `MET-13`. Contact and
+  co-membership graphs also remain inferable from routing, `group_members`, and
+  the envelope body. The Android state DB stores peer/group IDs, timestamps,
+  direction, kind, and expiry in clear, so a copied database reveals the social
+  graph and timing even without plaintext (§7.1, `MET-02`).
 - **Membership visibility.** MLS groups fan out through the relay, so the relay
   sees the exact recipient set per message, the roster, group name/avatar, and
   fan-out counts. Full membership hiding (unlinkable or credential-based

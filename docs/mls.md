@@ -76,7 +76,9 @@ message. Target path:
 
 1. Sender encrypts **once** with MLS and gets one `MlsMessageOut`.
 2. `POST /v1/groups/{gid}/messages` stores one row in `group_messages` with
-   `(group_id, seq, sender_id, epoch, ciphertext, created_at)`.
+   `(group_id, seq, sender_tag, sender_sealed, epoch, ciphertext, created_at)`.
+   `sender_tag` is the per-relay keyed index/quota value; `sender_sealed` is the
+   non-indexed keyed copy served as the `sender_id` wire field (MET-03).
 3. Server increments the group `next_seq` and publishes a group event.
 4. Members fetch `GET /v1/groups/{gid}/messages?after_seq=...`, authorize by
    current membership, and process each MLS message locally.
@@ -110,7 +112,8 @@ Additive tables:
 CREATE TABLE group_messages (
   group_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
-  sender_id TEXT NOT NULL,
+  sender_tag TEXT NOT NULL,               -- per-relay keyed tag, never the Syna ID
+  sender_sealed BLOB NOT NULL,            -- non-indexed keyed sender for the wire field
   epoch INTEGER NOT NULL,
   ciphertext BLOB NOT NULL,
   created_at INTEGER NOT NULL,
