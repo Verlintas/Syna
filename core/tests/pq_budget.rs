@@ -10,11 +10,10 @@
 
 use std::time::Instant;
 
-use syna_core::pq::{
-    MLKEM768_CT_LEN, MLKEM768_EK_LEN, MLKEM768_SEED_LEN, MLKEM768_SS_LEN, encapsulate,
-    supported,
-};
 use syna_core::pq::PqKemKeyPair;
+use syna_core::pq::{
+    MLKEM768_CT_LEN, MLKEM768_EK_LEN, MLKEM768_SEED_LEN, MLKEM768_SS_LEN, encapsulate, supported,
+};
 use syna_core::prekey::PQ_ONE_TIME_PREKEY_ID_FLAG;
 
 /// Worst-case v1 bundle bytes (identity doc + signed prekey + OPK + envelope
