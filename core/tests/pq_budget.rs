@@ -76,13 +76,11 @@ fn mlkem_handshake_cost_is_measured() {
     let ek = keypair.encapsulation_key();
 
     let start = Instant::now();
-    let mut ss = [0_u8; MLKEM768_SS_LEN];
     for _ in 0..rounds {
         let (ciphertext, shared) = encapsulate(&ek).expect("encapsulate");
-        ss = shared;
         assert_eq!(ciphertext.len(), MLKEM768_CT_LEN);
         let recovered = keypair.decapsulate(&ciphertext).expect("decapsulate");
-        assert_eq!(recovered, ss);
+        assert_eq!(recovered, shared);
     }
     let elapsed = start.elapsed();
     let per_round = elapsed / rounds;
