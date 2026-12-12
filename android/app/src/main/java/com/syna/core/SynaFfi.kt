@@ -735,6 +735,10 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_syna_ffi_checksum_func_accept_rekey_pqxdh_session(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_accept_rekey_session(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_accept_session(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_add_group_member(
@@ -783,6 +787,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_hex_encode(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_initiate_rekey_session(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_initiate_session(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_inspect_envelope(
@@ -804,6 +810,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_func_restore_local_identity(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_safety_number(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_session_lifetime_policy(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_set_group_member_role(
     ): Int
@@ -947,6 +955,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_typing(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_lifetime(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_matches_envelope(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_peer_id_hex(
@@ -955,9 +965,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt_kind(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_rekey_required(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_session_id_hex(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_state_bytes(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_suite(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_rusttransport_exporter(
     ): Int
@@ -1128,6 +1142,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_typing(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_lifetime(`ptr`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_matches_envelope(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Byte
     external fun uniffi_syna_ffi_fn_method_ratchetsession_peer_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
@@ -1136,10 +1152,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_prepare_encrypt_kind(`ptr`: Long,`kind`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_rekey_required(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer,
+    ): Byte
     external fun uniffi_syna_ffi_fn_method_ratchetsession_session_id_hex(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_state_bytes(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_suite(`ptr`: Long,uniffi_out_err: Pointer,
+    ): Int
     external fun uniffi_syna_ffi_fn_clone_rusttransport(`handle`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_free_rusttransport(`handle`: Long,uniffi_out_err: Pointer,
@@ -1156,6 +1176,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_rusttransport_post_json(`ptr`: Long,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_accept_rekey_pqxdh_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_syna_ffi_fn_func_accept_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
     external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
@@ -1204,6 +1228,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_hex_encode(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_initiate_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`peerCapabilities`: RustBuffer.ByValue,`existingSessionState`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
     external fun uniffi_syna_ffi_fn_func_initiate_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_inspect_envelope(`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1225,6 +1251,8 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_func_restore_local_identity(`signingSeed`: RustBuffer.ByValue,`dhSecret`: RustBuffer.ByValue,`identityDoc`: RustBuffer.ByValue,`identityDocV2`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_safety_number(`firstSigningPublic`: RustBuffer.ByValue,`secondSigningPublic`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_session_lifetime_policy(uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_set_group_member_role(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1391,6 +1419,12 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_pqxdh_session() and 0xFFFF) != 7851) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session() and 0xFFFF) != 37998) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_accept_session() and 0xFFFF) != 31866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1463,6 +1497,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_hex_encode() and 0xFFFF) != 3245) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_initiate_rekey_session() and 0xFFFF) != 49740) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_initiate_session() and 0xFFFF) != 26103) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1494,6 +1531,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_safety_number() and 0xFFFF) != 32663) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_session_lifetime_policy() and 0xFFFF) != 41001) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_set_group_member_role() and 0xFFFF) != 46314) {
@@ -1709,6 +1749,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_typing() and 0xFFFF) != 53672) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_lifetime() and 0xFFFF) != 20210) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_matches_envelope() and 0xFFFF) != 41400) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1721,10 +1764,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt_kind() and 0xFFFF) != 29465) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_rekey_required() and 0xFFFF) != 59186) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_session_id_hex() and 0xFFFF) != 28333) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_state_bytes() and 0xFFFF) != 11616) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_suite() and 0xFFFF) != 8522) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_rusttransport_exporter() and 0xFFFF) != 31025) {
@@ -4593,6 +4642,12 @@ public interface RatchetSessionInterface {
     fun `encryptTyping`(`nowMs`: kotlin.ULong): kotlin.ByteArray
 
     /**
+     * Returns the session lifetime counters (`established_at_ms`, messages,
+     * bytes).
+     */
+    fun `lifetime`(): SessionLifetimeFfi
+
+    /**
      * Returns whether an envelope belongs to this session.
      */
     fun `matchesEnvelope`(`envelopeBytes`: kotlin.ByteArray): kotlin.Boolean
@@ -4619,6 +4674,15 @@ public interface RatchetSessionInterface {
     fun `prepareEncryptKind`(`kind`: kotlin.String, `payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi
 
     /**
+     * Returns whether the session is over its lifetime bound at `now_ms`.
+     *
+     * A session that reports `true` still decrypts in-flight traffic but
+     * refuses new encryption with [`FfiError::RekeyRequired`]. The caller
+     * should rekey with [`initiate_rekey_session`].
+     */
+    fun `rekeyRequired`(`nowMs`: kotlin.ULong): kotlin.Boolean
+
+    /**
      * Session ID as hex.
      */
     fun `sessionIdHex`(): kotlin.String
@@ -4627,6 +4691,14 @@ public interface RatchetSessionInterface {
      * Returns a secret snapshot for encrypted at-rest storage.
      */
     fun `stateBytes`(): kotlin.ByteArray
+
+    /**
+     * Session ciphersuite: 1 classic, 2 PQXDH.
+     *
+     * A session never changes suite, so a suite-2 rekey can never be accepted
+     * as classic.
+     */
+    fun `suite`(): kotlin.UShort
 
     companion object
 }
@@ -4860,6 +4932,24 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
 
 
     /**
+     * Returns the session lifetime counters (`established_at_ms`, messages,
+     * bytes).
+     */
+    @Throws(FfiException::class)override fun `lifetime`(): SessionLifetimeFfi {
+            return FfiConverterTypeSessionLifetimeFfi.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_lifetime(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Returns whether an envelope belongs to this session.
      */
     @Throws(FfiException::class)override fun `matchesEnvelope`(`envelopeBytes`: kotlin.ByteArray): kotlin.Boolean {
@@ -4940,6 +5030,28 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
 
 
     /**
+     * Returns whether the session is over its lifetime bound at `now_ms`.
+     *
+     * A session that reports `true` still decrypts in-flight traffic but
+     * refuses new encryption with [`FfiError::RekeyRequired`]. The caller
+     * should rekey with [`initiate_rekey_session`].
+     */
+    @Throws(FfiException::class)override fun `rekeyRequired`(`nowMs`: kotlin.ULong): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_rekey_required(
+        it,
+
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Session ID as hex.
      */
     @Throws(FfiException::class)override fun `sessionIdHex`(): kotlin.String {
@@ -4964,6 +5076,26 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_state_bytes(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Session ciphersuite: 1 classic, 2 PQXDH.
+     *
+     * A session never changes suite, so a suite-2 rekey can never be accepted
+     * as classic.
+     */
+    @Throws(FfiException::class)override fun `suite`(): kotlin.UShort {
+            return FfiConverterUShort.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_suite(
         it,
         _status)
 }
@@ -5835,6 +5967,16 @@ data class EnvelopeInfo (
      * Whether an `init` envelope consumed a one-time prekey.
      */
     var `usesOneTimePrekey`: kotlin.Boolean
+    ,
+    /**
+     * Envelope crypto suite: 1 classic, 2 PQXDH.
+     */
+    var `suite`: kotlin.UShort
+    ,
+    /**
+     * Whether an `init` is an explicit rekey (authenticated marker, key 9).
+     */
+    var `rekey`: kotlin.Boolean
 
 ){
 
@@ -5865,6 +6007,8 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -5882,7 +6026,9 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalByteArray.allocationSize(value.`senderAvatarId`) +
             FfiConverterOptionalByteArray.allocationSize(value.`senderAvatarHash`) +
             FfiConverterOptionalULong.allocationSize(value.`senderProfileVersion`) +
-            FfiConverterBoolean.allocationSize(value.`usesOneTimePrekey`)
+            FfiConverterBoolean.allocationSize(value.`usesOneTimePrekey`) +
+            FfiConverterUShort.allocationSize(value.`suite`) +
+            FfiConverterBoolean.allocationSize(value.`rekey`)
     )
 
     override fun write(value: EnvelopeInfo, buf: ByteBuffer) {
@@ -5900,6 +6046,8 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalByteArray.write(value.`senderAvatarHash`, buf)
             FfiConverterOptionalULong.write(value.`senderProfileVersion`, buf)
             FfiConverterBoolean.write(value.`usesOneTimePrekey`, buf)
+            FfiConverterUShort.write(value.`suite`, buf)
+            FfiConverterBoolean.write(value.`rekey`, buf)
     }
 }
 
@@ -7094,6 +7242,116 @@ public object FfiConverterTypeServerProfileInfo: FfiConverterRustBuffer<ServerPr
 
 
 
+/**
+ * Per-session lifetime counters.
+ */
+data class SessionLifetimeFfi (
+    /**
+     * Unix milliseconds of the accepted SESSION_INIT, or 0 for a legacy state.
+     */
+    var `establishedAtMs`: kotlin.ULong
+    ,
+    /**
+     * Ratchet steps in both directions.
+     */
+    var `messages`: kotlin.ULong
+    ,
+    /**
+     * Plaintext bytes in both directions.
+     */
+    var `bytes`: kotlin.ULong
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSessionLifetimeFfi: FfiConverterRustBuffer<SessionLifetimeFfi> {
+    override fun read(buf: ByteBuffer): SessionLifetimeFfi {
+        return SessionLifetimeFfi(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SessionLifetimeFfi) = (
+            FfiConverterULong.allocationSize(value.`establishedAtMs`) +
+            FfiConverterULong.allocationSize(value.`messages`) +
+            FfiConverterULong.allocationSize(value.`bytes`)
+    )
+
+    override fun write(value: SessionLifetimeFfi, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`establishedAtMs`, buf)
+            FfiConverterULong.write(value.`messages`, buf)
+            FfiConverterULong.write(value.`bytes`, buf)
+    }
+}
+
+
+
+/**
+ * The pure 1:1 session lifetime policy this build enforces.
+ */
+data class SessionLifetimePolicyFfi (
+    /**
+     * Maximum age in milliseconds.
+     */
+    var `maxAgeMs`: kotlin.ULong
+    ,
+    /**
+     * Maximum ratchet steps in either direction.
+     */
+    var `maxMessages`: kotlin.ULong
+    ,
+    /**
+     * Maximum plaintext bytes in either direction.
+     */
+    var `maxBytes`: kotlin.ULong
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSessionLifetimePolicyFfi: FfiConverterRustBuffer<SessionLifetimePolicyFfi> {
+    override fun read(buf: ByteBuffer): SessionLifetimePolicyFfi {
+        return SessionLifetimePolicyFfi(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SessionLifetimePolicyFfi) = (
+            FfiConverterULong.allocationSize(value.`maxAgeMs`) +
+            FfiConverterULong.allocationSize(value.`maxMessages`) +
+            FfiConverterULong.allocationSize(value.`maxBytes`)
+    )
+
+    override fun write(value: SessionLifetimePolicyFfi, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`maxAgeMs`, buf)
+            FfiConverterULong.write(value.`maxMessages`, buf)
+            FfiConverterULong.write(value.`maxBytes`, buf)
+    }
+}
+
+
+
 
 
 /**
@@ -7143,6 +7401,67 @@ sealed class FfiException: kotlin.Exception() {
             get() = "reason=${ `reason` }"
     }
 
+    /**
+     * The 1:1 session reached its lifetime bound and must be rekeyed.
+     *
+     * The session still decrypts in-flight traffic; only new encryption is
+     * refused. The caller MUST establish a fresh session with
+     * [`initiate_rekey_session`] instead of continuing past the bound.
+     */
+    class RekeyRequired(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
+    /**
+     * The peer did not negotiate the `session-rekey` capability.
+     */
+    class RekeyNotNegotiated(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
+    /**
+     * A rekey SESSION_INIT was missing the authenticated rekey marker.
+     */
+    class RekeyMarkerMissing(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
+    /**
+     * A rekey would downgrade an established PQXDH session to classic.
+     *
+     * The client MUST warn and require an explicit decision rather than accept
+     * a silent downgrade after suite 2 was established.
+     */
+    class DowngradeRejected(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
+    /**
+     * A SESSION_INIT was already accepted; the duplicate is idempotent.
+     */
+    class InitReplay(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
+    /**
+     * A SESSION_INIT is older than the accepted session and was ignored.
+     */
+    class StaleInit(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
 
 
 
@@ -7171,6 +7490,12 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             3 -> FfiException.Protocol(
                 FfiConverterString.read(buf),
                 )
+            4 -> FfiException.RekeyRequired()
+            5 -> FfiException.RekeyNotNegotiated()
+            6 -> FfiException.RekeyMarkerMissing()
+            7 -> FfiException.DowngradeRejected()
+            8 -> FfiException.InitReplay()
+            9 -> FfiException.StaleInit()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -7192,6 +7517,30 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
                 4UL
                 + FfiConverterString.allocationSize(value.`reason`)
             )
+            is FfiException.RekeyRequired -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.RekeyNotNegotiated -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.RekeyMarkerMissing -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.DowngradeRejected -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.InitReplay -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.StaleInit -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -7210,6 +7559,30 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             is FfiException.Protocol -> {
                 buf.putInt(3)
                 FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is FfiException.RekeyRequired -> {
+                buf.putInt(4)
+                Unit
+            }
+            is FfiException.RekeyNotNegotiated -> {
+                buf.putInt(5)
+                Unit
+            }
+            is FfiException.RekeyMarkerMissing -> {
+                buf.putInt(6)
+                Unit
+            }
+            is FfiException.DowngradeRejected -> {
+                buf.putInt(7)
+                Unit
+            }
+            is FfiException.InitReplay -> {
+                buf.putInt(8)
+                Unit
+            }
+            is FfiException.StaleInit -> {
+                buf.putInt(9)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -7520,6 +7893,63 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         }
     }
 }
+        /**
+         * Accepts a PQXDH rekey SESSION_INIT and replaces the existing session.
+         *
+         * The marker, the `session-rekey` capability, and the `pqxdh` capability are
+         * all required. A classic existing session may upgrade to suite 2 here; a
+         * suite-2 existing session never accepts a suite-1 init.
+         */
+    @Throws(FfiException::class) fun `acceptRekeyPqxdhSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
+            return FfiConverterTypeRatchetSession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_accept_rekey_pqxdh_session(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterByteArray.lower(`signedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterByteArray.lower(`pqSignedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeySecret`),
+        FfiConverterByteArray.lower(`initiationEnvelope`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterByteArray.lower(`existingSessionState`),
+        FfiConverterString.lower(`peerCapabilities`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Accepts a classic rekey SESSION_INIT and replaces the existing session.
+         *
+         * The authenticated rekey marker and the `session-rekey` capability are both
+         * required. A suite-2 existing session is never replaced by a classic rekey;
+         * that path returns [`FfiError::DowngradeRejected`] and the caller must show
+         * a warning.
+         */
+    @Throws(FfiException::class) fun `acceptRekeySession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
+            return FfiConverterTypeRatchetSession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_accept_rekey_session(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterByteArray.lower(`signedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterByteArray.lower(`initiationEnvelope`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterByteArray.lower(`existingSessionState`),
+        FfiConverterString.lower(`peerCapabilities`),_status)
+}
+    )
+    }
+
+
         /**
          * Accepts a SESSION_INIT envelope using locally stored prekeys.
          */
@@ -7976,6 +8406,37 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Initiates an explicit rekey of an established 1:1 session.
+         *
+         * `peer_capabilities` is the comma-separated capability intersection with the
+         * peer (for example `"session-rekey"` or `"session-rekey,pqxdh"`). The
+         * returned SESSION_INIT carries the authenticated rekey marker in
+         * `HandshakeHeader` key 9. The caller must persist the new session state and
+         * stop using the old one before sending the envelope; the old session is
+         * retained only for the in-flight grace window.
+         *
+         * A suite-2 session rekeys only to suite 2. A v1 bundle, a missing `pqxdh`
+         * capability, or a suite-1 init returns [`FfiError::DowngradeRejected`]
+         * instead of silently falling back to classic.
+         */
+    @Throws(FfiException::class) fun `initiateRekeySession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong, `peerCapabilities`: kotlin.String, `existingSessionState`: kotlin.ByteArray): Initiation {
+            return FfiConverterTypeInitiation.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_initiate_rekey_session(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterString.lower(`peerCapabilities`),
+        FfiConverterByteArray.lower(`existingSessionState`),_status)
+}
+    )
+    }
+
+
+        /**
          * Initiates a 1:1 session and returns the SESSION_INIT envelope to send.
          */
     @Throws(FfiException::class) fun `initiateSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong): Initiation {
@@ -8169,6 +8630,23 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
         FfiConverterByteArray.lower(`firstSigningPublic`),
         FfiConverterByteArray.lower(`secondSigningPublic`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Returns the session lifetime policy this build enforces.
+         *
+         * Kotlin mirrors this pure policy for scheduling, but the Rust session remains
+         * the authority: `prepare_encrypt*` returns [`FfiError::RekeyRequired`] at the
+         * exact bound.
+         */ fun `sessionLifetimePolicy`(): SessionLifetimePolicyFfi {
+            return FfiConverterTypeSessionLifetimePolicyFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_session_lifetime_policy(
+
+        _status)
 }
     )
     }

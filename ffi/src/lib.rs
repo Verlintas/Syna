@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::blob::{self, BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES};
+use syna_core::capability::Capabilities;
 use syna_core::consistency::GroupCheckpoint;
 use syna_core::deletion::DeletionTranscript;
-use syna_core::envelope::Envelope;
+use syna_core::envelope::{Envelope, HandshakeHeader};
 use syna_core::group::{
     GroupEvent, GroupEventInfo as CoreGroupEventInfo, GroupId, GroupMembership, GroupRole,
     SignedGroupState, verify_group_event_chain as verify_core_group_event_chain,
@@ -23,16 +24,18 @@ use syna_core::identity::{AvatarRef, IDENTITY_DOC_VERSION, Identity, IdentityDoc
 use syna_core::message_body::{AttachmentDescriptor, MessageBody, MessageKind, ReplyRef};
 use syna_core::mls::{MlsClient, MlsError};
 use syna_core::owner_transfer::OwnerTransferTranscript;
+use syna_core::pq::MLKEM768_SEED_LEN;
 use syna_core::pq_sig::{MLDSA65_PUBLIC_LEN, PqSignatureState};
 use syna_core::prekey::{
-    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
-    PrekeyUpdateTranscript, SignedPreKeyRecord, V1_DEVICE_ID,
+    OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION, PqOneTimePreKeyRecord,
+    PqSignedPreKeyRecord, PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript,
+    SignedPreKeyRecord, V1_DEVICE_ID,
 };
 use syna_core::receipt::Receipt;
 use syna_core::safety;
 use syna_core::server_hello::ServerHello;
 use syna_core::server_profile::ServerProfile;
-use syna_core::session::{self, Session};
+use syna_core::session::{self, Session, SessionError};
 use syna_core::{MessageId, SynaId, crypto};
 use uniffi::{Object, Record, setup_scaffolding};
 use zeroize::{Zeroize, Zeroizing};
@@ -60,6 +63,31 @@ pub enum FfiError {
         /// Human-readable reason.
         reason: String,
     },
+    /// The 1:1 session reached its lifetime bound and must be rekeyed.
+    ///
+    /// The session still decrypts in-flight traffic; only new encryption is
+    /// refused. The caller MUST establish a fresh session with
+    /// [`initiate_rekey_session`] instead of continuing past the bound.
+    #[error("session lifetime bound reached; a rekey is required")]
+    RekeyRequired,
+    /// The peer did not negotiate the `session-rekey` capability.
+    #[error("session rekey is not negotiated for this peer")]
+    RekeyNotNegotiated,
+    /// A rekey SESSION_INIT was missing the authenticated rekey marker.
+    #[error("SESSION_INIT is not an explicit rekey")]
+    RekeyMarkerMissing,
+    /// A rekey would downgrade an established PQXDH session to classic.
+    ///
+    /// The client MUST warn and require an explicit decision rather than accept
+    /// a silent downgrade after suite 2 was established.
+    #[error("rekey would downgrade a PQXDH session to classic; refusing silent downgrade")]
+    DowngradeRejected,
+    /// A SESSION_INIT was already accepted; the duplicate is idempotent.
+    #[error("SESSION_INIT was already accepted")]
+    InitReplay,
+    /// A SESSION_INIT is older than the accepted session and was ignored.
+    #[error("SESSION_INIT is older than the accepted session")]
+    StaleInit,
 }
 
 impl FfiError {
@@ -79,6 +107,22 @@ impl FfiError {
         Self::Protocol {
             reason: reason.into(),
         }
+    }
+}
+
+/// Maps a core session error to a typed FFI error.
+///
+/// The rekey errors stay distinct so Kotlin can tell "rekey this session"
+/// from "this peer cannot rekey" without matching on an English string.
+fn session_error(error: SessionError) -> FfiError {
+    match error {
+        SessionError::RekeyRequired => FfiError::RekeyRequired,
+        SessionError::RekeyNotNegotiated => FfiError::RekeyNotNegotiated,
+        SessionError::RekeyMarkerMissing => FfiError::RekeyMarkerMissing,
+        SessionError::DowngradeRejected => FfiError::DowngradeRejected,
+        SessionError::InitReplay => FfiError::InitReplay,
+        SessionError::StaleInit => FfiError::StaleInit,
+        other => FfiError::protocol(other.to_string()),
     }
 }
 
@@ -172,6 +216,32 @@ pub struct EnvelopeInfo {
     pub sender_profile_version: Option<u64>,
     /// Whether an `init` envelope consumed a one-time prekey.
     pub uses_one_time_prekey: bool,
+    /// Envelope crypto suite: 1 classic, 2 PQXDH.
+    pub suite: u16,
+    /// Whether an `init` is an explicit rekey (authenticated marker, key 9).
+    pub rekey: bool,
+}
+
+/// The pure 1:1 session lifetime policy this build enforces.
+#[derive(Clone, Copy, Debug, Record)]
+pub struct SessionLifetimePolicyFfi {
+    /// Maximum age in milliseconds.
+    pub max_age_ms: u64,
+    /// Maximum ratchet steps in either direction.
+    pub max_messages: u64,
+    /// Maximum plaintext bytes in either direction.
+    pub max_bytes: u64,
+}
+
+/// Per-session lifetime counters.
+#[derive(Clone, Copy, Debug, Record)]
+pub struct SessionLifetimeFfi {
+    /// Unix milliseconds of the accepted SESSION_INIT, or 0 for a legacy state.
+    pub established_at_ms: u64,
+    /// Ratchet steps in both directions.
+    pub messages: u64,
+    /// Plaintext bytes in both directions.
+    pub bytes: u64,
 }
 
 /// An encrypted envelope plus the exact session state that produced it.
@@ -2044,6 +2114,11 @@ pub fn inspect_envelope(envelope_bytes: Vec<u8>) -> Result<EnvelopeInfo, FfiErro
             .handshake
             .as_ref()
             .is_some_and(|handshake| handshake.one_time_prekey_id.is_some()),
+        suite: header.suite,
+        rekey: header
+            .handshake
+            .as_ref()
+            .is_some_and(|handshake| handshake.rekey),
     })
 }
 
@@ -2386,7 +2461,7 @@ impl RatchetSession {
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         let pending = session
             .prepare_encrypt(&payload, now_ms)
-            .map_err(|error| FfiError::protocol(error.to_string()))?;
+            .map_err(session_error)?;
         let envelope = pending
             .envelope
             .to_bytes()
@@ -2413,7 +2488,7 @@ impl RatchetSession {
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         let pending = session
             .prepare_encrypt_kind(kind, &payload, now_ms)
-            .map_err(|error| FfiError::protocol(error.to_string()))?;
+            .map_err(session_error)?;
         let envelope = pending
             .envelope
             .to_bytes()
@@ -2432,9 +2507,7 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
-        session
-            .decrypt(&envelope)
-            .map_err(|error| FfiError::protocol(error.to_string()))
+        session.decrypt(&envelope).map_err(session_error)
     }
 
     /// Encrypts a pairwise group message with authenticated group routing.
@@ -2456,7 +2529,7 @@ impl RatchetSession {
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         session
             .encrypt_group(&payload, group_id, group_epoch, membership_hash, now_ms)
-            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .map_err(session_error)?
             .to_bytes()
             .map_err(|error| FfiError::protocol(error.to_string()))
     }
@@ -2469,7 +2542,7 @@ impl RatchetSession {
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         session
             .encrypt_typing(now_ms)
-            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .map_err(session_error)?
             .to_bytes()
             .map_err(|error| FfiError::protocol(error.to_string()))
     }
@@ -2495,7 +2568,7 @@ impl RatchetSession {
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         session
             .encrypt_receipt(&payload, now_ms)
-            .map_err(|error| FfiError::protocol(error.to_string()))?
+            .map_err(session_error)?
             .to_bytes()
             .map_err(|error| FfiError::protocol(error.to_string()))
     }
@@ -2511,11 +2584,7 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
-        let plaintext = Zeroizing::new(
-            session
-                .decrypt(&envelope)
-                .map_err(|error| FfiError::protocol(error.to_string()))?,
-        );
+        let plaintext = Zeroizing::new(session.decrypt(&envelope).map_err(session_error)?);
         let receipt = Receipt::from_bytes(&plaintext)
             .map_err(|error| FfiError::protocol(error.to_string()))?;
         Ok(receipt
@@ -2531,9 +2600,7 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
-        session
-            .to_state_bytes()
-            .map_err(|error| FfiError::protocol(error.to_string()))
+        session.to_state_bytes().map_err(session_error)
     }
 
     /// Peer Syna ID as hex.
@@ -2554,6 +2621,18 @@ impl RatchetSession {
         Ok(hex(&session.session_id()))
     }
 
+    /// Session ciphersuite: 1 classic, 2 PQXDH.
+    ///
+    /// A session never changes suite, so a suite-2 rekey can never be accepted
+    /// as classic.
+    pub fn suite(&self) -> Result<u16, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        Ok(session.suite())
+    }
+
     /// Returns whether an envelope belongs to this session.
     pub fn matches_envelope(&self, envelope_bytes: Vec<u8>) -> Result<bool, FfiError> {
         let envelope = Envelope::from_bytes(&envelope_bytes)
@@ -2564,6 +2643,50 @@ impl RatchetSession {
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         Ok(envelope.header.session_id == Some(session.session_id())
             && envelope.header.sender == session.peer_id())
+    }
+
+    /// Returns whether the session is over its lifetime bound at `now_ms`.
+    ///
+    /// A session that reports `true` still decrypts in-flight traffic but
+    /// refuses new encryption with [`FfiError::RekeyRequired`]. The caller
+    /// should rekey with [`initiate_rekey_session`].
+    pub fn rekey_required(&self, now_ms: u64) -> Result<bool, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        Ok(session.rekey_required(now_ms))
+    }
+
+    /// Returns the session lifetime counters (`established_at_ms`, messages,
+    /// bytes).
+    pub fn lifetime(&self) -> Result<SessionLifetimeFfi, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        let lifetime = session.lifetime();
+        Ok(SessionLifetimeFfi {
+            established_at_ms: lifetime.established_at_ms,
+            messages: lifetime.messages,
+            bytes: lifetime.bytes,
+        })
+    }
+}
+
+/// Returns the session lifetime policy this build enforces.
+///
+/// Kotlin mirrors this pure policy for scheduling, but the Rust session remains
+/// the authority: `prepare_encrypt*` returns [`FfiError::RekeyRequired`] at the
+/// exact bound.
+#[uniffi::export]
+#[must_use]
+pub fn session_lifetime_policy() -> SessionLifetimePolicyFfi {
+    let policy = session::SessionLifetimePolicy::DEFAULT;
+    SessionLifetimePolicyFfi {
+        max_age_ms: policy.max_age_ms,
+        max_messages: policy.max_messages,
+        max_bytes: policy.max_bytes,
     }
 }
 
@@ -2717,7 +2840,7 @@ pub fn accept_session(
             &existing,
             recent,
         )
-        .map_err(|error| FfiError::protocol(error.to_string()))?
+        .map_err(session_error)?
     } else {
         session::accept(
             &identity.identity,
@@ -2728,8 +2851,291 @@ pub fn accept_session(
             &server_id,
             now_ms,
         )
-        .map_err(|error| FfiError::protocol(error.to_string()))?
+        .map_err(session_error)?
     };
+    Ok(Arc::new(RatchetSession {
+        inner: Mutex::new(session),
+    }))
+}
+
+/// Initiates an explicit rekey of an established 1:1 session.
+///
+/// `peer_capabilities` is the comma-separated capability intersection with the
+/// peer (for example `"session-rekey"` or `"session-rekey,pqxdh"`). The
+/// returned SESSION_INIT carries the authenticated rekey marker in
+/// `HandshakeHeader` key 9. The caller must persist the new session state and
+/// stop using the old one before sending the envelope; the old session is
+/// retained only for the in-flight grace window.
+///
+/// A suite-2 session rekeys only to suite 2. A v1 bundle, a missing `pqxdh`
+/// capability, or a suite-1 init returns [`FfiError::DowngradeRejected`]
+/// instead of silently falling back to classic.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn initiate_rekey_session(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+    peer_capabilities: String,
+    existing_session_state: Vec<u8>,
+) -> Result<Arc<Initiation>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let existing_bytes = Zeroizing::new(existing_session_state);
+    let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let initiation = session::initiate_rekey(
+        &identity.identity,
+        &identity.document,
+        &bundle,
+        &server_id,
+        now_ms,
+        capabilities,
+        &existing,
+    )
+    .map_err(session_error)?;
+    Ok(Arc::new(Initiation {
+        session: Arc::new(RatchetSession {
+            inner: Mutex::new(initiation.session),
+        }),
+        envelope: initiation
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        peer_id_hex: bundle.syna_id.to_hex(),
+    }))
+}
+
+/// Restored classical prekeys for an accept path.
+struct RestoredPrekeys {
+    signed: SignedPreKeyRecord,
+    one_time: Option<OneTimePreKeyRecord>,
+}
+
+/// Restores the local classical prekeys a SESSION_INIT names.
+fn restore_classical_prekeys(
+    bundle: &PreKeyBundle,
+    handshake: &HandshakeHeader,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+) -> Result<RestoredPrekeys, FfiError> {
+    if handshake.signed_prekey_id != bundle.signed_prekey.id {
+        return Err(FfiError::protocol("unknown signed prekey"));
+    }
+    let spk_secret = take_fixed_secret(signed_prekey_secret, "signed prekey secret")?;
+    let signed = SignedPreKeyRecord::restore(bundle.signed_prekey.clone(), &spk_secret)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let one_time_secret = one_time_prekey_secret
+        .map(|secret| take_fixed_secret(secret, "one-time prekey secret"))
+        .transpose()?;
+    let one_time = match handshake.one_time_prekey_id {
+        None => None,
+        Some(id) => {
+            let public = bundle
+                .one_time_prekey
+                .as_ref()
+                .filter(|prekey| prekey.id == id)
+                .ok_or_else(|| FfiError::protocol("unknown one-time prekey"))?;
+            let secret = one_time_secret
+                .as_ref()
+                .ok_or_else(|| FfiError::input("one-time prekey secret is required"))?;
+            Some(
+                OneTimePreKeyRecord::restore(public.clone(), secret)
+                    .map_err(|error| FfiError::protocol(error.to_string()))?,
+            )
+        }
+    };
+    if one_time.is_none() && one_time_secret.is_some() {
+        return Err(FfiError::input("unexpected one-time prekey secret"));
+    }
+    Ok(RestoredPrekeys { signed, one_time })
+}
+
+/// Restores the local PQ prekeys an ML-KEM SESSION_INIT names.
+fn restore_pq_prekeys(
+    bundle: &PreKeyBundle,
+    handshake: &HandshakeHeader,
+    pq_signed_prekey_secret: Vec<u8>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+) -> Result<(PqSignedPreKeyRecord, Option<PqOneTimePreKeyRecord>), FfiError> {
+    let pq_prekey_id = handshake
+        .pq_prekey_id
+        .ok_or_else(|| FfiError::protocol("envelope has no PQ prekey id"))?;
+    let pq_signed_public = bundle
+        .pq_signed_prekey
+        .as_ref()
+        .ok_or_else(|| FfiError::protocol("prekey bundle has no PQ signed prekey"))?;
+    let pq_signed_seed =
+        take_fixed_array::<MLKEM768_SEED_LEN>(pq_signed_prekey_secret, "PQ signed prekey seed")?;
+    let pq_signed = PqSignedPreKeyRecord::restore(pq_signed_public.clone(), &pq_signed_seed)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+
+    let use_one_time = pq_prekey_id & PQ_ONE_TIME_PREKEY_ID_FLAG != 0;
+    if !use_one_time {
+        if pq_signed.public.id != pq_prekey_id {
+            return Err(FfiError::protocol("unknown PQ signed prekey"));
+        }
+        if pq_one_time_prekey_secret.is_some() {
+            return Err(FfiError::input("unexpected PQ one-time prekey seed"));
+        }
+        return Ok((pq_signed, None));
+    }
+
+    let pq_one_time_secret = pq_one_time_prekey_secret
+        .ok_or_else(|| FfiError::input("PQ one-time prekey seed is required"))?;
+    let pq_one_time_public = bundle
+        .pq_one_time_prekey
+        .as_ref()
+        .filter(|prekey| prekey.id == pq_prekey_id)
+        .ok_or_else(|| FfiError::protocol("unknown PQ one-time prekey"))?;
+    let seed =
+        take_fixed_array::<MLKEM768_SEED_LEN>(pq_one_time_secret, "PQ one-time prekey seed")?;
+    let pq_one_time = PqOneTimePreKeyRecord::restore(pq_one_time_public.clone(), &seed)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok((pq_signed, Some(pq_one_time)))
+}
+
+/// Verifies that a local prekey bundle belongs to this identity and relay.
+fn verified_local_bundle(
+    identity: &LocalIdentity,
+    bundle_bytes: &[u8],
+    server_id_hex: &str,
+) -> Result<(PreKeyBundle, [u8; 16]), FfiError> {
+    let server_id = parse_server_id(server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if bundle.syna_id != identity.document.syna_id() {
+        return Err(FfiError::protocol(
+            "prekey bundle belongs to another identity",
+        ));
+    }
+    let expected_doc = identity
+        .document
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if bundle.identity_doc != expected_doc || bundle.server_id != server_id {
+        return Err(FfiError::protocol(
+            "prekey bundle does not match local identity",
+        ));
+    }
+    Ok((bundle, server_id))
+}
+
+/// Accepts a classic rekey SESSION_INIT and replaces the existing session.
+///
+/// The authenticated rekey marker and the `session-rekey` capability are both
+/// required. A suite-2 existing session is never replaced by a classic rekey;
+/// that path returns [`FfiError::DowngradeRejected`] and the caller must show
+/// a warning.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn accept_rekey_session(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+    initiation_envelope: Vec<u8>,
+    now_ms: u64,
+    existing_session_state: Vec<u8>,
+    peer_capabilities: String,
+) -> Result<Arc<RatchetSession>, FfiError> {
+    let (bundle, server_id) = verified_local_bundle(&identity, &bundle_bytes, &server_id_hex)?;
+    let envelope = Envelope::from_bytes(&initiation_envelope)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let handshake = envelope
+        .header
+        .handshake
+        .as_ref()
+        .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
+    let prekeys = restore_classical_prekeys(
+        &bundle,
+        handshake,
+        signed_prekey_secret,
+        one_time_prekey_secret,
+    )?;
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let existing_bytes = Zeroizing::new(existing_session_state);
+    let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let session = session::accept_rekey(
+        &identity.identity,
+        &identity.document,
+        &prekeys.signed,
+        prekeys.one_time.as_ref(),
+        &envelope,
+        &server_id,
+        now_ms,
+        &existing,
+        capabilities,
+    )
+    .map_err(session_error)?;
+    Ok(Arc::new(RatchetSession {
+        inner: Mutex::new(session),
+    }))
+}
+
+/// Accepts a PQXDH rekey SESSION_INIT and replaces the existing session.
+///
+/// The marker, the `session-rekey` capability, and the `pqxdh` capability are
+/// all required. A classic existing session may upgrade to suite 2 here; a
+/// suite-2 existing session never accepts a suite-1 init.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn accept_rekey_pqxdh_session(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+    pq_signed_prekey_secret: Vec<u8>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+    initiation_envelope: Vec<u8>,
+    now_ms: u64,
+    existing_session_state: Vec<u8>,
+    peer_capabilities: String,
+) -> Result<Arc<RatchetSession>, FfiError> {
+    let (bundle, server_id) = verified_local_bundle(&identity, &bundle_bytes, &server_id_hex)?;
+    let envelope = Envelope::from_bytes(&initiation_envelope)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let handshake = envelope
+        .header
+        .handshake
+        .as_ref()
+        .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
+    let prekeys = restore_classical_prekeys(
+        &bundle,
+        handshake,
+        signed_prekey_secret,
+        one_time_prekey_secret,
+    )?;
+    let (pq_signed, pq_one_time) = restore_pq_prekeys(
+        &bundle,
+        handshake,
+        pq_signed_prekey_secret,
+        pq_one_time_prekey_secret,
+    )?;
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let existing_bytes = Zeroizing::new(existing_session_state);
+    let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let session = session::accept_rekey_pqxdh(
+        &identity.identity,
+        &identity.document,
+        &prekeys.signed,
+        prekeys.one_time.as_ref(),
+        &pq_signed,
+        pq_one_time.as_ref(),
+        &envelope,
+        &server_id,
+        now_ms,
+        &existing,
+        capabilities,
+    )
+    .map_err(session_error)?;
     Ok(Arc::new(RatchetSession {
         inner: Mutex::new(session),
     }))
@@ -2887,6 +3293,17 @@ fn fixed_secret(bytes: &[u8], label: &str) -> Result<[u8; 32], FfiError> {
 /// Copies a secret input into a zeroizing array and wipes the input buffer.
 fn take_fixed_secret(mut bytes: Vec<u8>, label: &str) -> Result<Zeroizing<[u8; 32]>, FfiError> {
     let result = fixed_secret(&bytes, label);
+    bytes.zeroize();
+    result.map(Zeroizing::new)
+}
+
+/// Copies a fixed-size secret (for example a 64-byte ML-KEM seed) into
+/// zeroizing storage and wipes the input buffer.
+fn take_fixed_array<const N: usize>(
+    mut bytes: Vec<u8>,
+    label: &str,
+) -> Result<Zeroizing<[u8; N]>, FfiError> {
+    let result = fixed_array::<N>(&bytes, label);
     bytes.zeroize();
     result.map(Zeroizing::new)
 }
@@ -4057,6 +4474,110 @@ mod tests {
         );
         let next = restored.encrypt(b"after restart".to_vec(), NOW).unwrap();
         assert_eq!(bob_session.decrypt(next).unwrap(), b"after restart");
+    }
+
+    #[test]
+    fn ffi_rekey_replaces_the_session_and_maps_errors() {
+        let alice = identity("Alice Rekey");
+        let bob = identity("Bob Rekey");
+        let bob_prekeys = bob
+            .create_prekeys(server_hex(), 21, 22, NOW, 60_000)
+            .unwrap();
+        let initiation =
+            initiate_session(alice.clone(), bob_prekeys.bundle.clone(), server_hex(), NOW).unwrap();
+        let info = inspect_envelope(initiation.envelope()).unwrap();
+        assert!(!info.rekey, "an ordinary init must not carry the marker");
+        assert_eq!(info.suite, 1);
+
+        let bob_session = accept_session(
+            bob.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            bob_prekeys.signed_prekey_secret.clone(),
+            bob_prekeys.one_time_prekey_secret.clone(),
+            initiation.envelope(),
+            NOW,
+            None,
+        )
+        .unwrap();
+        let alice_session = initiation.session();
+        assert!(!alice_session.rekey_required(NOW).unwrap());
+        assert_eq!(
+            alice_session.lifetime().unwrap().established_at_ms,
+            NOW,
+            "the timer starts at the accepted SESSION_INIT"
+        );
+
+        let policy = session_lifetime_policy();
+        assert_eq!(policy.max_age_ms, 30 * 24 * 60 * 60 * 1_000);
+        assert_eq!(policy.max_messages, 10_000);
+        assert_eq!(policy.max_bytes, 8 * 1024 * 1024 * 1024);
+
+        // A peer without the capability is a typed error, not a silent rekey.
+        assert!(matches!(
+            initiate_rekey_session(
+                alice.clone(),
+                bob_prekeys.bundle.clone(),
+                server_hex(),
+                NOW + 1,
+                String::new(),
+                alice_session.state_bytes().unwrap(),
+            ),
+            Err(FfiError::RekeyNotNegotiated)
+        ));
+
+        let rekey = initiate_rekey_session(
+            alice.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            NOW + 1,
+            "session-rekey".to_owned(),
+            alice_session.state_bytes().unwrap(),
+        )
+        .unwrap();
+        let info = inspect_envelope(rekey.envelope()).unwrap();
+        assert!(info.rekey, "the rekey marker must be explicit");
+        assert_eq!(info.suite, 1);
+
+        let new_bob = accept_rekey_session(
+            bob.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            bob_prekeys.signed_prekey_secret.clone(),
+            bob_prekeys.one_time_prekey_secret.clone(),
+            rekey.envelope(),
+            NOW + 1,
+            bob_session.state_bytes().unwrap(),
+            "session-rekey".to_owned(),
+        )
+        .unwrap();
+        let new_alice = rekey.session();
+        assert_ne!(
+            new_alice.session_id_hex().unwrap(),
+            alice_session.session_id_hex().unwrap()
+        );
+        let message = new_alice.encrypt(b"rekeyed".to_vec(), NOW + 2).unwrap();
+        assert_eq!(new_bob.decrypt(message.clone()).unwrap(), b"rekeyed");
+        assert!(
+            bob_session.decrypt(message).is_err(),
+            "the old session must reject new-session traffic"
+        );
+
+        // An unmarked init on the rekey accept path is rejected.
+        assert!(matches!(
+            accept_rekey_session(
+                bob.clone(),
+                bob_prekeys.bundle.clone(),
+                server_hex(),
+                bob_prekeys.signed_prekey_secret,
+                bob_prekeys.one_time_prekey_secret,
+                initiation.envelope(),
+                NOW + 3,
+                bob_session.state_bytes().unwrap(),
+                "session-rekey".to_owned(),
+            ),
+            Err(FfiError::RekeyMarkerMissing)
+        ));
     }
 
     #[test]
