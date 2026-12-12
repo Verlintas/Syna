@@ -54,9 +54,11 @@ Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
 - **Post-quantum adversaries.** A recorded session could be decrypted by a future
   quantum computer. TLS hybrid key exchange, PQXDH, PQ identity, and a PQ
   ratchet are all post-v1 work and are **not** present.
-- **TLS channel binding.** Authentication currently binds to the pinned server
-  certificate fingerprint, not a per-connection RFC 9266 exporter. A
-  TLS-terminating proxy is not supported.
+- **TLS channel binding.** The shipped client authenticates with the pinned
+  server certificate fingerprint, not a per-connection RFC 9266 exporter. The
+  relay can recompute and verify the exporter when the capability-gated Rust
+  transport is used, but that is not the release default yet, so a
+  TLS-terminating proxy is not a supported deployment.
 - **Hardware-backed key guarantees.** Keys use Android Keystore where available,
   but Syna does not require StrongBox or an auth-bound key, does not verify key
   attestation, and does not detect a software-backed Keystore. A rooted or
@@ -81,7 +83,9 @@ The full list with acceptance criteria is the
 
 1. No external audit and no Apple notarization.
 2. No encryption for server backups by default.
-3. TLS channel binding is a certificate fingerprint, not an RFC 9266 exporter.
+3. TLS channel binding in the shipped client is a certificate fingerprint; only
+   the capability-gated Rust transport derives a per-connection RFC 9266
+   exporter, which the relay verifies.
 4. One-time prekeys are best-effort, not an atomic pool.
 5. No post-quantum protection anywhere.
 6. Local message index stores peer/group IDs and timestamps in clear.

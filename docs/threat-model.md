@@ -523,17 +523,18 @@ no app export. Do not describe Syna backups as encrypted by default.
 
 ### 16.4 TLS exporter and channel-binding limits
 
-Authentication binds the signed identity transcript to a 32-byte value that is
-currently the pinned certificate fingerprint, and core uses zero bytes for local
-HTTP. It is **not** an RFC 9266 per-connection exporter, so it does not bind the
-auth signature to the specific TLS connection and does not survive a
-TLS-terminating proxy (`SRV-01`). Certificate pinning plus the signed
-`ServerHello` still authenticate the server identity and prevent silent
-impersonation; they do not make the channel binding equivalent to an exporter.
-The address-change preview uses a client-challenge extension because the
-no-challenge legacy transcript is replayable within its nonce window. Do not
-claim "channel binding" or "exporter-bound auth" until `SRV-01` ships with
-tests.
+Authentication binds the signed identity transcript to a 32-byte value. The
+shipped Android default uses the pinned certificate fingerprint (core uses zero
+bytes for local HTTP); when the capability-gated Rust transport is selected, the
+client derives a real RFC 9266 per-connection exporter and the relay recomputes
+it from the connection that carries the auth request, rejecting a mismatch or a
+value replayed from another connection (`SRV-01`). Certificate pinning plus the
+signed `ServerHello` still authenticate the server identity and prevent silent
+impersonation; they do not make the fingerprint binding equivalent to an
+exporter. The address-change preview uses a client-challenge extension because
+the no-challenge legacy transcript is replayable within its nonce window. Until
+the Rust transport is the release default, describe exporter-bound auth as the
+Rust path's property, not the shipped client's default.
 
 ### 16.5 Keystore security level and StrongBox limits
 

@@ -13,11 +13,11 @@
 //!   into Rust and configured `SYNA_REQUIRE_TLS_EXPORTER=1` (fail closed),
 //! * stop any code or document from calling the fingerprint "the exporter".
 //!
-//! It cannot verify that an exporter value is genuine: the relay would need
-//! control of the TLS session to recompute it. Advertising a `tls-exporter`
-//! capability is therefore still forbidden (see
-//! [`crate::capability`](crate::capability) and
-//! [ADR 0005](../../docs/adr/0005-transport-ownership.md)).
+//! A relay that terminates TLS itself (`server/src/tls.rs`) recomputes the
+//! exporter from the live connection and compares it with the classified value;
+//! this module only classifies, it never verifies. Advertising the
+//! `tls-exporter` capability is gated on that verifier being active
+//! ([`crate::capability`] and [ADR 0005](../../docs/adr/0005-transport-ownership.md)).
 
 /// How a peer bound its auth transcript to the transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +70,9 @@ impl TransportBinding {
 pub enum BindingPolicy {
     /// Accept fingerprint and development bindings (the 0.1.x default).
     AllowFingerprint,
-    /// Accept only an exporter-shaped binding (`SYNA_REQUIRE_TLS_EXPORTER=1`).
+    /// Accept only an exporter the relay can recompute and verify
+    /// (`SYNA_REQUIRE_TLS_EXPORTER=1`). A connection with no exporter to
+    /// compare against is rejected rather than trusted.
     RequireExporter,
 }
 

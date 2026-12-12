@@ -43,6 +43,9 @@ pub const CAPABILITY_GROUP_CHECKPOINT: u64 = 1 << 3;
 pub const CAPABILITY_MLS_PQ: u64 = 1 << 4;
 /// Capability: the peer understands recipient-encrypted envelope headers.
 pub const CAPABILITY_HEADER_CONFIDENTIALITY: u64 = 1 << 5;
+/// Capability: the relay derives and verifies the RFC 9266 `tls-exporter`
+/// channel binding on every authenticated request (SRV-01).
+pub const CAPABILITY_TLS_EXPORTER: u64 = 1 << 6;
 
 /// Capabilities this build can offer, in the order they are rendered.
 const KNOWN: &[(u64, &str)] = &[
@@ -52,6 +55,7 @@ const KNOWN: &[(u64, &str)] = &[
     (CAPABILITY_GROUP_CHECKPOINT, "group-checkpoint"),
     (CAPABILITY_MLS_PQ, "mls-pq"),
     (CAPABILITY_HEADER_CONFIDENTIALITY, "header-confidentiality"),
+    (CAPABILITY_TLS_EXPORTER, "tls-exporter"),
 ];
 
 /// Errors returned while parsing, rendering, or negotiating capabilities.
@@ -291,7 +295,7 @@ mod tests {
     fn all_lists_every_known_bit() {
         assert_eq!(
             Capabilities::all().as_str(),
-            "pq-tls,pqxdh,pq-signatures,group-checkpoint,mls-pq,header-confidentiality"
+            "pq-tls,pqxdh,pq-signatures,group-checkpoint,mls-pq,header-confidentiality,tls-exporter"
         );
     }
 }

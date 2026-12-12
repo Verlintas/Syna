@@ -1,7 +1,7 @@
 # ADR 0005: Transport ownership — moving the client TLS/WS stack into Rust
 
-- **Status:** Accepted; stage 1 shipped, stage 2 implemented behind `rust-transport` with the Android auth switch wired but default off; relay-side exporter verification pending
-- **Date:** 2026-12-11
+- **Status:** Accepted; stage 1 shipped, stage 2 implemented behind `rust-transport` with the Android auth switch wired but default off, stage 3 (relay-side exporter verification and `tls-exporter` advertisement) shipped; client default and OkHttp sunset (stage 4) pending
+- **Date:** 2026-12-11 (stage 3 updated 2026-12-12)
 - **Source of truth:** [../00-decisions.md](../00-decisions.md)
 - **Related controls:** SRV-01 (RFC 9266 exporter binding), SRV-02 (TLS hardening), PQ-08 (hybrid TLS), CLI-07 (network posture)
 
@@ -62,9 +62,12 @@ terminator, because the nonce is not bound to the TLS channel.
 
 ## Decision
 
-Adopt **B**, in stages, behind a client capability flag. Do not claim
-`tls-exporter` binding until the FFI client is the default and the relay
-verifies the exporter on every authenticated request.
+Adopt **B**, in stages, behind a client capability flag. `tls-exporter` binding
+may be claimed only while the relay recomputes the exporter on every
+authenticated request and rejects a mismatch; that half is now in place, and
+the capability is advertised only while the relay's own rustls listener is
+active. The shipped client default is still the fingerprint binding until
+stage 4.
 
 ## Migration plan
 
@@ -82,13 +85,18 @@ verifies the exporter on every authenticated request.
      pinning verifier.
    - Expose one FFI call per request with streaming bodies and cancellation.
    - Run the full protocol test suite against both stacks (differential).
-3. **Exporter binding.**
+3. **Exporter binding (relay half shipped 2026-12-12).**
    - Client computes `export_keying_material(b"syna-tls-exporter", nonce, 32)`
      and sends it as the binding. The canonical ASCII label lives in
      `core::transport::EXPORTER_LABEL`; an earlier draft of this ADR contained
      a Cyrillic `а` (U+0430) homoglyph, which is not used.
-   - Relay verifies it on every authenticated request; mismatch is `401`.
-   - Add capability `tls-exporter` only after both sides enforce it.
+   - The relay's own `tokio-rustls` + `hyper-util` listener keeps each
+     `ServerConnection` alive for the connection and recomputes the exporter
+     for the auth nonce on every authenticated request; mismatch or a value
+     from another connection is `401 exporter_required`.
+   - Capability `tls-exporter` is advertised only when that listener is active,
+     so the advertisement cannot outrun the verifier. Legacy fingerprint
+     bindings remain accepted unless `SYNA_REQUIRE_TLS_EXPORTER=1`.
 4. **Default and sunset.**
    - Make the Rust stack the default for one release with the OkHttp fallback.
    - Then remove the fallback. Old clients keep fingerprint binding until the
@@ -116,10 +124,14 @@ verifies the exporter on every authenticated request.
 
 ## What must be true before this is "done"
 
-- The relay verifies a real exporter on every authenticated request and rejects
-  a fingerprint-only binding when the client claims the capability.
-- A MITM that terminates TLS with the pinned certificate is detected in an
-  integration test.
+- ~~The relay verifies a real exporter on every authenticated request and
+  rejects a fingerprint-only binding when the client claims the capability.~~
+  Shipped: the relay recomputes the exporter from its rustls connection on every
+  authenticated request and rejects a mismatch; `SYNA_REQUIRE_TLS_EXPORTER=1`
+  rejects fingerprint and development bindings.
+- ~~A MITM that terminates TLS with the pinned certificate is detected in an
+  integration test.~~ Shipped: `server/tests/tls_exporter.rs` derives the
+  exporter on connection A and sends it on connection B; the relay rejects it.
 - PQ-08's client side negotiates `X25519MLKEM768` on the supported device
   matrix, with a documented fallback.
 - The OkHttp path is removed and the minimum supported client version is

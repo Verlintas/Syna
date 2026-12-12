@@ -509,10 +509,19 @@ async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
     } else {
         None
     };
-    let state = Arc::new(AppState::new_with_tls(
-        &database_path,
-        material.as_ref().map(|value| value.fingerprint),
-    )?);
+    let state = Arc::new({
+        let mut state = AppState::new_with_tls(
+            &database_path,
+            material.as_ref().map(|value| value.fingerprint),
+        )?;
+        if tls_enabled {
+            // Only a relay that owns the TLS session can recompute the exporter
+            // on every authenticated request, so only it may advertise the
+            // capability (SRV-01).
+            state.enable_tls_exporter();
+        }
+        state
+    });
     // The startup pass already ran. Keep draining old group log rows in
     // bounded batches while the server is up, even when nobody appends.
     let maintenance = Arc::clone(&state);
@@ -598,18 +607,19 @@ async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
         );
     }
     if let Some(material) = material {
-        let config = axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(
-            tls::server_config(&material)?,
-        ));
+        let config = std::sync::Arc::new(tls::server_config(&material)?);
         tracing::info!(
             %address,
             kx = %tls::kx_offer_summary(),
             "Syna server listening with TLS 1.3; key-exchange offer order (most preferred first)"
         );
         println!("TLS key exchange offer: {}", tls::kx_offer_summary());
-        axum_server::bind_rustls(address, config)
-            .serve(app(state).into_make_service_with_connect_info::<SocketAddr>())
-            .await?;
+        println!(
+            "TLS channel binding: the relay recomputes the RFC 9266 exporter on every \
+             authenticated request (capability `tls-exporter`)."
+        );
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        tls::serve(listener, config, app(state)).await?;
     } else {
         let listener = tokio::net::TcpListener::bind(address).await?;
         tracing::info!(%address, "Syna server listening (HTTP development mode)");
