@@ -88,10 +88,12 @@ The FFI exposes `session_lifetime_policy`,
 `RatchetSession.rekey_required`/`lifetime`, and the three rekey paths
 (`initiate_rekey_session`, `accept_rekey_session`,
 `accept_rekey_pqxdh_session`); the rekey-specific core errors stay typed. The
-Android client offers `session-rekey` in `X-Syna-Capabilities`, rekeys on
-`FfiError.RekeyRequired` (persist, send the marked init, then encrypt the
-queued message), and accepts a marked init only when the capability and marker
-are valid. Duplicate/stale rekeys are idempotent; the old session zeroizes
+relay offer is unchanged: `session-rekey` is peer-to-peer and is not added to
+`X-Syna-Capabilities`, so an older relay never sees an unknown token. The
+Android client rekeys on `FfiError.RekeyRequired` (persist, send the marked
+init, then encrypt the queued message) and accepts a marked init only when the
+capability and marker are valid; a peer that sent the marker is the capability
+evidence on the accept path. Duplicate/stale rekeys are idempotent; the old session zeroizes
 after the new one is accepted. The client rekeys suite 1 today because it
 stores only classical prekeys; a suite-2 init is never downgraded and is left
 in place rather than replaced by a session the build cannot complete.
