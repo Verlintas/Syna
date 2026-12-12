@@ -2418,7 +2418,7 @@ not block delivery to other group members. The response reports accepted and rej
 the client retries a rejected item with the same `envelope_id` and ciphertext. A request-level
 failure (malformed batch, authentication, or size) rejects the whole request; an item-level
 failure rejects only that item. Idempotent duplicates are not errors. Idempotency is scoped
-to `(mailbox_id, authenticated sender, envelope_id)`, so another sender reusing the same
+to `(mailbox_id, sender_tag, envelope_id)`, so another sender reusing the same
 visible id is an independent message and both are delivered; the id is 1..64 lowercase hex
 and its bytes count toward the mailbox quota. The server checks
 `mailbox_id` against `hdr.rid`, the authenticated identity against `hdr.sid`, `did`/`rdid`
@@ -2426,7 +2426,7 @@ against 0, size, version, suite, and group `gid`/`ge`/`mh`. It may decode the ou
 MUST NOT decrypt or interpret `ct`. It assigns a per-mailbox `seq` in arrival order and
 creates blob grants in the same transaction.
 
-A duplicate `(sender_id, envelope_id)` with identical envelope bytes, mailbox, and
+A duplicate `(sender_tag, envelope_id)` with identical envelope bytes, mailbox, and
 `blob_ids` returns the original `seq`. The same `envelope_id` with different bytes or
 mailbox is `409 conflict`. Envelope send dedupe is retained 7 days; after that, a retry is
 not idempotent, and clients MUST NOT retry an envelope send after the dedupe window.

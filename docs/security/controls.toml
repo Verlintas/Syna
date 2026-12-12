@@ -332,11 +332,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-03"
 phase = "P1"
-status = "in-progress"
-owner = "unassigned (G5 next)"
-evidence = []
-tests = []
-notes = "Scoped down on 2026-12-11: the sender is also inside the plaintext envelope header the recipient must receive, so index minimization alone does not defeat a full DB dump. Implement per-relay keyed tags for envelopes.sender, group_messages.sender_id, and the sender usage ledger, with quota/idempotency separate; the complete fix is MET-13."
+status = "implemented"
+owner = "metadata agent"
+evidence = ["server/src/store.rs", "server/src/api.rs", "server/tests/metadata_leakage.rs", "docs/server.md", "docs/threat-model.md"]
+tests = ["cargo test --locked -p syna-server --lib store::tests::sender", "cargo test --locked -p syna-server --test metadata_leakage", "cargo test --locked -p syna-server --lib store::tests::group_sender_share_rejects_one_member_and_owner_purge_recovers", "cargo test --locked -p syna-server --test dos group_log_quota_exhaustion_returns_documented_status"]
+notes = "Implemented, not verified. envelopes.sender_tag, group_messages.sender_tag, and group_log_sender_usage.sender_tag now hold a 128-bit truncated HMAC-SHA256 tag under a random per-relay server_meta.sender_tag_key; envelope idempotency is (mailbox_id, sender_tag, envelope_id) and group retries are (group_id, sender_tag, client_message_id). The group fetch response still needs the raw sender for wire compatibility, so group rows also carry a non-indexed AES-256-GCM sender_sealed value that only the relay key opens. Group-log and group-storage quotas use the tag in a separate storage_sender_ledger; ban/removal paths are unchanged and identity deletion removes the tag-ledger row. The one-transaction migration streams legacy rows, verifies counts, rolls back on failure, refuses a newer sender-linkage generation, and fails closed when the key is missing. A partial dump or query view of the row tables cannot map a row to a Syna ID without server_meta; a dump including that key can recompute tags for candidate IDs and decrypt sealed group senders. Remaining for verified: MET-13 must remove the sender-bearing plaintext header from the 1:1 envelope body, which still lets a full dump map an envelope row to its sender."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1128,7 +1128,7 @@ status = "verified"
 owner = "security programme (G7 tests)"
 evidence = ["server/tests/metadata_leakage.rs", "server/tests/log_redaction.rs", "server/tests/audit.rs", "server/tests/ops_metrics.rs", "server/tests/push.rs", "scripts/scan-server-logs.sh", "docs/server.md"]
 tests = ["cargo test --locked -p syna-server --test metadata_leakage", "cargo test --locked -p syna-server --test log_redaction", "cargo test --locked -p syna-server --test audit", "cargo test --locked -p syna-server --test ops_metrics", "bash scripts/scan-server-logs.sh --self-test"]
-notes = "One suite sweeps a SQLite dump, a TRACE log capture across setup/invite/ban/push/group flows, every GET response, the fixed wake request, and the aggregate metrics document. Tokens are asserted to be SHA-256 digests only; the push capability must appear only in push_endpoints.endpoint and never in an API response; audit rows carry IDs but no invite code, bearer token, endpoint, message text/ciphertext, profile name, or ban reason; metrics contain no 16/32/64-hex run; the wake request has exactly content-type/ttl and the constant body. Known gaps are explicit and asserted present so a fix updates the record: envelopes.sender, group_messages.sender_id, and group_log_sender_usage.sender_id still store the raw sender Syna ID under MET-03/MET-13."
+notes = "One suite sweeps a SQLite dump, a TRACE log capture across setup/invite/ban/push/group flows, every GET response, the fixed wake request, and the aggregate metrics document. Tokens are asserted to be SHA-256 digests only; the push capability must appear only in push_endpoints.endpoint and never in an API response; audit rows carry IDs but no invite code, bearer token, endpoint, message text/ciphertext, profile name, or ban reason; metrics contain no 16/32/64-hex run; the wake request has exactly content-type/ttl and the constant body. Known gaps are explicit and asserted present so a fix updates the record: the MET-03 index columns now hold keyed tags (the test asserts the raw sender is absent from envelopes.sender_tag, group_messages.sender_tag, group_log_sender_usage.sender_tag, and storage_sender_ledger, and that the old columns are gone), while envelopes.envelope still carries the plaintext sender header until MET-13; that remaining leak is asserted present."
 waiver_reason = ""
 waiver_expires = ""
 
@@ -1183,7 +1183,7 @@ status = "verified"
 owner = "security programme (G7 tests)"
 evidence = ["docs/audit-packet.md", "scripts/check-audit-packet.sh", "scripts/security-program.py", ".github/workflows/ci.yml", "docs/security/controls.toml"]
 tests = ["bash scripts/check-audit-packet.sh", "python3 scripts/security-program.py --check"]
-notes = "The packet is dated 2026-12-11 and now covers the deterministic CycloneDX SBOM, SLSA build provenance, the verified byte-for-byte relay build, the hash-chained owner audit log, aggregate ops metrics, the relay-side push disable switch, and the raw-sender known gap (MET-03/MET-13). It adds a Reproduce the programme section pointing at scripts/security-program.py, the checkers, and scripts/check-security-release-gate.sh. scripts/check-audit-packet.sh fails when a current control/tool is dropped, a referenced path disappears, or a stale pre-change claim returns, and CI runs it in the release-metadata job."
+notes = "The packet is dated 2026-12-11 and now covers the deterministic CycloneDX SBOM, SLSA build provenance, the verified byte-for-byte relay build, the hash-chained owner audit log, aggregate ops metrics, the relay-side push disable switch, and the keyed sender tags plus the remaining envelope-body gap (MET-03/MET-13). It adds a Reproduce the programme section pointing at scripts/security-program.py, the checkers, and scripts/check-security-release-gate.sh. scripts/check-audit-packet.sh fails when a current control/tool is dropped, a referenced path disappears, or a stale pre-change claim returns, and CI runs it in the release-metadata job."
 waiver_reason = ""
 waiver_expires = ""
 

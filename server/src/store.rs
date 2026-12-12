@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use syna_core::SynaId;
-use syna_core::crypto::{CryptoError, random_bytes, sha256};
+use syna_core::crypto::{AeadKey, CryptoError, NONCE_LEN, random_bytes, sha256};
 use syna_core::envelope::Envelope;
 use syna_core::group::{GroupId, GroupMembership, GroupRole};
 use syna_core::server_profile::ServerProfile;
@@ -101,6 +101,102 @@ pub(crate) const GROUP_TRANSFER_CONSENT_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// Default queued-envelope retention (30 days, per `docs/server.md`).
 pub(crate) const ENVELOPE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+/// Length of a keyed sender tag in bytes.
+///
+/// 128 bits is enough that an accidental collision between two identities is
+/// negligible (birthday bound near 2^-64 for any realistic relay population),
+/// while the tag is still short enough to index and compare cheaply.
+pub(crate) const SENDER_TAG_BYTES: usize = 16;
+
+/// `server_meta` key holding the per-relay sender-tag key.
+const SENDER_TAG_KEY_META: &str = "sender_tag_key";
+/// `server_meta` key recording the sender-linkage schema generation.
+const SENDER_TAG_SCHEMA_META: &str = "sender_tag_schema";
+/// Current sender-linkage schema generation.
+const SENDER_TAG_SCHEMA_VERSION: u32 = 1;
+/// Domain label for the sender-tag subkey.
+const SENDER_TAG_LABEL: &[u8] = b"Syna/v1/sender-index-tag";
+/// Domain label for the reversible sender sealing subkey.
+const SENDER_SEAL_LABEL: &[u8] = b"Syna/v1/sender-index-seal";
+/// Associated data bound into every sealed sender value.
+const SENDER_SEAL_AAD: &[u8] = b"Syna/v1/sender-index-seal\x00";
+
+/// Key material for sender index minimization (MET-03).
+///
+/// The relay stores a deterministic 128-bit HMAC tag wherever an index or
+/// quota comparison needs the sender, and a separately keyed AES-256-GCM copy
+/// only where the wire response still requires the raw Syna ID (the group
+/// message `sender_id` field). Both subkeys are derived from one random
+/// per-relay key held in `server_meta`, never from a client-visible value.
+///
+/// A partial database dump that does not include `server_meta` cannot map a
+/// tag or a sealed row back to a Syna ID. A dump that includes the key can
+/// recompute tags for candidate IDs and decrypt sealed values; the envelope
+/// body still carries the sender until MET-13.
+#[derive(Clone)]
+pub(crate) struct SenderTagKey {
+    tag_key: [u8; 32],
+    seal_key: AeadKey,
+}
+
+impl SenderTagKey {
+    /// Derives the tag and sealing subkeys from one per-relay key.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, StoreError> {
+        let bytes: [u8; 32] = bytes.try_into().map_err(|_| StoreError::Conflict)?;
+        let tag_key = syna_core::crypto::hmac_sha256(&bytes, SENDER_TAG_LABEL)?;
+        let seal_bytes = syna_core::crypto::hmac_sha256(&bytes, SENDER_SEAL_LABEL)?;
+        Ok(Self {
+            tag_key,
+            seal_key: AeadKey::from_slice(&seal_bytes)?,
+        })
+    }
+
+    /// Returns the stable 32-hex-character tag for one sender on this relay.
+    #[must_use]
+    pub(crate) fn tag(&self, sender: SynaId) -> String {
+        let mut message = Vec::with_capacity(SENDER_TAG_BYTES + 16);
+        message.extend_from_slice(b"sender\x00");
+        message.extend_from_slice(sender.as_bytes());
+        // hmac_sha256 only fails for an invalid key length; the subkey is
+        // always 32 bytes here, so a failure is impossible.
+        let digest = syna_core::crypto::hmac_sha256(&self.tag_key, &message)
+            .expect("32-byte HMAC key is valid");
+        SynaId::from_bytes(
+            digest[..SENDER_TAG_BYTES]
+                .try_into()
+                .expect("tag prefix is 16 bytes"),
+        )
+        .to_hex()
+    }
+
+    /// Encrypts a sender so the group fetch wire field can still be served.
+    pub(crate) fn seal(&self, sender: SynaId) -> Result<Vec<u8>, StoreError> {
+        let nonce = random_bytes::<NONCE_LEN>()?;
+        let ciphertext = self
+            .seal_key
+            .seal(&nonce, SENDER_SEAL_AAD, sender.as_bytes())?;
+        let mut sealed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+        sealed.extend_from_slice(&nonce);
+        sealed.extend_from_slice(&ciphertext);
+        Ok(sealed)
+    }
+
+    /// Decrypts a value written by [`Self::seal`].
+    pub(crate) fn open(&self, sealed: &[u8]) -> Result<SynaId, StoreError> {
+        if sealed.len() != NONCE_LEN + 16 + 16 {
+            return Err(StoreError::Conflict);
+        }
+        let (nonce, ciphertext) = sealed.split_at(NONCE_LEN);
+        let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| StoreError::Conflict)?;
+        let plaintext = self.seal_key.open(&nonce, SENDER_SEAL_AAD, ciphertext)?;
+        let bytes: [u8; 16] = plaintext
+            .as_slice()
+            .try_into()
+            .map_err(|_| StoreError::Conflict)?;
+        Ok(SynaId::from_bytes(bytes))
+    }
+}
 
 /// Deleted identity tombstones remain in place for 180 days before a manual
 /// purge review. Re-registration is refused for as long as the row exists.
@@ -586,6 +682,12 @@ pub(crate) enum StoreError {
     RelayStorageFull,
     #[error("sealed server secret is missing or could not be opened")]
     SealedSecret,
+    #[error("sender-tag key is missing from a database that requires it")]
+    SenderTagKeyMissing,
+    #[error("database uses a newer sender-linkage schema than this binary supports")]
+    SenderTagDowngrade,
+    #[error("sender-linkage migration found inconsistent row counts")]
+    SenderTagMigrationMismatch,
     #[error("owner-audit hash chain is broken at entry {id}")]
     AuditChainBroken {
         /// Id of the first entry that does not verify.
@@ -686,7 +788,7 @@ impl From<rusqlite::Error> for StoreError {
         // Storage triggers RAISE these stable messages. Map them back to typed
         // errors so the HTTP layer returns 507/409 instead of a generic 500.
         let text = error.to_string();
-        if text.contains("identity_storage_quota") {
+        if text == "identity_storage_quota" {
             Self::StorageQuotaExceeded
         } else {
             Self::Db(error)
@@ -731,6 +833,146 @@ fn configure_connection(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Loads the sender-tag key, failing closed when a tag-bearing database has
+/// lost its key.
+pub(crate) fn load_sender_tag_key(connection: &Connection) -> Result<SenderTagKey, StoreError> {
+    let stored: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = ?1",
+            params![SENDER_TAG_KEY_META],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match stored {
+        Some(bytes) => SenderTagKey::from_bytes(&bytes),
+        None => Err(StoreError::SenderTagKeyMissing),
+    }
+}
+
+/// Loads the sender-tag key, creating it on first open of a legacy database.
+fn load_or_create_sender_tag_key(connection: &Connection) -> Result<SenderTagKey, StoreError> {
+    if let Ok(key) = load_sender_tag_key(connection) {
+        return Ok(key);
+    }
+    let schema: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = ?1",
+            params![SENDER_TAG_SCHEMA_META],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if schema.is_some() {
+        return Err(StoreError::SenderTagKeyMissing);
+    }
+    // A database that already has tag columns and rows must not silently get a
+    // fresh key: the old tags and sealed senders would become unreadable.
+    let envelopes_tagged = has_column(connection, "envelopes", "sender_tag")?
+        && !has_column(connection, "envelopes", "sender")?;
+    let groups_tagged = has_column(connection, "group_messages", "sender_tag")?
+        && !has_column(connection, "group_messages", "sender_id")?;
+    if envelopes_tagged && groups_tagged {
+        let rows: i64 = connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM envelopes) + (SELECT COUNT(*) FROM group_messages)",
+            [],
+            |row| row.get(0),
+        )?;
+        if rows > 0 {
+            return Err(StoreError::SenderTagKeyMissing);
+        }
+    }
+    let key = random_bytes::<32>()?;
+    connection.execute(
+        "INSERT OR IGNORE INTO server_meta (key, value) VALUES (?1, ?2)",
+        params![SENDER_TAG_KEY_META, key.as_slice()],
+    )?;
+    load_sender_tag_key(connection)
+}
+
+/// Reads the sender-linkage schema generation, refusing a newer database.
+fn check_sender_tag_schema(connection: &Connection) -> Result<Option<u32>, StoreError> {
+    let value: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM server_meta WHERE key = ?1",
+            params![SENDER_TAG_SCHEMA_META],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&value).map_err(|_| StoreError::Conflict)?;
+    let version: u32 = text.parse().map_err(|_| StoreError::Conflict)?;
+    if version > SENDER_TAG_SCHEMA_VERSION {
+        return Err(StoreError::SenderTagDowngrade);
+    }
+    Ok(Some(version))
+}
+
+/// Creates the group-log and group-storage triggers.
+///
+/// They must run only after a legacy table has been rebuilt with `sender_tag`;
+/// SQLite resolves `NEW.<column>` when the trigger is created.
+fn create_group_message_triggers(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(
+        r#"
+        CREATE TRIGGER IF NOT EXISTS group_log_usage_insert
+        AFTER INSERT ON group_messages
+        BEGIN
+            INSERT INTO group_log_usage (group_id, rows, bytes)
+            VALUES (NEW.group_id, 1, length(NEW.ciphertext))
+            ON CONFLICT(group_id) DO UPDATE SET
+                rows = rows + 1,
+                bytes = bytes + excluded.bytes;
+            INSERT INTO group_log_sender_usage (group_id, sender_tag, rows, bytes)
+            VALUES (NEW.group_id, NEW.sender_tag, 1, length(NEW.ciphertext))
+            ON CONFLICT(group_id, sender_tag) DO UPDATE SET
+                rows = rows + 1,
+                bytes = bytes + excluded.bytes;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS group_log_usage_delete
+        AFTER DELETE ON group_messages
+        BEGIN
+            UPDATE group_log_usage
+            SET rows = max(0, rows - 1),
+                bytes = max(0, bytes - length(OLD.ciphertext))
+            WHERE group_id = OLD.group_id;
+            UPDATE group_log_sender_usage
+            SET rows = max(0, rows - 1),
+                bytes = max(0, bytes - length(OLD.ciphertext))
+            WHERE group_id = OLD.group_id AND sender_tag = OLD.sender_tag;
+            DELETE FROM group_log_sender_usage
+            WHERE group_id = OLD.group_id AND sender_tag = OLD.sender_tag
+              AND rows = 0 AND bytes = 0;
+            DELETE FROM group_log_usage
+            WHERE group_id = OLD.group_id AND rows = 0 AND bytes = 0;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_messages_insert
+        AFTER INSERT ON group_messages
+        BEGIN
+            INSERT INTO storage_sender_ledger (sender_tag, used_bytes)
+            VALUES (NEW.sender_tag, length(NEW.ciphertext))
+            ON CONFLICT(sender_tag) DO UPDATE
+                SET used_bytes = used_bytes + excluded.used_bytes;
+            SELECT RAISE(ABORT, 'identity_storage_quota')
+            WHERE (SELECT used_bytes FROM storage_sender_ledger
+                   WHERE sender_tag = NEW.sender_tag)
+                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS storage_group_messages_delete
+        AFTER DELETE ON group_messages
+        BEGIN
+            UPDATE storage_sender_ledger
+            SET used_bytes = max(0, used_bytes - length(OLD.ciphertext))
+            WHERE sender_tag = OLD.sender_tag;
+        END;
+        "#,
+    )?;
+    Ok(())
+}
+
 /// Opens the SQLite database and applies the M1 schema.
 pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     restrict_database_permissions(path)?;
@@ -768,12 +1010,13 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             mailbox_id TEXT NOT NULL,
             seq INTEGER NOT NULL,
             envelope_id TEXT NOT NULL,
-            sender TEXT NOT NULL DEFAULT '',
+            -- Per-relay keyed tag of the sender, never the Syna ID (MET-03).
+            sender_tag TEXT NOT NULL DEFAULT '',
             envelope BLOB NOT NULL,
             received_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL,
             PRIMARY KEY (mailbox_id, seq),
-            UNIQUE (mailbox_id, sender, envelope_id)
+            UNIQUE (mailbox_id, sender_tag, envelope_id)
         ) STRICT;
 
         -- `token` holds the lowercase hex SHA-256 digest of the bearer token,
@@ -1079,7 +1322,11 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         CREATE TABLE IF NOT EXISTS group_messages (
             group_id TEXT NOT NULL,
             seq INTEGER NOT NULL,
-            sender_id TEXT NOT NULL,
+            -- Per-relay keyed tag used for idempotency, quota, and indexes.
+            sender_tag TEXT NOT NULL,
+            -- Keyed, non-indexed copy of the sender because the wire response
+            -- still returns `sender_id` to group members (MET-03 scope).
+            sender_sealed BLOB NOT NULL,
             epoch INTEGER NOT NULL,
             ciphertext BLOB NOT NULL,
             created_at INTEGER NOT NULL,
@@ -1102,9 +1349,6 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
         -- group on each bounded pass.
         CREATE INDEX IF NOT EXISTS group_messages_created_at
             ON group_messages (created_at);
-        -- Per-sender quota accounting without scanning every group row.
-        CREATE INDEX IF NOT EXISTS group_messages_group_sender
-            ON group_messages (group_id, sender_id);
 
         -- Maintained group-log accounting. Append, retention, and owner purge
         -- update these counters through the triggers below, so quota checks are
@@ -1117,44 +1361,11 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
 
         CREATE TABLE IF NOT EXISTS group_log_sender_usage (
             group_id TEXT NOT NULL,
-            sender_id TEXT NOT NULL,
+            sender_tag TEXT NOT NULL,
             rows INTEGER NOT NULL DEFAULT 0 CHECK (rows >= 0),
             bytes INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0),
-            PRIMARY KEY (group_id, sender_id)
+            PRIMARY KEY (group_id, sender_tag)
         ) STRICT;
-
-        CREATE TRIGGER IF NOT EXISTS group_log_usage_insert
-        AFTER INSERT ON group_messages
-        BEGIN
-            INSERT INTO group_log_usage (group_id, rows, bytes)
-            VALUES (NEW.group_id, 1, length(NEW.ciphertext))
-            ON CONFLICT(group_id) DO UPDATE SET
-                rows = rows + 1,
-                bytes = bytes + excluded.bytes;
-            INSERT INTO group_log_sender_usage (group_id, sender_id, rows, bytes)
-            VALUES (NEW.group_id, NEW.sender_id, 1, length(NEW.ciphertext))
-            ON CONFLICT(group_id, sender_id) DO UPDATE SET
-                rows = rows + 1,
-                bytes = bytes + excluded.bytes;
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS group_log_usage_delete
-        AFTER DELETE ON group_messages
-        BEGIN
-            UPDATE group_log_usage
-            SET rows = max(0, rows - 1),
-                bytes = max(0, bytes - length(OLD.ciphertext))
-            WHERE group_id = OLD.group_id;
-            UPDATE group_log_sender_usage
-            SET rows = max(0, rows - 1),
-                bytes = max(0, bytes - length(OLD.ciphertext))
-            WHERE group_id = OLD.group_id AND sender_id = OLD.sender_id;
-            DELETE FROM group_log_sender_usage
-            WHERE group_id = OLD.group_id AND sender_id = OLD.sender_id
-              AND rows = 0 AND bytes = 0;
-            DELETE FROM group_log_usage
-            WHERE group_id = OLD.group_id AND rows = 0 AND bytes = 0;
-        END;
 
         -- One-time MLS KeyPackages. A fetch marks the row used so a package is
         -- handed out at most once; expired rows are swept in bounded batches.
@@ -1200,6 +1411,14 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             updated_at INTEGER NOT NULL DEFAULT 0
         ) STRICT;
 
+        -- Group message bytes are charged by sender tag, not Syna ID, so this
+        -- ledger stays separate from `storage_ledger` and cannot map a group
+        -- row to an identity without the relay key (MET-03).
+        CREATE TABLE IF NOT EXISTS storage_sender_ledger (
+            sender_tag TEXT PRIMARY KEY,
+            used_bytes INTEGER NOT NULL DEFAULT 0 CHECK (used_bytes >= 0)
+        ) STRICT;
+
         CREATE TABLE IF NOT EXISTS storage_config (
             key TEXT PRIMARY KEY,
             value INTEGER NOT NULL
@@ -1235,26 +1454,6 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             UPDATE storage_ledger
             SET used_bytes = max(0, used_bytes - (length(OLD.envelope) + length(OLD.envelope_id)))
             WHERE syna_id = OLD.mailbox_id;
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS storage_group_messages_insert
-        AFTER INSERT ON group_messages
-        BEGIN
-            INSERT INTO storage_ledger (syna_id, used_bytes)
-            VALUES (NEW.sender_id, length(NEW.ciphertext))
-            ON CONFLICT(syna_id) DO UPDATE
-                SET used_bytes = used_bytes + excluded.used_bytes;
-            SELECT RAISE(ABORT, 'identity_storage_quota')
-            WHERE (SELECT used_bytes FROM storage_ledger WHERE syna_id = NEW.sender_id)
-                > (SELECT value FROM storage_config WHERE key = 'identity_storage_bytes');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS storage_group_messages_delete
-        AFTER DELETE ON group_messages
-        BEGIN
-            UPDATE storage_ledger
-            SET used_bytes = max(0, used_bytes - length(OLD.ciphertext))
-            WHERE syna_id = OLD.sender_id;
         END;
 
         CREATE TRIGGER IF NOT EXISTS storage_blobs_insert
@@ -1324,6 +1523,10 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             ON blob_grants (syna_id);
         "#,
     )?;
+    // MET-03: a database written by a newer binary is refused rather than
+    // silently read with the wrong sender-linkage generation.
+    check_sender_tag_schema(&connection)?;
+    let sender_tag_key = load_or_create_sender_tag_key(&connection)?;
     migrate_avatars_to_pending_schema(&connection)?;
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS avatars_owner ON avatars (owner);
@@ -1403,7 +1606,6 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     // Relay-owner recovery: archived groups are invisible to members and do
     // not keep a banned owner behind the group-owner ban shield.
     ensure_column(&connection, "groups", "archived_at", "INTEGER")?;
-    rebuild_storage_ledger_if_needed(&connection)?;
     ensure_column(&connection, "groups", "avatar_hash", "BLOB")?;
     // Existing group rows keep a NULL event and actor after the upgrade.
     ensure_column(&connection, "groups", "event", "BLOB")?;
@@ -1463,12 +1665,20 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     )?;
     // One client message ID names at most one row per group. The partial index
     // leaves ordinary sends without a retry ID unconstrained.
+    migrate_group_messages_to_sender_tags(&connection, &sender_tag_key)?;
+    // Per-sender quota accounting without scanning every group row.
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS group_messages_group_sender
+         ON group_messages (group_id, sender_tag)",
+        [],
+    )?;
     connection.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS group_messages_client_message_id
-         ON group_messages (group_id, sender_id, client_message_id)
+         ON group_messages (group_id, sender_tag, client_message_id)
          WHERE client_message_id IS NOT NULL",
         [],
     )?;
+    create_group_message_triggers(&connection)?;
     migrate_group_message_idempotency(&connection)?;
     rebuild_group_log_counters_if_needed(&connection)?;
     ensure_column(
@@ -1504,14 +1714,19 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     )?;
     // Older builds deduplicated only by `(mailbox_id, envelope_id)`, which lets
     // one sender suppress another sender's message by reusing an id. Rebuild the
-    // table so idempotency is scoped to the authenticated sender. Existing rows
-    // are retained and their sender is recovered from the stored envelope when
-    // possible, keeping in-flight retries idempotent across the upgrade.
-    migrate_envelopes_to_sender_scoped_ids(&connection)?;
+    // table so idempotency is scoped to the authenticated sender tag. Existing
+    // rows are retained and their sender is recovered from the stored envelope
+    // when possible, keeping in-flight retries idempotent across the upgrade.
+    migrate_envelopes_to_sender_tags(&connection, &sender_tag_key)?;
     connection.execute(
         "CREATE INDEX IF NOT EXISTS envelopes_expires ON envelopes (expires_at)",
         [],
     )?;
+    // Group message bytes moved from `storage_ledger` (sender Syna ID) to
+    // `storage_sender_ledger` (sender tag), so the cache is rebuilt once after
+    // both tag migrations. The version bump also rebuilds older ledgers.
+    rebuild_storage_ledger_if_needed(&connection)?;
+    write_server_meta(&connection, SENDER_TAG_SCHEMA_META, b"1")?;
     // Older builds stored raw bearer tokens in this column. Invalidate and
     // remove those rows on upgrade so only SHA-256 digests remain at rest.
     connection.execute(
@@ -1704,11 +1919,12 @@ fn create_avatar_storage_triggers(connection: &Connection) -> Result<(), StoreEr
     Ok(())
 }
 
-/// Rebuilds the aggregate storage ledger once when the schema is upgraded.
+/// Rebuilds the aggregate storage ledgers once when the schema is upgraded.
 ///
-/// Triggers keep the ledger current after this point. Existing avatar rows may
+/// Triggers keep both ledgers current after this point. Existing avatar rows may
 /// have an unknown file size and are charged zero until re-uploaded; the ledger
-/// is an accounting cap, not a byte-exact filesystem measurement.
+/// is an accounting cap, not a byte-exact filesystem measurement. Group message
+/// bytes are grouped by sender tag in the separate sender ledger (MET-03).
 fn rebuild_storage_ledger_if_needed(connection: &Connection) -> Result<(), StoreError> {
     let version: Option<Vec<u8>> = connection
         .query_row(
@@ -1717,19 +1933,18 @@ fn rebuild_storage_ledger_if_needed(connection: &Connection) -> Result<(), Store
             |row| row.get(0),
         )
         .optional()?;
-    if version.as_deref() == Some(b"1") {
+    if version.as_deref() == Some(b"2") {
         return Ok(());
     }
     let transaction = connection.unchecked_transaction()?;
     transaction.execute("DELETE FROM storage_ledger", [])?;
+    transaction.execute("DELETE FROM storage_sender_ledger", [])?;
     transaction.execute(
         "INSERT INTO storage_ledger (syna_id, used_bytes)
          SELECT syna_id, SUM(used_bytes) FROM (
              SELECT mailbox_id AS syna_id,
                     SUM(length(envelope) + length(envelope_id)) AS used_bytes
              FROM envelopes GROUP BY mailbox_id
-             UNION ALL
-             SELECT sender_id, SUM(length(ciphertext)) FROM group_messages GROUP BY sender_id
              UNION ALL
              SELECT owner, SUM(max(ciphertext_size, 4096)) FROM blobs GROUP BY owner
              UNION ALL
@@ -1744,7 +1959,13 @@ fn rebuild_storage_ledger_if_needed(connection: &Connection) -> Result<(), Store
          GROUP BY syna_id",
         [],
     )?;
-    write_server_meta(&transaction, "storage_ledger_version", b"1")?;
+    transaction.execute(
+        "INSERT INTO storage_sender_ledger (sender_tag, used_bytes)
+         SELECT sender_tag, SUM(length(ciphertext))
+         FROM group_messages GROUP BY sender_tag",
+        [],
+    )?;
+    write_server_meta(&transaction, "storage_ledger_version", b"2")?;
     transaction.commit()?;
     Ok(())
 }
@@ -1762,7 +1983,7 @@ fn rebuild_group_log_counters_if_needed(connection: &Connection) -> Result<(), S
             |row| row.get(0),
         )
         .optional()?;
-    if version.as_deref() == Some(b"1") {
+    if version.as_deref() == Some(b"2") {
         return Ok(());
     }
     let transaction = connection.unchecked_transaction()?;
@@ -1775,12 +1996,12 @@ fn rebuild_group_log_counters_if_needed(connection: &Connection) -> Result<(), S
         [],
     )?;
     transaction.execute(
-        "INSERT INTO group_log_sender_usage (group_id, sender_id, rows, bytes)
-         SELECT group_id, sender_id, COUNT(*), COALESCE(SUM(length(ciphertext)), 0)
-         FROM group_messages GROUP BY group_id, sender_id",
+        "INSERT INTO group_log_sender_usage (group_id, sender_tag, rows, bytes)
+         SELECT group_id, sender_tag, COUNT(*), COALESCE(SUM(length(ciphertext)), 0)
+         FROM group_messages GROUP BY group_id, sender_tag",
         [],
     )?;
-    write_server_meta(&transaction, "group_log_counters_version", b"1")?;
+    write_server_meta(&transaction, "group_log_counters_version", b"2")?;
     transaction.commit()?;
     Ok(())
 }
@@ -1829,29 +2050,24 @@ fn migrate_avatars_to_pending_schema(connection: &Connection) -> Result<(), Stor
     Ok(())
 }
 
-fn migrate_envelopes_to_sender_scoped_ids(connection: &Connection) -> Result<(), StoreError> {
-    let table_sql: Option<String> = connection
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'envelopes'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(table_sql) = table_sql else {
-        return Ok(());
-    };
-    let mut statement = connection.prepare("PRAGMA table_info(envelopes)")?;
-    let has_sender = statement
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<Vec<_>, _>>()?
-        .iter()
-        .any(|name| name == "sender");
-    drop(statement);
-    if has_sender && !table_sql.contains("UNIQUE (mailbox_id, envelope_id)") {
+/// Rebuilds `envelopes` so idempotency is scoped to the keyed sender tag.
+///
+/// Legacy rows carried either a raw `sender` column or only the envelope body.
+/// The transaction streams rows, backfills the tag, verifies the row count and
+/// rolls back on any error; the raw column never survives.
+fn migrate_envelopes_to_sender_tags(
+    connection: &Connection,
+    key: &SenderTagKey,
+) -> Result<(), StoreError> {
+    if has_column(connection, "envelopes", "sender_tag")?
+        && !has_column(connection, "envelopes", "sender")?
+    {
         return Ok(());
     }
-
+    let has_raw_sender = has_column(connection, "envelopes", "sender")?;
     let transaction = connection.unchecked_transaction()?;
+    let before: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM envelopes", [], |row| row.get(0))?;
     transaction.execute("DROP INDEX IF EXISTS envelopes_expires", [])?;
     transaction.execute_batch(
         r#"
@@ -1860,46 +2076,46 @@ fn migrate_envelopes_to_sender_scoped_ids(connection: &Connection) -> Result<(),
             mailbox_id TEXT NOT NULL,
             seq INTEGER NOT NULL,
             envelope_id TEXT NOT NULL,
-            sender TEXT NOT NULL DEFAULT '',
+            sender_tag TEXT NOT NULL DEFAULT '',
             envelope BLOB NOT NULL,
             received_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL,
             PRIMARY KEY (mailbox_id, seq),
-            UNIQUE (mailbox_id, sender, envelope_id)
+            UNIQUE (mailbox_id, sender_tag, envelope_id)
         ) STRICT;
         "#,
     )?;
     {
-        // Stream row-by-row instead of collecting the whole legacy mailbox
-        // table into memory. The transaction keeps the migration atomic.
-        let mut statement = transaction.prepare(
-            "SELECT mailbox_id, seq, envelope_id, envelope, received_at, expires_at
-             FROM envelopes_legacy",
-        )?;
+        let raw = if has_raw_sender { "sender" } else { "''" };
+        let sql = format!(
+            "SELECT mailbox_id, seq, envelope_id, {raw}, envelope, received_at, expires_at
+             FROM envelopes_legacy"
+        );
+        let mut statement = transaction.prepare(&sql)?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         })?;
         for row in rows {
-            let (mailbox_id, seq, envelope_id, envelope, received_at, expires_at) = row?;
-            let sender = Envelope::from_bytes(&envelope)
-                .map(|parsed| parsed.header.sender.to_hex())
-                .unwrap_or_default();
+            let (mailbox_id, seq, envelope_id, sender_hint, envelope, received_at, expires_at) =
+                row?;
+            let sender_tag = sender_tag_for(key, &sender_hint, &envelope);
             transaction.execute(
                 "INSERT INTO envelopes
-                    (mailbox_id, seq, envelope_id, sender, envelope, received_at, expires_at)
+                    (mailbox_id, seq, envelope_id, sender_tag, envelope, received_at, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     mailbox_id,
                     seq,
                     envelope_id,
-                    sender,
+                    sender_tag,
                     envelope,
                     received_at,
                     expires_at
@@ -1907,12 +2123,166 @@ fn migrate_envelopes_to_sender_scoped_ids(connection: &Connection) -> Result<(),
             )?;
         }
     }
+    let after: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM envelopes", [], |row| row.get(0))?;
+    if before != after {
+        return Err(StoreError::SenderTagMigrationMismatch);
+    }
     transaction.execute_batch("DROP TABLE envelopes_legacy;")?;
     transaction.commit()?;
     Ok(())
 }
 
-/// Rebuilds the group retry index so idempotency is scoped to the sender.
+/// Resolves a legacy sender hint (or the envelope body) to a keyed tag.
+fn sender_tag_for(key: &SenderTagKey, hint: &str, envelope: &[u8]) -> String {
+    hint.parse::<SynaId>()
+        .ok()
+        .or_else(|| {
+            Envelope::from_bytes(envelope)
+                .ok()
+                .map(|parsed| parsed.header.sender)
+        })
+        .map(|sender| key.tag(sender))
+        .unwrap_or_default()
+}
+
+/// Rebuilds `group_messages` with keyed sender tags and sealed sender values.
+///
+/// The row count is verified inside the transaction. Triggers are recreated by
+/// the caller after this returns; dropping the legacy table drops the old ones.
+fn migrate_group_messages_to_sender_tags(
+    connection: &Connection,
+    key: &SenderTagKey,
+) -> Result<(), StoreError> {
+    let has_tag = has_column(connection, "group_messages", "sender_tag")?;
+    let has_sealed = has_column(connection, "group_messages", "sender_sealed")?;
+    let has_raw = has_column(connection, "group_messages", "sender_id")?;
+    if has_tag && has_sealed && !has_raw {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    let before: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM group_messages", [], |row| row.get(0))?;
+    for index in [
+        "group_messages_created_at",
+        "group_messages_group_sender",
+        "group_messages_client_message_id",
+    ] {
+        transaction.execute(&format!("DROP INDEX IF EXISTS {index}"), [])?;
+    }
+    transaction.execute_batch(
+        r#"
+        ALTER TABLE group_messages RENAME TO group_messages_legacy;
+        CREATE TABLE group_messages (
+            group_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            sender_tag TEXT NOT NULL,
+            sender_sealed BLOB NOT NULL,
+            epoch INTEGER NOT NULL,
+            ciphertext BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'application'
+                CHECK (kind IN ('application', 'commit', 'proposal', 'welcome')),
+            recipient_id TEXT
+                CHECK (recipient_id IS NULL OR (
+                    length(recipient_id) = 32
+                    AND recipient_id NOT GLOB '*[^0-9a-f]*'
+                )),
+            client_message_id TEXT
+                CHECK (client_message_id IS NULL OR (
+                    length(client_message_id) BETWEEN 1 AND 64
+                    AND client_message_id NOT GLOB '*[^0-9a-f]*'
+                )),
+            PRIMARY KEY (group_id, seq)
+        ) STRICT;
+        "#,
+    )?;
+    {
+        let mut statement = transaction.prepare(
+            "SELECT group_id, seq, sender_id, epoch, ciphertext, created_at, kind,
+                    recipient_id, client_message_id
+             FROM group_messages_legacy",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                group_id,
+                seq,
+                sender_id,
+                epoch,
+                ciphertext,
+                created_at,
+                kind,
+                recipient_id,
+                client_message_id,
+            ) = row?;
+            let sender = sender_id.parse::<SynaId>().ok();
+            let sender_tag = sender.map_or_else(String::new, |id| key.tag(id));
+            let sender_sealed = sender
+                .map(|id| key.seal(id))
+                .transpose()?
+                .unwrap_or_default();
+            transaction.execute(
+                "INSERT INTO group_messages
+                    (group_id, seq, sender_tag, sender_sealed, epoch, ciphertext,
+                     created_at, kind, recipient_id, client_message_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    group_id,
+                    seq,
+                    sender_tag,
+                    sender_sealed,
+                    epoch,
+                    ciphertext,
+                    created_at,
+                    kind,
+                    recipient_id,
+                    client_message_id
+                ],
+            )?;
+        }
+    }
+    let after: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM group_messages", [], |row| row.get(0))?;
+    if before != after {
+        return Err(StoreError::SenderTagMigrationMismatch);
+    }
+    transaction.execute_batch("DROP TABLE group_messages_legacy;")?;
+    // Rebuild the per-sender counter table under the tag column. The counters
+    // are repopulated from the migrated rows by the forced rebuild.
+    transaction.execute_batch(
+        r#"
+        DROP TABLE IF EXISTS group_log_sender_usage;
+        CREATE TABLE group_log_sender_usage (
+            group_id TEXT NOT NULL,
+            sender_tag TEXT NOT NULL,
+            rows INTEGER NOT NULL DEFAULT 0 CHECK (rows >= 0),
+            bytes INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+            PRIMARY KEY (group_id, sender_tag)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS group_messages_created_at
+            ON group_messages (created_at);
+        CREATE INDEX IF NOT EXISTS group_messages_group_sender
+            ON group_messages (group_id, sender_tag);
+        "#,
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Rebuilds the group retry index so idempotency is scoped to the sender tag.
 fn migrate_group_message_idempotency(connection: &Connection) -> Result<(), StoreError> {
     let version: Option<Vec<u8>> = connection
         .query_row(
@@ -1928,7 +2298,7 @@ fn migrate_group_message_idempotency(connection: &Connection) -> Result<(), Stor
     transaction.execute("DROP INDEX IF EXISTS group_messages_client_message_id", [])?;
     transaction.execute(
         "CREATE UNIQUE INDEX group_messages_client_message_id
-         ON group_messages (group_id, sender_id, client_message_id)
+         ON group_messages (group_id, sender_tag, client_message_id)
          WHERE client_message_id IS NOT NULL",
         [],
     )?;
@@ -4281,13 +4651,19 @@ pub(crate) fn identity_avatar_visible(
     if shared_group != 0 {
         return Ok(true);
     }
+    let sender_tag_key = load_sender_tag_key(connection)?;
     let exchanged: i64 = connection.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM envelopes
-             WHERE (mailbox_id = ?1 AND sender = ?2)
-                OR (mailbox_id = ?2 AND sender = ?1)
+             WHERE (mailbox_id = ?1 AND sender_tag = ?2)
+                OR (mailbox_id = ?3 AND sender_tag = ?4)
          )",
-        params![viewer.to_hex(), owner.to_hex()],
+        params![
+            viewer.to_hex(),
+            sender_tag_key.tag(owner),
+            owner.to_hex(),
+            sender_tag_key.tag(viewer)
+        ],
         |row| row.get(0),
     )?;
     Ok(exchanged != 0)
@@ -4735,6 +5111,14 @@ pub(crate) fn delete_identity(
     // The group precondition normally leaves nothing here, but keep the
     // cleanup so a concurrent or legacy mirror cannot retain a stale row.
     transaction.execute("DELETE FROM group_members WHERE syna_id = ?1", params![id])?;
+    // Group message bytes are accounted under the keyed sender tag. Remove the
+    // deleted identity's ledger row without keeping a tag-to-ID mapping.
+    if let Ok(sender_tag_key) = load_sender_tag_key(&transaction) {
+        transaction.execute(
+            "DELETE FROM storage_sender_ledger WHERE sender_tag = ?1",
+            params![sender_tag_key.tag(syna_id)],
+        )?;
+    }
     // Group invites are owned by the group owner, who cannot be deleted while
     // the group exists; drop any historical rows created before a transfer.
     transaction.execute(
@@ -5290,7 +5674,7 @@ pub(crate) fn list_server_members(
 
 /// Queues an envelope and returns its per-mailbox sequence.
 ///
-/// Idempotency is scoped to `(mailbox_id, sender, envelope_id)`. A retry from
+/// Idempotency is scoped to `(mailbox_id, sender_tag, envelope_id)`. A retry from
 /// the same sender with identical envelope bytes wins over quota checks so that
 /// it can always recover its original sequence. The idempotency key bytes count
 /// toward the mailbox byte quota.
@@ -5329,6 +5713,7 @@ fn send_with_limits(
         return Err(StoreError::EnvelopeIdInvalid);
     }
     let expires_at = now_ms.saturating_add(ENVELOPE_TTL_MS);
+    let sender_tag = load_sender_tag_key(connection)?.tag(sender);
     sweep_expired_envelopes(connection, now_ms)?;
     let transaction = connection.transaction()?;
     let exists: i64 = transaction.query_row(
@@ -5339,12 +5724,11 @@ fn send_with_limits(
     if exists == 0 {
         return Err(StoreError::NotFound);
     }
-    let sender_hex = sender.to_hex();
     let existing: Option<(i64, Vec<u8>)> = transaction
         .query_row(
             "SELECT seq, envelope FROM envelopes
-             WHERE mailbox_id = ?1 AND sender = ?2 AND envelope_id = ?3",
-            params![mailbox_id.to_hex(), sender_hex, envelope_id],
+             WHERE mailbox_id = ?1 AND sender_tag = ?2 AND envelope_id = ?3",
+            params![mailbox_id.to_hex(), sender_tag, envelope_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -5376,13 +5760,13 @@ fn send_with_limits(
     )?;
     transaction.execute(
         "INSERT INTO envelopes
-            (mailbox_id, seq, envelope_id, sender, envelope, received_at, expires_at)
+            (mailbox_id, seq, envelope_id, sender_tag, envelope, received_at, expires_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             mailbox_id.to_hex(),
             next_seq,
             envelope_id,
-            sender_hex,
+            sender_tag,
             envelope,
             now_ms as i64,
             expires_at as i64
@@ -5405,16 +5789,12 @@ pub(crate) fn envelope_seq(
     envelope_id: &str,
     now_ms: u64,
 ) -> Result<Option<u64>, StoreError> {
+    let sender_tag = load_sender_tag_key(connection)?.tag(sender);
     let seq: Option<i64> = connection
         .query_row(
             "SELECT seq FROM envelopes
-             WHERE mailbox_id = ?1 AND sender = ?2 AND envelope_id = ?3 AND expires_at > ?4",
-            params![
-                mailbox_id.to_hex(),
-                sender.to_hex(),
-                envelope_id,
-                now_ms as i64
-            ],
+             WHERE mailbox_id = ?1 AND sender_tag = ?2 AND envelope_id = ?3 AND expires_at > ?4",
+            params![mailbox_id.to_hex(), sender_tag, envelope_id, now_ms as i64],
             |row| row.get(0),
         )
         .optional()?;
@@ -5601,18 +5981,22 @@ pub(crate) fn configure_identity_storage_limit(
 }
 
 /// Returns the current aggregate ledger value for one identity.
+///
+/// Group message bytes are held under the caller's sender tag in the separate
+/// ledger, so both totals are summed without storing the Syna ID beside a group
+/// row.
 pub(crate) fn identity_storage_used(
     connection: &Connection,
     syna_id: SynaId,
 ) -> Result<u64, StoreError> {
-    let used: i64 = connection
-        .query_row(
-            "SELECT COALESCE(used_bytes, 0) FROM storage_ledger WHERE syna_id = ?1",
-            params![syna_id.to_hex()],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
+    let sender_tag = load_sender_tag_key(connection)?.tag(syna_id);
+    let used: i64 = connection.query_row(
+        "SELECT COALESCE((SELECT used_bytes FROM storage_ledger WHERE syna_id = ?1), 0)
+                  + COALESCE((SELECT used_bytes FROM storage_sender_ledger
+                              WHERE sender_tag = ?2), 0)",
+        params![syna_id.to_hex(), sender_tag],
+        |row| row.get(0),
+    )?;
     Ok(u64::try_from(used).unwrap_or(u64::MAX))
 }
 
@@ -7433,6 +7817,8 @@ pub(crate) fn append_group_message(
         return Err(StoreError::MlsMessageTooLarge);
     }
     let group_id = message.group_id.to_hex();
+    let sender_tag_key = load_sender_tag_key(connection)?;
+    let sender_tag = sender_tag_key.tag(message.sender);
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let next: Option<i64> = transaction
         .query_row(
@@ -7450,8 +7836,8 @@ pub(crate) fn append_group_message(
             .query_row(
                 "SELECT seq, epoch, kind, recipient_id, ciphertext
                  FROM group_messages
-                 WHERE group_id = ?1 AND sender_id = ?2 AND client_message_id = ?3",
-                params![group_id, message.sender.to_hex(), client_message_id],
+                 WHERE group_id = ?1 AND sender_tag = ?2 AND client_message_id = ?3",
+                params![group_id, sender_tag, client_message_id],
                 |row| {
                     Ok(ExistingGroupMessage {
                         seq: row.get(0)?,
@@ -7504,12 +7890,11 @@ pub(crate) fn append_group_message(
     }
     // One sender cannot occupy the whole log. The remainder stays available to
     // every other member, and an owner can purge rows to recover a full log.
-    let sender_id = message.sender.to_hex();
     let (sender_rows, sender_bytes): (i64, i64) = transaction
         .query_row(
             "SELECT rows, bytes FROM group_log_sender_usage
-             WHERE group_id = ?1 AND sender_id = ?2",
-            params![group_id, sender_id],
+             WHERE group_id = ?1 AND sender_tag = ?2",
+            params![group_id, sender_tag],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?
@@ -7524,17 +7909,19 @@ pub(crate) fn append_group_message(
         transaction.commit()?;
         return Err(StoreError::GroupSenderQuota);
     }
+    let sender_sealed = sender_tag_key.seal(message.sender)?;
     let seq = u64::try_from(next).map_err(|_| StoreError::Conflict)?;
     let following = next.checked_add(1).ok_or(StoreError::Conflict)?;
     transaction.execute(
         "INSERT INTO group_messages
-            (group_id, seq, sender_id, epoch, ciphertext, created_at, kind,
+            (group_id, seq, sender_tag, sender_sealed, epoch, ciphertext, created_at, kind,
              recipient_id, client_message_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             group_id,
             next,
-            message.sender.to_hex(),
+            sender_tag,
+            sender_sealed,
             i64::try_from(message.epoch).unwrap_or(i64::MAX),
             message.ciphertext,
             message.now_ms as i64,
@@ -7697,10 +8084,11 @@ pub(crate) fn group_messages_bounded(
     } else {
         "AND kind = 'welcome' AND recipient_id = ?4"
     };
+    let sender_tag_key = load_sender_tag_key(connection)?;
     let sql = format!(
-        "SELECT seq, sender_id, epoch, ciphertext, created_at, kind, recipient_id
+        "SELECT seq, sender_sealed, epoch, ciphertext, created_at, kind, recipient_id
          FROM (
-             SELECT seq, sender_id, epoch, ciphertext, created_at, kind, recipient_id,
+             SELECT seq, sender_sealed, epoch, ciphertext, created_at, kind, recipient_id,
                     SUM(length(ciphertext)) OVER (ORDER BY seq ASC) AS running_bytes
              FROM group_messages
              WHERE group_id = ?1 AND seq > ?2 {filter}
@@ -7718,20 +8106,34 @@ pub(crate) fn group_messages_bounded(
             i64::try_from(max_bytes).unwrap_or(i64::MAX)
         ],
         |row| {
-            Ok(StoredGroupMessage {
-                seq: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
-                sender_id: row.get(1)?,
-                epoch: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
-                ciphertext: row.get(3)?,
-                created_at: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
-                kind: row.get(5)?,
-                recipient_id: row.get(6)?,
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
         },
     )?;
     let mut messages = Vec::new();
     for row in rows {
-        messages.push(row?);
+        let (seq, sealed, epoch, ciphertext, created_at, kind, recipient_id) = row?;
+        let sender_id = if sealed.is_empty() {
+            String::new()
+        } else {
+            sender_tag_key.open(&sealed)?.to_hex()
+        };
+        messages.push(StoredGroupMessage {
+            seq: u64::try_from(seq).unwrap_or(0),
+            sender_id,
+            epoch: u64::try_from(epoch).unwrap_or(0),
+            ciphertext,
+            created_at: u64::try_from(created_at).unwrap_or(0),
+            kind,
+            recipient_id,
+        });
     }
     Ok(messages)
 }
@@ -8114,13 +8516,14 @@ mod tests {
         connection
             .execute(
                 "INSERT INTO group_messages
-                    (group_id, seq, sender_id, epoch, ciphertext, created_at, kind,
-                     recipient_id, client_message_id)
-                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, NULL)",
+                    (group_id, seq, sender_tag, sender_sealed, epoch, ciphertext,
+                     created_at, kind, recipient_id, client_message_id)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, NULL)",
                 params![
                     group_id.to_hex(),
                     seq,
                     "11".repeat(16),
+                    Vec::<u8>::new(),
                     b"ciphertext".as_slice(),
                     created_at,
                     kind,
@@ -9540,17 +9943,20 @@ mod tests {
             )
             .unwrap();
         {
+            let owner_tag = load_sender_tag_key(&connection).unwrap().tag(owner);
             let transaction = connection.transaction().unwrap();
             for seq in 1..=MAX_GROUP_MESSAGES_PER_SENDER {
                 transaction
                     .execute(
                         "INSERT INTO group_messages
-                            (group_id, seq, sender_id, epoch, ciphertext, created_at, kind)
-                         VALUES (?1, ?2, ?3, 0, ?4, ?5, 'application')",
+                            (group_id, seq, sender_tag, sender_sealed, epoch, ciphertext,
+                             created_at, kind)
+                         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 'application')",
                         params![
                             group_id.to_hex(),
                             seq,
-                            owner.to_hex(),
+                            owner_tag,
+                            Vec::<u8>::new(),
                             b"tiny".as_slice(),
                             now as i64
                         ],
@@ -9637,6 +10043,7 @@ mod tests {
             )
             .unwrap();
         {
+            let sender_tag_key = load_sender_tag_key(&connection).unwrap();
             let transaction = connection.transaction().unwrap();
             for seq in 1..=MAX_GROUP_MESSAGES {
                 let sender = if seq % 2 == 0 {
@@ -9647,12 +10054,14 @@ mod tests {
                 transaction
                     .execute(
                         "INSERT INTO group_messages
-                            (group_id, seq, sender_id, epoch, ciphertext, created_at, kind)
-                         VALUES (?1, ?2, ?3, 0, ?4, ?5, 'application')",
+                            (group_id, seq, sender_tag, sender_sealed, epoch, ciphertext,
+                             created_at, kind)
+                         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 'application')",
                         params![
                             group_id.to_hex(),
                             seq,
-                            sender.to_hex(),
+                            sender_tag_key.tag(sender),
+                            Vec::<u8>::new(),
                             b"tiny".as_slice(),
                             now as i64
                         ],
@@ -10854,8 +11263,11 @@ mod tests {
         let owner_counters: (i64, i64) = connection
             .query_row(
                 "SELECT rows, bytes FROM group_log_sender_usage
-                 WHERE group_id = ?1 AND sender_id = ?2",
-                params![group_id.to_hex(), owner.to_hex()],
+                 WHERE group_id = ?1 AND sender_tag = ?2",
+                params![
+                    group_id.to_hex(),
+                    load_sender_tag_key(&connection).unwrap().tag(owner)
+                ],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
@@ -11000,8 +11412,11 @@ mod tests {
         let sender_counters: (i64, i64) = connection
             .query_row(
                 "SELECT rows, bytes FROM group_log_sender_usage
-                 WHERE group_id = ?1 AND sender_id = ?2",
-                params![group_id.to_hex(), sender.to_hex()],
+                 WHERE group_id = ?1 AND sender_tag = ?2",
+                params![
+                    group_id.to_hex(),
+                    load_sender_tag_key(&connection).unwrap().tag(sender)
+                ],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
@@ -11499,6 +11914,345 @@ mod tests {
             assert_eq!(appended.seq, seq);
             assert!(!appended.duplicate);
         }
+    }
+    #[test]
+    fn sender_columns_hold_keyed_tags_not_syna_ids() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xC1; 16]);
+        let member = SynaId::from_bytes([0xC2; 16]);
+        let group_id = GroupId::from_bytes([0xC3; 16]);
+        let now = 1_000_u64;
+        register(&mut connection, owner, b"owner", "owner", now).unwrap();
+        register(&mut connection, member, b"member", "member", now).unwrap();
+        send(&mut connection, member, owner, "aa", b"envelope", now).unwrap();
+        test_group(&mut connection, owner, group_id, now);
+        append_group_message(
+            &mut connection,
+            NewGroupMessage {
+                group_id,
+                sender: owner,
+                epoch: 0,
+                ciphertext: b"sealed group body",
+                kind: "application",
+                recipient_id: None,
+                client_message_id: None,
+                now_ms: now,
+            },
+            0,
+        )
+        .unwrap();
+
+        let key = load_sender_tag_key(&connection).unwrap();
+        let owner_tag = key.tag(owner);
+
+        let envelope_tag: String = connection
+            .query_row("SELECT sender_tag FROM envelopes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(envelope_tag, owner_tag);
+        assert_ne!(envelope_tag, owner.to_hex());
+
+        let (group_tag, sealed): (String, Vec<u8>) = connection
+            .query_row(
+                "SELECT sender_tag, sender_sealed FROM group_messages",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(group_tag, owner_tag);
+        assert_ne!(group_tag, owner.to_hex());
+        assert_eq!(key.open(&sealed).unwrap(), owner);
+        assert!(!hex(&sealed).contains(&owner_tag));
+        assert!(!hex(&sealed).contains(&owner.to_hex()));
+        // A different sender gets an unrelated tag.
+        assert_ne!(key.tag(member), owner_tag);
+        // The group quota ledger uses the same tag and a separate store ledger
+        // accounts the same bytes without the Syna ID.
+        let usage_tag: String = connection
+            .query_row("SELECT sender_tag FROM group_log_sender_usage", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(usage_tag, owner_tag);
+        assert_eq!(identity_storage_used(&connection, owner).unwrap(), 17);
+    }
+
+    #[test]
+    fn sender_tag_migration_backfills_and_removes_the_raw_columns() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy-sender.db");
+        let path = path.to_str().unwrap();
+        let sender = SynaId::from_bytes([0xD1; 16]);
+        let mailbox = SynaId::from_bytes([0xD2; 16]);
+        let group_id = GroupId::from_bytes([0xD3; 16]);
+        {
+            let legacy = Connection::open(path).unwrap();
+            legacy
+                .execute_batch(
+                    r#"
+                    CREATE TABLE mailboxes (
+                        syna_id TEXT PRIMARY KEY,
+                        next_seq INTEGER NOT NULL DEFAULT 1
+                    ) STRICT;
+                    CREATE TABLE envelopes (
+                        mailbox_id TEXT NOT NULL,
+                        seq INTEGER NOT NULL,
+                        envelope_id TEXT NOT NULL,
+                        sender TEXT NOT NULL DEFAULT '',
+                        envelope BLOB NOT NULL,
+                        received_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        PRIMARY KEY (mailbox_id, seq)
+                    ) STRICT;
+                    CREATE TABLE group_messages (
+                        group_id TEXT NOT NULL,
+                        seq INTEGER NOT NULL,
+                        sender_id TEXT NOT NULL,
+                        epoch INTEGER NOT NULL,
+                        ciphertext BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        kind TEXT NOT NULL DEFAULT 'application',
+                        recipient_id TEXT,
+                        client_message_id TEXT,
+                        PRIMARY KEY (group_id, seq)
+                    ) STRICT;
+                    CREATE TABLE group_log_sender_usage (
+                        group_id TEXT NOT NULL,
+                        sender_id TEXT NOT NULL,
+                        rows INTEGER NOT NULL DEFAULT 0,
+                        bytes INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (group_id, sender_id)
+                    ) STRICT;
+                    "#,
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO mailboxes (syna_id, next_seq) VALUES (?1, 2)",
+                    params![mailbox.to_hex()],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO envelopes
+                        (mailbox_id, seq, envelope_id, sender, envelope, received_at, expires_at)
+                     VALUES (?1, 1, 'legacy', ?2, ?3, 1, 9999999)",
+                    params![mailbox.to_hex(), sender.to_hex(), b"body".as_slice()],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO group_messages
+                        (group_id, seq, sender_id, epoch, ciphertext, created_at, kind)
+                     VALUES (?1, 1, ?2, 0, ?3, 1, 'application')",
+                    params![group_id.to_hex(), sender.to_hex(), b"ciphertext".as_slice()],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO group_log_sender_usage (group_id, sender_id, rows, bytes)
+                     VALUES (?1, ?2, 1, 10)",
+                    params![group_id.to_hex(), sender.to_hex()],
+                )
+                .unwrap();
+        }
+
+        let connection = open(path).unwrap();
+        let key = load_sender_tag_key(&connection).unwrap();
+        let tag = key.tag(sender);
+        let envelope_tag: String = connection
+            .query_row("SELECT sender_tag FROM envelopes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(envelope_tag, tag);
+        assert!(!has_column(&connection, "envelopes", "sender").unwrap());
+        assert!(!has_column(&connection, "group_messages", "sender_id").unwrap());
+        assert!(!has_column(&connection, "group_log_sender_usage", "sender_id").unwrap());
+        let (group_tag, sealed, usage_tag): (String, Vec<u8>, String) = connection
+            .query_row(
+                "SELECT m.sender_tag, m.sender_sealed, u.sender_tag
+                 FROM group_messages m JOIN group_log_sender_usage u USING (group_id)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(group_tag, tag);
+        assert_eq!(usage_tag, tag);
+        assert_eq!(key.open(&sealed).unwrap(), sender);
+        let raw_key: Vec<u8> = connection
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'sender_tag_key'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw_key.len(), 32);
+        // Reopening an already-migrated database is idempotent.
+        drop(connection);
+        let reopened = open(path).unwrap();
+        assert_eq!(
+            reopened
+                .query_row("SELECT sender_tag FROM envelopes", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            tag
+        );
+    }
+
+    #[test]
+    fn sender_tag_migration_rolls_back_on_a_bad_legacy_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("broken-legacy-sender.db");
+        let path = path.to_str().unwrap();
+        {
+            let legacy = Connection::open(path).unwrap();
+            legacy
+                .execute_batch(
+                    r#"
+                    CREATE TABLE envelopes (
+                        mailbox_id TEXT,
+                        seq INTEGER,
+                        envelope_id TEXT,
+                        sender TEXT NOT NULL DEFAULT '',
+                        envelope BLOB NOT NULL,
+                        received_at INTEGER NOT NULL
+                    );
+                    "#,
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO envelopes
+                        (mailbox_id, seq, envelope_id, sender, envelope, received_at)
+                     VALUES ('ok', 1, 'one', 'aa', X'01', 1)",
+                    [],
+                )
+                .unwrap();
+            // A NULL mailbox violates the new NOT NULL column during backfill.
+            legacy
+                .execute(
+                    "INSERT INTO envelopes
+                        (mailbox_id, seq, envelope_id, sender, envelope, received_at)
+                     VALUES (NULL, 2, 'two', 'aa', X'02', 1)",
+                    [],
+                )
+                .unwrap();
+        }
+        assert!(
+            open(path).is_err(),
+            "a bad legacy row must abort the upgrade"
+        );
+        // The whole transaction rolled back: the raw table and both rows remain
+        // and the tag column was never committed.
+        let connection = Connection::open(path).unwrap();
+        assert!(has_column(&connection, "envelopes", "sender").unwrap());
+        assert!(!has_column(&connection, "envelopes", "sender_tag").unwrap());
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM envelopes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
+        let marker: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'sender_tag_schema'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(marker.is_none());
+    }
+
+    #[test]
+    fn a_tagged_database_without_its_key_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lost-key.db");
+        let path = path.to_str().unwrap();
+        {
+            let connection = open(path).unwrap();
+            connection
+                .execute("DELETE FROM server_meta WHERE key = 'sender_tag_key'", [])
+                .unwrap();
+        }
+        assert!(matches!(open(path), Err(StoreError::SenderTagKeyMissing)));
+    }
+
+    #[test]
+    fn a_newer_sender_tag_schema_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("newer-sender.db");
+        let path = path.to_str().unwrap();
+        {
+            let connection = open(path).unwrap();
+            write_server_meta(&connection, SENDER_TAG_SCHEMA_META, b"2").unwrap();
+        }
+        assert!(matches!(open(path), Err(StoreError::SenderTagDowngrade)));
+    }
+
+    #[test]
+    fn identity_deletion_removes_the_sender_storage_ledger_row() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xE1; 16]);
+        let member = SynaId::from_bytes([0xE2; 16]);
+        let group_id = GroupId::from_bytes([0xE3; 16]);
+        let now = 1_000_u64;
+        register(&mut connection, owner, b"owner", "owner", now).unwrap();
+        register(&mut connection, member, b"member", "member", now).unwrap();
+        let membership = GroupMembership::new(
+            group_id,
+            "Delete",
+            0,
+            vec![
+                GroupMember::new(owner, GroupRole::Owner, now),
+                GroupMember::new(member, GroupRole::Member, now),
+            ],
+            now,
+            now,
+            0,
+        )
+        .unwrap();
+        insert_group(
+            &mut connection,
+            &membership,
+            b"state",
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        append_group_message(
+            &mut connection,
+            NewGroupMessage {
+                group_id,
+                sender: member,
+                epoch: 0,
+                ciphertext: b"member ciphertext",
+                kind: "application",
+                recipient_id: None,
+                client_message_id: None,
+                now_ms: now,
+            },
+            0,
+        )
+        .unwrap();
+        let member_tag = load_sender_tag_key(&connection).unwrap().tag(member);
+        assert_eq!(identity_storage_used(&connection, member).unwrap(), 17);
+        // Simulate the member having left the group; deletion then removes the
+        // quota row without retaining a tag-to-ID mapping.
+        connection
+            .execute(
+                "DELETE FROM group_members WHERE syna_id = ?1",
+                params![member.to_hex()],
+            )
+            .unwrap();
+        delete_identity(&mut connection, member, &[0xAA_u8; 32], now + 1).unwrap();
+        let remaining: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM storage_sender_ledger WHERE sender_tag = ?1",
+                params![member_tag],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 }
 

@@ -73,8 +73,13 @@ tell the checklist where the first hours should go.
   per-boot redacted labels instead of raw IDs, the executable scrubs 32+ hex
   runs at the stderr boundary, and owner-audit retention is 30–90 days by time
   as well as 10k rows. `source_ip_hash` is a target-schema column (not shipped);
-  the sanctioned derivation is a per-boot, truncated fingerprint. Sender
-  linkage at rest (MET-03) is unchanged.
+  the sanctioned derivation is a per-boot, truncated fingerprint.
+  **Update (2026-12-12, MET-03):** envelope and group *index* columns now hold
+  per-relay keyed sender tags (plus a non-indexed sealed value for the group
+  fetch field), so a partial dump or query view without `server_meta` cannot
+  name a sender. The 1:1 envelope body still carries the plaintext sender
+  header until MET-13, and a dump including `server_meta.sender_tag_key` can
+  recompute tags.
 - Group name/avatar and a plaintext `group_members` mirror are relay-visible;
   MLS plus server fan-out cannot hide the roster. See MET-08/MET-09.
 - Existing useful primitives: 512 B–1 MB padding, signed epoch chain with
@@ -359,7 +364,7 @@ at rest**, and **traffic shape**—not key substitution.
   chat-list composables still read the fully hydrated in-memory state, and the
   real SQLite migration plus a raw copied-file read need the instrumented
   device test, so this control is `implemented`, not `verified`.
-- [ ] **MET-03 Remove sender linkage from relay indexes.** Envelope and group
+- [x] **MET-03 Remove sender linkage from relay indexes.** Envelope and group
   rows index the stable sender (`envelopes.sender`, `group_messages.sender_id`,
   `group_log_sender_usage`) for idempotency and quota. Replace the *indexing*
   with a per-relay keyed tag so a leaked table dump without `server_meta` does
@@ -373,6 +378,15 @@ at rest**, and **traffic shape**—not key substitution.
   fix is MET-13; MET-03 only reduces what a partial dump or a query-time
   operator view exposes. Do not claim "the relay cannot see who sent what"
   before MET-13 ships.
+  **Implemented (2026-12-12):** `sender_tag` columns hold a 128-bit
+  `HMAC-SHA256` tag under `server_meta.sender_tag_key`; the group fetch field is
+  served from a non-indexed AES-GCM `sender_sealed` value; `storage_sender_ledger`
+  keeps group quota separate. The one-transaction migration backfills legacy
+  rows, verifies counts, rolls back on failure, refuses a newer generation, and
+  fails closed if the key is lost. A partial dump/query view cannot map a row to
+  a Syna ID without `server_meta`; a dump that includes the key can recompute
+  tags, and `envelopes.envelope` still carries the sender until MET-13, so the
+  control stays `implemented`, not `verified`.
 - [ ] **MET-13 Recipient-encrypted envelope headers.** The 1:1 header
   (sender, kind, message id, ratchet public key) is canonical CBOR in the clear
   inside the stored envelope so the relay can route and the recipient can

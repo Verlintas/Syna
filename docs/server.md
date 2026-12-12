@@ -175,11 +175,14 @@ parameters and no rehash-on-verify path.
 
 **Subpoena and disclosure surface.** A server operator who receives a legal
 request can disclose, at most: registration identities and public keys, display
-names, group names and rosters, delivery metadata (sender/recipient mailbox,
-message sizes, timestamps, sequence numbers), attachment/blob metadata, avatar
-images, invite and ban records, the owner audit rows above, and any access logs
-their own deployment enabled. Message bodies, attachment bytes, MLS group
-ciphertext, and private keys are ciphertext or absent. Application logs do not
+names, group names and rosters, delivery metadata (the 1:1 envelope body's
+plaintext sender header, recipient mailbox, message sizes, timestamps, sequence
+numbers), attachment/blob metadata, avatar images, invite and ban records, the
+owner audit rows above, and any access logs their own deployment enabled. Group
+message rows expose the sender only through the keyed `sender_tag` and sealed
+`sender_sealed` value, and the relay must hold `server_meta.sender_tag_key` to
+name a sender. Message bodies, attachment bytes, MLS group ciphertext, and
+private keys are ciphertext or absent. Application logs do not
 add a second copy of the social graph: they carry per-boot labels and no stable
 identifiers, and the relay does not log endpoint URLs, tokens, or IP addresses.
 Backups contain the database, blobs, avatars, and TLS/server keys; operators
@@ -197,6 +200,35 @@ only need a recent Welcome; older Welcome rows can expire too. This is bounded
 relay history, not server-side burn erasure: it does not recall ciphertext
 already delivered to clients, and backups may still contain older rows.
 
+**Sender index minimization (MET-03).** Relay indexes never store a raw sender
+Syna ID. `envelopes.sender_tag`, `group_messages.sender_tag`, and
+`group_log_sender_usage.sender_tag` hold a 128-bit truncated
+`HMAC-SHA256(sender-index-tag-key, "sender\0" || syna_id)`. The per-relay key
+is one random 32-byte `server_meta.sender_tag_key` row created on first open;
+the tag key and a separately derived AES-256-GCM sealing key are never derived
+from a client value. Envelope idempotency is `(mailbox_id, sender_tag,
+envelope_id)` and group retry IDs are `(group_id, sender_tag,
+client_message_id)`, so deduplication and the per-sender quota still work. The
+group fetch response must keep returning the raw `sender_id` to wire-compatible
+clients, so each group row also stores `sender_sealed` (nonce + AES-256-GCM
+ciphertext of the 16-byte Syna ID) and the relay decrypts it for the response.
+Neither the tag nor the sealed value is an index keyed by the raw ID.
+
+The 1:1 envelope *body* still contains the sender in the plaintext CBOR header
+the recipient must receive, so this is index/linkage minimization, not sender
+hiding; the complete fix is MET-13. A partial table dump that excludes
+`server_meta` cannot map a row to a Syna ID, and the same is true of ordinary
+query-time views of the row tables. A dump that includes `server_meta` can
+recompute tags for candidate IDs and decrypt `sender_sealed`; treat
+`server_meta` and backups as key material. An older database is migrated once
+inside one transaction: rows are streamed into the new columns, row counts are
+verified, and any failure rolls the whole migration back. A database written by
+a newer sender-linkage generation is refused (`SenderTagDowngrade`), a
+tag-bearing database whose key was lost fails closed, and older binaries cannot
+read the new schema because the raw columns and counter table are gone. A
+legacy row whose sender cannot be parsed keeps an empty tag, so it remains
+fetchable but cannot match a retry from that sender.
+
 **Group log write quota.** A group keeps at most 10,000 live rows and 256 MiB of
 ciphertext, and one sender may occupy at most 5,000 rows / 128 MiB of that log.
 The per-sender share prevents a single member from denying the log to everyone
@@ -205,31 +237,37 @@ members can still append. A group at the aggregate cap receives
 `409 group_log_full`. `group_log_usage` and `group_log_sender_usage` are
 maintained by SQLite triggers in the same transaction as every insert/delete,
 so an append checks constant-size counters instead of scanning the live log;
-retention sweeps and purges update the same counters. The counters are rebuilt
-once from existing rows when an older database is upgraded. The group owner can
-recover space with `DELETE /v1/groups/{gid}/messages[?up_to_seq=N]`; the
-optional cutoff is inclusive and omitting it purges the whole log. The purge is
-audited, never rewinds `next_group_seq`, and leaves the group state, membership
-mirror, and clients' local history intact. The retention sweep still removes
-expired rows automatically.
+retention sweeps and purges update the same counters. The per-sender counter is
+keyed by `sender_tag`, never by the Syna ID. The counters are rebuilt once from
+existing rows when an older database is upgraded. The group owner can recover
+space with `DELETE /v1/groups/{gid}/messages[?up_to_seq=N]`; the optional cutoff
+is inclusive and omitting it purges the whole log. The purge is audited, never
+rewinds `next_group_seq`, and leaves the group state, membership mirror, and
+clients' local history intact. The retention sweep still removes expired rows
+automatically.
 
 **Aggregate storage ledger and disk watermark.** `storage_ledger` tracks durable bytes
-per identity across queued envelopes (recipient), group-log ciphertext (sender), blobs,
-avatars (uploader), and MLS KeyPackages. SQLite triggers update the ledger in the same
-statement as every insert/delete and abort the write with `507 storage_quota_exceeded`
-when `SYNA_IDENTITY_STORAGE_BYTES` (default 4 GiB) would be exceeded. Per-resource caps
-still apply first. This prevents multiplying the mailbox/group/blob/avatar caps across
-many resources. `SYNA_MIN_FREE_DISK_BYTES` (default 1 GiB) is a live filesystem
-watermark checked before envelope, group-log, blob, avatar, and KeyPackage writes; below
-it the relay returns `507 relay_storage_full`. The executable runs a bounded maintenance
-pass every five minutes (and immediately at startup) that sweeps expired envelopes, group
-ciphertext, blob rows/files, KeyPackages, pending avatars, old invites, and decided group
-join requests. Each class is limited per pass, so a large backlog drains gradually. The
-same pass scans the configured blob and avatar directories for at most 4,096 entries with
-no matching database row and an mtime at least 24 hours old, which collects crash-orphaned
-files without racing an in-progress upload. Symlinks are skipped and a blob candidate is
-rechecked under its per-blob write lock before removal. The ledger is rebuilt once when an
-older database is upgraded and then kept current by triggers.
+per identity across queued envelopes (recipient), blobs, avatars (uploader), and MLS
+KeyPackages. Group-log ciphertext is charged by sender tag in the separate
+`storage_sender_ledger`, and `identity_storage_used` sums both ledgers, so a
+group row never needs a Syna ID beside it. SQLite triggers update the ledgers in the
+same statement as every insert/delete and abort the write with `507
+storage_quota_exceeded` when `SYNA_IDENTITY_STORAGE_BYTES` (default 4 GiB) would be
+exceeded. Per-resource caps still apply first. This prevents multiplying the
+mailbox/group/blob/avatar caps across many resources. The API preflight sums both
+ledgers; the group trigger enforces the sender-tag portion atomically, while the
+other resources keep their own trigger check. `SYNA_MIN_FREE_DISK_BYTES` (default 1 GiB)
+is a live filesystem watermark checked before envelope, group-log, blob, avatar, and
+KeyPackage writes; below it the relay returns `507 relay_storage_full`. The executable
+runs a bounded maintenance pass every five minutes (and immediately at startup) that
+sweeps expired envelopes, group ciphertext, blob rows/files, KeyPackages, pending
+avatars, old invites, and decided group join requests. Each class is limited per pass,
+so a large backlog drains gradually. The same pass scans the configured blob and avatar
+directories for at most 4,096 entries with no matching database row and an mtime at least
+24 hours old, which collects crash-orphaned files without racing an in-progress upload.
+Symlinks are skipped and a blob candidate is rechecked under its per-blob write lock
+before removal. Both ledgers are rebuilt once when an older database is upgraded and then
+kept current by triggers.
 
 **Blob reservation accounting.** A live reservation is charged at least 4 KiB even when
 the declared ciphertext is smaller, because each reservation consumes a SQLite row,
@@ -922,8 +960,7 @@ CREATE TABLE envelopes (
  envelope_id TEXT PRIMARY KEY,            -- client-supplied 16-byte idempotency key
  mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
  seq INTEGER NOT NULL,
- sender_identity_id TEXT,
- sender_device_id TEXT,
+ sender_tag TEXT NOT NULL,               -- per-relay keyed tag; never the Syna ID (MET-03)
  group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
  group_epoch INTEGER,                     -- mirrored membership epoch, not protocol state
  group_mh BLOB,                          -- optional membership head supplied on send
@@ -931,9 +968,7 @@ CREATE TABLE envelopes (
  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
  delivered_at INTEGER, acked_at INTEGER,
  state TEXT NOT NULL DEFAULT 'queued',
- UNIQUE(mailbox_id, seq),
- FOREIGN KEY(sender_identity_id, sender_device_id)
-   REFERENCES devices(identity_id, device_id) ON DELETE SET NULL
+ UNIQUE(mailbox_id, seq)
 ) STRICT;
 
 CREATE TABLE groups (
@@ -1214,12 +1249,14 @@ progress is not collected.
 (send dedupe 7 days, admin 7 days). Same key with a different body returns
 `409 idempotency_conflict`; the same key and body returns the stored response.
 `envelope_id` is a client-supplied 1..64 lowercase hex key, scoped to
-`(mailbox_id, authenticated sender, envelope_id)`: a retry from the same sender with
+`(mailbox_id, sender_tag, envelope_id)`: a retry from the same sender with
 identical bytes returns the original acceptance (mailbox `seq`), while the same id from a
 different sender is an independent message and both are delivered. The same sender reusing
 an id with different bytes returns `409 envelope_id_conflict`. The stored id counts toward
-the mailbox byte quota. Group retry ids are scoped to `(group_id, sender_id,
+the mailbox byte quota. Group retry ids are scoped to `(group_id, sender_tag,
 client_message_id)`, so one member cannot consume or suppress another member's retry key.
+`sender_tag` is the per-relay keyed tag described in §2; the raw sender is never the
+idempotency key.
 Acks are idempotent by `up_to_seq`; chunk uploads by `X-Syna-Chunk-SHA256`; blob
 completion by `blob_id` and total hash.
 
