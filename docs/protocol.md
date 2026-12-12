@@ -248,10 +248,16 @@ Rules:
 - ML-KEM-768 sizes are fixed by FIPS 203: `ek = 1184` bytes,
   `ciphertext = 1088` bytes, `shared secret = 32` bytes, seed (`d || z`) = 64
   bytes.
-- **Server ordering (not yet implemented, PQ-03).** The shipped relay accepts
-  only v1 bundles and advertises `suites: [1]`; it rejects a v2 upload with
-  `unsupported_version`. Core support alone does not make PQXDH available to
-  clients. See [security-upgrade-checklist.md](security-upgrade-checklist.md).
+- **Server ordering and storage (PQ-03).** The relay accepts, stores, and
+  serves v2 bundles additively; v1 uploads and fetches are byte-for-byte
+  unchanged. A v2 bundle is stored with its PQSPK but **without** inline
+  one-time prekeys: classical and PQ OPKs live only in relay-side claim pools,
+  so a relay rollback that serves the stored bytes verbatim still yields a
+  valid PQSPK-only v2 bundle and can never repeat an OPK. The relay advertises
+  `pqxdh` in `GET /v1/server` because it can now serve v2. Deploy the relay
+  before clients that upload v2; rolling the relay back to a v1-only build
+  leaves stored v2 bytes intact for v2 peers (no downgrade) while v1 peers keep
+  their v1 bundles. See [server.md](server.md) for the API and rollout.
 
 **Rotation and consumption.** The SPK rotates every 7 days; the client should publish a
 fresh signed prekey when the relay reports `spk_rotation_due`, and the relay keeps only the
@@ -267,6 +273,14 @@ return an OPK twice and MUST NOT make a claimed OPK id claimable again. Prekey f
 requires authentication and is rate-limited per requester/target to reduce OPK-draining
 denial of service (Proposed: 3 fetches per pair per day). An unauthenticated fetch is
 rejected with `401 unauthenticated`.
+
+The same rules apply to the v2 PQ-OPK pool: at most 200 unused PQ-OPKs per device, a
+90-day unused TTL, one atomic claim per fetch, and a claim watermark that makes a
+claimed id permanently unclaimable. The client refills the PQ pool with the additive
+`pq_one_time_prekeys` batch (up to 200 per request) and replenishes when
+`remaining_pq_opks` drops below 20 (`pq_replenish`). The PQSPK rotates like the
+classical SPK and is the last resort when the PQ pool is empty; the relay keeps only
+the current PQSPK.
 
 If no OPK exists, the server returns `opk: null` plus `remaining_opks: 0`. SPK-only
 initiation omits DH3/DH4 but MUST include DH5 (the responder identity DH), so
@@ -1916,12 +1930,14 @@ PUT /v1/devices/{device_id}/prekeys
   {"bundle": base64url(PreKeyBundle),
    "nonce": hex64, "signature": hex128,
    "update_kind": "prekey" | "profile", "clear_one_time_prekey": bool,
-   "one_time_prekeys": [base64url(OneTimePreKey), ...]}  ; additive batch
+   "one_time_prekeys": [base64url(OneTimePreKey), ...],       ; additive batch
+   "pq_one_time_prekeys": [base64url(PqOneTimePreKey), ...]}  ; v2 additive batch
   -> 204
 
-GET /v1/keys/{syna_id}[?require_opk=true]
-  -> {"bundle": base64url(PreKeyBundle),   ; at most one OPK
+GET /v1/keys/{syna_id}[?require_opk=true][&require_pq_opk=true]
+  -> {"bundle": base64url(PreKeyBundle),   ; at most one OPK of each kind
       "remaining_opks": n, "replenish": bool,
+      "remaining_pq_opks": n, "pq_replenish": bool,
       "spk_expires_at": u64, "spk_rotation_due": bool}
 
 GET /v1/devices/{device_id}/prekeys/count
@@ -1939,6 +1955,14 @@ and `remaining_opks: 0`; the initiator applies the §3 fail-closed policy, or pa
 `require_opk=true` to receive `409 prekey_unavailable`. Prekey fetch is rate-limited per
 requester/target (Proposed: 3 per pair per day). A lost OPK response loses that OPK; the
 initiator must re-fetch subject to the limit or fail, not downgrade.
+
+A v2 upload uses the same route and body with a v2 `bundle`; the relay also accepts the
+additive `pq_one_time_prekeys` batch (up to 200 canonical `PqOneTimePreKey` values) and
+the PQ-OPK inside `bundle`. The PQ pool follows the same 200-key/90-day/atomic-claim
+rules and reports `remaining_pq_opks` / `pq_replenish`; `require_pq_opk=true` fails
+closed with `409 pq_prekey_unavailable` instead of a PQSPK-only last resort. A relay
+serves v2 whenever the stored bundle is v2 and never rewrites it as v1; a v2 device
+cannot be downgraded to a v1 bundle (`409 prekey_version_rollback`).
 
 **Profiles and avatars.** Avatar upload and fetch use the §8 surface:
 
@@ -2218,6 +2242,8 @@ resurrect deleted ciphertext and metadata, and old backups remain sensitive.
 | 409 | `owner_transfer_invalid` | Server-owner transfer target is self, unknown, deleted, or banned | No |
 | 409 | `transfer_replay` | Server-owner transfer nonce was already used | No |
 | 409 | `prekey_unavailable` | No OPK; SPK-only disallowed or SPK expired | Re-fetch |
+| 409 | `pq_prekey_unavailable` | No PQ-OPK; PQSPK-only last resort disallowed | Re-fetch |
+| 409 | `prekey_version_rollback` | A v2 device tried to publish a v1 bundle | No |
 | 409 | `replay` | Replayed nonce, code, or message | No |
 | 413 | `too_large` | Envelope, header, blob, or batch limit | No |
 | 413 | `avatar_too_large` | Avatar over 2 MiB or over the dimension limit | No |
@@ -2265,7 +2291,8 @@ The three version-like numbers are deliberately independent (also §1.1):
   classic. Suite 2 is parsed only as PQXDH: it is never interpreted with the v1
   key schedule, and a v2 bundle/init is rejected by the classic APIs (see §3.1
   and §4.1). A relay that has not implemented PQ-03 rejects a v2 bundle upload
-  with `unsupported_version`.
+  with `unsupported_version`; a PQ-03 relay accepts it and serves v2 to v2
+  peers without ever rewriting it as v1 (§3.1).
 - An unknown envelope field, unknown nested header field, unknown `MessageBody`
   field, or an unknown `MessageKind` is rejected. There is no "ignore and
   continue" path on the message decoders.

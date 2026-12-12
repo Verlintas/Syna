@@ -16,8 +16,10 @@ use syna_core::crypto;
 use syna_core::envelope::{Envelope, EnvelopeType, Header, RatchetHeader};
 use syna_core::identity::{AvatarRef, Identity, IdentityDoc};
 use syna_core::prekey::{
-    OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
-    PrekeyUpdateTranscript, SignedPreKeyRecord,
+    OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION,
+    PREKEY_BUNDLE_VERSION_V2, PqOneTimePreKey, PqOneTimePreKeyRecord, PqSignedPreKey,
+    PqSignedPreKeyRecord, PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript,
+    SignedPreKeyRecord,
 };
 use syna_core::{MessageId, SynaId};
 use syna_server::api::{AppState, StorageLimits, app};
@@ -108,6 +110,36 @@ struct TestEnv {
 }
 
 async fn test_env(limits: StorageLimits) -> TestEnv {
+    test_env_for(
+        Identity::generate().expect("identity"),
+        limits,
+        |state, identity| {
+            let doc = identity.document("Owner", None, 0, now_ms()).unwrap();
+            let spk =
+                SignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+            let opk = OneTimePreKeyRecord::create(identity, 2).unwrap();
+            PreKeyBundle {
+                version: PREKEY_BUNDLE_VERSION,
+                syna_id: identity.syna_id(),
+                device_id: DEVICE_ID,
+                identity_doc: doc.to_bytes().unwrap(),
+                signed_prekey: spk.public,
+                one_time_prekey: Some(opk.public),
+                server_id: state.server_id(),
+                pq_signed_prekey: None,
+                pq_one_time_prekey: None,
+            }
+        },
+    )
+    .await
+}
+
+/// Registers `identity` with `bundle` (v1 or v2) and returns an authenticated
+/// environment. The bundle is built inside so it can bind `state.server_id()`.
+async fn test_env_for<F>(identity: Identity, limits: StorageLimits, build: F) -> TestEnv
+where
+    F: FnOnce(&Arc<AppState>, &Identity) -> PreKeyBundle,
+{
     let blobs = tempfile::tempdir().expect("blob dir");
     let avatars = tempfile::tempdir().expect("avatar dir");
     let blob_dir = blobs.path().to_path_buf();
@@ -116,21 +148,7 @@ async fn test_env(limits: StorageLimits) -> TestEnv {
         AppState::new_with_dirs_and_limits(":memory:", None, &blob_dir, &avatar_dir, 180, limits)
             .expect("in-memory server"),
     );
-    let identity = Identity::generate().expect("identity");
-    let doc = identity.document("Owner", None, 0, now_ms()).unwrap();
-    let spk = SignedPreKeyRecord::create(&identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
-    let opk = OneTimePreKeyRecord::create(&identity, 2).unwrap();
-    let bundle = PreKeyBundle {
-        version: PREKEY_BUNDLE_VERSION,
-        syna_id: identity.syna_id(),
-        device_id: DEVICE_ID,
-        identity_doc: doc.to_bytes().unwrap(),
-        signed_prekey: spk.public,
-        one_time_prekey: Some(opk.public),
-        server_id: state.server_id(),
-        pq_signed_prekey: None,
-        pq_one_time_prekey: None,
-    };
+    let bundle = build(&state, &identity);
     let bundle_bytes = bundle.to_bytes().unwrap();
     let (_, info, _) = call(&state, request("GET", "/v1/server", None, None)).await;
     let nonce: [u8; 32] = decode_hex(info["nonce"].as_str().unwrap());
@@ -386,6 +404,395 @@ async fn prekey_batch_upload_refills_the_pool() {
     let (status, body) = fetch_bundle_response(&env, &format!("{uri}?require_opk=true")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "prekey_unavailable");
+}
+
+/// Returns a v2 bundle for the env owner, reusing its current SPK and document.
+fn v2_bundle_for(
+    env: &TestEnv,
+    pq_signed: PqSignedPreKey,
+    pq_one_time: Option<PqOneTimePreKey>,
+    one_time: Option<syna_core::prekey::OneTimePreKey>,
+) -> PreKeyBundle {
+    let current = &env.owner.bundle;
+    PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION_V2,
+        syna_id: current.syna_id,
+        device_id: DEVICE_ID,
+        identity_doc: current.identity_doc.clone(),
+        signed_prekey: current.signed_prekey.clone(),
+        one_time_prekey: one_time,
+        server_id: env.state.server_id(),
+        pq_signed_prekey: Some(pq_signed),
+        pq_one_time_prekey: pq_one_time,
+    }
+}
+
+fn decode_bundle_body(body: &Value) -> PreKeyBundle {
+    PreKeyBundle::from_bytes(
+        &URL_SAFE_NO_PAD
+            .decode(body["bundle"].as_str().expect("bundle field"))
+            .expect("base64 bundle"),
+    )
+    .expect("canonical bundle")
+}
+
+#[tokio::test]
+async fn v2_prekey_upload_and_fetch_round_trip() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let pqspk = PqSignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let pqopk = PqOneTimePreKeyRecord::create(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2).unwrap();
+    let v2 = v2_bundle_for(&env, pqspk.public.clone(), Some(pqopk.public.clone()), None);
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v2,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    let uri = format!("/v1/keys/{}", identity.syna_id().to_hex());
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remaining_pq_opks"], 0);
+    assert_eq!(body["pq_replenish"], true);
+    let fetched = decode_bundle_body(&body);
+    assert_eq!(fetched.version, PREKEY_BUNDLE_VERSION_V2);
+    assert!(fetched.is_pqxdh());
+    assert_eq!(fetched.pq_signed_prekey, Some(pqspk.public));
+    assert_eq!(fetched.pq_one_time_prekey, Some(pqopk.public));
+
+    // An exhausted PQ pool still serves v2 with the PQSPK last resort; it is
+    // never downgraded to v1 material.
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fetched = decode_bundle_body(&body);
+    assert_eq!(fetched.version, PREKEY_BUNDLE_VERSION_V2);
+    assert!(fetched.pq_signed_prekey.is_some());
+    assert!(fetched.pq_one_time_prekey.is_none());
+    assert_eq!(body["remaining_pq_opks"], 0);
+
+    let (status, body) = fetch_bundle_response(&env, &format!("{uri}?require_pq_opk=true")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "pq_prekey_unavailable");
+}
+
+#[tokio::test]
+async fn v2_prekey_upload_rejects_bad_pq_signatures_and_bindings() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let pqspk = PqSignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let pqopk = PqOneTimePreKeyRecord::create(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2).unwrap();
+    let valid = v2_bundle_for(&env, pqspk.public.clone(), Some(pqopk.public.clone()), None);
+
+    // A tampered PQSPK public key breaks the identity signature.
+    let mut tampered = valid.clone();
+    tampered.pq_signed_prekey.as_mut().unwrap().public[0] ^= 1;
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &tampered,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+
+    // A tampered PQ-OPK signature is rejected too.
+    let mut tampered = valid.clone();
+    tampered.pq_one_time_prekey.as_mut().unwrap().signature[0] ^= 1;
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &tampered,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+
+    // The PQSPK signature binds the Syna ID and device; a key signed by a
+    // different identity cannot be smuggled into this bundle.
+    let other = Identity::generate().unwrap();
+    let foreign = PqSignedPreKeyRecord::create(&other, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let mut tampered = valid.clone();
+    tampered.pq_signed_prekey = Some(foreign.public);
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &tampered,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+
+    // PQXDH remains device 0 only, matching the core verifier.
+    let mut tampered = valid;
+    tampered.device_id = 1;
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &tampered,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+}
+
+#[tokio::test]
+async fn v2_pq_opk_batch_refills_the_pool() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let pqspk = PqSignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let v2 = v2_bundle_for(&env, pqspk.public.clone(), None, None);
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v2,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    let batch: Vec<String> = (0..5)
+        .map(|offset| {
+            let prekey =
+                PqOneTimePreKeyRecord::create(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | (10 + offset))
+                    .unwrap();
+            encode_b64(&syna_core::cbor::encode(&prekey.public.to_value().unwrap()).unwrap())
+        })
+        .collect();
+    let mut body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v2,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    body["pq_one_time_prekeys"] = json!(batch);
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    let uri = format!("/v1/keys/{}", identity.syna_id().to_hex());
+    let mut claimed = Vec::new();
+    for expected_remaining in (0..5).rev() {
+        let (status, body) = fetch_bundle_response(&env, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["remaining_pq_opks"], expected_remaining);
+        let bundle = decode_bundle_body(&body);
+        assert_eq!(bundle.version, PREKEY_BUNDLE_VERSION_V2);
+        claimed.push(bundle.pq_one_time_prekey.expect("pooled PQ key").id);
+    }
+    claimed.sort_unstable();
+    assert_eq!(
+        claimed,
+        (10..15)
+            .map(|offset| PQ_ONE_TIME_PREKEY_ID_FLAG | offset)
+            .collect::<Vec<_>>()
+    );
+    let (status, body) = fetch_bundle_response(&env, &format!("{uri}?require_pq_opk=true")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "pq_prekey_unavailable");
+}
+
+#[tokio::test]
+async fn v1_bundle_cannot_carry_pq_one_time_prekeys() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let prekey = PqOneTimePreKeyRecord::create(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 9).unwrap();
+    let batch = [encode_b64(
+        &syna_core::cbor::encode(&prekey.public.to_value().unwrap()).unwrap(),
+    )];
+    let mut body = signed_bundle_update(
+        &env.state,
+        identity,
+        &env.owner.bundle,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    body["pq_one_time_prekeys"] = json!(batch);
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert_eq!(response["code"], "invalid_bundle");
+}
+
+#[tokio::test]
+async fn v2_device_cannot_be_downgraded_to_v1() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let pqspk = PqSignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let v2 = v2_bundle_for(&env, pqspk.public.clone(), None, None);
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v2,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    let v1 = env.owner.bundle.clone();
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v1,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(response["code"], "prekey_version_rollback");
+
+    // The device still serves v2.
+    let uri = format!("/v1/keys/{}", identity.syna_id().to_hex());
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(decode_bundle_body(&body).version, PREKEY_BUNDLE_VERSION_V2);
+}
+
+#[tokio::test]
+async fn v1_client_still_gets_a_v1_bundle() {
+    let env = test_env(StorageLimits::default()).await;
+    let uri = format!("/v1/keys/{}", env.owner.identity.syna_id().to_hex());
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remaining_pq_opks"], 0);
+    assert_eq!(body["pq_replenish"], false);
+    let fetched = decode_bundle_body(&body);
+    assert_eq!(fetched.version, PREKEY_BUNDLE_VERSION);
+    assert!(!fetched.is_pqxdh());
+    assert!(fetched.pq_signed_prekey.is_none());
+    assert!(fetched.pq_one_time_prekey.is_none());
+    assert!(fetched.one_time_prekey.is_some());
+}
+
+#[tokio::test]
+async fn v2_pq_signed_prekey_rotation_cannot_roll_back() {
+    let env = test_env(StorageLimits::default()).await;
+    let identity = &env.owner.identity;
+    let first = PqSignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let second = PqSignedPreKeyRecord::create(identity, 2, now_ms(), now_ms() + 3_600_000).unwrap();
+    let v2 = v2_bundle_for(&env, second.public.clone(), None, None);
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v2,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+
+    // A lower PQSPK generation is a rollback even when the classical SPK is
+    // unchanged.
+    let rollback = v2_bundle_for(&env, first.public, None, None);
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &rollback,
+        "prekey",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, response) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(response["code"], "prekey_rollback");
+
+    // The current generation is still served.
+    let uri = format!("/v1/keys/{}", identity.syna_id().to_hex());
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        decode_bundle_body(&body).pq_signed_prekey,
+        Some(second.public)
+    );
+}
+
+#[tokio::test]
+async fn v2_setup_is_normalized_and_retry_is_idempotent() {
+    let identity = Identity::generate().unwrap();
+    let env = test_env_for(identity, StorageLimits::default(), |state, identity| {
+        let doc = identity.document("Owner", None, 0, now_ms()).unwrap();
+        let spk = SignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+        let opk = OneTimePreKeyRecord::create(identity, 2).unwrap();
+        let pqspk =
+            PqSignedPreKeyRecord::create(identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+        let pqopk =
+            PqOneTimePreKeyRecord::create(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2).unwrap();
+        PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION_V2,
+            syna_id: identity.syna_id(),
+            device_id: DEVICE_ID,
+            identity_doc: doc.to_bytes().unwrap(),
+            signed_prekey: spk.public,
+            one_time_prekey: Some(opk.public),
+            server_id: state.server_id(),
+            pq_signed_prekey: Some(pqspk.public),
+            pq_one_time_prekey: Some(pqopk.public),
+        }
+    })
+    .await;
+    let identity = &env.owner.identity;
+    let uri = format!("/v1/keys/{}", identity.syna_id().to_hex());
+    let (status, body) = fetch_bundle_response(&env, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fetched = decode_bundle_body(&body);
+    assert_eq!(fetched.version, PREKEY_BUNDLE_VERSION_V2);
+    assert!(fetched.one_time_prekey.is_some());
+    assert!(fetched.pq_one_time_prekey.is_some());
+
+    // The stored v2 bundle is normalized (no inline one-time prekeys). A lost
+    // admission response must still be retryable with the original upload.
+    let bundle_bytes = env.owner.bundle.to_bytes().unwrap();
+    let nonce = challenge(&env.state).await;
+    let hash = crypto::sha256(&bundle_bytes);
+    let signature = AdmissionTranscript {
+        server_id: &env.state.server_id(),
+        nonce: &nonce,
+        mode: AdmissionMode::Setup,
+        invite_id: None,
+        bundle_sha256: &hash,
+    }
+    .sign(identity)
+    .unwrap();
+    let (status, response, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(&json!({
+                "bundle": encode_b64(&bundle_bytes),
+                "code": "",
+                "nonce": encode_hex(&nonce),
+                "signature": encode_hex(&signature),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "idempotent setup retry failed: {response}"
+    );
+    assert_eq!(response["role"], "owner");
 }
 
 async fn put_bundle(env: &TestEnv, body: &Value) -> (StatusCode, Value) {
@@ -820,9 +1227,9 @@ async fn maintenance_collects_only_old_unreferenced_files() {
     );
 }
 
-/// PQ-01: the relay advertises only capabilities it actually implements, so a
-/// future negotiation cannot claim PQXDH, PQ signatures, or header
-/// confidentiality before those exist.
+/// PQ-01/PQ-03: the relay advertises only capabilities it actually implements.
+/// PQXDH is advertised because the relay now stores and serves v2 bundles; PQ
+/// signatures, MLS PQ, and header confidentiality remain unimplemented.
 #[tokio::test]
 async fn server_info_advertises_only_implemented_capabilities() {
     let blob_dir = tempfile::tempdir().expect("blob dir");
@@ -850,8 +1257,11 @@ async fn server_info_advertises_only_implemented_capabilities() {
         .expect("capabilities are a known token list");
     assert!(parsed.supports(syna_core::capability::CAPABILITY_PQ_TLS));
     assert!(parsed.supports(syna_core::capability::CAPABILITY_GROUP_CHECKPOINT));
+    assert!(
+        parsed.supports(syna_core::capability::CAPABILITY_PQXDH),
+        "the relay serves v2 bundles, so it may advertise pqxdh: {capabilities}"
+    );
     for unimplemented in [
-        syna_core::capability::CAPABILITY_PQXDH,
         syna_core::capability::CAPABILITY_PQ_SIGNATURES,
         syna_core::capability::CAPABILITY_MLS_PQ,
         syna_core::capability::CAPABILITY_HEADER_CONFIDENTIALITY,

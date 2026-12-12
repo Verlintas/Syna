@@ -38,7 +38,8 @@ use syna_core::identity::AvatarRef;
 use syna_core::identity::IdentityDoc;
 use syna_core::owner_transfer::OwnerTransferTranscript;
 use syna_core::prekey::{
-    PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript,
+    PREKEY_BUNDLE_VERSION, PREKEY_BUNDLE_VERSION_V2, PreKeyBundle, PrekeyUpdateKind,
+    PrekeyUpdateTranscript,
 };
 use syna_core::server_hello::ServerHello;
 use syna_core::server_identity::ServerIdentity;
@@ -935,6 +936,9 @@ impl AppState {
         }
         if let Err(error) = store::sweep_expired_one_time_prekeys(&db, now) {
             tracing::warn!(%error, "one-time prekey sweep failed");
+        }
+        if let Err(error) = store::sweep_expired_pq_one_time_prekeys(&db, now) {
+            tracing::warn!(%error, "PQ one-time prekey sweep failed");
         }
         drop(db);
         store::harden_database_permissions(&self.database_path);
@@ -2737,6 +2741,11 @@ struct BundleUpdate {
     /// relay still accepts them and stores the single key.
     #[serde(default)]
     one_time_prekeys: Vec<String>,
+    /// Additive batch of extra PQ one-time prekeys (base64url canonical
+    /// `PqOneTimePreKey`), v2 only. A v2 client uses this to refill its PQ pool;
+    /// the PQ-OPK embedded in `bundle` is pooled as well.
+    #[serde(default)]
+    pq_one_time_prekeys: Vec<String>,
     /// Single-use server nonce from `GET /v1/server`, as 64 hex characters.
     #[serde(default)]
     nonce: String,
@@ -2764,6 +2773,14 @@ struct BundleResponse {
     remaining_opks: u64,
     /// Convenience flag mirroring `remaining_opks < OPK_REPLENISH_THRESHOLD`.
     replenish: bool,
+    /// Unused, unexpired PQ one-time prekeys remaining after this response.
+    ///
+    /// Zero for a v1 bundle. A v2 client refills its PQ pool when this drops
+    /// below `OPK_REPLENISH_THRESHOLD`, mirroring the classical signal.
+    remaining_pq_opks: u64,
+    /// Convenience flag mirroring
+    /// `remaining_pq_opks < OPK_REPLENISH_THRESHOLD`; always false for v1.
+    pq_replenish: bool,
     /// Signed-prekey expiry in Unix milliseconds.
     spk_expires_at: u64,
     /// Whether the signed prekey is at least the 7-day rotation interval old.
@@ -2776,6 +2793,11 @@ struct BundleQuery {
     /// `409 prekey_unavailable` instead of returning `opk: null`.
     #[serde(default)]
     require_opk: bool,
+    /// When true, a v2 request with no available PQ one-time prekey fails
+    /// closed with `409 pq_prekey_unavailable` instead of returning
+    /// `pq_opk: null` (PQSPK last resort).
+    #[serde(default)]
+    require_pq_opk: bool,
 }
 
 #[derive(Deserialize)]
@@ -3040,20 +3062,25 @@ async fn server_info(
     }))
 }
 
-/// Capabilities this relay build offers (PQ-01).
+/// Capabilities this relay build offers (PQ-01, PQ-03).
 ///
 /// Only what the relay itself performs: hybrid TLS is offered by the transport,
-/// group consistency checkpoints are published, and `tls-exporter` appears only
-/// when this process terminates TLS itself and can recompute the exporter for
-/// every authenticated request (SRV-01). PQXDH, PQ signatures, MLS PQ
-/// ciphersuites, and header confidentiality are not implemented, so they must
-/// not appear here.
+/// Capabilities this relay build offers (PQ-01/PQ-03/SRV-01).
+///
+/// Only what the relay itself performs: hybrid TLS is offered by the transport,
+/// group consistency checkpoints are published, PQXDH v2 bundles are accepted
+/// and served, and `tls-exporter` appears only when this process terminates TLS
+/// itself and can recompute the exporter for every authenticated request.
+/// PQ signatures, MLS PQ ciphersuites, and header confidentiality are not
+/// implemented, so they must not appear here.
 fn relay_capabilities(state: &AppState) -> syna_core::capability::Capabilities {
     use syna_core::capability::{
-        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_TLS, CAPABILITY_TLS_EXPORTER, Capabilities,
+        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_TLS, CAPABILITY_PQXDH, CAPABILITY_TLS_EXPORTER,
+        Capabilities,
     };
     let capabilities = Capabilities::none()
         .with(CAPABILITY_PQ_TLS)
+        .with(CAPABILITY_PQXDH)
         .with(CAPABILITY_GROUP_CHECKPOINT);
     if state.tls_exporter_active {
         capabilities.with(CAPABILITY_TLS_EXPORTER)
@@ -3064,12 +3091,15 @@ fn relay_capabilities(state: &AppState) -> syna_core::capability::Capabilities {
 
 /// Returns whether `syna_id` is registered with `role` and the exact bundle.
 ///
-/// Admission retries compare the stored bytes verbatim rather than a parsed
-/// bundle so a rotated key or prekey can never reuse the original admission.
+/// Admission retries compare the stored bytes rather than a parsed bundle so a
+/// rotated key or prekey can never reuse the original admission. A v2 bundle is
+/// stored in its normalized form (no inline OPKs), so the comparison uses the
+/// same normalization instead of requiring the raw upload to be byte-identical.
 fn registered_bundle_matches(
     state: &AppState,
     syna_id: SynaId,
     role: &str,
+    bundle: &PreKeyBundle,
     bundle_bytes: &[u8],
 ) -> Result<bool, ApiError> {
     let db = state.db()?;
@@ -3080,9 +3110,10 @@ fn registered_bundle_matches(
     {
         return Ok(false);
     }
+    let stored_form = stored_bundle_bytes(bundle, bundle_bytes)?;
     Ok(store::bundle(&db, syna_id)
         .map_err(ApiError::from_store)?
-        .is_some_and(|stored| stored.as_slice() == bundle_bytes))
+        .is_some_and(|stored| stored == stored_form))
 }
 
 /// Builds the success response for a retried setup whose first response was lost.
@@ -3104,7 +3135,7 @@ fn idempotent_setup_response(
     if bundle.verify(&state.server_id, now_ms()).is_err() {
         return Ok(None);
     }
-    if !registered_bundle_matches(state, bundle.syna_id, "owner", &bundle_bytes)? {
+    if !registered_bundle_matches(state, bundle.syna_id, "owner", &bundle, &bundle_bytes)? {
         return Ok(None);
     }
     verify_admission(
@@ -3246,8 +3277,10 @@ async fn setup(
         &body.nonce,
         &body.signature,
     )?;
-    store::register(&mut db, bundle.syna_id, &bundle_bytes, "owner", now)
+    let stored_bytes = stored_bundle_bytes(&bundle, &bundle_bytes)?;
+    store::register(&mut db, bundle.syna_id, &stored_bytes, "owner", now)
         .map_err(ApiError::from_store)?;
+    seed_v2_pools(&db, &bundle, now).map_err(ApiError::from_store)?;
     Ok(Json(AdmissionResponse {
         syna_id: bundle.syna_id.to_hex(),
         role: "owner",
@@ -3995,7 +4028,7 @@ async fn redeem(
     // nonce even after the invite code has been consumed or expired. The exact
     // stored member bundle and a valid transcript are required; anything else
     // continues through the normal invite-code flow and its error precedence.
-    if registered_bundle_matches(&state, bundle.syna_id, "member", &bundle_bytes)? {
+    if registered_bundle_matches(&state, bundle.syna_id, "member", &bundle, &bundle_bytes)? {
         verify_admission(
             &state,
             &bundle,
@@ -4063,18 +4096,58 @@ async fn redeem(
     // Reacquire the lock only to commit. The conditional update rechecks
     // revocation, expiry, and remaining uses atomically.
     let mut db = state.db()?;
+    let stored_bytes = stored_bundle_bytes(&bundle, &bundle_bytes)?;
     store::redeem_invite(
         &mut db,
         &matched_invite_id,
         bundle.syna_id,
-        &bundle_bytes,
+        &stored_bytes,
         now_ms(),
     )
     .map_err(ApiError::from_store)?;
+    seed_v2_pools(&db, &bundle, now_ms()).map_err(ApiError::from_store)?;
     Ok(Json(AdmissionResponse {
         syna_id: bundle.syna_id.to_hex(),
         role: "member",
     }))
+}
+
+/// Returns the canonical bytes the relay stores for a verified bundle.
+///
+/// A v1 bundle is stored exactly as uploaded, unchanged. A v2 bundle is stored
+/// without its inline one-time prekeys: classical and PQ OPKs live only in
+/// their claim pools, so a relay rollback that serves the stored bundle
+/// verbatim can never hand the same OPK to two senders. The stored v2 bundle
+/// keeps its PQSPK, so it remains a valid last-resort v2 bundle.
+fn stored_bundle_bytes(bundle: &PreKeyBundle, uploaded: &[u8]) -> Result<Vec<u8>, ApiError> {
+    if bundle.version != PREKEY_BUNDLE_VERSION_V2 {
+        return Ok(uploaded.to_vec());
+    }
+    let mut stored = bundle.clone();
+    stored.one_time_prekey = None;
+    stored.pq_one_time_prekey = None;
+    stored
+        .to_bytes()
+        .map_err(|_| ApiError::internal("failed to encode a verified prekey bundle"))
+}
+
+/// Moves the one-time prekeys embedded in a v2 bundle into their claim pools.
+///
+/// Admission stores a normalized v2 bundle (no inline OPKs), so registration
+/// seeds the pools explicitly. A v1 admission keeps the historical lazy seed on
+/// the first fetch.
+fn seed_v2_pools(db: &Connection, bundle: &PreKeyBundle, now: u64) -> Result<(), StoreError> {
+    if bundle.version != PREKEY_BUNDLE_VERSION_V2 {
+        return Ok(());
+    }
+    if let Some(pq_signed) = &bundle.pq_signed_prekey {
+        store::store_pq_signed_prekey(db, bundle.syna_id, pq_signed)?;
+    }
+    let classical: Vec<_> = bundle.one_time_prekey.iter().cloned().collect();
+    store::store_one_time_prekeys(db, bundle.syna_id, &classical, now)?;
+    let pq: Vec<_> = bundle.pq_one_time_prekey.iter().cloned().collect();
+    store::store_pq_one_time_prekeys(db, bundle.syna_id, &pq, now)?;
+    Ok(())
 }
 
 /// Verifies the signed admission transcript and consumes its server nonce.
@@ -4083,22 +4156,6 @@ async fn redeem(
 /// first-time admission, the admission code. The nonce is consumed only after
 /// the signature covers the exact server, mode, invite, and bundle hash, so
 /// malformed or forged requests cannot burn a legitimate client's nonce.
-/// Rejects PQXDH bundles until the relay implements PQ-03 storage/ordering.
-///
-/// The core can parse and use v2 bundles, but a relay that has not added PQ
-/// prekey ids, quotas, replenishment, and expiry MUST NOT store one: serving a
-/// v2 bundle it cannot manage would be partial PQ support. This guard keeps
-/// the server's `suites: [1]` / capability advertisement truthful.
-fn require_classic_prekey_bundle(bundle: &PreKeyBundle) -> Result<(), ApiError> {
-    if bundle.version != PREKEY_BUNDLE_VERSION {
-        return Err(ApiError::bad_request(
-            "unsupported_version",
-            "PQXDH prekey bundles are not supported by this relay yet",
-        ));
-    }
-    Ok(())
-}
-
 fn verify_admission(
     state: &AppState,
     bundle: &PreKeyBundle,
@@ -4108,7 +4165,6 @@ fn verify_admission(
     nonce: &str,
     signature: &str,
 ) -> Result<(), ApiError> {
-    require_classic_prekey_bundle(bundle)?;
     let nonce = parse_array::<32>(nonce, "invalid_admission")?;
     let signature = parse_array::<64>(signature, "invalid_admission")?;
     let document =
@@ -4346,6 +4402,7 @@ async fn get_bundle(
     let servable = store::servable_bundle(&db, syna_id, now)
         .map_err(ApiError::from_store)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown identity"))?;
+    let is_pqxdh = PreKeyBundle::from_bytes(&servable.bundle).is_ok_and(|bundle| bundle.is_pqxdh());
     if servable.one_time_prekey_id().is_none() && query.require_opk {
         // Explicit fail-closed path for a caller whose local policy forbids an
         // SPK-only handshake. The plain response still returns `opk: null` plus
@@ -4356,10 +4413,22 @@ async fn get_bundle(
             "no one-time prekey is available for this identity",
         ));
     }
+    if query.require_pq_opk && (!is_pqxdh || servable.pq_one_time_prekey_id().is_none()) {
+        // The v2 equivalent of `require_opk`: refuse a PQSPK-only (last-resort)
+        // handshake instead of returning `pq_opk: null`.
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "pq_prekey_unavailable",
+            "no PQ one-time prekey is available for this identity",
+        ));
+    }
     Ok(Json(BundleResponse {
         bundle: encode_b64(&servable.bundle),
         remaining_opks: servable.remaining_opks,
         replenish: servable.remaining_opks < syna_core::prekey::OPK_REPLENISH_THRESHOLD,
+        remaining_pq_opks: servable.remaining_pq_opks,
+        pq_replenish: is_pqxdh
+            && servable.remaining_pq_opks < syna_core::prekey::OPK_REPLENISH_THRESHOLD,
         spk_expires_at: servable.spk_expires_at,
         spk_rotation_due: servable.spk_created_at != 0
             && now
@@ -4387,7 +4456,6 @@ async fn put_prekeys(
     let bundle_bytes = decode_b64(&body.bundle)?;
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid prekey bundle"))?;
-    require_classic_prekey_bundle(&bundle)?;
     if bundle.syna_id != caller {
         return Err(ApiError::forbidden("cannot update another identity"));
     }
@@ -4452,7 +4520,18 @@ async fn put_prekeys(
         .verify(&new_doc.signing_public, &signature)
         .map_err(|_| invalid_prekey_update_signature())?;
 
-        let identical_bundle = bundle_bytes == existing_bytes;
+        let identical_bundle = stored_bundle_bytes(&bundle, &bundle_bytes)? == existing_bytes;
+        let existing_is_v2 = existing.is_pqxdh();
+        // A device that has published PQXDH material must not be silently
+        // downgraded to v1 by a later update: the relay would then serve v1
+        // material to peers that expect a v2 bundle.
+        if existing_is_v2 && bundle.version == PREKEY_BUNDLE_VERSION {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "prekey_version_rollback",
+                "a PQXDH device cannot be downgraded to a v1 bundle",
+            ));
+        }
         if new_doc.profile_version < existing_doc.profile_version
             || (new_doc.profile_version == existing_doc.profile_version && new_doc != existing_doc)
         {
@@ -4487,26 +4566,51 @@ async fn put_prekeys(
                 "signed prekey generation did not advance",
             ));
         }
-        match (&existing.one_time_prekey, &bundle.one_time_prekey) {
-            (Some(old), Some(new))
-                if new.id < old.id || (new.id == old.id && new.public != old.public) =>
-            {
+        // One-time prekeys are pooled for v2, so the v1 generation checks only
+        // apply while both the stored and uploaded bundles are v1. A v2 update
+        // is additive; the PQ/classical claim watermarks stop any reuse.
+        if !existing_is_v2 && bundle.version == PREKEY_BUNDLE_VERSION {
+            match (&existing.one_time_prekey, &bundle.one_time_prekey) {
+                (Some(old), Some(new))
+                    if new.id < old.id || (new.id == old.id && new.public != old.public) =>
+                {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "prekey_rollback",
+                        "one-time prekey generation did not advance",
+                    ));
+                }
+                (Some(_), None)
+                    if !body.clear_one_time_prekey || update_kind != PrekeyUpdateKind::Prekey =>
+                {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "opk_clear_requires_signature",
+                        "clearing the one-time prekey requires an explicit signed prekey update",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        // The PQ signed prekey keeps only its current generation. Reusing an id
+        // is allowed only for the same public KEM key (a profile re-upload). The
+        // mirror is written in the same transaction as the bundle; fall back to
+        // the stored bundle if an older row predates the mirror table.
+        let existing_pq_signed = store::pq_signed_prekey(&db, caller)
+            .map_err(ApiError::from_store)?
+            .or_else(|| existing.pq_signed_prekey.clone());
+        if let Some(old) = &existing_pq_signed {
+            let new = bundle
+                .pq_signed_prekey
+                .as_ref()
+                .ok_or_else(|| ApiError::internal("a v2 bundle must carry a PQ signed prekey"))?;
+            if new.id < old.id || (new.id == old.id && new.public != old.public) {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "prekey_rollback",
-                    "one-time prekey generation did not advance",
+                    "PQ signed prekey generation did not advance",
                 ));
             }
-            (Some(_), None)
-                if !body.clear_one_time_prekey || update_kind != PrekeyUpdateKind::Prekey =>
-            {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "opk_clear_requires_signature",
-                    "clearing the one-time prekey requires an explicit signed prekey update",
-                ));
-            }
-            _ => {}
         }
         // All checks passed. Consume the nonce immediately before the mutation
         // so a rejected update cannot burn a legitimate client's nonce.
@@ -4517,11 +4621,26 @@ async fn put_prekeys(
                 "prekey update nonce was already used or has expired",
             ));
         }
-        // A profile-only update re-uploads the same bundle. Resetting OPK delivery
-        // in that case would hand an already-used one-time prekey to a new sender.
-        let opk_changed = existing.one_time_prekey != bundle.one_time_prekey;
+        // A profile-only v1 update re-uploads the same bundle. Resetting OPK
+        // delivery in that case would hand an already-used one-time prekey to a
+        // new sender. A v2 update is additive, so its pools are never reset.
+        let opk_changed = !existing_is_v2
+            && bundle.version == PREKEY_BUNDLE_VERSION
+            && existing.one_time_prekey != bundle.one_time_prekey;
         let extra_opks = parse_one_time_prekey_batch(
             &body.one_time_prekeys,
+            &new_doc,
+            caller,
+            bundle.device_id,
+        )?;
+        if bundle.version != PREKEY_BUNDLE_VERSION_V2 && !body.pq_one_time_prekeys.is_empty() {
+            return Err(ApiError::bad_request(
+                "invalid_bundle",
+                "pq_one_time_prekeys requires a v2 bundle",
+            ));
+        }
+        let extra_pq_opks = parse_pq_one_time_prekey_batch(
+            &body.pq_one_time_prekeys,
             &new_doc,
             caller,
             bundle.device_id,
@@ -4529,10 +4648,12 @@ async fn put_prekeys(
         let avatar = new_doc
             .avatar
             .map(|avatar| (hex_encode(&avatar.id), avatar.hash));
+        let stored_form = stored_bundle_bytes(&bundle, &bundle_bytes)?;
         let removed_avatars = store::replace_bundle_and_avatar(
             &db,
             caller,
-            &bundle_bytes,
+            &stored_form,
+            bundle.pq_signed_prekey.as_ref(),
             avatar.as_ref().map(|(id, _)| id.as_str()),
             avatar.as_ref().map(|(_, hash)| hash.as_slice()),
             now,
@@ -4548,6 +4669,17 @@ async fn put_prekeys(
         }
         batch.extend(extra_opks);
         store::store_one_time_prekeys(&db, caller, &batch, now).map_err(ApiError::from_store)?;
+        if bundle.version == PREKEY_BUNDLE_VERSION_V2 {
+            let mut pq_batch = Vec::with_capacity(
+                extra_pq_opks.len() + usize::from(bundle.pq_one_time_prekey.is_some()),
+            );
+            if let Some(pq_opk) = bundle.pq_one_time_prekey.clone() {
+                pq_batch.push(pq_opk);
+            }
+            pq_batch.extend(extra_pq_opks);
+            store::store_pq_one_time_prekeys(&db, caller, &pq_batch, now)
+                .map_err(ApiError::from_store)?;
+        }
         removed_avatars
     };
     avatars::remove_avatar_files(&state.avatar_dir, &removed_avatars).await;
@@ -4586,6 +4718,46 @@ fn parse_one_time_prekey_batch(
         if !batch
             .iter()
             .any(|existing: &syna_core::prekey::OneTimePreKey| existing.id == prekey.id)
+        {
+            batch.push(prekey);
+        }
+    }
+    Ok(batch)
+}
+
+/// Verifies and decodes the optional additive `pq_one_time_prekeys` batch.
+///
+/// Each entry is a canonical `PqOneTimePreKey` signed by the uploader's
+/// identity key. The core verifier enforces the one-time id namespace (bit 31
+/// set) and the exact KEM key length, so a PQ signed-prekey id cannot be
+/// smuggled into the pool. Entries are de-duplicated by id.
+fn parse_pq_one_time_prekey_batch(
+    encoded: &[String],
+    doc: &IdentityDoc,
+    caller: SynaId,
+    device_id: u16,
+) -> Result<Vec<syna_core::prekey::PqOneTimePreKey>, ApiError> {
+    if encoded.len() > syna_core::prekey::PQ_OPK_MAX_STORED {
+        return Err(ApiError::bad_request(
+            "invalid_bundle",
+            "pq_one_time_prekeys exceeds the batch limit",
+        ));
+    }
+    let mut batch = Vec::with_capacity(encoded.len());
+    for item in encoded {
+        let bytes = decode_b64(item)?;
+        let value = syna_core::cbor::decode(&bytes)
+            .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid PQ one-time prekey"))?;
+        let prekey = syna_core::prekey::PqOneTimePreKey::from_value(&value)
+            .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid PQ one-time prekey"))?;
+        prekey
+            .verify(&doc.signing_public, caller, device_id)
+            .map_err(|_| {
+                ApiError::bad_request("invalid_bundle", "PQ one-time prekey signature failed")
+            })?;
+        if !batch
+            .iter()
+            .any(|existing: &syna_core::prekey::PqOneTimePreKey| existing.id == prekey.id)
         {
             batch.push(prekey);
         }
@@ -7010,14 +7182,37 @@ mod tests {
     }
 
     #[test]
-    fn relay_rejects_v2_bundles_until_pq03() {
+    fn v2_bundles_are_stored_without_inline_one_time_prekeys() {
+        use syna_core::prekey::{
+            PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION_V2, PqOneTimePreKeyRecord,
+            PqSignedPreKeyRecord,
+        };
+
         let identity = Identity::generate().unwrap();
         let doc = identity.document("Mei", None, 0, 1).unwrap();
         let (mut bundle, _) = make_bundle(&identity, &doc, [9_u8; 16]);
-        bundle.version = PREKEY_BUNDLE_VERSION;
-        assert!(require_classic_prekey_bundle(&bundle).is_ok());
-        bundle.version = syna_core::prekey::PREKEY_BUNDLE_VERSION_V2;
-        assert!(require_classic_prekey_bundle(&bundle).is_err());
+        // v1 bytes are stored exactly as uploaded.
+        let v1_bytes = bundle.to_bytes().unwrap();
+        assert_eq!(stored_bundle_bytes(&bundle, &v1_bytes).unwrap(), v1_bytes);
+
+        let pqspk = PqSignedPreKeyRecord::create(&identity, 1, 1, 10_000_000).unwrap();
+        let pqopk =
+            PqOneTimePreKeyRecord::create(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2).unwrap();
+        bundle.version = PREKEY_BUNDLE_VERSION_V2;
+        bundle.pq_signed_prekey = Some(pqspk.public.clone());
+        bundle.pq_one_time_prekey = Some(pqopk.public.clone());
+        let v2_bytes = bundle.to_bytes().unwrap();
+        bundle.verify(&[9_u8; 16], 2).unwrap();
+
+        let stored = stored_bundle_bytes(&bundle, &v2_bytes).unwrap();
+        let parsed = PreKeyBundle::from_bytes(&stored).unwrap();
+        assert_eq!(parsed.version, PREKEY_BUNDLE_VERSION_V2);
+        assert_eq!(parsed.pq_signed_prekey, Some(pqspk.public));
+        assert!(parsed.one_time_prekey.is_none());
+        assert!(parsed.pq_one_time_prekey.is_none());
+        // The served form is still a v2 bundle, never a v1 downgrade.
+        assert!(parsed.is_pqxdh());
+        assert_ne!(parsed.version, PREKEY_BUNDLE_VERSION);
     }
 
     fn signed_admission(

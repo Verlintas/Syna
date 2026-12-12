@@ -514,7 +514,8 @@ the event-channel handshake: it verifies the same challenge and may mint the sam
 it never carries envelope, group, blob, or admin requests. Prekey upload, signed-profile
 update, and revocation require an identity signature (device 0), not just a bearer token.
 The shipped `PUT /v1/devices/0/prekeys` body is `{bundle, nonce, signature,
-update_kind?, clear_one_time_prekey?, one_time_prekeys?}`. `nonce` is a fresh 64-hex server
+update_kind?, clear_one_time_prekey?, one_time_prekeys?, pq_one_time_prekeys?}`. `nonce`
+is a fresh 64-hex server
 nonce from
 `GET /v1/server`; `signature` is 128 hex characters over
 `canonical_cbor({server_id, syna_id, device_id, nonce, update_kind, bundle_sha256,
@@ -527,14 +528,46 @@ id, and `Some(OPK) -> None` unless the signed `clear_one_time_prekey` flag is se
 by the identity key; 0.1.7 clients omit it and the server stores the OPK embedded in
 `bundle`. The relay keeps at most 200 unused OPKs per device for 90 days and never makes a
 claimed id claimable again.
+
+**PQXDH (v2) prekeys.** The relay accepts a `PreKeyBundle` v2 additively: the v2 fields
+are verified against the identity document exactly like v1 (`pqspk` and `pqopk` signatures
+bind the Syna ID and device 0), and v1 uploads are unchanged. A v2 bundle may also carry
+`pq_one_time_prekeys?`, an additive batch of canonical `PqOneTimePreKey` values (at most
+200 per request) signed by the identity key. The relay stores:
+- the current **PQSPK** only (`pq_signed_prekeys`, one row per identity), and
+- a bounded **PQ-OPK** pool (`pq_one_time_prekeys`): at most 200 unused keys per device,
+  a 90-day unused TTL, oldest-id eviction, and a `pq_max_claimed_id` watermark so a
+  claimed id can never be re-uploaded.
+
+Both one-time pools use one `DELETE … RETURNING` claim inside `BEGIN IMMEDIATE`, so two
+racing senders never receive the same classical or PQ key. The stored v2 bundle is
+normalized to omit inline one-time prekeys (both kinds live only in the pools); this is
+what makes a relay rollback safe. A v2 device cannot be downgraded to a v1 bundle
+(`409 prekey_version_rollback`), and a v1 bundle cannot carry PQ one-time prekeys.
+Identity deletion removes the PQSPK and PQ-OPK rows with the rest of the identity.
+
+**Rollout and rollback.** Deploy the relay **before** clients that upload v2. A relay
+that accepts v2 advertises `pqxdh` in `GET /v1/server`; a v1-only relay rejects a v2
+upload with `400 unsupported_version`, so a new client must be able to fall back to v1
+until its relay is upgraded. Rolling the relay back to a v1-only build does not strand
+PQ sessions: the stored v2 bytes contain the PQSPK and no one-time prekeys, so an old
+relay that serves the stored bundle verbatim still returns a valid last-resort v2
+bundle, and a new relay on the same database rehydrates the pools normally. v1 peers
+keep receiving their v1 bundles throughout.
+
 Identity key rotation does not exist in v1; a new key is a new Syna ID. The update path
 is also served by the per-identity send bucket.
 
 `GET /v1/keys/{syna_id}` claims one OPK with a single `DELETE … RETURNING` transaction so
 two racing senders cannot receive the same key. The response adds `remaining_opks`,
-`replenish`, `spk_expires_at`, and `spk_rotation_due` beside `bundle`; 0.1.7 clients ignore
-the new fields. An empty pool yields `opk: null` and `remaining_opks: 0`; a caller may pass
-`?require_opk=true` to fail closed with `409 prekey_unavailable` instead.
+`replenish`, `remaining_pq_opks`, `pq_replenish`, `spk_expires_at`, and
+`spk_rotation_due` beside `bundle`; 0.1.7 clients ignore the new fields. A v2 bundle is
+served as v2 whenever the stored bundle is v2: the PQSPK is always present, the PQ-OPK is
+claimed from its pool when available, and the bundle is never rewritten as v1. For a v1
+bundle, `remaining_pq_opks` is 0 and `pq_replenish` is false. An empty pool yields
+`opk: null` / `pq_opk: null` with zero remaining counts; a caller may pass
+`?require_opk=true` (classical) or `?require_pq_opk=true` (v2) to fail closed with
+`409 prekey_unavailable` / `409 pq_prekey_unavailable` instead.
 
 **Client API surface.** Canonical durable operations (JSON over HTTPS; binary encodings per
 §5):
@@ -798,7 +831,7 @@ CREATE TABLE devices (
 CREATE TABLE prekeys (
  identity_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
- prekey_id INTEGER NOT NULL, kind TEXT NOT NULL,
+ prekey_id INTEGER NOT NULL, kind TEXT NOT NULL, -- spk|opk|pqspk|pqopk
  pubkey BLOB NOT NULL, signature BLOB,
  created_at INTEGER NOT NULL, expires_at INTEGER, consumed_at INTEGER,
  PRIMARY KEY(identity_id, device_id, prekey_id),
@@ -1106,7 +1139,9 @@ triggers reject UPDATE/DELETE, but this is not tamper-evident against root.
 | Blob grant | inherits the blob `expires_at`; no per-grant `downloaded_at` in v0.1.2 |
 | Setup token | 15 min; row purged 24 h after claim/expiry |
 | One-time prekey (server pool) | 90 days unused; claimed keys are deleted immediately; at most 200 per device |
+| PQ one-time prekey (v2 server pool) | 90 days unused; claimed keys are deleted immediately; at most 200 per device; claimed ids cannot be re-uploaded |
 | Signed prekey (server mirror) | Current key only; rotation reported after 7 days, expiry accepted within 5-minute skew, claimed validity capped at 90 days |
+| PQ signed prekey (v2 server mirror) | Current PQSPK only; same 7-day rotation signal and 5-minute skew; removed with the identity |
 | Invite | 7-day TTL; bounded background pruning 30 days after expiry/revocation |
 | Group invite | 7-day default TTL (1..30); uses 1..100; pending requests expire with their link; rows pruned 30 days after expiry/revocation |
 | Group join request | pending expires with its link; decided rows pruned 30 days after decision time in bounded batches |

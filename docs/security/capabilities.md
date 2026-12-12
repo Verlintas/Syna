@@ -14,7 +14,7 @@ change it unnoticed.
 | ID | Name | Components | Status |
 | --- | --- | --- | --- |
 | 1 | `classic` | X25519 X3DH, Ed25519, AES-256-GCM, HKDF-SHA256 | shipped (0.1.x) |
-| 2 | `hybrid-x25519-mlkem768` | X25519 + ML-KEM-768 KEM, Ed25519 | core spike (PQ-02), **not default**; relay/Android not wired |
+| 2 | `hybrid-x25519-mlkem768` | X25519 + ML-KEM-768 KEM, Ed25519 | core spike (PQ-02), **not default**; relay stores/serves v2 prekeys (PQ-03); Android not wired |
 | 3 | `hybrid-pq-signatures` | suite 2 + ML-DSA-65 composite signatures | reserved |
 
 `suite_supported` returns true for suites 1 and 2. Suite 2 is only reachable
@@ -34,7 +34,7 @@ mode), never a silent default.
 | Bit | Token | Meaning | Shipped |
 | --- | --- | --- | --- |
 | 0 | `pq-tls` | transport offers `X25519MLKEM768` | relay: yes; client: yes (bundled Conscrypt 2.10.0) |
-| 1 | `pqxdh` | PQXDH-style 1:1 handshake (suite 2) | core spike only; relay does not advertise it |
+| 1 | `pqxdh` | PQXDH-style 1:1 handshake (suite 2) | core spike; relay: yes (v2 prekey storage/serving); Android not wired |
 | 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | no |
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
@@ -62,6 +62,13 @@ E2EE payload, the identity signature (still Ed25519), or forward secrecy. See
 - A live session stores its suite (session-state key 17). `decrypt` rejects a
   different suite and `accept_replacing` refuses a v1 init while a v2 session
   exists, so a peer cannot silently downgrade after PQXDH.
+
+**Relay ordering.** The relay is a prekey store, not a session endpoint. It
+accepts and serves v2 bundles only when the device uploaded one; a v1 upload is
+never rewritten as v2, and a v2 upload is never served as v1. Deploy the relay
+first (PQ-03); a client that uploads v2 must still handle a v1-only relay's
+`400 unsupported_version` during the rollout window. Rolling the relay back is
+safe because stored v2 bundles carry no inline one-time prekeys.
 
 ## Rules for callers
 
