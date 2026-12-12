@@ -42,10 +42,10 @@ ciphertext.
 - **Benefit:** the relay cannot link sender to ciphertext; combined with MET-13
   (header confidentiality) it removes the at-rest linkage too.
 - **Limits:** the relay still sees recipient, timing, size, and IP; in a small
-  self-hosted circle the anonymity set is tiny, and one-sided anonymity
-  degrades across a conversation. Do not call it anonymous.
+  self-hosted circle the set of possible senders is tiny, and one-sided hiding
+  degrades across a conversation. Do not call it unlinkable or anonymous.
 
-### B. Anonymous credentials (Privacy Pass / KVAC)
+### B. Blind-signature credentials (Privacy Pass / KVAC)
 
 - Recipients issue blind-signed tokens; the relay verifies a token without
   learning the identity.
@@ -70,7 +70,7 @@ contacts-only**, never on by default, and only after:
    headers) ship, otherwise sealing hides nothing at rest.
 2. Per-token rate limits, recipient blocklists, and a revocation path exist and
    are tested against abuse (spam, griefing, token exhaustion).
-3. A documented threat model states the anonymity-set size, the residual
+3. A documented threat model states how small the set of possible senders is, the residual
    recipient/timing/size/IP metadata, and that this is not anonymity.
 4. A user-visible toggle exists, defaulting off, with a clear explanation of the
    trade-off.
@@ -90,7 +90,7 @@ B is out of scope until there is a reason to protect fan-out unlinkability.
 
 ## Non-goals
 
-- Anonymity, unlinkability against a global adversary, or protection from a
+- Sender unlinkability against a global adversary, or protection from a
   compromised recipient.
 - Hiding timing, size, or IP from the relay (separate controls).
 - Replacing the identity/signature model: the recipient still authenticates the

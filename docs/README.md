@@ -33,7 +33,7 @@ because they are listed here.
 | [security/capabilities.md](security/capabilities.md) | Crypto-suite and capability registry: suite ids, negotiation rules, rollout checklist, and what a capability claim does not prove. |
 | [security/envelope-header-confidentiality.md](security/envelope-header-confidentiality.md) | MET-13 design: why the sender is visible today, three options, recommended recipient-wrapped header format, downgrade protection, and migration. |
 | [security/backup-recipients.md](security/backup-recipients.md) | BKP-07 design: public-key (HPKE) sealed backups, suite ids, key custody, migration, and acceptance. |
-| [security/sealed-sender.md](security/sealed-sender.md) | MET-07 decision: what the relay sees, Signal-style vs anonymous-credential designs, prerequisites, and why v1 keeps the current model. |
+| [security/sealed-sender.md](security/sealed-sender.md) | MET-07 decision: what the relay sees, Signal-style vs blind-credential designs, prerequisites, and why v1 keeps the current model. |
 | [adr/0005-transport-ownership.md](adr/0005-transport-ownership.md) | SRV-01 migration: why OkHttp cannot produce an RFC 9266 exporter, the Rust-transport options, staged rollout, rollback, and acceptance. |
 | [security/android-endpoint.md](security/android-endpoint.md) | G4 Android endpoint hardening: Keystore level, binding matrix, posture, clipboard/notification policy. |
 | [security/decoder-fuzzing.md](security/decoder-fuzzing.md) | Decoder fuzzing: deterministic gate, cargo-fuzz targets, and the scheduled campaign. |

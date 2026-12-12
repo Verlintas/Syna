@@ -46,6 +46,14 @@ pub const CAPABILITY_HEADER_CONFIDENTIALITY: u64 = 1 << 5;
 /// Capability: the relay derives and verifies the RFC 9266 `tls-exporter`
 /// channel binding on every authenticated request (SRV-01).
 pub const CAPABILITY_TLS_EXPORTER: u64 = 1 << 6;
+/// Capability: the peer understands the authenticated session-rekey marker and
+/// will replace a bounded 1:1 session with a fresh one (PQ-07).
+///
+/// This is a peer-to-peer capability. The relay is a prekey store, not a
+/// session endpoint, so it does not need to advertise it. A build that does not
+/// advertise it must not be sent a rekey SESSION_INIT: the additive handshake
+/// field would be an unknown field to an older decoder.
+pub const CAPABILITY_SESSION_REKEY: u64 = 1 << 7;
 
 /// Capabilities this build can offer, in the order they are rendered.
 const KNOWN: &[(u64, &str)] = &[
@@ -56,6 +64,7 @@ const KNOWN: &[(u64, &str)] = &[
     (CAPABILITY_MLS_PQ, "mls-pq"),
     (CAPABILITY_HEADER_CONFIDENTIALITY, "header-confidentiality"),
     (CAPABILITY_TLS_EXPORTER, "tls-exporter"),
+    (CAPABILITY_SESSION_REKEY, "session-rekey"),
 ];
 
 /// Errors returned while parsing, rendering, or negotiating capabilities.
@@ -295,7 +304,7 @@ mod tests {
     fn all_lists_every_known_bit() {
         assert_eq!(
             Capabilities::all().as_str(),
-            "pq-tls,pqxdh,pq-signatures,group-checkpoint,mls-pq,header-confidentiality,tls-exporter"
+            "pq-tls,pqxdh,pq-signatures,group-checkpoint,mls-pq,header-confidentiality,tls-exporter,session-rekey"
         );
     }
 }

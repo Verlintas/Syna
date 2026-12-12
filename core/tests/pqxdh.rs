@@ -645,6 +645,7 @@ fn envelope_header_validation_binds_suite_and_pq_fields() {
             ratchet_public: [7_u8; 32],
             pq_prekey_id: Some(1),
             pq_ciphertext: Some(vec![0_u8; MLKEM768_CT_LEN]),
+            rekey: false,
         }),
     };
     base.validate().unwrap();

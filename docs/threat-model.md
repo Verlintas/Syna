@@ -105,7 +105,10 @@ future features MUST NOT inherit these claims without review.
 - **I4 Forward secrecy.** After a ratchet and key deletion, current-state compromise
   MUST NOT reveal earlier messages, except bounded retained skipped keys.
 - **I5 Post-compromise recovery.** After an uncompromised DH ratchet, future messages
-  SHOULD resist prior state compromise; continuous endpoint compromise defeats this.
+  SHOULD resist prior state compromise; continuous endpoint compromise defeats this. A
+  bounded 1:1 session lifetime with explicit rekey limits how long one established
+  session remains current, but it is not PQ forward secrecy: the root ratchet stays
+  classical after establishment.
 - **I6 Group integrity.** Membership events MUST be signed, authorized, epoch-chained,
   and ordered. The server stores a routing/sync mirror but MUST NOT invent membership.
   Clients MUST verify the event chain. Removed members MUST be excluded from future
@@ -267,7 +270,7 @@ The relay separately sees routing and group metadata described in section 7.
 | Device key | v1: the identity signing key acts as the device key with `device_id = 0`. The server device row is a future-compatible mirror. Future multi-device adds a signed device certificate; not v1. |
 | Signed prekey (X25519) | Generated on device, signed by identity key, published. Rotate every 7 days (Proposed); retain old private 30 days; destroy after overlap. |
 | One-time prekeys (X25519) | Current M1 publishes one signed OPK with the bundle and the server marks it served on fetch; a racing sender can receive no OPK and falls back. Target: a batch of 100, atomically claimed per sender, replenished below 20 and expired after 90 days. |
-| Session keys (root/chain, message, skipped) | Derived per session/message. Delete old root/chain on DH ratchet; delete message keys after use; skipped keys max 1,000/chain, 2,000 total, 30 days (Proposed); delete session on reset after grace. |
+| Session keys (root/chain, message, skipped) | Derived per session/message. Delete old root/chain on DH ratchet; delete message keys after use; skipped keys max 1,000/chain, 2,000 total, 30 days (Proposed); delete session on reset after grace. A 1:1 session is bounded (30 days / 10,000 steps / 8 GiB) and refuses new encryption with `RekeyRequired`; an explicit rekey establishes a fresh session and the old state zeroizes on drop (PQ-07). |
 | Group authority | Identity signing keys sign membership events; the server stores the signed state/event log and MLS commit/application ciphertext as a routing mirror. MLS epoch secrets exist only on member devices; the server has no group plaintext key. Clients verify the signed chain and MLS sender. |
 | Attachment file key | Random 32 bytes per file, distributed in the E2EE message; delete working copy after save. |
 | At-rest database key | Random 32 bytes wrapped by Android Keystore; rotate only on reinstall; never export; destroy on wipe. |
@@ -452,7 +455,7 @@ collapse them into a "post-quantum" claim.
 | Layer | Today | What a future control would change | Claim allowed today |
 | --- | --- | --- | --- |
 | TLS transport | Hybrid `X25519MLKEM768` key exchange preferred, with classical `X25519` fallback. Relay `rustls 0.23.48`; Android bundles Conscrypt 2.10.0 and offers the hybrid group. | `PQ-08`/`SUP-13` closed 2026-12-11; future work is hybrid-required policy and middlebox detection. | Hybrid key exchange only, not PQ authentication or E2EE. |
-| E2EE payload (1:1) | X3DH-style X25519 handshake and double ratchet; Ed25519 identity. | `PQ-02` (PQXDH with ML-KEM-768 prekeys), `PQ-04` (dual Ed25519 + ML-DSA-65 identity), `PQ-07` (PQ ratchet or enforced rekey). | No PQ claim, no PQ forward-secrecy claim. |
+| E2EE payload (1:1) | X3DH-style X25519 handshake and double ratchet; Ed25519 identity. PQXDH (suite 2) is capability-gated and off by default. | `PQ-02` (PQXDH with ML-KEM-768 prekeys), `PQ-04` (dual Ed25519 + ML-DSA-65 identity), `PQ-07` (bounded session lifetime and explicit rekey; a true KEM ratchet remains future work). | No PQ claim, no PQ forward-secrecy claim. |
 | Groups (MLS) | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | `PQ-06` pilot of `MLS_128_MLKEM768X25519_...` after identity v2; provisional code points are not stable. | No PQ group claim. |
 
 **PQXDH is establishment-only.** Even after `PQ-02`, the first X25519 root
@@ -461,6 +464,20 @@ later root/chain keys. A harvest-now-decrypt-later adversary is not stopped for
 message content until a PQ ratchet ships and is tested. `ml-kem 0.3.3` and the
 `libcrux*` crates are present in `Cargo.lock` for OpenMLS/HKDF internals; a
 resolved crate is not a protocol feature and not a claim.
+
+**PQ-07 bounded exposure.** A 1:1 session is capped at 30 days, 10,000 ratchet
+steps (sent + received), or 8 GiB of plaintext; past any bound
+`Session::prepare_encrypt` returns `RekeyRequired` and the client must perform
+an explicit, authenticated rekey (`HandshakeHeader` key 9, gated on
+`session-rekey`). The new session uses fresh X25519 ephemeral keys, a fresh
+ML-KEM encapsulation, and fresh root/chain keys; the old session's state and
+ratchet key zeroize on drop, and a suite-2 session never silently rekeys to
+classic. This bounds how long a compromised session stays current. It does
+**not** provide PQ forward secrecy or post-compromise security against a
+quantum adversary: each new session is still established with PQXDH and then
+advanced by the classical root ratchet, and a compromise of the new session's
+root state exposes that session. A true KEM ratchet / SPQR-style design remains
+future work (the control stays `implemented`, not `verified`).
 
 ### 16.2 Metadata residual risks
 

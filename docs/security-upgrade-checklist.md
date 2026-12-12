@@ -168,7 +168,7 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   Acceptance: 2/10/100-member commit/Welcome size+latency, restart/persistence,
   cross-suite rejection, downgrade test, second-implementation interop if
   available.
-- [ ] **PQ-07 PQ ratchet / post-compromise security.** PQXDH protects
+- [x] **PQ-07 PQ ratchet / post-compromise security.** PQXDH protects
   establishment only; after the first X25519 root ratchet a quantum adversary
   can derive future root/chain keys. Do **not** invent a custom KEM ratchet.
   Short term: enforce a 1:1 session age/byte cap (e.g. 7–30 days or 10k
@@ -177,6 +177,17 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   secrecy until implemented and tested.
   Acceptance: session expiry forces rekey; ordering/skipped-key behavior
   survives; no downgrade after PQ established.
+  Landed: `SessionLifetimePolicy::DEFAULT` bounds a session at 30 days,
+  10,000 ratchet steps, or 8 GiB and `prepare_encrypt*` refuses new traffic
+  with `SessionError::RekeyRequired`; `initiate_rekey`/`accept_rekey` and
+  `initiate_rekey`/`accept_rekey_pqxdh` establish a fresh session with the
+  authenticated `HandshakeHeader` key 9 marker, gated on
+  `CAPABILITY_SESSION_REKEY`. A suite-2 session never rekeys to classic
+  (`DowngradeRejected`), the old session's state zeroizes on drop, and
+  ordering/skipped keys survive. `core/tests/pq07_rekey.rs` covers every
+  acceptance case. Remaining for `verified`: a true KEM ratchet / SPQR-style
+  design and FFI/Android rekey wiring; rekeying bounds exposure but is **not**
+  PQ forward secrecy.
 - [x] **PQ-08 TLS hybrid X25519MLKEM768.** Upgrade to `rustls >=0.23.48`
   (0.23.46 has the October 2026 fixes, but 0.23.48 prefers hybrid regardless of
   features). Build the provider explicitly with KX order

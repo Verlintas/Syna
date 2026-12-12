@@ -40,6 +40,7 @@ mode), never a silent default.
 | 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
 | 5 | `header-confidentiality` | recipient-encrypted envelope headers | no |
 | 6 | `tls-exporter` | peer derives/verifies the RFC 9266 `tls-exporter` channel binding | relay: yes, only when it terminates TLS itself; client: yes by default (Rust transport) whenever the relay advertises it; OkHttp keeps the fingerprint binding for relays that do not |
+| 7 | `session-rekey` | peer accepts the authenticated 1:1 rekey marker (PQ-07) | core: yes; FFI/Android wiring: not yet; relay: not needed (prekey store, not a session endpoint) |
 
 The relay advertises its set in `GET /v1/server` as a comma-separated
 `capabilities` string. A test asserts it never lists a capability the relay does
@@ -69,6 +70,19 @@ never rewritten as v2, and a v2 upload is never served as v1. Deploy the relay
 first (PQ-03); a client that uploads v2 must still handle a v1-only relay's
 `400 unsupported_version` during the rollout window. Rolling the relay back is
 safe because stored v2 bundles carry no inline one-time prekeys.
+
+## Session rekey (bit 7, PQ-07)
+
+`CAPABILITY_SESSION_REKEY` gates the additive `HandshakeHeader` key 9 marker.
+It is a peer-to-peer capability (the relay does not establish 1:1 sessions), so
+the relay's advertised set is unchanged. An ordinary SESSION_INIT omits the
+marker and keeps the v1/v2 handshake bytes. A rekey init is sent only when the
+intersection contains `session-rekey`; a suite-2 session additionally requires
+`pqxdh` and a v2 bundle, otherwise `SessionError::DowngradeRejected`. A
+`session-rekey` peer that sends an unmarked init on the rekey accept path is
+rejected with `SessionError::RekeyMarkerMissing`, and an older peer never
+receives the field it would reject as unknown. This bounds session exposure; it
+is not PQ forward secrecy (see `docs/protocol.md` §4.2).
 
 ## PQ composite signatures (bit 2, PQ-04)
 

@@ -27,8 +27,9 @@ pub const V1_DEVICE_ID: u16 = 0;
 const ENVELOPE_KEYS: &[u64] = &[1, 2, 3];
 const HEADER_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 const RATCHET_HEADER_KEYS: &[u64] = &[1, 2, 3];
-// Keys 7 and 8 are the additive PQXDH fields; they are absent in v1 headers.
-const HANDSHAKE_HEADER_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
+// Keys 7 and 8 are the additive PQXDH fields; key 9 is the additive rekey
+// marker. They are absent in ordinary v1/v2 headers.
+const HANDSHAKE_HEADER_KEYS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /// Envelope type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +93,13 @@ pub struct HandshakeHeader {
     pub pq_prekey_id: Option<u32>,
     /// PQXDH ML-KEM-768 ciphertext. Absent in v1.
     pub pq_ciphertext: Option<Vec<u8>>,
+    /// Explicit rekey marker (PQ-07).
+    ///
+    /// `true` only on a SESSION_INIT that deliberately replaces a bounded
+    /// existing 1:1 session. It is authenticated because the whole header is
+    /// the AEAD associated data. Absent (and therefore `false`) on an ordinary
+    /// first-use init, so v1/v2 handshake bytes do not change.
+    pub rekey: bool,
 }
 
 /// Envelope routing header.
@@ -243,6 +251,11 @@ impl Header {
                             }
                             _ => return Err(EnvelopeError::InvalidCombination),
                         }
+                        // Key 9 is additive. Ordinary inits omit it so the
+                        // v1/v2 handshake bytes are unchanged.
+                        if handshake.rekey {
+                            entries.push((9, cbor::uint(1)));
+                        }
                         cbor::map(entries)?
                     }
                 },
@@ -344,6 +357,14 @@ impl Header {
                         ),
                     },
                     pq_ciphertext: cbor::optional_bytes(handshake, 8)?.map(<[u8]>::to_vec),
+                    rekey: match cbor::get(handshake, 9) {
+                        None | Some(Value::Null) => false,
+                        Some(field) => match cbor::integer(field) {
+                            Some(0) => false,
+                            Some(1) => true,
+                            _ => return Err(EnvelopeError::InvalidField),
+                        },
+                    },
                 })
             }
         };
@@ -642,12 +663,44 @@ mod tests {
             ratchet_public: [9_u8; 32],
             pq_prekey_id: None,
             pq_ciphertext: None,
+            rekey: false,
         });
         let mut value = handshake_header.to_value().unwrap();
-        push_field(nested_mut(&mut value, 15), 9);
+        push_field(nested_mut(&mut value, 15), 10);
         assert!(matches!(
             Header::from_value(&value),
             Err(EnvelopeError::Cbor(CborError::UnknownField))
+        ));
+    }
+
+    #[test]
+    fn rekey_marker_is_additive_and_authenticated_shape() {
+        let mut handshake_header = header();
+        handshake_header.kind = EnvelopeType::Init;
+        handshake_header.ratchet = None;
+        handshake_header.handshake = Some(HandshakeHeader {
+            identity_doc: vec![1, 2, 3],
+            ephemeral_public: [6_u8; 32],
+            signed_prekey_id: 7,
+            one_time_prekey_id: None,
+            init_nonce: [8_u8; 32],
+            ratchet_public: [9_u8; 32],
+            pq_prekey_id: None,
+            pq_ciphertext: None,
+            rekey: true,
+        });
+        let value = handshake_header.to_value().unwrap();
+        let bytes = cbor::encode(&value).unwrap();
+        let decoded = Header::from_value(&cbor::decode(&bytes).unwrap()).unwrap();
+        assert!(decoded.handshake.as_ref().unwrap().rekey);
+        assert_eq!(decoded.to_bytes().unwrap(), bytes);
+
+        // A non-boolean marker is rejected rather than treated as true.
+        let mut bad = value;
+        *nested_mut(nested_mut(&mut bad, 15), 9) = cbor::uint(2);
+        assert!(matches!(
+            Header::from_value(&bad),
+            Err(EnvelopeError::InvalidField)
         ));
     }
 

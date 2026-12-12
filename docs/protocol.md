@@ -672,6 +672,71 @@ but capability-gated and off by default; Android/FFI wiring, relay-side v2
 profile/hello signing, and a PQ ratchet remain separate controls
 (PQ-04/PQ-05/PQ-07/PQ-10).
 
+### 4.2 Bounded session lifetime and explicit rekey (PQ-07)
+
+PQXDH establishes a session; it does not stop a quantum adversary that later
+compromises the classical root/chain state. The enforceable short-term control
+is to bound how long one session is used and to re-establish it explicitly.
+
+**Bounds.** `core/src/session.rs` exposes one pure policy
+(`SessionLifetimePolicy::DEFAULT`, also as the constants `MAX_SESSION_AGE_MS`,
+`MAX_SESSION_MESSAGES`, `MAX_SESSION_BYTES`):
+
+| Bound | Value |
+| --- | --- |
+| Age | 30 days from the accepted SESSION_INIT timestamp |
+| Ratchet steps | 10,000 (sent + received; receipts/typing count) |
+| Plaintext | 8 GiB (sent + received) |
+
+The counters are serialized with the ratchet state (session-state key 18).
+`established_at_ms` is the SESSION_INIT timestamp, so both peers agree on the
+age. A legacy serialized state without key 18 is stamped at its first new
+operation; it is never treated as infinitely old. Once a session is over any
+bound, `prepare_encrypt*` returns `SessionError::RekeyRequired` and the state is
+unchanged. Decryption keeps working, so in-flight envelopes are not lost; the
+send path must rekey rather than silently continue. The client can call
+`Session::rekey_required(now_ms)` before a send to surface the prompt.
+
+**Rekey.** A rekey is a fresh X3DH/PQXDH SESSION_INIT between the same peers,
+not a custom KEM ratchet. It carries the additive, authenticated marker
+
+```
+HandshakeHeader key 9: rekey: 1        ; absent (false) on an ordinary init
+```
+
+The whole header is the AEAD associated data, so flipping the marker changes
+the AAD and fails authentication; a normal init cannot be reinterpreted as a
+rekey, and a rekey cannot be stripped. The marker is emitted only when
+`CAPABILITY_SESSION_REKEY` was negotiated, so an older decoder is never sent a
+field it would reject as unknown.
+
+- Classic session, v1 bundle: `initiate_rekey` produces a suite-1 init with the
+  marker; the responder calls `accept_rekey`.
+- Classic session, v2 bundle + `pqxdh`: `initiate_rekey` upgrades to suite 2;
+  the responder calls `accept_rekey_pqxdh`.
+- Suite-2 session: only suite 2 is accepted. A v1 bundle, a missing `pqxdh`
+  capability, or a suite-1 rekey init is rejected with
+  `SessionError::DowngradeRejected`. The client MUST show a warning and require
+  an explicit decision rather than fall back to classic.
+- A peer that does not advertise `session-rekey` is rejected with
+  `SessionError::RekeyNotNegotiated`, and an unmarked init on the rekey accept
+  path is rejected with `SessionError::RekeyMarkerMissing`.
+
+The new session has a new `session_id`; the old session is retained only for
+the in-flight grace window and then dropped. `SessionState` and the X25519
+ratchet key zeroize on drop (PRO-03). New traffic is unreadable by the old
+session (`PartyMismatch`), while old-session skipped keys keep working if the
+caller deliberately keeps it for delayed messages. Ordering and the
+skipped-key cache are otherwise the ordinary ratchet rules from §5.
+
+**What rekeying provides.** Rekeying with fresh X25519 ephemeral keys, a fresh ML-KEM
+encapsulation, and fresh root/chain keys bounds the exposure window of a
+compromised session to at most the policy above. A compromise of the new
+session's root state still exposes that session, and the root ratchet remains
+classical, so this is **not** PQ forward secrecy. A true KEM ratchet
+(SPQR/Triple-Ratchet-style) remains future work and would replace this bound,
+not just shorten it.
+
 ## 5. Ratchet
 
 The ratchet is Double Ratchet-like, with Syna's own KDF labels, header, and bounds.
@@ -706,6 +771,7 @@ SessionState {
   skipped: Map<(session_id, ratchet_epoch, dh_pub, n), (MK, expires_at)>,
   used_ratchet_pubs: Set<bstr32>,
   accepted_init: {session_id: bstr16, init_nonce: bstr32, timestamp: u64}?,
+  lifetime: {established_at_ms: u64, messages: u64, bytes: u64}?,
   seen_messages: Map<mid, env_hash>, bounded to 4096 entries (LRU)
 }
 ```
@@ -767,10 +833,12 @@ outbox uses the prepared-state path.
 error. Three consecutive AEAD failures with valid framing MUST NOT trigger an automatic
 reset: the server can induce them, so the client marks the session suspect and surfaces a
 user-confirmed, rate-limited re-handshake. There is no peer-request reset in v1. A new
-handshake creates a new `session_id`; the old session is retained for 7 days or 100
-messages (Proposed) for in-flight envelopes, and new sends use the new session. Unknown
-`ses` is rejected. SK, root, and chain keys are never reused; lost local state requires a
-new handshake.
+handshake creates a new `session_id`; the old session is retained for the in-flight grace
+window (bounded by the age/message policy in §4.2) and new sends use the new session.
+Unknown `ses` is rejected. SK, root, and chain keys are never reused; lost local state
+requires a new handshake. A session that reaches its lifetime bound refuses new
+encryption with `RekeyRequired`; the client rekeys explicitly (§4.2) rather than
+continuing past the bound.
 
 **Accepted-init replay.** A session retains the `session_id`, `init_nonce`, and envelope
 timestamp of the SESSION_INIT that created it (serialized session-state key 16). An
@@ -813,7 +881,9 @@ HandshakeHeader = {
   4: opk_id: u32 / null, 5: init_nonce: bstr32, 6: rk_pub: bstr32,
   ; Additive PQXDH fields, present only on a suite-2 init:
   7: pq_prekey_id: u32,        ; absent in v1 headers
-  8: pq_ciphertext: bstr .size 1088
+  8: pq_ciphertext: bstr .size 1088,
+  ; Additive rekey marker, present only on an explicit rekey init (PQ-07):
+  9: rekey: 1                 ; absent (implicitly false) otherwise
 }
 ```
 
@@ -821,8 +891,10 @@ Rules: group fields are all null or all set. `rh` and `hs` are mutually exclusiv
 sets `hs`; ratchet/receipt/typing set `rh`; the reserved group-invite type sets neither.
 Keys 7 and 8 are emitted only when present, so v1 `HandshakeHeader` bytes are unchanged;
 a v1 decoder rejects them as unknown fields. `suite = 2` on an init requires both fields
-and an exactly 1088-byte ciphertext; `suite = 1` forbids them. `suite = 3` is reserved and
-rejected.
+and an exactly 1088-byte ciphertext; `suite = 1` forbids them. Key 9 is emitted only when
+`rekey = 1`, so ordinary v1/v2 init bytes are unchanged; it is authenticated by the
+envelope AAD and gated on the `session-rekey` capability (§4.2). `suite = 3` is reserved
+and rejected.
 `ses` is null only for the reserved group-invite type. In v1, `sig` MUST be null; a
 non-null `sig` is valid only for the reserved type 5 (v1.1). `mid` MUST NOT be reused by a
 sender for different plaintext. The server-visible idempotency key is `envelope_id` (§9),

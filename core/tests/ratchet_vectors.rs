@@ -103,18 +103,19 @@ const B0_STATE: &str = concat!(
 );
 const B0_HASH: &str = "e17e529057708bcc62f053121d9966f1db0c2f51f3df7e77d294e76631de0b98";
 
-// Current accept output retains the accepted SESSION_INIT under state key 16.
-// B0 above remains the legacy state schema used by round-trip compatibility
-// tests; this vector locks down the additive metadata.
+// Current accept output retains the accepted SESSION_INIT under state key 16
+// and the lifetime counters under key 18. B0 above remains the legacy state
+// schema used by round-trip compatibility tests; this vector locks down the
+// additive metadata.
 const B0_ACCEPT_STATE: &str = concat!(
-    "b00101025032c1150e746c03314106e150ebd43f9e035048cca97f8993ffaebcac9728d7f94f71045010ba682c8ad135",
-    "13971e8b56881aab8b0558208f4fe45ae70ac1a062ecfc409c8f40711bce3704049ee4c8302846af1819236206f60758",
-    "20f7f75a4d726c8513c8ee99f585cd6ef74564e4f474a26b7d881918135b44621b080009000a000bf60cf60d58204049",
-    "502db92ca2342c3f92dac5d6de7c85db5df5407a5b4996ce39f2efb7e8270e800f8158204049502db92ca2342c3f92da",
-    "c5d6de7c85db5df5407a5b4996ce39f2efb7e82710a3015032c1150e746c03314106e150ebd43f9e0258207171717171",
-    "717171717171717171717171717171717171717171717171717171031b0000018bcfe56864",
+    "b10101025032c1150e746c03314106e150ebd43f9e035048cca97f8993ffaebcac9728d7f94f71045010ba682c8ad1351397",
+    "1e8b56881aab8b0558208f4fe45ae70ac1a062ecfc409c8f40711bce3704049ee4c8302846af1819236206f6075820f7f75a",
+    "4d726c8513c8ee99f585cd6ef74564e4f474a26b7d881918135b44621b080009000a000bf60cf60d58204049502db92ca234",
+    "2c3f92dac5d6de7c85db5df5407a5b4996ce39f2efb7e8270e800f8158204049502db92ca2342c3f92dac5d6de7c85db5df5",
+    "407a5b4996ce39f2efb7e82710a3015032c1150e746c03314106e150ebd43f9e025820717171717171717171717171717171",
+    "7171717171717171717171717171717171031b0000018bcfe5686412a3011b0000018bcfe5686402000300",
 );
-const B0_ACCEPT_HASH: &str = "7c710f774568e58dae992f24fda6048c6ba701610b687eeb4623d51996cd79d5";
+const B0_ACCEPT_HASH: &str = "135386da96d63bb77db1785423c3eb5742583b9e1afb07e097504898f3b7b681";
 
 const B_SEND_STATE: &str = concat!(
     "af0101025032c1150e746c03314106e150ebd43f9e035048cca97f8993ffaebcac9728d7f94f71045010ba68",
@@ -144,7 +145,7 @@ const A_SEND_HASH: &str = "615cfb023a1c4823492743bdfd0b0a16dab3aa54e85df5d93655b
 const MK0: &str = "908b00a3cc03d1e4a6098b2a7dde6a595d520aa8f24f59d516934addbf748160";
 const C1: &str = "afc83182044e41b1af470919498c5ffa3c5abda7dcca1f7dfb2278b0c0298083";
 const NONCE0: &str = "2a4eb5c8ca388dfaef03b9d7";
-const A1_HASH: &str = "6e87544b0e649cfb600c6f512aa6888410294bd742fbf896da1e1304930feb30";
+const A1_HASH: &str = "0934dbd5be7a066b9034e52935e57f040a4fc00a5d9a422e5e41ca9976d36fbd";
 
 // Second ratchet chain (`CB0 -> MK1/CB1`) after Bob's fixed DH ratchet.
 const B0_PUB: &str = "4a4f8ccde198d66e99b4c014418a3223ce256c98900ae4a6811fd10f7eb84c2c";
@@ -153,8 +154,8 @@ const CB0: &str = "af5061e146439e6eca6704d747b2ea7e6a29506a4ba9ced81eb3005671937
 const CB1: &str = "7e101f86d2f3c19b09fe011fafdefc82339d85e58b08dc13a1a243ccbbb529a9";
 const MK1: &str = "0eab204e167e5eea97297ea5fd06166c9be844cf53ccaab8d152db9f88f24027";
 const NONCE1: &str = "6fb71f5ffa6845a0c24c1fb3";
-const B1_HASH: &str = "f68466fbea83b1e24b10e2703c963321bfd6a4f50c88e90fc3667d883c14ac77";
-const B2_HASH: &str = "969c2d814803265e9a369dd625d8beaad53fc9e150eb38f38619f3773bd0a49f";
+const B1_HASH: &str = "0633de1bb2c651da748edfbc6800e9a11dd3a4c4ca6ece46a00e82fb3a5eedc6";
+const B2_HASH: &str = "547144adfabd5cbba8bf0904c2a789349f7cc262228fc2a44dc39953c55fe33e";
 
 // Third ratchet chain (`CA1 -> MK2/CA2`) after Alice's fixed DH ratchet.
 const A1_PUB: &str = "815fb6314405e007d04ed215c223d5cd4b799d07bb7189ad10dbf324ea534271";
@@ -163,9 +164,9 @@ const CA1: &str = "d363f9d34a6a71ee074083e93fa121d2bd98a6c216a874e8d82e80d4c78e2
 const CA2: &str = "4f4bcdec6adb4a2d20431f3ef28f613578bf294981be86c7a7b10a0a524dcd65";
 const MK2: &str = "4edfe6a9f9a5aad8131b0389fd91bbcdb2826a9e795814e9d57cf2b3c65716c1";
 const NONCE2: &str = "6f0c81f77f6246727ab9938c";
-const A2_HASH: &str = "7c6254ae5b40868fe67a8a33f09f28b96211298bbe6bc6edb8ffeceffd7a52a1";
-const A3_HASH: &str = "b91fa04765da6d36f6606bb61d135db67e8ccc1fadbee0dd851de13e5e7d9b48";
-const B3_HASH: &str = "a952b2ec87cf905a310faf459942e8fa9845c4181acaf7e47e033bfbbfa2bc49";
+const A2_HASH: &str = "3c4dde3e40ee7d8c4af439eaf22eea4a7e11492e6d35d5c2f9c1632eea31f9fd";
+const A3_HASH: &str = "23b797230aced54002a409b7616eda119d37e7cd3e01c8093f1d77c6750fb3b0";
+const B3_HASH: &str = "b9bf35df27a920093cc8ce7ef74d81dc7155b5162e937fcc1a445ac710ef21fe";
 
 // Fixed production envelopes for the three-message sequence.
 const LIVE0: &str = concat!(
@@ -619,7 +620,10 @@ fn x3dh_handshake_known_answer() {
     assert_state_hash(&bob_session, B0_ACCEPT_HASH);
 
     let state = cbor::decode(&responder_state).expect("canonical responder state");
-    assert_eq!(map_keys(&state), (1..=16).collect::<Vec<u64>>());
+    assert_eq!(
+        map_keys(&state),
+        (1..=16).chain(18..=18).collect::<Vec<u64>>()
+    );
     assert_eq!(cbor::require_uint(&state, 1).unwrap(), 1);
     assert_eq!(
         hex::encode(cbor::require_bytes(&state, 2).unwrap()),
