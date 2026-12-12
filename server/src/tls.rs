@@ -475,6 +475,9 @@ mod tests {
 
     #[test]
     fn material_is_stable_across_loads() {
+        // Serialized with the passphrase tests: `ensure` reads the shared
+        // environment, which those tests set.
+        let _env = clear_passphrase();
         let directory = temp_directory("stable");
         let _ = fs::remove_dir_all(&directory);
         let first = ensure(&directory).unwrap();
@@ -612,6 +615,7 @@ mod tests {
 
     #[test]
     fn pem_material_loads_into_a_server_config() {
+        let _env = clear_passphrase();
         let directory = temp_directory("server-config");
         let _ = fs::remove_dir_all(&directory);
         let material = ensure(&directory).unwrap();
@@ -641,6 +645,7 @@ mod tests {
 
     #[test]
     fn server_negotiates_tls13_and_hybrid_with_a_hybrid_client() {
+        let _env = clear_passphrase();
         let directory = temp_directory("tls13-hybrid");
         let _ = fs::remove_dir_all(&directory);
         let material = ensure(&directory).unwrap();
@@ -655,6 +660,7 @@ mod tests {
 
     #[test]
     fn classical_client_falls_back_without_breaking_tls13() {
+        let _env = clear_passphrase();
         let directory = temp_directory("classical-fallback");
         let _ = fs::remove_dir_all(&directory);
         let material = ensure(&directory).unwrap();
