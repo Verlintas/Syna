@@ -244,6 +244,27 @@ Remaining risks and work:
 - A stolen old server key can sign a rotation; rotation is damage control, not
   recovery. Document this.
 
+**Composite server hello (PQ-05, capability-gated).** A client that offers
+`pq-signatures` in `X-Syna-Capabilities` receives a v2 `GET /v1/server`
+response: the ML-DSA-65 server public key (`pq_server_pub`) and a second
+signature (`pq_hello_sig`) over the same canonical transcript that the Ed25519
+`hello_sig` covers. The ML-DSA-65 key is derived from the persisted Ed25519
+server seed with a domain-separated SHA-256 (`pq-server-identity-seed`), so a
+restart reconstructs the same identity and no new secret is stored. A client
+verifies both signatures and treats a v1 hello after a v2 one as a downgrade; a
+client that does not offer the capability receives the v1 response unchanged.
+
+- **Protected:** forging the server identity today for a future quantum adversary
+  requires breaking ML-DSA-65 as well as Ed25519. A relay cannot strip the PQ
+  key or signature, or swap either key, because both signatures cover both
+  public keys, and it cannot silently downgrade a promoted client to v1.
+- **Not protected:** the TLS certificate signature remains classical (ECDSA
+  P-256), the hybrid key exchange is key exchange only, the E2EE payload keeps
+  its own PQXDH schedule (PQ-03/PQ-04), and device compromise is out of scope.
+  The TLS pin is a second, independent layer: recomputing `server_id` and the
+  fingerprint from `server_pub` still rejects a changed key under an unchanged
+  pin.
+
 ## 5. Authentication and tokens
 
 - Authentication is challenge-response with a server nonce, client nonce, and the

@@ -1822,7 +1822,7 @@ signatures remain compatible. That no-challenge path is replayable by a party ab
 and re-serve an old hello with an unexpired nonce; it is retained only for compatibility and
 the address-change flow MUST use the client-challenge extension.
 
-**Composite server hello (PQ-04).** When the client and server negotiate
+**Composite server hello (PQ-04/PQ-05).** When the client and server negotiate
 `pq-signatures`, the core signed transcript gains `pq_public: bstr .size 1952` and
 `pq_key_id: bstr .size 32`, and both keys sign the same map:
 
@@ -1838,6 +1838,14 @@ neither can be stripped or swapped. A v2 hello is rejected by the v1 verifier
 (`pq_signature_required`); the client MUST verify both. As with identity documents, the
 first v2 hello promotes the pinned server to v2 and a later v1 hello is rejected
 (`downgrade`).
+
+The ML-DSA-65 server key is derived from the persisted Ed25519 server seed with
+`DS("Syna/v0.1/pq-server-identity-seed", seed_signing)`, so a restart reproduces the same
+composite identity and no additional secret is stored. The TLS pin binding remains a second,
+independent layer: the client still recomputes `server_id` and the fingerprint from
+`server_pub`, compares the fingerprint with its pin, and rejects a hello whose
+`server_pub` or `pq_public` changed under an unchanged pin. A client that never offers
+`pq-signatures` keeps the v1 response byte for byte; the relay never infers the capability.
 
 Negotiation is carried on the request: a client that offers `pq-signatures` in
 `X-Syna-Capabilities` receives the v2 transcript fields in the `GET /v1/server` response

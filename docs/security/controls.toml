@@ -607,11 +607,11 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-05"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "PQ server identity/hello — assign a phase and owner."
+status = "implemented"
+owner = "security programme (main)"
+evidence = ["core/src/server_identity.rs", "core/src/server_hello.rs", "core/src/pq_sig.rs", "core/src/identity.rs", "core/tests/pq_signatures.rs", "server/src/api.rs", "server/tests/server_hello.rs", "server/tests/tls_exporter.rs", "ffi/src/lib.rs", "android/app/src/main/java/com/syna/app/data/SynaRepository.kt", "android/app/src/main/java/com/syna/app/data/SynaApi.kt", "android/app/src/main/java/com/syna/app/data/PqSignatures.kt", "android/app/src/main/java/com/syna/app/data/Models.kt", "android/app/src/test/java/com/syna/app/data/PqSignaturesTest.kt", "docs/protocol.md", "docs/transport.md"]
+tests = ["cargo test --locked -p syna-core --lib server_identity::", "cargo test --locked -p syna-core --test pq_signatures", "cargo test --locked -p syna-server --test server_hello", "cargo test --locked -p syna-server --test tls_exporter", "cargo test --locked -p syna-server --lib v2_hello_and_profile_are_served_only_when_negotiated", "cargo test --locked -p syna-ffi --lib pq04_server_profile_and_hello_require_both_signatures", "cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests com.syna.app.data.PqSignaturesTest"]
+notes = "PQ server identity and dual-signed hello. The relay's existing Ed25519 server seed derives an ML-DSA-65 key with DS(\"Syna/v0.1/pq-server-identity-seed\", seed_signing); no new secret or storage format exists, and a restart reconstructs the same PqSigningKeyPair (core/src/server_identity.rs, pinned by pq_key_is_stable_across_restarts_and_distinct_per_seed and negotiated_pq_key_is_stable_across_restarts_and_distinct_per_seed). GET /v1/server offers a v2 hello only to a client that sends the pq-signatures token in X-Syna-Capabilities: the response adds pq_server_pub (1952-byte ML-DSA-65 key, hex) and pq_hello_sig (3309-byte signature, hex), and both signatures cover the same canonical map (server_id, server_pub, nonce, tls_fingerprint, optional client_challenge, pq_public, pq_key_id), with distinct domain labels server-hello and server-hello-v2-pq. A client that omits or misspells the token receives the v1 response byte for byte; no envelope or version number changed. ServerHello::verify rejects a v2 hello (pq_signature_required) and verify_dual_with_state rejects a v1 hello after promotion (downgrade), so the FFI verify_server_hello_v2 and Android SynaRepository.verifyRelayHello never silently downgrade; the sticky per-relay flag is persisted as serverPqSignatures. The TLS pin/fingerprint binding remains an independent second layer: a changed server_pub, server_id, pq_public, nonce, challenge, or TLS fingerprint under an unchanged pin fails both signatures, and a pinned request is still rejected before HTTP. Remaining before verified: device-level end-to-end verification of the v2 hello against a deployed relay on the API 30 emulator (and the setup-link path), which is the same device-level evidence PQ-08 needed; the Rust, FFI, and JVM suites cover the crypto, capability gating, replay/tamper, wrong-pin, and restart-stability invariants."
 waiver_reason = ""
 waiver_expires = ""
 
