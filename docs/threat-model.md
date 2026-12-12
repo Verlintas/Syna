@@ -524,17 +524,19 @@ no app export. Do not describe Syna backups as encrypted by default.
 ### 16.4 TLS exporter and channel-binding limits
 
 Authentication binds the signed identity transcript to a 32-byte value. The
-shipped Android default uses the pinned certificate fingerprint (core uses zero
-bytes for local HTTP); when the capability-gated Rust transport is selected, the
-client derives a real RFC 9266 per-connection exporter and the relay recomputes
-it from the connection that carries the auth request, rejecting a mismatch or a
-value replayed from another connection (`SRV-01`). Certificate pinning plus the
-signed `ServerHello` still authenticate the server identity and prevent silent
-impersonation; they do not make the fingerprint binding equivalent to an
-exporter. The address-change preview uses a client-challenge extension because
-the no-challenge legacy transcript is replayable within its nonce window. Until
-the Rust transport is the release default, describe exporter-bound auth as the
-Rust path's property, not the shipped client's default.
+shipped Android default derives a real RFC 9266 per-connection exporter whenever
+the relay advertises `tls-exporter`, and the relay recomputes it from the
+connection that carries the auth request, rejecting a mismatch or a value
+replayed from another connection (`SRV-01`). A relay that does not advertise
+the capability, or a Rust connection that fails, keeps the pinned certificate
+fingerprint (core uses zero bytes for local HTTP) with a visible, non-fatal
+warning. Certificate pinning plus the signed `ServerHello` still authenticate
+the server identity and prevent silent impersonation; they do not make the
+fingerprint fallback equivalent to an exporter. The address-change preview uses
+a client-challenge extension because the no-challenge legacy transcript is
+replayable within its nonce window. The fingerprint fallback is a compatibility
+path for old relays and is removed at the OkHttp sunset, not the default for a
+relay that can verify an exporter.
 
 ### 16.5 Keystore security level and StrongBox limits
 

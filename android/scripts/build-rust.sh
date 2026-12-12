@@ -53,9 +53,9 @@ build_target() {
     export "CC_${target_underscore}=$TOOLCHAIN/${clang_prefix}${API}-clang"
     export "AR_${target_underscore}=$TOOLCHAIN/llvm-ar"
 
-    # `rust-transport` exposes ffi::RustTransport (ADR 0005 stage 2, SRV-01).
-    # The Android client keeps OkHttp as the default path; the extra symbol is
-    # only reached through the client transport flag.
+    # `rust-transport` exposes ffi::RustTransport (ADR 0005, SRV-01). Since
+    # stage 4 it carries the default auth exchange whenever the relay advertises
+    # `tls-exporter`; OkHttp remains the compatibility fallback.
     "$CARGO" build --locked -p syna-ffi --release --target "$rust_target" \
         --features rust-transport
     mkdir -p "$ROOT/android/app/src/main/jniLibs/$abi"

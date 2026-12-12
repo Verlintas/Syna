@@ -104,8 +104,8 @@ class SynaRepository(context: Context) {
 
     /**
      * Debug-only escape hatch for local testing against a relay that does not
-     * advertise `tls-exporter` yet. Release builds always read `false`, so the
-     * shipped 0.1.7 behaviour is unchanged.
+     * advertise `tls-exporter`. Release builds always read `false`; the shipped
+     * default follows the relay capability instead.
      */
     private val rustTransportDebugOverride: Boolean =
         BuildConfig.DEBUG && (
@@ -8367,9 +8367,12 @@ class SynaRepository(context: Context) {
     }
 
     /**
-     * Binds auth to the pinned TLS certificate. This is not an RFC 9266
-     * exporter; the native networking milestone replaces it with a
-     * per-connection exporter. HTTP development uses zero bytes.
+     * Binds auth to the pinned TLS certificate on the OkHttp fallback path.
+     *
+     * This is not an RFC 9266 exporter. The Rust transport is the default
+     * whenever the relay advertises `tls-exporter`; this value is used only for
+     * relays that do not, and when a Rust connection fails. HTTP development
+     * uses zero bytes.
      */
     private fun exporterFor(baseUrl: String, tlsFingerprintHex: String): ByteArray =
         if (baseUrl.startsWith("https://") && tlsFingerprintHex.length == 64) {
@@ -8610,11 +8613,14 @@ class SynaRepository(context: Context) {
     /**
      * Runs the auth exchange on the stack selected by [chooseAuthTransport].
      *
-     * The Rust path re-fetches `GET /v1/server` on its own connection so the
-     * exporter context is the same nonce the exporter covers. Any Rust failure
-     * falls back to the unchanged OkHttp fingerprint path, because a relay that
-     * cannot serve the pinned Rust connection must not lock the user out
-     * (ADR 0005 rollback). A cancellation is never swallowed.
+     * The Rust path is the default whenever the relay advertises
+     * `tls-exporter`; it re-fetches `GET /v1/server` on its own connection so
+     * the exporter context is the same nonce the exporter covers. A relay that
+     * does not advertise the capability keeps the legacy fingerprint binding.
+     * Any Rust failure falls back to that unchanged OkHttp path with a visible,
+     * non-fatal warning, because a relay that cannot serve the pinned Rust
+     * connection must not lock the user out (ADR 0005 rollback). A
+     * cancellation is never swallowed.
      */
     private suspend fun authenticatePreferredLocked(
         client: SynaApi,
@@ -8629,7 +8635,6 @@ class SynaRepository(context: Context) {
             isHttps = baseUrl.startsWith("https://"),
             pinnedFingerprint = pin,
             relayCapabilities = info.capabilities,
-            clientEnabled = current.settings.rustTransportEnabled,
             debugOverride = rustTransportDebugOverride,
         )
         if (!decision.usesRustTransport) {
@@ -8651,6 +8656,9 @@ class SynaRepository(context: Context) {
                 "Rust auth transport failed (${decision.reason}); falling back to OkHttp: " +
                     failure.javaClass.simpleName,
             )
+            notice = "The relay could not bind authentication to the TLS channel; " +
+                "using the certificate-pinned fallback."
+            publishLocked()
             info to authenticateWith(client, id, info, exporterFor(baseUrl, pin))
         }
     }

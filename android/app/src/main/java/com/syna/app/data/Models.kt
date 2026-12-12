@@ -97,14 +97,6 @@ data class Settings(
      * on, and old saves without this field decode to `true`.
      */
     val pushNotificationsEnabled: Boolean = true,
-    /**
-     * Opt in to the Rust TLS transport for the auth exchange (SRV-01).
-     *
-     * Off by default, and still gated on the relay advertising
-     * `tls-exporter`; until then the app keeps the OkHttp fingerprint binding.
-     * Old saves without this field decode to `false`.
-     */
-    val rustTransportEnabled: Boolean = false,
     /** Require the device screen lock before showing app content again. */
     val appLockEnabled: Boolean = false,
     /** Grace period after leaving the app before it locks; 0 means immediately. */

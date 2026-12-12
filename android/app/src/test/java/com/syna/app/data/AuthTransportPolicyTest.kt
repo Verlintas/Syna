@@ -9,40 +9,40 @@ class AuthTransportPolicyTest {
     private val pin = "ab".repeat(32)
 
     @Test
-    fun theDefaultKeepsOkHttpEvenWhenTheRelayAdvertisesTheCapability() {
+    fun theDefaultClientUsesTheExporterWhenTheRelayAdvertisesIt() {
         val decision = chooseAuthTransport(
             isHttps = true,
             pinnedFingerprint = pin,
             relayCapabilities = "pq-tls,tls-exporter,group-checkpoint",
-            clientEnabled = false,
             debugOverride = false,
         )
-        assertEquals(AuthTransport.OKHTTP, decision.transport)
-        assertEquals(AuthTransportReason.CLIENT_FLAG_OFF, decision.reason)
-        assertFalse(decision.usesRustTransport)
+        assertEquals(AuthTransport.RUST, decision.transport)
+        assertEquals(AuthTransportReason.RELAY_ADVERTISES, decision.reason)
+        assertTrue(decision.usesRustTransport)
     }
 
     @Test
-    fun theRustTransportIsSelectedOnlyWhenTheFlagAndTheCapabilityAgree() {
-        val advertised = chooseAuthTransport(
-            isHttps = true,
-            pinnedFingerprint = pin,
-            relayCapabilities = "pq-tls,tls-exporter,group-checkpoint",
-            clientEnabled = true,
-            debugOverride = false,
-        )
-        assertEquals(AuthTransport.RUST, advertised.transport)
-        assertEquals(AuthTransportReason.RELAY_ADVERTISES, advertised.reason)
-
-        val notAdvertised = chooseAuthTransport(
+    fun theDefaultClientKeepsOkHttpWhenTheRelayDoesNotAdvertise() {
+        val decision = chooseAuthTransport(
             isHttps = true,
             pinnedFingerprint = pin,
             relayCapabilities = "pq-tls,group-checkpoint",
-            clientEnabled = true,
             debugOverride = false,
         )
-        assertEquals(AuthTransport.OKHTTP, notAdvertised.transport)
-        assertEquals(AuthTransportReason.RELAY_DOES_NOT_ADVERTISE, notAdvertised.reason)
+        assertEquals(AuthTransport.OKHTTP, decision.transport)
+        assertEquals(AuthTransportReason.RELAY_DOES_NOT_ADVERTISE, decision.reason)
+        assertFalse(decision.usesRustTransport)
+
+        // A near match must not flip the default: only the exact capability
+        // proves that the relay recomputes and verifies the exporter.
+        val nearMatch = chooseAuthTransport(
+            isHttps = true,
+            pinnedFingerprint = pin,
+            relayCapabilities = "tls-exporter-v2",
+            debugOverride = false,
+        )
+        assertEquals(AuthTransport.OKHTTP, nearMatch.transport)
+        assertEquals(AuthTransportReason.RELAY_DOES_NOT_ADVERTISE, nearMatch.reason)
     }
 
     @Test
@@ -51,7 +51,6 @@ class AuthTransportPolicyTest {
             isHttps = true,
             pinnedFingerprint = pin,
             relayCapabilities = "",
-            clientEnabled = false,
             debugOverride = true,
         )
         assertEquals(AuthTransport.RUST, decision.transport)
@@ -64,7 +63,6 @@ class AuthTransportPolicyTest {
             isHttps = false,
             pinnedFingerprint = pin,
             relayCapabilities = "tls-exporter",
-            clientEnabled = true,
             debugOverride = true,
         )
         assertEquals(AuthTransport.OKHTTP, plainHttp.transport)
@@ -75,7 +73,6 @@ class AuthTransportPolicyTest {
                 isHttps = true,
                 pinnedFingerprint = missing,
                 relayCapabilities = "tls-exporter",
-                clientEnabled = true,
                 debugOverride = true,
             )
             assertEquals(AuthTransport.OKHTTP, noPin.transport)
@@ -90,7 +87,6 @@ class AuthTransportPolicyTest {
             isHttps = true,
             pinnedFingerprint = colonPin,
             relayCapabilities = "tls-exporter",
-            clientEnabled = true,
             debugOverride = false,
         )
         assertEquals(AuthTransport.RUST, decision.transport)

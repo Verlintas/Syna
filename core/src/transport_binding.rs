@@ -1,10 +1,11 @@
 //! TLS channel-binding classification (SRV-01).
 //!
-//! The auth transcript carries a 32-byte `tls_exporter` field. Today the client
-//! fills it with the pinned certificate fingerprint (or zeroes in local HTTP
-//! development), because OkHttp owns the TLS session and JSSE exposes no
-//! `exportKeyingMaterial`. That binds authentication to the certificate, not to
-//! the TLS channel.
+//! The auth transcript carries a 32-byte `tls_exporter` field. The shipped
+//! client now fills it with a real per-connection exporter whenever the relay
+//! advertises `tls-exporter`; the pinned certificate fingerprint (or zeroes in
+//! local HTTP development) remains only for relays that do not advertise it
+//! and for the OkHttp fallback. The fingerprint binds authentication to the
+//! certificate, not to the TLS channel.
 //!
 //! This module makes the difference explicit so the relay can:
 //!
@@ -24,7 +25,8 @@
 pub enum TransportBinding {
     /// All-zero value, used by local HTTP development.
     Development,
-    /// The pinned certificate fingerprint, the shipped 0.1.x behaviour.
+    /// The pinned certificate fingerprint, kept for old relays and the OkHttp
+    /// fallback.
     Fingerprint([u8; 32]),
     /// A value that is neither zero nor the pin: a per-connection exporter.
     ///
@@ -68,7 +70,8 @@ impl TransportBinding {
 /// What a relay accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingPolicy {
-    /// Accept fingerprint and development bindings (the 0.1.x default).
+    /// Accept fingerprint and development bindings (the default relay policy,
+    /// so old clients keep working while the capability is advertised).
     AllowFingerprint,
     /// Accept only an exporter the relay can recompute and verify
     /// (`SYNA_REQUIRE_TLS_EXPORTER=1`). A connection with no exporter to

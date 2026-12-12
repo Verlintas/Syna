@@ -78,6 +78,17 @@ class ModelsTest {
     }
 
     @Test
+    fun anOldSaveWithTheRemovedRustTransportFlagStillDecodes() {
+        // ADR 0005 stage 4 removed the user-facing switch; a save written by
+        // 0.1.7 must still load, so the state codec ignores the unknown key
+        // instead of failing the whole state.
+        val decoded = stateStorageCodec.decodeFromString<Settings>(
+            """{"rustTransportEnabled":true,"appLockEnabled":true}""",
+        )
+        assertTrue(decoded.appLockEnabled)
+    }
+
+    @Test
     fun privacySettingsDefaultReadReceiptsAndTypingOnAndDecodeLegacyState() {
         val defaults = Settings()
         assertTrue(defaults.readReceipts)

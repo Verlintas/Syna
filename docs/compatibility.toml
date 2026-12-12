@@ -24,6 +24,13 @@
 #   storage paths/config but explicitly keeps protocol and storage formats.
 # - v0.1.1 is withdrawn because the published binaries do not match tag
 #   v0.1.1. v0.1.7 is client-only; the relay stays at 0.1.6.
+# - ADR 0005 stage 4 (client default transport) needs no minimum-client-version
+#   gate and no wire change: the client selects the Rust RFC 9266 exporter only
+#   when `GET /v1/server` advertises `tls-exporter`. Old relays do not
+#   advertise it and therefore keep the certificate-fingerprint binding; old
+#   clients keep working against a default relay, which still accepts that
+#   binding. `SYNA_REQUIRE_TLS_EXPORTER=1` is the explicit operator opt-in that
+#   rejects old clients, and it is where a minimum version would be enforced.
 
 schema = 1
 updated = "2026-12-10"

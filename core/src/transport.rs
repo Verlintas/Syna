@@ -9,13 +9,14 @@
 //! across `GET /v1/server` and `POST /v1/auth`, which is what makes the
 //! exporter cover the same channel as the authenticated request.
 //!
-//! The client is compiled only with `--features rust-transport`; the shipped
-//! OkHttp path and the wire format are unchanged. The relay half is now in
-//! place: its own `tokio-rustls` listener recomputes the exporter from the
-//! accepted connection for every authenticated request and advertises
-//! `tls-exporter` only then. The shipped client default is still the OkHttp
-//! fingerprint path until ADR 0005 stage 4. See
-//! [`crate::transport_binding`] and `docs/transport.md` §11.
+//! The client is compiled only with `--features rust-transport`; the wire
+//! format is unchanged. The relay half is in place: its own `tokio-rustls`
+//! listener recomputes the exporter from the accepted connection for every
+//! authenticated request and advertises `tls-exporter` only then. Since ADR
+//! 0005 stage 4, the shipped Android client selects this transport by default
+//! whenever the relay advertises that capability; relays that do not keep the
+//! OkHttp fingerprint fallback. See [`crate::transport_binding`] and
+//! `docs/transport.md` §11.
 
 /// Key-exchange offer order, most preferred first.
 ///

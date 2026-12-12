@@ -439,7 +439,13 @@ async fn a_fingerprint_binding_is_rejected_when_the_relay_requires_the_exporter(
     )
     .await
     .expect("Rust client connects");
-    let (nonce, _) = tls_challenge(&mut client).await;
+    let (nonce, info) = tls_challenge(&mut client).await;
+    assert!(
+        info["capabilities"]
+            .as_str()
+            .is_some_and(|value| value.split(',').any(|token| token == "tls-exporter")),
+        "the relay must advertise the capability it enforces: {info}"
+    );
 
     let (status, response) = tls_auth(
         &mut client,
@@ -451,6 +457,48 @@ async fn a_fingerprint_binding_is_rejected_when_the_relay_requires_the_exporter(
     .await;
     assert_eq!(status, 401, "auth: {response}");
     assert_eq!(response["code"], "exporter_required");
+}
+
+#[tokio::test]
+async fn an_old_client_fingerprint_binding_is_accepted_while_the_relay_advertises() {
+    // Stage 4 flips the *new* client default, but an old client that still
+    // sends the pinned fingerprint must not be locked out by a relay that only
+    // advertises the capability. Rejection requires the explicit
+    // `SYNA_REQUIRE_TLS_EXPORTER=1` policy above, which is why the minimum
+    // supported client version does not have to move in the same release.
+    let harness = harness(BindingPolicy::AllowFingerprint, true).await;
+    let owner = Party::new("Owner", harness.state.server_id());
+    admit(&harness.state, &owner).await;
+
+    let mut client = TlsTransport::connect(
+        "localhost",
+        harness.address.port(),
+        harness._relay.material.fingerprint,
+    )
+    .await
+    .expect("Rust client connects");
+    let (nonce, info) = tls_challenge(&mut client).await;
+    assert!(
+        info["capabilities"]
+            .as_str()
+            .is_some_and(|value| value.split(',').any(|token| token == "tls-exporter")),
+        "the relay advertises tls-exporter here: {info}"
+    );
+
+    let (status, response) = tls_auth(
+        &mut client,
+        &harness.state,
+        &owner,
+        &nonce,
+        &harness._relay.material.fingerprint,
+    )
+    .await;
+    assert_eq!(status, 200, "old-client auth: {response}");
+    assert!(
+        response["token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty())
+    );
 }
 
 #[tokio::test]

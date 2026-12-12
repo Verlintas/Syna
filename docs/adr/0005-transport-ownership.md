@@ -1,7 +1,7 @@
 # ADR 0005: Transport ownership — moving the client TLS/WS stack into Rust
 
-- **Status:** Accepted; stage 1 shipped, stage 2 implemented behind `rust-transport` with the Android auth switch wired but default off, stage 3 (relay-side exporter verification and `tls-exporter` advertisement) shipped; client default and OkHttp sunset (stage 4) pending
-- **Date:** 2026-12-11 (stage 3 updated 2026-12-12)
+- **Status:** Accepted; stages 1–3 shipped; stage 4 first half shipped 2026-12-12 (the Rust transport is the default whenever the relay advertises `tls-exporter`; OkHttp remains the compatibility fallback). OkHttp sunset and the minimum-client-version gate remain pending.
+- **Date:** 2026-12-11 (stage 4 updated 2026-12-12)
 - **Source of truth:** [../00-decisions.md](../00-decisions.md)
 - **Related controls:** SRV-01 (RFC 9266 exporter binding), SRV-02 (TLS hardening), PQ-08 (hybrid TLS), CLI-07 (network posture)
 
@@ -62,12 +62,14 @@ terminator, because the nonce is not bound to the TLS channel.
 
 ## Decision
 
-Adopt **B**, in stages, behind a client capability flag. `tls-exporter` binding
+Adopt **B**, in stages, behind a relay capability advertisement. `tls-exporter` binding
 may be claimed only while the relay recomputes the exporter on every
-authenticated request and rejects a mismatch; that half is now in place, and
-the capability is advertised only while the relay's own rustls listener is
-active. The shipped client default is still the fingerprint binding until
-stage 4.
+authenticated request and rejects a mismatch; that half is in place, and the
+capability is advertised only while the relay's own rustls listener is active.
+As of stage 4 the shipped client default follows that advertisement: a relay
+that offers `tls-exporter` receives a real per-connection exporter, and a relay
+that does not keeps the certificate-fingerprint binding. The fallback is still
+linked for the remaining sunset step.
 
 ## Migration plan
 
@@ -98,15 +100,23 @@ stage 4.
      so the advertisement cannot outrun the verifier. Legacy fingerprint
      bindings remain accepted unless `SYNA_REQUIRE_TLS_EXPORTER=1`.
 4. **Default and sunset.**
-   - Make the Rust stack the default for one release with the OkHttp fallback.
+   - ~~Make the Rust stack the default for one release with the OkHttp
+     fallback.~~ Shipped 2026-12-12: `chooseAuthTransport` selects Rust for
+     HTTPS connections with a pin whenever the relay advertises the exact
+     `tls-exporter` capability, and keeps OkHttp for relays that do not. A
+     Rust failure logs and shows a non-fatal warning, then retries the
+     fingerprint path. The user-facing `rustTransportEnabled` setting is
+     removed; only the debug-only test override remains.
    - Then remove the fallback. Old clients keep fingerprint binding until the
-     minimum supported version moves; the relay accepts both only while the
-     capability says so, and logs the binding kind at startup and per auth
-     failure.
+     minimum supported version moves; a default relay keeps accepting
+     fingerprint bindings while it advertises, and `SYNA_REQUIRE_TLS_EXPORTER=1`
+     makes it reject them. The relay logs the binding kind at startup and per
+     auth failure.
 
 ## Rollback
 
-- Feature flag per release; the fallback stack stays linked until the sunset.
+- The selection follows the relay capability, not a release flag; a debug-only
+  override and the fallback stack stay linked until the sunset.
 - A relay that rejects the new binding is detected at startup by the client
   (capability + first auth), which falls back with a visible warning rather than
   locking the user out.
@@ -132,7 +142,16 @@ stage 4.
 - ~~A MITM that terminates TLS with the pinned certificate is detected in an
   integration test.~~ Shipped: `server/tests/tls_exporter.rs` derives the
   exporter on connection A and sends it on connection B; the relay rejects it.
+- ~~The shipped client default sends a real exporter to a relay that
+  advertises the capability.~~ Shipped 2026-12-12:
+  `AuthTransportPolicyTest` proves the default selection, and
+  `server/tests/tls_exporter.rs` proves the same Rust transport derives the
+  exporter on the live connection and that the relay accepts it; the Android
+  repository falls back with a visible warning only when the Rust connection
+  fails.
 - PQ-08's client side negotiates `X25519MLKEM768` on the supported device
   matrix, with a documented fallback.
 - The OkHttp path is removed and the minimum supported client version is
-  bumped in [../compatibility.toml](../compatibility.toml).
+  bumped in [../compatibility.toml](../compatibility.toml). Not required for
+  the default flip: the client follows the capability, so old relays keep the
+  fingerprint binding and old clients keep working against a default relay.
