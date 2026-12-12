@@ -312,12 +312,17 @@ async fn challenge(state: &Arc<AppState>) -> [u8; 32] {
     decode_hex(info["nonce"].as_str().unwrap())
 }
 
+/// Fetches a bundle as a client that offered `pq-signatures`.
+///
+/// PQ-04 serves the stored v2 bundle only to a negotiating client; every test
+/// using this helper is exercising the negotiated (upgraded) view.
 async fn fetch_bundle_response(env: &TestEnv, uri: &str) -> (StatusCode, Value) {
-    let (status, body, _) = call(
-        &env.state,
-        request("GET", uri, Some(&env.owner.token), None),
-    )
-    .await;
+    let mut request = request("GET", uri, Some(&env.owner.token), None);
+    request.headers_mut().insert(
+        "x-syna-capabilities",
+        "pq-signatures".parse().expect("header value"),
+    );
+    let (status, body, _) = call(&env.state, request).await;
     (status, body)
 }
 
@@ -1261,8 +1266,12 @@ async fn server_info_advertises_only_implemented_capabilities() {
         parsed.supports(syna_core::capability::CAPABILITY_PQXDH),
         "the relay serves v2 bundles, so it may advertise pqxdh: {capabilities}"
     );
+    assert!(
+        parsed.supports(syna_core::capability::CAPABILITY_PQ_SIGNATURES),
+        "the relay serves v2 profiles/hellos and dual-signed updates, so it may \
+         advertise pq-signatures: {capabilities}"
+    );
     for unimplemented in [
-        syna_core::capability::CAPABILITY_PQ_SIGNATURES,
         syna_core::capability::CAPABILITY_MLS_PQ,
         syna_core::capability::CAPABILITY_HEADER_CONFIDENTIALITY,
     ] {

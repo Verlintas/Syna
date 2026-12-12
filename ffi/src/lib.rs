@@ -23,6 +23,7 @@ use syna_core::identity::{AvatarRef, IDENTITY_DOC_VERSION, Identity, IdentityDoc
 use syna_core::message_body::{AttachmentDescriptor, MessageBody, MessageKind, ReplyRef};
 use syna_core::mls::{MlsClient, MlsError};
 use syna_core::owner_transfer::OwnerTransferTranscript;
+use syna_core::pq_sig::{MLDSA65_PUBLIC_LEN, PqSignatureState};
 use syna_core::prekey::{
     OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, PrekeyUpdateKind,
     PrekeyUpdateTranscript, SignedPreKeyRecord, V1_DEVICE_ID,
@@ -88,8 +89,14 @@ pub struct IdentitySecrets {
     pub signing_seed: Vec<u8>,
     /// X25519 identity secret.
     pub dh_secret: Vec<u8>,
-    /// Canonical signed identity document.
+    /// Canonical signed identity document (v1).
     pub identity_doc: Vec<u8>,
+    /// Canonical composite identity document (v2), stored alongside v1.
+    ///
+    /// It is never published by default: a client sends it only after the
+    /// `pq-signatures` capability is negotiated. Keeping both documents means a
+    /// restore can still verify whichever one the peer or relay served.
+    pub identity_doc_v2: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for IdentitySecrets {
@@ -101,6 +108,10 @@ impl std::fmt::Debug for IdentitySecrets {
             .field("signing_seed", &"[redacted]")
             .field("dh_secret", &"[redacted]")
             .field("identity_doc_len", &self.identity_doc.len())
+            .field(
+                "identity_doc_v2_len",
+                &self.identity_doc_v2.as_ref().map(Vec::len),
+            )
             .finish()
     }
 }
@@ -122,6 +133,12 @@ pub struct PeerInfo {
     pub avatar_hash: Option<Vec<u8>>,
     /// Signed monotonic profile version.
     pub profile_version: u64,
+    /// Whether the verified artifact carried ML-DSA-65 composite signatures.
+    ///
+    /// A client stores this per peer: once true, a later v1 artifact is a
+    /// downgrade and must be rejected by passing `require_pq_signatures = true`
+    /// on the next verification.
+    pub pq_signatures: bool,
 }
 
 /// Routing information extracted from an envelope without decrypting it.
@@ -492,6 +509,8 @@ pub struct ServerProfileInfo {
     pub profile_version: u64,
     /// Last update time in Unix milliseconds.
     pub updated_at: u64,
+    /// Whether the verified profile carried ML-DSA-65 composite signatures.
+    pub pq_signatures: bool,
 }
 
 /// A long-term identity held inside Rust.
@@ -499,8 +518,28 @@ pub struct ServerProfileInfo {
 pub struct LocalIdentity {
     identity: Identity,
     document: IdentityDoc,
+    /// Composite document signed from the same fields, stored alongside v1.
+    /// Nothing publishes it until the `pq-signatures` capability is negotiated.
+    document_v2: IdentityDoc,
     signing_seed: [u8; 32],
     dh_secret: [u8; 32],
+}
+
+/// Builds the matching v1 and v2 identity documents from one set of fields.
+fn local_documents(
+    identity: &Identity,
+    display_name: &str,
+    avatar: Option<syna_core::identity::AvatarRef>,
+    profile_version: u64,
+    created_at: u64,
+) -> Result<(IdentityDoc, IdentityDoc), FfiError> {
+    let v1 = identity
+        .document(display_name, avatar, profile_version, created_at)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let v2 = identity
+        .document_v2(display_name, avatar, profile_version, created_at)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    Ok((v1, v2))
 }
 
 impl Drop for LocalIdentity {
@@ -1580,12 +1619,11 @@ pub fn create_local_identity(
     let dh_secret =
         crypto::random_bytes::<32>().map_err(|error| FfiError::crypto(error.to_string()))?;
     let identity = Identity::from_secrets(signing_seed, dh_secret);
-    let document = identity
-        .document(&display_name, None, 0, now_ms)
-        .map_err(|error| FfiError::input(error.to_string()))?;
+    let (document, document_v2) = local_documents(&identity, &display_name, None, 0, now_ms)?;
     Ok(Arc::new(LocalIdentity {
         identity,
         document,
+        document_v2,
         signing_seed,
         dh_secret,
     }))
@@ -1597,6 +1635,7 @@ pub fn restore_local_identity(
     signing_seed: Vec<u8>,
     dh_secret: Vec<u8>,
     identity_doc: Vec<u8>,
+    identity_doc_v2: Option<Vec<u8>>,
 ) -> Result<Arc<LocalIdentity>, FfiError> {
     let signing_seed = take_fixed_secret(signing_seed, "signing seed")?;
     let dh_secret = take_fixed_secret(dh_secret, "DH secret")?;
@@ -1614,12 +1653,66 @@ pub fn restore_local_identity(
             "identity document does not match stored secrets",
         ));
     }
+    // The v2 document is optional so a store written before PQ-04 still
+    // restores; when present it must verify and name the same identity fields.
+    let document_v2 = match identity_doc_v2 {
+        Some(bytes) if !bytes.is_empty() => {
+            let v2 = IdentityDoc::from_bytes(&bytes)
+                .map_err(|error| FfiError::protocol(error.to_string()))?;
+            v2.verify()
+                .map_err(|error| FfiError::protocol(error.to_string()))?;
+            if !v2.is_v2()
+                || v2.signing_public != document.signing_public
+                || v2.dh_public != document.dh_public
+                || v2.display_name != document.display_name
+                || v2.profile_version != document.profile_version
+            {
+                return Err(FfiError::protocol(
+                    "v2 identity document does not match the stored v1 document",
+                ));
+            }
+            v2
+        }
+        _ => {
+            local_documents(
+                &identity,
+                &document.display_name,
+                document.avatar,
+                document.profile_version,
+                document.created_at,
+            )?
+            .1
+        }
+    };
     Ok(Arc::new(LocalIdentity {
         identity,
         document,
+        document_v2,
         signing_seed: *signing_seed,
         dh_secret: *dh_secret,
     }))
+}
+
+/// Returns the sticky verification state the caller asked for.
+fn pq_policy_state(require_pq_signatures: bool) -> PqSignatureState {
+    if require_pq_signatures {
+        PqSignatureState::required()
+    } else {
+        PqSignatureState::compatibility()
+    }
+}
+
+fn peer_info(bundle: &PreKeyBundle, document: &IdentityDoc) -> PeerInfo {
+    PeerInfo {
+        syna_id_hex: bundle.syna_id.to_hex(),
+        syna_id_human: bundle.syna_id.to_human(),
+        display_name: document.display_name.clone(),
+        signing_public: document.signing_public.to_vec(),
+        avatar_id: document.avatar.map(|avatar| avatar.id.to_vec()),
+        avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
+        profile_version: document.profile_version,
+        pq_signatures: document.is_v2(),
+    }
 }
 
 /// Verifies and describes a prekey bundle returned by the server.
@@ -1629,21 +1722,38 @@ pub fn verify_prekey_bundle(
     server_id_hex: String,
     now_ms: u64,
 ) -> Result<PeerInfo, FfiError> {
+    verify_prekey_bundle_with_policy(bundle_bytes, server_id_hex, now_ms, false)
+}
+
+/// Verifies a prekey bundle with PQ-04 dual signatures.
+///
+/// `require_pq_signatures` is the sticky per-peer state: `false` accepts v1 and
+/// promotes a v2 bundle, `true` rejects any v1 document, prekey, or PQ prekey
+/// as a downgrade. Both signatures are always verified when the bundle is v2;
+/// Kotlin never implements this check itself.
+#[uniffi::export]
+pub fn verify_prekey_bundle_v2(
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+    require_pq_signatures: bool,
+) -> Result<PeerInfo, FfiError> {
+    verify_prekey_bundle_with_policy(bundle_bytes, server_id_hex, now_ms, require_pq_signatures)
+}
+
+fn verify_prekey_bundle_with_policy(
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+    require_pq_signatures: bool,
+) -> Result<PeerInfo, FfiError> {
     let server_id = parse_server_id(&server_id_hex)?;
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
-    let document = bundle
-        .verify(&server_id, now_ms)
+    let (document, _) = bundle
+        .verify_with_state(&server_id, now_ms, pq_policy_state(require_pq_signatures))
         .map_err(|error| FfiError::protocol(error.to_string()))?;
-    Ok(PeerInfo {
-        syna_id_hex: bundle.syna_id.to_hex(),
-        syna_id_human: bundle.syna_id.to_human(),
-        display_name: document.display_name,
-        signing_public: document.signing_public.to_vec(),
-        avatar_id: document.avatar.map(|avatar| avatar.id.to_vec()),
-        avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
-        profile_version: document.profile_version,
-    })
+    Ok(peer_info(&bundle, &document))
 }
 
 /// Accepts either a human Syna ID or a 32-character server ID and returns hex.
@@ -1666,19 +1776,39 @@ pub fn syna_id_human(syna_id_hex: String) -> Result<String, FfiError> {
 /// Verifies and describes a signed identity document.
 #[uniffi::export]
 pub fn verify_identity_doc(identity_doc: Vec<u8>) -> Result<PeerInfo, FfiError> {
+    verify_identity_doc_with_policy(identity_doc, false)
+}
+
+/// Verifies a signed identity document with PQ-04 dual signatures.
+///
+/// `require_pq_signatures` rejects a v1 document once the peer promoted; a v2
+/// document always requires both the Ed25519 and ML-DSA-65 signatures.
+#[uniffi::export]
+pub fn verify_identity_doc_v2(
+    identity_doc: Vec<u8>,
+    require_pq_signatures: bool,
+) -> Result<PeerInfo, FfiError> {
+    verify_identity_doc_with_policy(identity_doc, require_pq_signatures)
+}
+
+fn verify_identity_doc_with_policy(
+    identity_doc: Vec<u8>,
+    require_pq_signatures: bool,
+) -> Result<PeerInfo, FfiError> {
     let document = IdentityDoc::from_bytes(&identity_doc)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     document
-        .verify()
+        .verify_with_state(pq_policy_state(require_pq_signatures))
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     Ok(PeerInfo {
         syna_id_hex: document.syna_id().to_hex(),
         syna_id_human: document.syna_id().to_human(),
-        display_name: document.display_name,
+        display_name: document.display_name.clone(),
         signing_public: document.signing_public.to_vec(),
         avatar_id: document.avatar.map(|avatar| avatar.id.to_vec()),
         avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
         profile_version: document.profile_version,
+        pq_signatures: document.is_v2(),
     })
 }
 
@@ -1754,25 +1884,107 @@ pub fn verify_server_hello_with_challenge(
     .map_err(|error| FfiError::protocol(error.to_string()))
 }
 
+/// Verifies a v2 server hello, returning whether the relay is promoted.
+///
+/// An empty `pq_server_pub` selects the classic transcript (and is refused when
+/// `require_pq_signatures` is true). A present ML-DSA-65 key verifies **both**
+/// signatures over the same v2 transcript, so a relay cannot drop its PQ
+/// signature after the client pinned the capability.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)] // The FFI mirrors every signed hello field.
+pub fn verify_server_hello_v2(
+    server_pub: Vec<u8>,
+    server_id: Vec<u8>,
+    nonce: Vec<u8>,
+    tls_fingerprint_hex: String,
+    challenge_hex: String,
+    pq_server_pub: Vec<u8>,
+    signature: Vec<u8>,
+    pq_signature: Vec<u8>,
+    require_pq_signatures: bool,
+) -> Result<bool, FfiError> {
+    let server_pub = fixed_array::<32>(&server_pub, "server public key")?;
+    let server_id = fixed_array::<16>(&server_id, "server ID")?;
+    let nonce = fixed_array::<32>(&nonce, "server nonce")?;
+    let fingerprint_bytes = decode_hex(&tls_fingerprint_hex)?;
+    let tls_fingerprint = fixed_array::<32>(&fingerprint_bytes, "TLS fingerprint")?;
+    let challenge = if challenge_hex.is_empty() {
+        None
+    } else {
+        let bytes = decode_hex(&challenge_hex)?;
+        Some(fixed_array::<32>(&bytes, "client challenge")?)
+    };
+    let signature = fixed_array::<64>(&signature, "server hello signature")?;
+    let pq_public = if pq_server_pub.is_empty() {
+        None
+    } else {
+        Some(fixed_array::<MLDSA65_PUBLIC_LEN>(
+            &pq_server_pub,
+            "PQ server public key",
+        )?)
+    };
+    let hello = ServerHello {
+        server_id: &server_id,
+        server_pub: &server_pub,
+        nonce: &nonce,
+        tls_fingerprint: Some(&tls_fingerprint),
+        client_challenge: challenge.as_ref(),
+        pq_public_key: pq_public.as_ref(),
+    };
+    let state = pq_policy_state(require_pq_signatures);
+    let state = match pq_public {
+        Some(_) => {
+            let pq_signature = fixed_array::<3309>(&pq_signature, "PQ server hello signature")?;
+            hello.verify_dual_with_state(&signature, &pq_signature, state)
+        }
+        None => hello.verify_with_state(&signature, state),
+    }
+    .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(state.is_upgraded())
+}
+
 /// Verifies a signed server profile with the server's pinned Ed25519 key.
 #[uniffi::export]
 pub fn verify_server_profile(
     profile_bytes: Vec<u8>,
     server_pub: Vec<u8>,
 ) -> Result<ServerProfileInfo, FfiError> {
+    verify_server_profile_with_policy(profile_bytes, server_pub, false)
+}
+
+/// Verifies a signed server profile with PQ-04 dual signatures.
+///
+/// `require_pq_signatures` rejects a v1 profile after the relay negotiated the
+/// capability, so a relay that silently drops its ML-DSA-65 signature fails
+/// closed.
+#[uniffi::export]
+pub fn verify_server_profile_v2(
+    profile_bytes: Vec<u8>,
+    server_pub: Vec<u8>,
+    require_pq_signatures: bool,
+) -> Result<ServerProfileInfo, FfiError> {
+    verify_server_profile_with_policy(profile_bytes, server_pub, require_pq_signatures)
+}
+
+fn verify_server_profile_with_policy(
+    profile_bytes: Vec<u8>,
+    server_pub: Vec<u8>,
+    require_pq_signatures: bool,
+) -> Result<ServerProfileInfo, FfiError> {
     let server_pub = fixed_array::<32>(&server_pub, "server public key")?;
     let profile = ServerProfile::from_bytes(&profile_bytes)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     profile
-        .verify(&server_pub)
+        .verify_with_state(&server_pub, pq_policy_state(require_pq_signatures))
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     Ok(ServerProfileInfo {
         server_id_hex: hex(&profile.server_id),
-        name: profile.name,
+        name: profile.name.clone(),
         avatar_id_hex: profile.avatar.map(|avatar| hex(&avatar.id)),
         avatar_hash_hex: profile.avatar.map(|avatar| hex(&avatar.hash)),
         profile_version: profile.profile_version,
         updated_at: profile.updated_at,
+        pq_signatures: profile.is_v2(),
     })
 }
 
@@ -1868,6 +2080,16 @@ impl LocalIdentity {
             .map_err(|error| FfiError::protocol(error.to_string()))
     }
 
+    /// Canonical composite (v2) identity document.
+    ///
+    /// Publishing it is still gated: the caller sends this document only after
+    /// `pq-signatures` is negotiated, and keeps the v1 document as the default.
+    pub fn identity_doc_v2(&self) -> Result<Vec<u8>, FfiError> {
+        self.document_v2
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
     /// Exports secrets for the encrypted at-rest store.
     ///
     /// Kotlin must immediately encrypt the result and zero the buffers.
@@ -1876,6 +2098,7 @@ impl LocalIdentity {
             signing_seed: self.signing_seed.to_vec(),
             dh_secret: self.dh_secret.to_vec(),
             identity_doc: self.identity_doc()?,
+            identity_doc_v2: Some(self.identity_doc_v2()?),
         })
     }
 
@@ -1962,18 +2185,17 @@ impl LocalIdentity {
                 ));
             }
         };
-        let document = self
-            .identity
-            .document(
-                &self.document.display_name,
-                avatar,
-                self.document.profile_version.saturating_add(1),
-                self.document.created_at,
-            )
-            .map_err(|error| FfiError::input(error.to_string()))?;
+        let (document, document_v2) = local_documents(
+            &self.identity,
+            &self.document.display_name,
+            avatar,
+            self.document.profile_version.saturating_add(1),
+            self.document.created_at,
+        )?;
         Ok(Arc::new(LocalIdentity {
             identity: Identity::from_secrets(self.signing_seed, self.dh_secret),
             document,
+            document_v2,
             signing_seed: self.signing_seed,
             dh_secret: self.dh_secret,
         }))
@@ -1981,18 +2203,17 @@ impl LocalIdentity {
 
     /// Returns a new identity object with a renamed signed profile.
     pub fn rename(&self, display_name: String) -> Result<Arc<LocalIdentity>, FfiError> {
-        let document = self
-            .identity
-            .document(
-                &display_name,
-                self.document.avatar,
-                self.document.profile_version.saturating_add(1),
-                self.document.created_at,
-            )
-            .map_err(|error| FfiError::input(error.to_string()))?;
+        let (document, document_v2) = local_documents(
+            &self.identity,
+            &display_name,
+            self.document.avatar,
+            self.document.profile_version.saturating_add(1),
+            self.document.created_at,
+        )?;
         Ok(Arc::new(LocalIdentity {
             identity: Identity::from_secrets(self.signing_seed, self.dh_secret),
             document,
+            document_v2,
             signing_seed: self.signing_seed,
             dh_secret: self.dh_secret,
         }))
@@ -3324,6 +3545,32 @@ impl RustTransport {
         })
     }
 
+    /// Issues `GET path` with the client's capability offer on the open
+    /// connection.
+    ///
+    /// The relay serves PQ-04 v2 documents only to a client that offers
+    /// `pq-signatures` here; an empty string keeps the classic response.
+    pub fn get_with_capabilities(
+        &self,
+        path: String,
+        capabilities: String,
+    ) -> Result<RustTransportResponse, FfiError> {
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| FfiError::protocol("Rust transport lock poisoned"))?;
+        let response = self
+            .runtime
+            .block_on(
+                stream.get_with_headers(&path, &[("x-syna-capabilities", capabilities.as_str())]),
+            )
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        Ok(RustTransportResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
+
     /// Issues `POST path` with a JSON body on the open connection.
     pub fn post_json(
         &self,
@@ -3367,11 +3614,210 @@ mod tests {
             secrets.signing_seed,
             secrets.dh_secret,
             secrets.identity_doc,
+            secrets.identity_doc_v2,
         )
         .unwrap();
         assert_eq!(restored.syna_id_hex(), identity.syna_id_hex());
         assert_eq!(restored.syna_id_human(), identity.syna_id_human());
         assert!(restored.syna_id_human().starts_with("syna:"));
+    }
+
+    /// PQ-04: both identity documents are stored and the FFI enforces the
+    /// sticky upgrade without Kotlin touching ML-DSA-65.
+    #[test]
+    fn pq04_identity_documents_are_stored_and_verified() {
+        let me = identity("Mei");
+        let v1 = me.identity_doc().unwrap();
+        let v2 = me.identity_doc_v2().unwrap();
+        let growth = v2.len() - v1.len();
+        assert!(
+            (5_250..=5_400).contains(&growth),
+            "v2 adds the documented ML-DSA-65 material, measured {growth}"
+        );
+
+        // Compatibility accepts v1; required mode refuses it as a downgrade.
+        assert!(!verify_identity_doc(v1.clone()).unwrap().pq_signatures);
+        assert!(
+            verify_identity_doc_v2(v2.clone(), true)
+                .unwrap()
+                .pq_signatures
+        );
+        assert!(verify_identity_doc_v2(v1.clone(), true).is_err());
+        assert!(
+            !verify_identity_doc_v2(v1.clone(), false)
+                .unwrap()
+                .pq_signatures
+        );
+
+        // Removing the ML-DSA-65 signature fails closed.
+        let mut tampered = v2.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(verify_identity_doc_v2(tampered, false).is_err());
+
+        // Restoring keeps both documents; a v2 that does not match v1 fails.
+        let secrets = me.secrets_for_storage().unwrap();
+        assert_eq!(secrets.identity_doc_v2.as_deref(), Some(v2.as_slice()));
+        let restored = restore_local_identity(
+            secrets.signing_seed,
+            secrets.dh_secret,
+            v1.clone(),
+            Some(v2.clone()),
+        )
+        .unwrap();
+        assert_eq!(restored.identity_doc_v2().unwrap(), v2);
+        let other = identity("Other");
+        assert!(
+            restore_local_identity(
+                crypto::random_bytes::<32>().unwrap().to_vec(),
+                crypto::random_bytes::<32>().unwrap().to_vec(),
+                v1,
+                Some(other.identity_doc_v2().unwrap()),
+            )
+            .is_err()
+        );
+    }
+
+    /// PQ-04: a dual-signed v2 bundle verifies through the FFI and a v1 bundle
+    /// is refused once the caller requires the capability.
+    #[test]
+    fn pq04_prekey_bundle_verification_rejects_v1_after_upgrade() {
+        use syna_core::prekey::{
+            PQ_ONE_TIME_PREKEY_ID_FLAG, PqOneTimePreKeyRecord, PqSignedPreKeyRecord,
+        };
+
+        let identity = Identity::generate().unwrap();
+        let server = [9_u8; 16];
+        let doc = identity.document_v2("Bob", None, 0, 10).unwrap();
+        let spk = SignedPreKeyRecord::create_v2(&identity, 1, 10, 1_000_000).unwrap();
+        let pqspk = PqSignedPreKeyRecord::create_v2(&identity, 2, 10, 1_000_000).unwrap();
+        let pqopk =
+            PqOneTimePreKeyRecord::create_v2(&identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 3).unwrap();
+        let mut bundle = PreKeyBundle {
+            version: syna_core::prekey::PREKEY_BUNDLE_VERSION_V2,
+            syna_id: identity.syna_id(),
+            device_id: 0,
+            identity_doc: doc.to_bytes().unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: None,
+            server_id: server,
+            pq_signed_prekey: Some(pqspk.public.clone()),
+            pq_one_time_prekey: Some(pqopk.public.clone()),
+        };
+        let bytes = bundle.to_bytes().unwrap();
+        let info = verify_prekey_bundle_v2(bytes.clone(), hex(&server), 20, true).unwrap();
+        assert!(info.pq_signatures);
+        assert_eq!(info.syna_id_hex, identity.syna_id().to_hex());
+
+        // A dropped PQ-OPK signature fails closed even in compatibility mode.
+        let mut stripped = bundle.clone();
+        stripped.pq_one_time_prekey.as_mut().unwrap().pq_signature = None;
+        assert!(verify_prekey_bundle(stripped.to_bytes().unwrap(), hex(&server), 20).is_err());
+
+        // A v1 bundle is a downgrade once the peer promoted.
+        bundle.version = syna_core::prekey::PREKEY_BUNDLE_VERSION;
+        bundle.identity_doc = identity
+            .document("Bob", None, 0, 10)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        bundle.pq_signed_prekey = None;
+        bundle.pq_one_time_prekey = None;
+        bundle.signed_prekey = SignedPreKeyRecord::create(&identity, 1, 10, 1_000_000)
+            .unwrap()
+            .public;
+        let v1_bytes = bundle.to_bytes().unwrap();
+        assert!(verify_prekey_bundle(v1_bytes.clone(), hex(&server), 20).is_ok());
+        assert!(verify_prekey_bundle_v2(v1_bytes, hex(&server), 20, true).is_err());
+    }
+
+    /// PQ-04: server profiles and hellos are dual-signed and a v1 artifact is
+    /// refused after promotion.
+    #[test]
+    fn pq04_server_profile_and_hello_require_both_signatures() {
+        use syna_core::server_identity::ServerIdentity;
+
+        let server = ServerIdentity::from_seed(&[7_u8; 32]);
+        let v2 = ServerProfile::new_v2(&server, "Syna", None, 1, 1).unwrap();
+        let info =
+            verify_server_profile_v2(v2.to_bytes().unwrap(), server.public_bytes().to_vec(), true)
+                .unwrap();
+        assert!(info.pq_signatures);
+        let mut v1 = ServerProfile::new(server.server_id(), "Syna", None, 1, 1).unwrap();
+        v1.sign(&server).unwrap();
+        assert!(
+            verify_server_profile_v2(v1.to_bytes().unwrap(), server.public_bytes().to_vec(), true)
+                .is_err()
+        );
+        assert!(
+            verify_server_profile(v1.to_bytes().unwrap(), server.public_bytes().to_vec()).is_ok()
+        );
+
+        let nonce = [4_u8; 32];
+        let fingerprint = [5_u8; 32];
+        let server_id = server.server_id();
+        let server_pub = server.public_bytes();
+        let pq_public = server.pq_public_bytes();
+        let hello_v2 = ServerHello {
+            server_id: &server_id,
+            server_pub: &server_pub,
+            nonce: &nonce,
+            tls_fingerprint: Some(&fingerprint),
+            client_challenge: None,
+            pq_public_key: Some(&pq_public),
+        };
+        let payload = hello_v2.signing_bytes().unwrap();
+        let signature = server.sign("server-hello", &payload);
+        let pq_signature = server.sign_pq("server-hello-v2-pq", &payload);
+        assert!(
+            verify_server_hello_v2(
+                server_pub.to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&fingerprint),
+                String::new(),
+                pq_public.to_vec(),
+                signature.to_vec(),
+                pq_signature.to_vec(),
+                true,
+            )
+            .unwrap()
+        );
+
+        // A classic hello is refused once the relay is expected to be promoted.
+        let hello_v1 = ServerHello {
+            pq_public_key: None,
+            ..hello_v2
+        };
+        let v1_payload = hello_v1.signing_bytes().unwrap();
+        assert!(
+            verify_server_hello_v2(
+                server_pub.to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&fingerprint),
+                String::new(),
+                Vec::new(),
+                server.sign("server-hello", &v1_payload).to_vec(),
+                Vec::new(),
+                true,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_server_hello_v2(
+                server_pub.to_vec(),
+                server_id.to_vec(),
+                nonce.to_vec(),
+                hex(&fingerprint),
+                String::new(),
+                Vec::new(),
+                server.sign("server-hello", &v1_payload).to_vec(),
+                Vec::new(),
+                false,
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -3467,6 +3913,7 @@ mod tests {
             signing_seed: seed.clone(),
             dh_secret: vec![0xCD_u8; 32],
             identity_doc: vec![0x01_u8; 4],
+            identity_doc_v2: None,
         };
         let debug = format!("{secrets:?}");
         assert!(debug.contains("[redacted]"));

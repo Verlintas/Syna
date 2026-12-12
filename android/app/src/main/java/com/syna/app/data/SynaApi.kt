@@ -99,6 +99,13 @@ data class ServerInfoDto(
     val capabilities: String = "",
     @SerialName("tls_fingerprint") val tlsFingerprint: String? = null,
     @SerialName("hello_sig") val helloSig: String? = null,
+    /**
+     * ML-DSA-65 server public key, present only when this client negotiated
+     * `pq-signatures`. An old relay omits it, so the field is optional.
+     */
+    @SerialName("pq_server_pub") val pqServerPub: String? = null,
+    /** ML-DSA-65 signature over the same v2 hello transcript as [helloSig]. */
+    @SerialName("pq_hello_sig") val pqHelloSig: String? = null,
     /** Optional echo of the address-change probe challenge. */
     val challenge: String? = null,
 )
@@ -200,6 +207,8 @@ private data class AuthRequestDto(
 @Serializable
 internal data class BundleUpdateDto(
     val bundle: String,
+    /** ML-DSA-65 signature over the v2 update transcript; absent on v1. */
+    @SerialName("signature_pq") val signaturePq: String? = null,
     val nonce: String,
     val signature: String,
     @SerialName("update_kind") val updateKind: String,
@@ -679,6 +688,7 @@ class SynaApi(
         signatureHex: String,
         updateKind: String,
         clearOneTimePrekey: Boolean = false,
+        pqSignatureHex: String? = null,
     ) {
         putJson(
             "/v1/devices/0/prekeys",
@@ -686,6 +696,7 @@ class SynaApi(
                 BundleUpdateDto.serializer(),
                 BundleUpdateDto(
                     bundle = bundle.toBase64Url(),
+                    signaturePq = pqSignatureHex,
                     nonce = nonceHex,
                     signature = signatureHex,
                     updateKind = updateKind,
@@ -1329,6 +1340,7 @@ class SynaApi(
             val request = Request.Builder()
                 .url(baseUrl + path)
                 .apply { if (token != null) header("Authorization", "Bearer $token") }
+                .header(SYNA_CAPABILITIES_HEADER, CLIENT_CAPABILITIES)
                 .get()
                 .build()
             execute(request)
@@ -1387,6 +1399,7 @@ class SynaApi(
             val request = Request.Builder()
                 .url(baseUrl + path)
                 .header("Authorization", "Bearer $token")
+                .header(SYNA_CAPABILITIES_HEADER, CLIENT_CAPABILITIES)
                 .put(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             execute(request)

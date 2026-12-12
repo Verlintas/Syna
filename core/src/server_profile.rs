@@ -131,6 +131,12 @@ pub struct ServerProfile {
 }
 
 impl ServerProfile {
+    /// Whether this is a composite v2 profile.
+    #[must_use]
+    pub const fn is_v2(&self) -> bool {
+        self.version == SERVER_PROFILE_VERSION_V2
+    }
+
     /// Builds a validated, unsigned classic (v1) profile.
     ///
     /// The signature is all zeroes until [`ServerProfile::sign`] is called.

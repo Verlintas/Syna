@@ -283,6 +283,19 @@ mod tls {
             self.request("GET", path, None).await
         }
 
+        /// Issues `GET path` with extra request headers.
+        ///
+        /// Header names and values are validated so a caller cannot smuggle a
+        /// second request or header through CR/LF injection. Used by the
+        /// capability negotiation on `GET /v1/server` (PQ-04).
+        pub async fn get_with_headers(
+            &mut self,
+            path: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<HttpResponse, TransportError> {
+            self.request_with_headers("GET", path, None, headers).await
+        }
+
         /// Issues `POST path` with a JSON body and reads one bounded response.
         pub async fn post_json(
             &mut self,
@@ -298,6 +311,16 @@ mod tls {
             path: &str,
             body: Option<&[u8]>,
         ) -> Result<HttpResponse, TransportError> {
+            self.request_with_headers(method, path, body, &[]).await
+        }
+
+        async fn request_with_headers(
+            &mut self,
+            method: &str,
+            path: &str,
+            body: Option<&[u8]>,
+            headers: &[(&str, &str)],
+        ) -> Result<HttpResponse, TransportError> {
             if !path.starts_with('/') {
                 return Err(TransportError::Http(
                     "request path must start with '/'".to_owned(),
@@ -307,6 +330,15 @@ mod tls {
                 "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: keep-alive\r\n",
                 self.host
             );
+            for (name, value) in headers {
+                if name.is_empty()
+                    || value.contains(['\r', '\n'])
+                    || name.contains(['\r', '\n', ':'])
+                {
+                    return Err(TransportError::Http("invalid request header".to_owned()));
+                }
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
             if let Some(body) = body {
                 head.push_str("Content-Type: application/json\r\n");
                 head.push_str(&format!("Content-Length: {}\r\n", body.len()));

@@ -514,14 +514,18 @@ the event-channel handshake: it verifies the same challenge and may mint the sam
 it never carries envelope, group, blob, or admin requests. Prekey upload, signed-profile
 update, and revocation require an identity signature (device 0), not just a bearer token.
 The shipped `PUT /v1/devices/0/prekeys` body is `{bundle, nonce, signature,
-update_kind?, clear_one_time_prekey?, one_time_prekeys?, pq_one_time_prekeys?}`. `nonce`
+signature_pq?, update_kind?, clear_one_time_prekey?, one_time_prekeys?,
+pq_one_time_prekeys?}`. `nonce`
 is a fresh 64-hex server
 nonce from
 `GET /v1/server`; `signature` is 128 hex characters over
 `canonical_cbor({server_id, syna_id, device_id, nonce, update_kind, bundle_sha256,
 clear_opk})` under `DS("Syna/v0.1/prekey-update", …)`, where `update_kind` is `prekey`
 (default) or `profile`, `bundle_sha256` hashes the exact decoded bundle, and `clear_opk`
-is 0/1. The server consumes the nonce once and rejects a stale/equal profile version
+is 0/1. When the uploaded identity document is v2, `signature_pq` (hex-encoded
+ML-DSA-65) over the v2 transcript is required and the v1-only form is rejected; the
+stored v2 document also makes the upgrade sticky, so a later v1 document is refused.
+The server consumes the nonce once and rejects a stale/equal profile version
 (with a rollback on any changed document), a decreasing signed-prekey or one-time-prekey
 id, and `Some(OPK) -> None` unless the signed `clear_one_time_prekey` flag is set.
 `one_time_prekeys?` is an additive batch of canonical `OneTimePreKey` values, each signed
@@ -546,6 +550,29 @@ what makes a relay rollback safe. A v2 device cannot be downgraded to a v1 bundl
 (`409 prekey_version_rollback`), and a v1 bundle cannot carry PQ one-time prekeys.
 Identity deletion removes the PQSPK and PQ-OPK rows with the rest of the identity.
 
+**Dual-signed prekeys and documents (PQ-04).** `one_time_prekeys`,
+`pq_one_time_prekeys`, and `pq_signed_prekeys` gained a nullable `pq_signature BLOB`
+column (an in-place `ALTER TABLE` migration for existing databases). Every insert path
+writes the ML-DSA-65 signature when the uploaded prekey carries one, and the claim path
+returns it, so a served dual-signed OPK or PQ-OPK verifies instead of failing closed.
+A NULL row is v1-signed and is only served to a client that did not negotiate
+`pq-signatures`. The upload transcript is verified with `signature_pq` when the uploaded
+identity document is v2, and a v1-only signature is refused once the stored document is
+v2. The relay rejects a v2 bundle that names a v1 identity document, so a stored v2
+bundle can never be served unverifiable.
+
+The relay serves dual documents by capability. `GET /v1/keys/{id}`, `PUT
+/v1/devices/0/prekeys`, `GET /v1/server`, and `GET /v1/server/profile` read the additive
+`X-Syna-Capabilities` request header; only a client offering `pq-signatures` receives v2
+bytes. When an identity upgrades, the last v1 bundle is retained in
+`identity_v1_bundles` and served, with v1-signed pooled keys, to every non-negotiating
+client. An identity that was v2 from its first admission has no classical view: the
+relay answers `409 pq_signatures_required` instead of serving bytes the client cannot
+parse. The server profile needs no second row: the v2 encoding is derived from the stored
+v1 profile fields (same version, name, and avatar) and is recomputed per negotiated
+request. The v1 profile stays the canonical stored document, so existing tools and
+avatars are unchanged.
+
 **Rollout and rollback.** Deploy the relay **before** clients that upload v2. A relay
 that accepts v2 advertises `pqxdh` in `GET /v1/server`; a v1-only relay rejects a v2
 upload with `400 unsupported_version`, so a new client must be able to fall back to v1
@@ -561,13 +588,15 @@ is also served by the per-identity send bucket.
 `GET /v1/keys/{syna_id}` claims one OPK with a single `DELETE … RETURNING` transaction so
 two racing senders cannot receive the same key. The response adds `remaining_opks`,
 `replenish`, `remaining_pq_opks`, `pq_replenish`, `spk_expires_at`, and
-`spk_rotation_due` beside `bundle`; 0.1.7 clients ignore the new fields. A v2 bundle is
-served as v2 whenever the stored bundle is v2: the PQSPK is always present, the PQ-OPK is
-claimed from its pool when available, and the bundle is never rewritten as v1. For a v1
-bundle, `remaining_pq_opks` is 0 and `pq_replenish` is false. An empty pool yields
-`opk: null` / `pq_opk: null` with zero remaining counts; a caller may pass
-`?require_opk=true` (classical) or `?require_pq_opk=true` (v2) to fail closed with
-`409 prekey_unavailable` / `409 pq_prekey_unavailable` instead.
+`spk_rotation_due` beside `bundle`; 0.1.7 clients ignore the new fields. A client that
+offered `pq-signatures` receives the stored v2 bundle: the PQSPK is always present, the
+PQ-OPK is claimed from its pool when available, and the bundle is never rewritten as v1.
+A client that did not offer it receives the retained v1 view (or
+`409 pq_signatures_required` if there is none). For a v1 bundle, `remaining_pq_opks` is 0
+and `pq_replenish` is false. An empty pool yields `opk: null` / `pq_opk: null` with zero
+remaining counts; a caller may pass `?require_opk=true` (classical) or
+`?require_pq_opk=true` (v2) to fail closed with `409 prekey_unavailable` /
+`409 pq_prekey_unavailable` instead.
 
 **Client API surface.** Canonical durable operations (JSON over HTTPS; binary encodings per
 §5):

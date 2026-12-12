@@ -37,6 +37,7 @@ use syna_core::group::{
 use syna_core::identity::AvatarRef;
 use syna_core::identity::IdentityDoc;
 use syna_core::owner_transfer::OwnerTransferTranscript;
+use syna_core::pq_sig::{CompositeSignature, MLDSA65_SIGNATURE_LEN};
 use syna_core::prekey::{
     PREKEY_BUNDLE_VERSION, PREKEY_BUNDLE_VERSION_V2, PreKeyBundle, PrekeyUpdateKind,
     PrekeyUpdateTranscript,
@@ -2464,6 +2465,15 @@ struct ServerResponse {
     tls_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hello_sig: Option<String>,
+    /// ML-DSA-65 server public key for a negotiated v2 hello (`pq-signatures`).
+    ///
+    /// Omitted for every client that did not negotiate the capability, so a v1
+    /// client sees exactly the previous response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_server_pub: Option<String>,
+    /// ML-DSA-65 signature over the same v2 hello transcript as `hello_sig`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_hello_sig: Option<String>,
     /// Echo of a client-chosen address-change probe challenge.
     #[serde(skip_serializing_if = "Option::is_none")]
     challenge: Option<String>,
@@ -2753,6 +2763,11 @@ struct BundleUpdate {
     /// as 128 hex characters.
     #[serde(default)]
     signature: String,
+    /// ML-DSA-65 signature over the v2 update transcript, as 6618 hex
+    /// characters. Required when the uploaded identity document is v2; a v1
+    /// client omits it and the field never appears on the v1 wire.
+    #[serde(default)]
+    signature_pq: Option<String>,
     /// `prekey` (default) or `profile`; included in the signed transcript.
     #[serde(default)]
     update_kind: Option<String>,
@@ -3013,6 +3028,7 @@ async fn health() -> &'static str {
 
 async fn server_info(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     query: Result<Query<ServerInfoQuery>, QueryRejection>,
     ip: ClientIp,
 ) -> Result<Json<ServerResponse>, ApiError> {
@@ -3031,24 +3047,30 @@ async fn server_info(
     let db = state.db()?;
     let claimed = store::has_identity(&db).map_err(ApiError::from_store)?;
     let tls_fingerprint = state.tls_fingerprint;
-    let hello_sig = if let Some(fingerprint) = tls_fingerprint.as_ref() {
+    // PQ-04: a client that negotiated `pq-signatures` receives a dual-signed
+    // hello (the signed map names the ML-DSA-65 key). A client that did not
+    // negotiate it receives the classic transcript byte for byte.
+    let pq_signatures = client_negotiated_pq_signatures(&headers);
+    let pq_public = pq_signatures.then(|| state.identity.pq_public_bytes());
+    let (hello_sig, pq_hello_sig) = if let Some(fingerprint) = tls_fingerprint.as_ref() {
         let hello = ServerHello {
             server_id: &state.server_id,
             server_pub: &state.server_public,
             nonce: &nonce,
             tls_fingerprint: Some(fingerprint),
             client_challenge: client_challenge.as_ref(),
-            // PQ-04: the relay still signs the classic hello. v2 hello signing
-            // is a remaining rollout item; clients reject a downgraded hello
-            // once they have pinned a v2 key.
-            pq_public_key: None,
+            pq_public_key: pq_public.as_ref(),
         };
         let payload = hello
             .signing_bytes()
             .map_err(|_| ApiError::internal("server hello encoding failed"))?;
-        Some(hex_encode(&state.identity.sign("server-hello", &payload)))
+        let ed25519 = hex_encode(&state.identity.sign("server-hello", &payload));
+        let pq = pq_public
+            .as_ref()
+            .map(|_| hex_encode(&state.identity.sign_pq("server-hello-v2-pq", &payload)));
+        (Some(ed25519), pq)
     } else {
-        None
+        (None, None)
     };
     Ok(Json(ServerResponse {
         server_pub: hex_encode(&state.server_public),
@@ -3062,29 +3084,51 @@ async fn server_info(
         setup_required: !claimed,
         tls_fingerprint: tls_fingerprint.map(|value| hex_encode(&value)),
         hello_sig,
+        pq_server_pub: pq_public.map(|value| hex_encode(&value)),
+        pq_hello_sig,
         challenge: client_challenge.map(|value| hex_encode(&value)),
     }))
 }
 
-/// Capabilities this relay build offers (PQ-01, PQ-03).
+/// Request header a client uses to offer the capabilities it negotiated.
 ///
-/// Only what the relay itself performs: hybrid TLS is offered by the transport,
-/// Capabilities this relay build offers (PQ-01/PQ-03/SRV-01).
+/// The relay never infers a capability: an absent, malformed, or unknown token
+/// leaves the client on the legacy document. That keeps the default wire
+/// unchanged and makes a downgrade to v1 a visible, client-side refusal rather
+/// than a silent reinterpretation.
+const CAPABILITIES_HEADER: &str = "x-syna-capabilities";
+
+fn requested_capabilities(headers: &HeaderMap) -> syna_core::capability::Capabilities {
+    headers
+        .get(CAPABILITIES_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| syna_core::capability::Capabilities::parse(value).ok())
+        .unwrap_or_else(syna_core::capability::Capabilities::none)
+}
+
+fn client_negotiated_pq_signatures(headers: &HeaderMap) -> bool {
+    requested_capabilities(headers).supports(syna_core::capability::CAPABILITY_PQ_SIGNATURES)
+}
+
+/// Capabilities this relay build offers (PQ-01/PQ-03/PQ-04/SRV-01).
 ///
 /// Only what the relay itself performs: hybrid TLS is offered by the transport,
 /// group consistency checkpoints are published, PQXDH v2 bundles are accepted
-/// and served, and `tls-exporter` appears only when this process terminates TLS
-/// itself and can recompute the exporter for every authenticated request.
-/// PQ signatures, MLS PQ ciphersuites, and header confidentiality are not
-/// implemented, so they must not appear here.
+/// and served, `pq-signatures` is offered because the relay can serve v2
+/// profiles/hellos and accept dual-signed prekey updates (only to clients that
+/// negotiate it), and `tls-exporter` appears only when this process terminates
+/// TLS itself and can recompute the exporter for every authenticated request.
+/// MLS PQ ciphersuites and header confidentiality are not implemented, so they
+/// must not appear here.
 fn relay_capabilities(state: &AppState) -> syna_core::capability::Capabilities {
     use syna_core::capability::{
-        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_TLS, CAPABILITY_PQXDH, CAPABILITY_TLS_EXPORTER,
-        Capabilities,
+        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_SIGNATURES, CAPABILITY_PQ_TLS, CAPABILITY_PQXDH,
+        CAPABILITY_TLS_EXPORTER, Capabilities,
     };
     let capabilities = Capabilities::none()
         .with(CAPABILITY_PQ_TLS)
         .with(CAPABILITY_PQXDH)
+        .with(CAPABILITY_PQ_SIGNATURES)
         .with(CAPABILITY_GROUP_CHECKPOINT);
     if state.tls_exporter_active {
         capabilities.with(CAPABILITY_TLS_EXPORTER)
@@ -4403,9 +4447,30 @@ async fn get_bundle(
     let syna_id = parse_syna_id(&syna_id)?;
     let db = state.db()?;
     let now = now_ms();
-    let servable = store::servable_bundle(&db, syna_id, now)
+    // PQ-04 dual-document serving: a client that did not negotiate
+    // `pq-signatures` is never handed a v2 document it cannot parse. The relay
+    // serves the retained classical view instead, or fails closed when the
+    // identity upgraded before any v1 view existed.
+    let pq_signatures = client_negotiated_pq_signatures(&headers);
+    let servable = match store::servable_bundle_for_client(&db, syna_id, now, pq_signatures)
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown identity"))?;
+    {
+        store::BundleLookup::Found(servable) => servable,
+        store::BundleLookup::Missing => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "unknown identity",
+            ));
+        }
+        store::BundleLookup::RequiresPqSignatures => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "pq_signatures_required",
+                "this identity requires the pq-signatures capability and has no v1 view",
+            ));
+        }
+    };
     let is_pqxdh = PreKeyBundle::from_bytes(&servable.bundle).is_ok_and(|bundle| bundle.is_pqxdh());
     if servable.one_time_prekey_id().is_none() && query.require_opk {
         // Explicit fail-closed path for a caller whose local policy forbids an
@@ -4475,6 +4540,11 @@ async fn put_prekeys(
         })?;
     let nonce = parse_array::<32>(&body.nonce, "invalid_prekey_signature")?;
     let signature = parse_array::<64>(&body.signature, "invalid_prekey_signature")?;
+    let pq_signature = body
+        .signature_pq
+        .as_deref()
+        .map(|value| parse_array::<MLDSA65_SIGNATURE_LEN>(value, "invalid_prekey_signature"))
+        .transpose()?;
     if !state.verify_nonce(&nonce, now) {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -4511,8 +4581,19 @@ async fn put_prekeys(
         // generations and profile version checks below reject old bundles.
         // The client core builds the identical transcript, so client and
         // server cannot drift.
+        // PQ-04 sticky upgrade: a device that has published a v2 identity
+        // document cannot return to a v1 one. Without this check a v2-signed
+        // bundle could be replaced by a fully v1 artifact at a higher profile
+        // version, silently dropping the peer out of composite signatures.
+        if existing_doc.is_v2() && !new_doc.is_v2() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "prekey_version_rollback",
+                "a PQ-signatures identity cannot be downgraded to a v1 identity document",
+            ));
+        }
         let new_hash = crypto::sha256(&bundle_bytes);
-        PrekeyUpdateTranscript {
+        let transcript = PrekeyUpdateTranscript {
             server_id: &state.server_id,
             syna_id: &caller,
             device_id: bundle.device_id,
@@ -4520,9 +4601,43 @@ async fn put_prekeys(
             update_kind,
             bundle_sha256: &new_hash,
             clear_one_time_prekey: body.clear_one_time_prekey,
+        };
+        // A v2 identity document requires the dual-signed transcript; a v1
+        // document must not carry one (and a promoted peer is never accepted
+        // with a v1-only signature).
+        match new_doc.pq_public_key() {
+            Some(pq_public) => {
+                let pq = pq_signature.ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "invalid_prekey_signature",
+                        "a v2 prekey update requires the ML-DSA-65 transcript signature",
+                    )
+                })?;
+                transcript
+                    .verify_v2(
+                        &new_doc.signing_public,
+                        pq_public,
+                        &CompositeSignature {
+                            ed25519: signature,
+                            pq,
+                        },
+                    )
+                    .map_err(|_| invalid_prekey_update_signature())?;
+            }
+            None => {
+                if pq_signature.is_some() || existing_doc.is_v2() {
+                    return Err(ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "invalid_prekey_signature",
+                        "ML-DSA-65 transcripts are required after a PQ-signatures upgrade",
+                    ));
+                }
+                transcript
+                    .verify(&new_doc.signing_public, &signature)
+                    .map_err(|_| invalid_prekey_update_signature())?;
+            }
         }
-        .verify(&new_doc.signing_public, &signature)
-        .map_err(|_| invalid_prekey_update_signature())?;
 
         let identical_bundle = stored_bundle_bytes(&bundle, &bundle_bytes)? == existing_bytes;
         let existing_is_v2 = existing.is_pqxdh();
@@ -4653,6 +4768,13 @@ async fn put_prekeys(
             .avatar
             .map(|avatar| (hex_encode(&avatar.id), avatar.hash));
         let stored_form = stored_bundle_bytes(&bundle, &bundle_bytes)?;
+        if !existing_is_v2 && bundle.version == PREKEY_BUNDLE_VERSION_V2 {
+            // Keep the classical document this identity published before the
+            // upgrade, so a client that did not negotiate `pq-signatures` still
+            // gets a v1 bundle it can verify instead of an unparseable v2 one.
+            store::save_identity_v1_bundle(&db, caller, &existing_bytes)
+                .map_err(ApiError::from_store)?;
+        }
         let removed_avatars = store::replace_bundle_and_avatar(
             &db,
             caller,
@@ -4714,11 +4836,19 @@ fn parse_one_time_prekey_batch(
             .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid one-time prekey"))?;
         let prekey = syna_core::prekey::OneTimePreKey::from_value(&value)
             .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid one-time prekey"))?;
-        prekey
-            .verify(&doc.signing_public, caller, device_id)
-            .map_err(|_| {
-                ApiError::bad_request("invalid_bundle", "one-time prekey signature failed")
-            })?;
+        if let Some(pq_public) = doc.pq_public_key() {
+            prekey
+                .verify_v2(&doc.signing_public, pq_public, caller, device_id)
+                .map_err(|_| {
+                    ApiError::bad_request("invalid_bundle", "one-time prekey dual signature failed")
+                })?;
+        } else {
+            prekey
+                .verify(&doc.signing_public, caller, device_id)
+                .map_err(|_| {
+                    ApiError::bad_request("invalid_bundle", "one-time prekey signature failed")
+                })?;
+        }
         if !batch
             .iter()
             .any(|existing: &syna_core::prekey::OneTimePreKey| existing.id == prekey.id)
@@ -4754,11 +4884,25 @@ fn parse_pq_one_time_prekey_batch(
             .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid PQ one-time prekey"))?;
         let prekey = syna_core::prekey::PqOneTimePreKey::from_value(&value)
             .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid PQ one-time prekey"))?;
-        prekey
-            .verify(&doc.signing_public, caller, device_id)
-            .map_err(|_| {
-                ApiError::bad_request("invalid_bundle", "PQ one-time prekey signature failed")
-            })?;
+        // A PQ-OPK under a v2 identity document must dual-sign; under a v1
+        // document the v1 verifier rejects any PQ signature, so the two paths
+        // cannot mix. The v1 path keeps PQ-03's PQXDH-only bundle working.
+        if let Some(pq_public) = doc.pq_public_key() {
+            prekey
+                .verify_v2(&doc.signing_public, pq_public, caller, device_id)
+                .map_err(|_| {
+                    ApiError::bad_request(
+                        "invalid_bundle",
+                        "PQ one-time prekey dual signature failed",
+                    )
+                })?;
+        } else {
+            prekey
+                .verify(&doc.signing_public, caller, device_id)
+                .map_err(|_| {
+                    ApiError::bad_request("invalid_bundle", "PQ one-time prekey signature failed")
+                })?;
+        }
         if !batch
             .iter()
             .any(|existing: &syna_core::prekey::PqOneTimePreKey| existing.id == prekey.id)
@@ -7217,6 +7361,480 @@ mod tests {
         // The served form is still a v2 bundle, never a v1 downgrade.
         assert!(parsed.is_pqxdh());
         assert_ne!(parsed.version, PREKEY_BUNDLE_VERSION);
+    }
+
+    /// Builds a dual-signed v2 bundle used by the PQ-04 relay tests.
+    fn make_v2_bundle(
+        identity: &Identity,
+        doc: &IdentityDoc,
+        server_id: [u8; 16],
+        version: u64,
+    ) -> PreKeyBundle {
+        use syna_core::prekey::{
+            PQ_ONE_TIME_PREKEY_ID_FLAG, PqOneTimePreKeyRecord, PqSignedPreKeyRecord,
+        };
+        let spk = SignedPreKeyRecord::create_v2(identity, 2, 1, now_ms() + 60_000).unwrap();
+        let opk = OneTimePreKeyRecord::create_v2(identity, 2).unwrap();
+        let pqspk = PqSignedPreKeyRecord::create_v2(identity, 2, 1, now_ms() + 60_000).unwrap();
+        let pqopk =
+            PqOneTimePreKeyRecord::create_v2(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2).unwrap();
+        let _ = version;
+        PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION_V2,
+            syna_id: identity.syna_id(),
+            device_id: 0,
+            identity_doc: doc.to_bytes().unwrap(),
+            signed_prekey: spk.public.clone(),
+            one_time_prekey: Some(opk.public.clone()),
+            server_id,
+            pq_signed_prekey: Some(pqspk.public.clone()),
+            pq_one_time_prekey: Some(pqopk.public.clone()),
+        }
+    }
+
+    async fn setup_owner(state: &Arc<AppState>, identity: &Identity, bundle: &PreKeyBundle) {
+        let bytes = bundle.to_bytes().unwrap();
+        let (nonce, signature) =
+            signed_admission(state, identity, &bytes, AdmissionMode::Setup, None);
+        let body = json!({
+            "bundle": encode_b64(&bytes),
+            "code": state.setup_code(),
+            "nonce": nonce,
+            "signature": signature,
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn bearer_token(state: &Arc<AppState>, identity: &Identity) -> String {
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (_, info) = json_response(response).await;
+        let nonce_s = parse_array::<32>(info["nonce"].as_str().unwrap(), "nonce").unwrap();
+        let nonce_c = [7_u8; 32];
+        let transcript = AuthTranscript {
+            server_id: &state.server_id,
+            syna_id: &identity.syna_id(),
+            device_id: 0,
+            server_nonce: &nonce_s,
+            client_nonce: &nonce_c,
+            tls_exporter: &[0_u8; 32],
+        };
+        let signature = transcript.sign(identity).unwrap();
+        let body = json!({
+            "syna_id": identity.syna_id().to_hex(),
+            "device_id": 0,
+            "nonce_s": hex_encode(&nonce_s),
+            "nonce_c": hex_encode(&nonce_c),
+            "tls_exporter": hex_encode(&[0_u8; 32]),
+            "signature": hex_encode(&signature),
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        body["token"].as_str().unwrap().to_owned()
+    }
+
+    /// Accepts, stores, and serves a v2 prekey update, including the PQ-OPK
+    /// signature column that used to be dropped.
+    #[tokio::test]
+    async fn v2_prekey_update_is_stored_dual_signed_and_served_by_capability() {
+        use syna_core::pq_sig::PqSignatureState;
+
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path()).unwrap(),
+        );
+        let server_id = state.server_id();
+        let identity = Identity::generate().unwrap();
+        let v2_doc = identity.document_v2("Alice", None, 1, 1).unwrap();
+        let bundle = make_v2_bundle(&identity, &v2_doc, server_id, 1);
+        setup_owner(&state, &identity, &bundle).await;
+
+        // A client that did not negotiate pq-signatures is never handed the v2
+        // document. This identity started at v2, so there is no v1 view and the
+        // relay fails closed instead of serving unparseable bytes.
+        let token = bearer_token(&state, &identity).await;
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/keys/{}", identity.syna_id().to_hex()))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "pq_signatures_required");
+
+        // A v2 client gets the stored v2 bundle. The claim pool must return the
+        // PQ-OPK's ML-DSA-65 signature, or the client would fail closed.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/keys/{}", identity.syna_id().to_hex()))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header(CAPABILITIES_HEADER, "pq-signatures")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let bytes = decode_b64(body["bundle"].as_str().unwrap()).unwrap();
+        let served = PreKeyBundle::from_bytes(&bytes).unwrap();
+        assert!(served.is_pqxdh());
+        let pq_opk = served.pq_one_time_prekey.as_ref().expect("pooled PQ-OPK");
+        assert!(
+            pq_opk.pq_signature.is_some(),
+            "the relay must persist and serve the PQ-OPK signature"
+        );
+        let doc = served
+            .verify_with_state(&server_id, now_ms(), PqSignatureState::required())
+            .unwrap()
+            .0;
+        assert!(doc.is_v2());
+
+        // The v1 backup view does not exist, but a v1 update after the upgrade
+        // is still refused as a downgrade.
+        let v1_identity_doc = identity.document("Alice", None, 2, 1).unwrap();
+        let (v1_bundle, _) = make_bundle(&identity, &v1_identity_doc, server_id);
+        let v1_bytes = v1_bundle.to_bytes().unwrap();
+        let nonce = hex_encode(&state.issue_nonce(now_ms()).unwrap());
+        let transcript = PrekeyUpdateTranscript {
+            server_id: &server_id,
+            syna_id: &identity.syna_id(),
+            device_id: 0,
+            nonce: &parse_array::<32>(&nonce, "nonce").unwrap(),
+            update_kind: PrekeyUpdateKind::Prekey,
+            bundle_sha256: &crypto::sha256(&v1_bytes),
+            clear_one_time_prekey: false,
+        };
+        let signature = hex_encode(&transcript.sign(&identity).unwrap());
+        let body = json!({
+            "bundle": encode_b64(&v1_bytes),
+            "nonce": nonce,
+            "signature": signature,
+            "update_kind": "prekey",
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/devices/0/prekeys")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "prekey_version_rollback");
+    }
+
+    /// A v1 peer that upgrades keeps a served classical view, and a v1-only
+    /// update signature is rejected once the peer is promoted.
+    #[tokio::test]
+    async fn v1_view_is_retained_and_the_upgrade_is_sticky() {
+        use syna_core::pq_sig::PqSignatureState;
+
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path()).unwrap(),
+        );
+        let server_id = state.server_id();
+        let identity = Identity::generate().unwrap();
+        let v1_doc = identity.document("Alice", None, 0, 1).unwrap();
+        let (v1_bundle, _) = make_bundle(&identity, &v1_doc, server_id);
+        setup_owner(&state, &identity, &v1_bundle).await;
+        let token = bearer_token(&state, &identity).await;
+
+        // Upgrade to v2 with a dual-signed update transcript.
+        let v2_doc = identity.document_v2("Alice", None, 1, 1).unwrap();
+        let v2_bundle = make_v2_bundle(&identity, &v2_doc, server_id, 1);
+        let v2_bytes = v2_bundle.to_bytes().unwrap();
+        let nonce_bytes = state.issue_nonce(now_ms()).unwrap();
+        let transcript = PrekeyUpdateTranscript {
+            server_id: &server_id,
+            syna_id: &identity.syna_id(),
+            device_id: 0,
+            nonce: &nonce_bytes,
+            update_kind: PrekeyUpdateKind::Profile,
+            bundle_sha256: &crypto::sha256(&v2_bytes),
+            clear_one_time_prekey: false,
+        };
+        let signature = transcript.sign_v2(&identity).unwrap();
+        let body = json!({
+            "bundle": encode_b64(&v2_bytes),
+            "nonce": hex_encode(&nonce_bytes),
+            "signature": hex_encode(&signature.ed25519),
+            "signature_pq": hex_encode(&signature.pq),
+            "update_kind": "profile",
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/devices/0/prekeys")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        // A v1 client still gets a v1 bundle it can verify.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/keys/{}", identity.syna_id().to_hex()))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let v1_served =
+            PreKeyBundle::from_bytes(&decode_b64(body["bundle"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(v1_served.version, PREKEY_BUNDLE_VERSION);
+        v1_served.verify(&server_id, now_ms()).unwrap();
+
+        // A v2 client gets the dual-signed document.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/keys/{}", identity.syna_id().to_hex()))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header(CAPABILITIES_HEADER, "pq-signatures")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let v2_served =
+            PreKeyBundle::from_bytes(&decode_b64(body["bundle"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert!(v2_served.is_pqxdh());
+        v2_served
+            .verify_with_state(&server_id, now_ms(), PqSignatureState::required())
+            .unwrap();
+
+        // A v1-only update signature is refused after the upgrade (sticky).
+        let next_doc = identity.document_v2("Alice", None, 2, 1).unwrap();
+        let next_bundle = make_v2_bundle(&identity, &next_doc, server_id, 2);
+        let next_bytes = next_bundle.to_bytes().unwrap();
+        let nonce_bytes = state.issue_nonce(now_ms()).unwrap();
+        let transcript = PrekeyUpdateTranscript {
+            server_id: &server_id,
+            syna_id: &identity.syna_id(),
+            device_id: 0,
+            nonce: &nonce_bytes,
+            update_kind: PrekeyUpdateKind::Profile,
+            bundle_sha256: &crypto::sha256(&next_bytes),
+            clear_one_time_prekey: false,
+        };
+        let body = json!({
+            "bundle": encode_b64(&next_bytes),
+            "nonce": hex_encode(&nonce_bytes),
+            "signature": hex_encode(&transcript.sign(&identity).unwrap()),
+            "update_kind": "profile",
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/devices/0/prekeys")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A negotiated hello and profile are dual-signed; an unnegotiated client
+    /// sees the classic encodings unchanged.
+    #[tokio::test]
+    async fn v2_hello_and_profile_are_served_only_when_negotiated() {
+        use syna_core::pq_sig::PqSignatureState;
+        use syna_core::server_hello::ServerHello;
+        use syna_core::server_profile::ServerProfile;
+
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let fingerprint = [5_u8; 32];
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", Some(fingerprint), blobs.path(), avatars.path())
+                .unwrap(),
+        );
+        assert!(
+            relay_capabilities(&state).supports(syna_core::capability::CAPABILITY_PQ_SIGNATURES)
+        );
+        let owner = Identity::generate().unwrap();
+        let owner_doc = owner.document("Owner", None, 0, 1).unwrap();
+        let (owner_bundle, _) = make_bundle(&owner, &owner_doc, state.server_id());
+        setup_owner(&state, &owner, &owner_bundle).await;
+
+        // v1 response: no PQ fields, and the classic hello verifies.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (_, v1_info) = json_response(response).await;
+        assert!(v1_info.get("pq_server_pub").is_none());
+        assert!(v1_info.get("pq_hello_sig").is_none());
+        let nonce = parse_array::<32>(v1_info["nonce"].as_str().unwrap(), "nonce").unwrap();
+        let hello = ServerHello {
+            server_id: &state.server_id,
+            server_pub: &state.server_public,
+            nonce: &nonce,
+            tls_fingerprint: Some(&fingerprint),
+            client_challenge: None,
+            pq_public_key: None,
+        };
+        hello
+            .verify(&parse_array::<64>(v1_info["hello_sig"].as_str().unwrap(), "sig").unwrap())
+            .unwrap();
+
+        // v2 response: both signatures verify over the v2 transcript.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server")
+                    .header(CAPABILITIES_HEADER, "pq-signatures")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (_, v2_info) = json_response(response).await;
+        let pq_public: [u8; 1952] = hex_decode(v2_info["pq_server_pub"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let nonce = parse_array::<32>(v2_info["nonce"].as_str().unwrap(), "nonce").unwrap();
+        let hello = ServerHello {
+            server_id: &state.server_id,
+            server_pub: &state.server_public,
+            nonce: &nonce,
+            tls_fingerprint: Some(&fingerprint),
+            client_challenge: None,
+            pq_public_key: Some(&pq_public),
+        };
+        hello
+            .verify_dual_with_state(
+                &parse_array::<64>(v2_info["hello_sig"].as_str().unwrap(), "sig").unwrap(),
+                &parse_array::<3309>(v2_info["pq_hello_sig"].as_str().unwrap(), "pq sig").unwrap(),
+                PqSignatureState::required(),
+            )
+            .unwrap();
+
+        // v1 profile: unchanged encoding.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server/profile")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (_, v1_profile) = json_response(response).await;
+        let bytes = decode_b64(v1_profile["profile"].as_str().unwrap()).unwrap();
+        let profile = ServerProfile::from_bytes(&bytes).unwrap();
+        assert!(!profile.is_v2());
+        profile.verify(&state.server_public).unwrap();
+
+        // v2 profile: dual-signed over the same fields and version.
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server/profile")
+                    .header(CAPABILITIES_HEADER, "pq-signatures")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (_, v2_profile) = json_response(response).await;
+        let bytes = decode_b64(v2_profile["profile"].as_str().unwrap()).unwrap();
+        let profile = ServerProfile::from_bytes(&bytes).unwrap();
+        assert!(profile.is_v2());
+        assert_eq!(profile.profile_version, 1);
+        profile
+            .verify_with_state(&state.server_public, PqSignatureState::required())
+            .unwrap();
+        // A v1 profile from the same server is a downgrade after promotion.
+        let promoted = PqSignatureState::required();
+        let v1_doc = {
+            let bytes = decode_b64(
+                // Re-fetch the v1 profile for a like-for-like downgrade check.
+                v1_profile["profile"].as_str().unwrap(),
+            )
+            .unwrap();
+            ServerProfile::from_bytes(&bytes).unwrap()
+        };
+        assert!(matches!(
+            v1_doc.verify_with_state(&state.server_public, promoted),
+            Err(syna_core::server_profile::ServerProfileError::Downgrade)
+        ));
     }
 
     fn signed_admission(
