@@ -1157,11 +1157,11 @@ waiver_expires = ""
 [[controls]]
 id = "TST-08"
 phase = "P1"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Device matrix — assign a phase and owner."
+status = "implemented"
+owner = "android agent + security programme (main)"
+evidence = ["docs/security/android-endpoint.md"]
+tests = ["cd android && ANDROID_SERIAL=emulator-5556 ./gradlew --no-daemon :app:connectedDebugAndroidTest"]
+notes = "Documented emulator matrix: API 30 phone, API 35 phone, API 35 foldable, API 35 tablet, 14/14 instrumented tests each (Keystore/DB migration, blind-index copy read, snapshot/process-kill recovery, app lock). Real TEE/StrongBox devices, vendor KeyMint CVE classes, locked-device use, forced invalidation, and migration from a real legacy install remain manual, so implemented."
 waiver_reason = ""
 waiver_expires = ""
 

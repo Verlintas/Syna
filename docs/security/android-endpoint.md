@@ -263,3 +263,33 @@ invalidation (change the lock screen or enroll a biometric), and a migration
 from an install that actually has `state.bin` still require an instrumented or
 manual device run. TST-11 therefore remains `implemented`, not `verified`, until
 that run is recorded.
+
+## Device matrix (TST-08)
+
+The instrumented suite (`:app:connectedDebugAndroidTest`, 14 tests: Keystore/DB
+migration, blind-index copy read, snapshot/process-kill recovery, app lock)
+runs on every emulator AVD available in CI. Last run 2026-12-12:
+
+| AVD | API | Form factor | Result |
+| --- | --- | --- | --- |
+| `test30` | 30 | Phone | 14/14 pass |
+| `test35` | 35 | Phone | 14/14 pass |
+| `fold35` | 35 | Foldable | 14/14 pass |
+| `tablet35` | 35 | Tablet | 14/14 pass |
+
+What this proves: the app starts, migrates, stores, and recovers on two API
+levels (30 and 35) and three window-size classes, with the bundled Conscrypt
+provider active on API 35.
+
+What it does **not** prove, and what stays manual:
+
+- **Real TEE/StrongBox.** Emulator Keystore is software-backed; the
+  `KeySecurityLevel` diagnostic and the hardware-backed guarantees need at
+  least one TEE device and one StrongBox device.
+- **Vendor KeyMint/TEE bugs** (the 2025–2026 Keystore CVE classes) are
+  device-specific and cannot be reproduced on an emulator.
+- **Locked-device use, forced key invalidation** (lock-screen/biometric
+  change), and **migration from a real legacy install** remain manual checks.
+
+Until those run, TST-08 stays `implemented`; the emulator matrix is the
+reproducible part.
