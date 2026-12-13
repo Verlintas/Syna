@@ -2388,6 +2388,78 @@ pub fn accept_rekey_envelope_v2(
     Ok(session)
 }
 
+/// Accepts a header-confidential SESSION_INIT that replaces an existing session,
+/// including the PQXDH (suite 2) case.
+///
+/// The v1 and suite-2 key schedules are never mixed: a suite-2 init goes
+/// through [`accept_pqxdh_replacing`], and a v1 init through
+/// [`accept_replacing`]. Replay and staleness checks run before either.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_envelope_v2_replacing_negotiated(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    pq_signed_prekey: Option<&PqSignedPreKeyRecord>,
+    pq_one_time_prekey: Option<&PqOneTimePreKeyRecord>,
+    initiation: &EnvelopeV2,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    allow_reset: bool,
+    peer_capabilities: Capabilities,
+) -> Result<Session, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        return Err(SessionError::HeaderConfidentialityNotNegotiated);
+    }
+    if !existing.header_confidentiality {
+        return Err(SessionError::EnvelopeVersionMismatch);
+    }
+    let header = initiation.open(identity)?;
+    let inner = Envelope {
+        header,
+        ciphertext: initiation.ciphertext.clone(),
+        signature: None,
+    };
+    let mut session = match inner.header.suite {
+        SUITE_CLASSIC => accept_replacing(
+            identity,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            &inner,
+            server_id,
+            now_ms,
+            existing,
+            allow_reset,
+        )?,
+        SUITE_HYBRID => accept_pqxdh_replacing(
+            identity,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            pq_signed_prekey.ok_or(SessionError::PreKey(PreKeyError::MissingPqPreKey))?,
+            pq_one_time_prekey,
+            &inner,
+            server_id,
+            now_ms,
+            existing,
+            allow_reset,
+        )?,
+        _ => return Err(SessionError::SuiteMismatch),
+    };
+    let handshake = inner
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    let peer_doc = IdentityDoc::from_bytes(&handshake.identity_doc)?;
+    peer_doc.verify()?;
+    session.header_confidentiality = true;
+    session.peer_dh_public = Some(peer_doc.dh_public);
+    Ok(session)
+}
+
 /// Accepts a SESSION_INIT for a peer that already has a session.
 ///
 /// A replay of the init that established `existing`, or an init older than the
@@ -2415,6 +2487,42 @@ pub fn accept_replacing(
         identity_doc,
         signed_prekey,
         one_time_prekey,
+        initiation,
+        server_id,
+        now_ms,
+    )
+}
+
+/// Accepts a PQXDH SESSION_INIT that replaces an existing session.
+///
+/// The same replay and freshness rules as [`accept_replacing`] apply, but the
+/// suite-2 key schedule is used. A suite-1 `existing` session may upgrade to
+/// suite 2; a suite-2 `existing` session never accepts a suite-1 init.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_pqxdh_replacing(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    pq_signed_prekey: &PqSignedPreKeyRecord,
+    pq_one_time_prekey: Option<&PqOneTimePreKeyRecord>,
+    initiation: &Envelope,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    allow_reset: bool,
+) -> Result<Session, SessionError> {
+    existing.check_init_replay(initiation)?;
+    if !allow_reset {
+        return Err(SessionError::SessionExists);
+    }
+    accept_pqxdh(
+        identity,
+        identity_doc,
+        signed_prekey,
+        one_time_prekey,
+        pq_signed_prekey,
+        pq_one_time_prekey,
         initiation,
         server_id,
         now_ms,

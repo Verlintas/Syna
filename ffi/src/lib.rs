@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::blob::{self, BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES};
-use syna_core::capability::Capabilities;
+use syna_core::capability::{CAPABILITY_PQXDH, Capabilities};
 use syna_core::consistency::GroupCheckpoint;
 use syna_core::deletion::DeletionTranscript;
 use syna_core::envelope::{
-    Envelope, EnvelopeV2, EnvelopeWireVersion, HandshakeHeader, envelope_wire_version,
+    Envelope, EnvelopeV2, EnvelopeWireVersion, HandshakeHeader, SUITE_CLASSIC, SUITE_HYBRID,
+    envelope_wire_version,
 };
 use syna_core::group::{
     GroupEvent, GroupEventInfo as CoreGroupEventInfo, GroupId, GroupMembership, GroupRole,
@@ -29,9 +30,9 @@ use syna_core::owner_transfer::OwnerTransferTranscript;
 use syna_core::pq::MLKEM768_SEED_LEN;
 use syna_core::pq_sig::{MLDSA65_PUBLIC_LEN, PqSignatureState};
 use syna_core::prekey::{
-    OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION, PqOneTimePreKeyRecord,
-    PqSignedPreKeyRecord, PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript,
-    SignedPreKeyRecord, V1_DEVICE_ID,
+    OneTimePreKey, OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION,
+    PREKEY_BUNDLE_VERSION_V2, PqOneTimePreKey, PqOneTimePreKeyRecord, PqSignedPreKeyRecord,
+    PreKeyBundle, PrekeyUpdateKind, PrekeyUpdateTranscript, SignedPreKeyRecord, V1_DEVICE_ID,
 };
 use syna_core::receipt::Receipt;
 use syna_core::safety;
@@ -231,6 +232,16 @@ pub struct EnvelopeInfo {
     pub sender_profile_version: Option<u64>,
     /// Whether an `init` envelope consumed a one-time prekey.
     pub uses_one_time_prekey: bool,
+    /// Classical one-time prekey id named by an `init`, when present.
+    ///
+    /// Kotlin looks the private secret up by id; a bundle can carry only one
+    /// inline OPK, so the id is the unambiguous selector.
+    pub one_time_prekey_id: Option<u32>,
+    /// PQ prekey id named by an `init` (signed PQSPK or one-time PQ-OPK).
+    ///
+    /// The high bit ([`PQ_ONE_TIME_PREKEY_ID_FLAG`]) selects the PQ one-time
+    /// pool; a clear bit selects the signed PQ prekey.
+    pub pq_prekey_id: Option<u32>,
     /// Envelope crypto suite: 1 classic, 2 PQXDH.
     pub suite: u16,
     /// Whether an `init` is an explicit rekey (authenticated marker, key 9).
@@ -317,6 +328,12 @@ pub struct PreKeyMaterial {
     pub one_time_prekey_id: Option<u32>,
     /// Optional one-time prekey X25519 secret.
     pub one_time_prekey_secret: Option<Vec<u8>>,
+    /// Canonical public `OneTimePreKey` CBOR for the inline prekey.
+    ///
+    /// The relay pools one-time prekeys, so the private secret alone is not
+    /// enough to know which public key a later claim names. Keeping the exact
+    /// public record lets accept verify the same id without re-fetching.
+    pub one_time_prekey_public: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for PreKeyMaterial {
@@ -335,6 +352,103 @@ impl std::fmt::Debug for PreKeyMaterial {
             )
             .finish()
     }
+}
+
+/// One PQ one-time prekey's identifier, private seed, and canonical public
+/// record.
+///
+/// The public record is what the relay's additive `pq_one_time_prekeys` batch
+/// carries; the seed is the private ML-KEM decapsulation material needed to
+/// accept an initiation that claims this id.
+#[derive(Record)]
+pub struct PqOneTimePreKeyMaterial {
+    /// One-time PQ prekey id; [`PQ_ONE_TIME_PREKEY_ID_FLAG`] is set.
+    pub id: u32,
+    /// 64-byte ML-KEM-768 decapsulation seed.
+    pub secret: Vec<u8>,
+    /// Canonical public `PqOneTimePreKey` CBOR bytes for upload.
+    pub public: Vec<u8>,
+}
+
+impl std::fmt::Debug for PqOneTimePreKeyMaterial {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PqOneTimePreKeyMaterial")
+            .field("id", &self.id)
+            .field("secret", &"[redacted]")
+            .field("public_len", &self.public.len())
+            .finish()
+    }
+}
+
+/// A v2 (PQXDH) prekey bundle plus the secrets needed to accept initiations.
+#[derive(Record)]
+pub struct PreKeyMaterialV2 {
+    /// Canonical v2 prekey bundle for upload.
+    pub bundle: Vec<u8>,
+    /// Signed classical prekey identifier.
+    pub signed_prekey_id: u32,
+    /// Signed classical prekey X25519 secret.
+    pub signed_prekey_secret: Vec<u8>,
+    /// Optional classical one-time prekey identifier.
+    pub one_time_prekey_id: Option<u32>,
+    /// Optional classical one-time prekey X25519 secret.
+    pub one_time_prekey_secret: Option<Vec<u8>>,
+    /// Canonical public `OneTimePreKey` CBOR, when the v2 bundle carries one.
+    pub one_time_prekey_public: Option<Vec<u8>>,
+    /// Signed ML-KEM-768 prekey identifier.
+    pub pq_signed_prekey_id: u32,
+    /// Signed ML-KEM-768 prekey seed.
+    pub pq_signed_prekey_secret: Vec<u8>,
+    /// The PQ one-time prekey batch, including the bundle's inline prekey.
+    pub pq_one_time_prekeys: Vec<PqOneTimePreKeyMaterial>,
+}
+
+impl std::fmt::Debug for PreKeyMaterialV2 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreKeyMaterialV2")
+            .field("bundle_len", &self.bundle.len())
+            .field("signed_prekey_id", &self.signed_prekey_id)
+            .field("signed_prekey_secret", &"[redacted]")
+            .field("one_time_prekey_id", &self.one_time_prekey_id)
+            .field(
+                "one_time_prekey_secret",
+                &self.one_time_prekey_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("pq_signed_prekey_id", &self.pq_signed_prekey_id)
+            .field("pq_signed_prekey_secret", &"[redacted]")
+            .field("pq_one_time_prekeys", &self.pq_one_time_prekeys.len())
+            .finish()
+    }
+}
+
+/// A refilled PQ one-time prekey pool bound to an existing v2 bundle.
+#[derive(Record)]
+pub struct PqPreKeyRefill {
+    /// Canonical v2 bundle with a fresh inline PQ-OPK.
+    pub bundle: Vec<u8>,
+    /// New PQ one-time prekey material for the additive upload batch.
+    pub pq_one_time_prekeys: Vec<PqOneTimePreKeyMaterial>,
+}
+
+impl std::fmt::Debug for PqPreKeyRefill {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PqPreKeyRefill")
+            .field("bundle_len", &self.bundle.len())
+            .field("pq_one_time_prekeys", &self.pq_one_time_prekeys.len())
+            .finish()
+    }
+}
+
+/// A dual-signed (PQ-04) prekey-update transcript signature.
+#[derive(Record)]
+pub struct PrekeyUpdateSignatureFfi {
+    /// Ed25519 signature over the v2 transcript.
+    pub ed25519: Vec<u8>,
+    /// ML-DSA-65 signature over the same v2 transcript.
+    pub pq: Vec<u8>,
 }
 
 /// An encrypted attachment produced by the Rust core.
@@ -2178,6 +2292,14 @@ fn envelope_info(
             .handshake
             .as_ref()
             .is_some_and(|handshake| handshake.one_time_prekey_id.is_some()),
+        one_time_prekey_id: header
+            .handshake
+            .as_ref()
+            .and_then(|handshake| handshake.one_time_prekey_id),
+        pq_prekey_id: header
+            .handshake
+            .as_ref()
+            .and_then(|handshake| handshake.pq_prekey_id),
         suite: header.suite,
         rekey: header
             .handshake
@@ -2276,6 +2398,13 @@ impl LocalIdentity {
         };
         let mut signed_secret = signed_prekey.secret_bytes();
         let mut one_time_secret = one_time_prekey.secret_bytes();
+        let one_time_public = syna_core::cbor::encode(
+            &one_time_prekey
+                .public
+                .to_value()
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+        )
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
         let material = PreKeyMaterial {
             bundle: bundle
                 .to_bytes()
@@ -2284,10 +2413,228 @@ impl LocalIdentity {
             signed_prekey_secret: signed_secret.to_vec(),
             one_time_prekey_id: Some(one_time_prekey_id),
             one_time_prekey_secret: Some(one_time_secret.to_vec()),
+            one_time_prekey_public: Some(one_time_public),
         };
         signed_secret.zeroize();
         one_time_secret.zeroize();
         Ok(material)
+    }
+
+    /// Creates a v2 (PQXDH) signed prekey, classical one-time prekey, signed
+    /// ML-KEM-768 prekey, and a batch of PQ one-time prekeys.
+    ///
+    /// The bundle carries the composite identity document and one inline PQ
+    /// one-time prekey; every generated PQ one-time prekey (including the
+    /// inline one) is returned so the caller can upload the additive batch and
+    /// keep the seeds for accept. Callers use this only after the relay
+    /// advertises `pqxdh`; the v1 path in [`Self::create_prekeys`] is
+    /// unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_prekeys_v2(
+        &self,
+        server_id_hex: String,
+        signed_prekey_id: u32,
+        one_time_prekey_id: u32,
+        pq_signed_prekey_id: u32,
+        first_pq_one_time_prekey_id: u32,
+        pq_one_time_prekey_count: u32,
+        now_ms: u64,
+        signed_prekey_ttl_ms: u64,
+    ) -> Result<PreKeyMaterialV2, FfiError> {
+        if first_pq_one_time_prekey_id & PQ_ONE_TIME_PREKEY_ID_FLAG == 0 {
+            return Err(FfiError::input(
+                "PQ one-time prekey ids must have the one-time flag set",
+            ));
+        }
+        let server_id = parse_server_id(&server_id_hex)?;
+        let expires_at = now_ms
+            .checked_add(signed_prekey_ttl_ms)
+            .ok_or_else(|| FfiError::input("prekey expiry overflow"))?;
+        let signed_prekey =
+            SignedPreKeyRecord::create_v2(&self.identity, signed_prekey_id, now_ms, expires_at)
+                .map_err(|error| FfiError::crypto(error.to_string()))?;
+        // A v2 bundle carries no classical one-time prekey: the PQXDH
+        // contribution is the KEM, and SPK-only sessions mix DH5. An upgrade
+        // from a v1 identity keeps the already-pooled classical OPK and its
+        // stored secret, so no unclaimed key is ever orphaned here.
+        let _ = one_time_prekey_id;
+        let pq_signed_prekey = PqSignedPreKeyRecord::create_v2(
+            &self.identity,
+            pq_signed_prekey_id,
+            now_ms,
+            expires_at,
+        )
+        .map_err(|error| FfiError::crypto(error.to_string()))?;
+        let pq_records = generate_pq_one_time_prekeys(
+            &self.identity,
+            first_pq_one_time_prekey_id,
+            pq_one_time_prekey_count,
+        )?;
+        let inline_pq_one_time = pq_records
+            .first()
+            .expect("count is clamped to at least one")
+            .public
+            .clone();
+        let bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION_V2,
+            syna_id: self.document.syna_id(),
+            device_id: V1_DEVICE_ID,
+            identity_doc: self
+                .document_v2
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+            signed_prekey: signed_prekey.public.clone(),
+            one_time_prekey: None,
+            server_id,
+            pq_signed_prekey: Some(pq_signed_prekey.public.clone()),
+            pq_one_time_prekey: Some(inline_pq_one_time),
+        };
+        let mut signed_secret = signed_prekey.secret_bytes();
+        let mut pq_signed_secret = pq_signed_prekey.secret_seed();
+        let material = PreKeyMaterialV2 {
+            bundle: bundle
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+            signed_prekey_id,
+            signed_prekey_secret: signed_secret.to_vec(),
+            one_time_prekey_id: None,
+            one_time_prekey_secret: None,
+            one_time_prekey_public: None,
+            pq_signed_prekey_id,
+            pq_signed_prekey_secret: pq_signed_secret.to_vec(),
+            pq_one_time_prekeys: pq_material_records(&pq_records)?,
+        };
+        signed_secret.zeroize();
+        pq_signed_secret.zeroize();
+        Ok(material)
+    }
+
+    /// Replaces the inline PQ one-time prekey in an existing v2 bundle with a
+    /// fresh batch, keeping the signed prekeys and composite identity document.
+    ///
+    /// Used to refill the relay's PQ pool when the client's unused PQ one-time
+    /// prekeys drop below the replenishment threshold. The returned bundle is
+    /// an ordinary v2 update (same SQL/SPK generation), and every generated
+    /// prekey is returned so the caller can upload the additive batch.
+    pub fn refill_pq_one_time_prekeys(
+        &self,
+        bundle_bytes: Vec<u8>,
+        server_id_hex: String,
+        first_pq_one_time_prekey_id: u32,
+        pq_one_time_prekey_count: u32,
+    ) -> Result<PqPreKeyRefill, FfiError> {
+        if first_pq_one_time_prekey_id & PQ_ONE_TIME_PREKEY_ID_FLAG == 0 {
+            return Err(FfiError::input(
+                "PQ one-time prekey ids must have the one-time flag set",
+            ));
+        }
+        let server_id = parse_server_id(&server_id_hex)?;
+        let mut bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if bundle.version != PREKEY_BUNDLE_VERSION_V2 {
+            return Err(FfiError::input(
+                "PQ one-time prekey refill requires a v2 bundle",
+            ));
+        }
+        if bundle.syna_id != self.document.syna_id() || bundle.server_id != server_id {
+            return Err(FfiError::protocol(
+                "prekey bundle does not match this identity",
+            ));
+        }
+        let expected_doc = self
+            .document_v2
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if bundle.identity_doc != expected_doc {
+            return Err(FfiError::protocol(
+                "prekey bundle does not match the local composite identity document",
+            ));
+        }
+        bundle
+            .pq_signed_prekey
+            .as_ref()
+            .ok_or_else(|| FfiError::protocol("v2 bundle has no PQ signed prekey"))?;
+        let pq_records = generate_pq_one_time_prekeys(
+            &self.identity,
+            first_pq_one_time_prekey_id,
+            pq_one_time_prekey_count,
+        )?;
+        bundle.pq_one_time_prekey = Some(
+            pq_records
+                .first()
+                .expect("count is clamped to at least one")
+                .public
+                .clone(),
+        );
+        Ok(PqPreKeyRefill {
+            bundle: bundle
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()))?,
+            pq_one_time_prekeys: pq_material_records(&pq_records)?,
+        })
+    }
+
+    /// Rebinds an existing v2 prekey bundle to the current composite identity
+    /// document.
+    pub fn rebuild_prekey_bundle_v2(
+        &self,
+        bundle_bytes: Vec<u8>,
+        server_id_hex: String,
+    ) -> Result<Vec<u8>, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let mut bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if bundle.version != PREKEY_BUNDLE_VERSION_V2 {
+            return Err(FfiError::input(
+                "rebuild_prekey_bundle_v2 requires a v2 bundle",
+            ));
+        }
+        if bundle.syna_id != self.document.syna_id() || bundle.server_id != server_id {
+            return Err(FfiError::protocol(
+                "prekey bundle does not match this identity",
+            ));
+        }
+        bundle.identity_doc = self
+            .document_v2
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        bundle
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))
+    }
+
+    /// Signs the canonical v2 prekey/profile update transcript with both
+    /// identity keys.
+    pub fn sign_prekey_update_v2(
+        &self,
+        server_id_hex: String,
+        nonce: Vec<u8>,
+        update_kind: String,
+        bundle_sha256: Vec<u8>,
+        clear_one_time_prekey: bool,
+    ) -> Result<PrekeyUpdateSignatureFfi, FfiError> {
+        let server_id = parse_server_id(&server_id_hex)?;
+        let nonce = fixed_array::<32>(&nonce, "prekey update nonce")?;
+        let bundle_sha256 = fixed_array::<32>(&bundle_sha256, "prekey bundle SHA-256")?;
+        let update_kind = PrekeyUpdateKind::parse(&update_kind)
+            .map_err(|_| FfiError::input("update kind must be prekey or profile"))?;
+        let syna_id = self.document.syna_id();
+        let transcript = PrekeyUpdateTranscript {
+            server_id: &server_id,
+            syna_id: &syna_id,
+            device_id: V1_DEVICE_ID,
+            nonce: &nonce,
+            update_kind,
+            bundle_sha256: &bundle_sha256,
+            clear_one_time_prekey,
+        };
+        let signature = transcript
+            .sign_v2(&self.identity)
+            .map_err(|error| FfiError::crypto(error.to_string()))?;
+        Ok(PrekeyUpdateSignatureFfi {
+            ed25519: signature.ed25519.to_vec(),
+            pq: signature.pq.to_vec(),
+        })
     }
 
     /// Returns a new identity object with a replaced signed avatar reference.
@@ -2931,14 +3278,56 @@ pub fn initiate_session_v2(
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     let capabilities = Capabilities::parse(&peer_capabilities)
         .map_err(|error| FfiError::input(error.to_string()))?;
+    let identity_doc =
+        if bundle.version == PREKEY_BUNDLE_VERSION_V2 && capabilities.supports(CAPABILITY_PQXDH) {
+            &identity.document_v2
+        } else {
+            &identity.document
+        };
     let initiation = session::initiate_envelope_v2(
         &identity.identity,
-        &identity.document,
+        identity_doc,
         &bundle,
         &server_id,
         now_ms,
         capabilities,
         expires_at,
+    )
+    .map_err(session_error)?;
+    Ok(Arc::new(Initiation {
+        session: Arc::new(RatchetSession {
+            inner: Mutex::new(initiation.session),
+        }),
+        envelope: initiation
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        peer_id_hex: bundle.syna_id.to_hex(),
+    }))
+}
+
+/// Initiates a PQXDH (suite 2) 1:1 session in a classic SESSION_INIT.
+///
+/// Used when the peer advertised PQXDH and the fetched bundle is v2 but the
+/// relay did not negotiate header-confidential envelopes. Both sides must
+/// support PQXDH; the bundle version is the peer's proof. The embedded identity
+/// document is the composite v2 document, matching what the relay serves.
+#[uniffi::export]
+pub fn initiate_pqxdh_session(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+) -> Result<Arc<Initiation>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let initiation = session::initiate_pqxdh(
+        &identity.identity,
+        &identity.document_v2,
+        &bundle,
+        &server_id,
+        now_ms,
     )
     .map_err(session_error)?;
     Ok(Arc::new(Initiation {
@@ -2991,27 +3380,15 @@ pub fn accept_session(
     server_id_hex: String,
     signed_prekey_secret: Vec<u8>,
     one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
+    pq_signed_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
     initiation_envelope: Vec<u8>,
     now_ms: u64,
     existing_session: Option<Vec<u8>>,
 ) -> Result<Arc<RatchetSession>, FfiError> {
-    let server_id = parse_server_id(&server_id_hex)?;
-    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
-        .map_err(|error| FfiError::protocol(error.to_string()))?;
-    if bundle.syna_id != identity.document.syna_id() {
-        return Err(FfiError::protocol(
-            "prekey bundle belongs to another identity",
-        ));
-    }
-    let expected_doc = identity
-        .document
-        .to_bytes()
-        .map_err(|error| FfiError::protocol(error.to_string()))?;
-    if bundle.identity_doc != expected_doc || bundle.server_id != server_id {
-        return Err(FfiError::protocol(
-            "prekey bundle does not match local identity",
-        ));
-    }
+    let (bundle, server_id) = verified_local_bundle(&identity, &bundle_bytes, &server_id_hex)?;
     let envelope = Envelope::from_bytes(&initiation_envelope)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     let handshake = envelope
@@ -3019,35 +3396,18 @@ pub fn accept_session(
         .handshake
         .as_ref()
         .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
-    if handshake.signed_prekey_id != bundle.signed_prekey.id {
-        return Err(FfiError::protocol("unknown signed prekey"));
-    }
-    let spk_secret = take_fixed_secret(signed_prekey_secret, "signed prekey secret")?;
-    let signed_prekey = SignedPreKeyRecord::restore(bundle.signed_prekey.clone(), &spk_secret)
-        .map_err(|error| FfiError::protocol(error.to_string()))?;
-
-    let one_time_prekey_secret = one_time_prekey_secret
-        .map(|secret| take_fixed_secret(secret, "one-time prekey secret"))
-        .transpose()?;
-    let one_time_prekey = match handshake.one_time_prekey_id {
-        None => None,
-        Some(id) => {
-            let public = bundle
-                .one_time_prekey
-                .as_ref()
-                .filter(|prekey| prekey.id == id)
-                .ok_or_else(|| FfiError::protocol("unknown one-time prekey"))?;
-            let secret = one_time_prekey_secret
-                .as_ref()
-                .ok_or_else(|| FfiError::input("one-time prekey secret is required"))?;
-            let record = OneTimePreKeyRecord::restore(public.clone(), secret)
-                .map_err(|error| FfiError::protocol(error.to_string()))?;
-            Some(record)
-        }
-    };
-    if one_time_prekey.is_none() && one_time_prekey_secret.is_some() {
-        return Err(FfiError::input("unexpected one-time prekey secret"));
-    }
+    let prekeys = restore_session_prekeys(
+        &bundle,
+        handshake,
+        envelope.header.suite,
+        signed_prekey_secret,
+        one_time_prekey_secret,
+        one_time_prekey_public,
+        pq_signed_prekey_secret,
+        pq_one_time_prekey_secret,
+        pq_one_time_prekey_public,
+    )?;
+    let identity_doc = local_document_for_bundle(&identity, &bundle);
     let existing_session = existing_session.map(Zeroizing::new);
     let session = if let Some(existing_bytes) = existing_session.as_ref() {
         let existing = Session::from_state_bytes(existing_bytes)
@@ -3061,29 +3421,67 @@ pub fn accept_session(
                 .timestamp
                 .saturating_add(INIT_RESET_FRESHNESS_MS)
                 >= now_ms;
-        session::accept_replacing(
-            &identity.identity,
-            &identity.document,
-            &signed_prekey,
-            one_time_prekey.as_ref(),
-            &envelope,
-            &server_id,
-            now_ms,
-            &existing,
-            recent,
-        )
-        .map_err(session_error)?
+        match envelope.header.suite {
+            SUITE_CLASSIC => session::accept_replacing(
+                &identity.identity,
+                identity_doc,
+                &prekeys.signed,
+                prekeys.one_time.as_ref(),
+                &envelope,
+                &server_id,
+                now_ms,
+                &existing,
+                recent,
+            )
+            .map_err(session_error)?,
+            SUITE_HYBRID => session::accept_pqxdh_replacing(
+                &identity.identity,
+                identity_doc,
+                &prekeys.signed,
+                prekeys.one_time.as_ref(),
+                prekeys
+                    .pq_signed
+                    .as_ref()
+                    .ok_or_else(|| FfiError::protocol("PQ signed prekey is missing"))?,
+                prekeys.pq_one_time.as_ref(),
+                &envelope,
+                &server_id,
+                now_ms,
+                &existing,
+                recent,
+            )
+            .map_err(session_error)?,
+            _ => return Err(FfiError::protocol("unsupported session suite")),
+        }
     } else {
-        session::accept(
-            &identity.identity,
-            &identity.document,
-            &signed_prekey,
-            one_time_prekey.as_ref(),
-            &envelope,
-            &server_id,
-            now_ms,
-        )
-        .map_err(session_error)?
+        match envelope.header.suite {
+            SUITE_CLASSIC => session::accept(
+                &identity.identity,
+                identity_doc,
+                &prekeys.signed,
+                prekeys.one_time.as_ref(),
+                &envelope,
+                &server_id,
+                now_ms,
+            )
+            .map_err(session_error)?,
+            SUITE_HYBRID => session::accept_pqxdh(
+                &identity.identity,
+                identity_doc,
+                &prekeys.signed,
+                prekeys.one_time.as_ref(),
+                prekeys
+                    .pq_signed
+                    .as_ref()
+                    .ok_or_else(|| FfiError::protocol("PQ signed prekey is missing"))?,
+                prekeys.pq_one_time.as_ref(),
+                &envelope,
+                &server_id,
+                now_ms,
+            )
+            .map_err(session_error)?,
+            _ => return Err(FfiError::protocol("unsupported session suite")),
+        }
     };
     Ok(Arc::new(RatchetSession {
         inner: Mutex::new(session),
@@ -3104,28 +3502,16 @@ pub fn accept_session_v2(
     server_id_hex: String,
     signed_prekey_secret: Vec<u8>,
     one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
+    pq_signed_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
     initiation_envelope: Vec<u8>,
     now_ms: u64,
     existing_session: Option<Vec<u8>>,
     peer_capabilities: String,
 ) -> Result<Arc<RatchetSession>, FfiError> {
-    let server_id = parse_server_id(&server_id_hex)?;
-    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
-        .map_err(|error| FfiError::protocol(error.to_string()))?;
-    if bundle.syna_id != identity.document.syna_id() {
-        return Err(FfiError::protocol(
-            "prekey bundle belongs to another identity",
-        ));
-    }
-    let expected_doc = identity
-        .document
-        .to_bytes()
-        .map_err(|error| FfiError::protocol(error.to_string()))?;
-    if bundle.identity_doc != expected_doc || bundle.server_id != server_id {
-        return Err(FfiError::protocol(
-            "prekey bundle does not match local identity",
-        ));
-    }
+    let (bundle, server_id) = verified_local_bundle(&identity, &bundle_bytes, &server_id_hex)?;
     let capabilities = Capabilities::parse(&peer_capabilities)
         .map_err(|error| FfiError::input(error.to_string()))?;
     let envelope = EnvelopeV2::from_bytes(&initiation_envelope)
@@ -3137,22 +3523,30 @@ pub fn accept_session_v2(
         .handshake
         .as_ref()
         .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
-    let prekeys = restore_classical_prekeys(
+    let prekeys = restore_session_prekeys(
         &bundle,
         handshake,
+        header.suite,
         signed_prekey_secret,
         one_time_prekey_secret,
+        one_time_prekey_public,
+        pq_signed_prekey_secret,
+        pq_one_time_prekey_secret,
+        pq_one_time_prekey_public,
     )?;
+    let identity_doc = local_document_for_bundle(&identity, &bundle);
     let session = if let Some(existing_bytes) = existing_session {
         let existing_bytes = Zeroizing::new(existing_bytes);
         let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
         let recent = header.timestamp <= now_ms.saturating_add(INIT_RESET_FRESHNESS_MS)
             && header.timestamp.saturating_add(INIT_RESET_FRESHNESS_MS) >= now_ms;
-        session::accept_envelope_v2_replacing(
+        session::accept_envelope_v2_replacing_negotiated(
             &identity.identity,
-            &identity.document,
+            identity_doc,
             &prekeys.signed,
             prekeys.one_time.as_ref(),
+            prekeys.pq_signed.as_ref(),
+            prekeys.pq_one_time.as_ref(),
             &envelope,
             &server_id,
             now_ms,
@@ -3164,11 +3558,11 @@ pub fn accept_session_v2(
     } else {
         session::accept_envelope_v2(
             &identity.identity,
-            &identity.document,
+            identity_doc,
             &prekeys.signed,
             prekeys.one_time.as_ref(),
-            None,
-            None,
+            prekeys.pq_signed.as_ref(),
+            prekeys.pq_one_time.as_ref(),
             &envelope,
             &server_id,
             now_ms,
@@ -3210,9 +3604,15 @@ pub fn initiate_rekey_session(
         .map_err(|error| FfiError::input(error.to_string()))?;
     let existing_bytes = Zeroizing::new(existing_session_state);
     let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let identity_doc =
+        if bundle.version == PREKEY_BUNDLE_VERSION_V2 && capabilities.supports(CAPABILITY_PQXDH) {
+            &identity.document_v2
+        } else {
+            &identity.document
+        };
     let initiation = session::initiate_rekey(
         &identity.identity,
-        &identity.document,
+        identity_doc,
         &bundle,
         &server_id,
         now_ms,
@@ -3255,9 +3655,15 @@ pub fn initiate_rekey_session_v2(
         .map_err(|error| FfiError::input(error.to_string()))?;
     let existing_bytes = Zeroizing::new(existing_session_state);
     let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let identity_doc =
+        if bundle.version == PREKEY_BUNDLE_VERSION_V2 && capabilities.supports(CAPABILITY_PQXDH) {
+            &identity.document_v2
+        } else {
+            &identity.document
+        };
     let initiation = session::initiate_rekey_envelope_v2(
         &identity.identity,
-        &identity.document,
+        identity_doc,
         &bundle,
         &server_id,
         now_ms,
@@ -3290,6 +3696,7 @@ fn restore_classical_prekeys(
     handshake: &HandshakeHeader,
     signed_prekey_secret: Vec<u8>,
     one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
 ) -> Result<RestoredPrekeys, FfiError> {
     if handshake.signed_prekey_id != bundle.signed_prekey.id {
         return Err(FfiError::protocol("unknown signed prekey"));
@@ -3303,16 +3710,33 @@ fn restore_classical_prekeys(
     let one_time = match handshake.one_time_prekey_id {
         None => None,
         Some(id) => {
-            let public = bundle
+            let public = match bundle
                 .one_time_prekey
                 .as_ref()
                 .filter(|prekey| prekey.id == id)
-                .ok_or_else(|| FfiError::protocol("unknown one-time prekey"))?;
+            {
+                Some(public) => public.clone(),
+                None => {
+                    // The relay pools one-time prekeys, so a later bundle can
+                    // name a key this device uploaded earlier. The exact
+                    // public record travels with the stored secret.
+                    let bytes = one_time_prekey_public
+                        .ok_or_else(|| FfiError::protocol("unknown one-time prekey"))?;
+                    let value = syna_core::cbor::decode(&bytes)
+                        .map_err(|error| FfiError::protocol(error.to_string()))?;
+                    let public = OneTimePreKey::from_value(&value)
+                        .map_err(|error| FfiError::protocol(error.to_string()))?;
+                    if public.id != id {
+                        return Err(FfiError::protocol("one-time prekey id mismatch"));
+                    }
+                    public
+                }
+            };
             let secret = one_time_secret
                 .as_ref()
                 .ok_or_else(|| FfiError::input("one-time prekey secret is required"))?;
             Some(
-                OneTimePreKeyRecord::restore(public.clone(), secret)
+                OneTimePreKeyRecord::restore(public, secret)
                     .map_err(|error| FfiError::protocol(error.to_string()))?,
             )
         }
@@ -3323,12 +3747,123 @@ fn restore_classical_prekeys(
     Ok(RestoredPrekeys { signed, one_time })
 }
 
+/// Generates a bounded batch of dual-signed PQ one-time prekeys.
+fn generate_pq_one_time_prekeys(
+    identity: &Identity,
+    first_id: u32,
+    count: u32,
+) -> Result<Vec<PqOneTimePreKeyRecord>, FfiError> {
+    let count = count.clamp(
+        1,
+        u32::try_from(syna_core::prekey::PQ_OPK_MAX_STORED).unwrap_or(1),
+    );
+    let mut records = Vec::with_capacity(usize::try_from(count).unwrap_or(1));
+    for offset in 0..count {
+        let id = first_id
+            .checked_add(offset)
+            .ok_or_else(|| FfiError::input("PQ one-time prekey id overflow"))?;
+        records.push(
+            PqOneTimePreKeyRecord::create_v2(identity, id)
+                .map_err(|error| FfiError::crypto(error.to_string()))?,
+        );
+    }
+    Ok(records)
+}
+
+/// Converts generated PQ one-time prekey records into FFI material.
+fn pq_material_records(
+    records: &[PqOneTimePreKeyRecord],
+) -> Result<Vec<PqOneTimePreKeyMaterial>, FfiError> {
+    records
+        .iter()
+        .map(|record| {
+            let public = syna_core::cbor::encode(
+                &record
+                    .public
+                    .to_value()
+                    .map_err(|error| FfiError::protocol(error.to_string()))?,
+            )
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+            let mut secret = record.secret_seed();
+            let material = PqOneTimePreKeyMaterial {
+                id: record.public.id,
+                secret: secret.to_vec(),
+                public,
+            };
+            secret.zeroize();
+            Ok(material)
+        })
+        .collect()
+}
+
+/// Restores every local prekey an initiation names, and rejects PQ material on
+/// a classic (suite 1) init.
+struct RestoredSessionPrekeys {
+    signed: SignedPreKeyRecord,
+    one_time: Option<OneTimePreKeyRecord>,
+    pq_signed: Option<PqSignedPreKeyRecord>,
+    pq_one_time: Option<PqOneTimePreKeyRecord>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_session_prekeys(
+    bundle: &PreKeyBundle,
+    handshake: &HandshakeHeader,
+    suite: u16,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
+    pq_signed_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
+) -> Result<RestoredSessionPrekeys, FfiError> {
+    let classical = restore_classical_prekeys(
+        bundle,
+        handshake,
+        signed_prekey_secret,
+        one_time_prekey_secret,
+        one_time_prekey_public,
+    )?;
+    let (pq_signed, pq_one_time) = match suite {
+        SUITE_HYBRID => {
+            let secret = pq_signed_prekey_secret.ok_or_else(|| {
+                FfiError::input("PQ signed prekey secret is required for a PQXDH init")
+            })?;
+            let (signed, one_time) = restore_pq_prekeys(
+                bundle,
+                handshake,
+                secret,
+                pq_one_time_prekey_secret,
+                pq_one_time_prekey_public,
+            )?;
+            (Some(signed), one_time)
+        }
+        SUITE_CLASSIC => {
+            if pq_signed_prekey_secret.is_some()
+                || pq_one_time_prekey_secret.is_some()
+                || pq_one_time_prekey_public.is_some()
+            {
+                return Err(FfiError::input("unexpected PQ prekey secret"));
+            }
+            (None, None)
+        }
+        _ => return Err(FfiError::protocol("unsupported session suite")),
+    };
+    Ok(RestoredSessionPrekeys {
+        signed: classical.signed,
+        one_time: classical.one_time,
+        pq_signed,
+        pq_one_time,
+    })
+}
+
 /// Restores the local PQ prekeys an ML-KEM SESSION_INIT names.
 fn restore_pq_prekeys(
     bundle: &PreKeyBundle,
     handshake: &HandshakeHeader,
     pq_signed_prekey_secret: Vec<u8>,
     pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
 ) -> Result<(PqSignedPreKeyRecord, Option<PqOneTimePreKeyRecord>), FfiError> {
     let pq_prekey_id = handshake
         .pq_prekey_id
@@ -3355,14 +3890,30 @@ fn restore_pq_prekeys(
 
     let pq_one_time_secret = pq_one_time_prekey_secret
         .ok_or_else(|| FfiError::input("PQ one-time prekey seed is required"))?;
-    let pq_one_time_public = bundle
+    let pq_one_time_public = match bundle
         .pq_one_time_prekey
         .as_ref()
         .filter(|prekey| prekey.id == pq_prekey_id)
-        .ok_or_else(|| FfiError::protocol("unknown PQ one-time prekey"))?;
+    {
+        Some(public) => public.clone(),
+        None => {
+            // A pooled PQ-OPK may not be the inline one. Decode the exact
+            // public record stored with its seed.
+            let bytes = pq_one_time_prekey_public
+                .ok_or_else(|| FfiError::protocol("unknown PQ one-time prekey"))?;
+            let value = syna_core::cbor::decode(&bytes)
+                .map_err(|error| FfiError::protocol(error.to_string()))?;
+            let public = PqOneTimePreKey::from_value(&value)
+                .map_err(|error| FfiError::protocol(error.to_string()))?;
+            if public.id != pq_prekey_id {
+                return Err(FfiError::protocol("PQ one-time prekey id mismatch"));
+            }
+            public
+        }
+    };
     let seed =
         take_fixed_array::<MLKEM768_SEED_LEN>(pq_one_time_secret, "PQ one-time prekey seed")?;
-    let pq_one_time = PqOneTimePreKeyRecord::restore(pq_one_time_public.clone(), &seed)
+    let pq_one_time = PqOneTimePreKeyRecord::restore(pq_one_time_public, &seed)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     Ok((pq_signed, Some(pq_one_time)))
 }
@@ -3381,8 +3932,7 @@ fn verified_local_bundle(
             "prekey bundle belongs to another identity",
         ));
     }
-    let expected_doc = identity
-        .document
+    let expected_doc = local_document_for_bundle(identity, &bundle)
         .to_bytes()
         .map_err(|error| FfiError::protocol(error.to_string()))?;
     if bundle.identity_doc != expected_doc || bundle.server_id != server_id {
@@ -3391,6 +3941,22 @@ fn verified_local_bundle(
         ));
     }
     Ok((bundle, server_id))
+}
+
+/// Returns the local identity document that matches the bundle version.
+///
+/// A v2 bundle names the composite document, so the local v2 document is the
+/// one the relay stored. Mixing the two would let a v1 document ride under v2
+/// prekeys.
+fn local_document_for_bundle<'a>(
+    identity: &'a LocalIdentity,
+    bundle: &PreKeyBundle,
+) -> &'a IdentityDoc {
+    if bundle.version == PREKEY_BUNDLE_VERSION_V2 {
+        &identity.document_v2
+    } else {
+        &identity.document
+    }
 }
 
 /// Accepts a classic rekey SESSION_INIT and replaces the existing session.
@@ -3407,6 +3973,10 @@ pub fn accept_rekey_session(
     server_id_hex: String,
     signed_prekey_secret: Vec<u8>,
     one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
+    pq_signed_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
     initiation_envelope: Vec<u8>,
     now_ms: u64,
     existing_session_state: Vec<u8>,
@@ -3420,28 +3990,54 @@ pub fn accept_rekey_session(
         .handshake
         .as_ref()
         .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
-    let prekeys = restore_classical_prekeys(
+    let prekeys = restore_session_prekeys(
         &bundle,
         handshake,
+        envelope.header.suite,
         signed_prekey_secret,
         one_time_prekey_secret,
+        one_time_prekey_public,
+        pq_signed_prekey_secret,
+        pq_one_time_prekey_secret,
+        pq_one_time_prekey_public,
     )?;
     let capabilities = Capabilities::parse(&peer_capabilities)
         .map_err(|error| FfiError::input(error.to_string()))?;
     let existing_bytes = Zeroizing::new(existing_session_state);
     let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
-    let session = session::accept_rekey(
-        &identity.identity,
-        &identity.document,
-        &prekeys.signed,
-        prekeys.one_time.as_ref(),
-        &envelope,
-        &server_id,
-        now_ms,
-        &existing,
-        capabilities,
-    )
-    .map_err(session_error)?;
+    let identity_doc = local_document_for_bundle(&identity, &bundle);
+    let session = match envelope.header.suite {
+        SUITE_CLASSIC => session::accept_rekey(
+            &identity.identity,
+            identity_doc,
+            &prekeys.signed,
+            prekeys.one_time.as_ref(),
+            &envelope,
+            &server_id,
+            now_ms,
+            &existing,
+            capabilities,
+        )
+        .map_err(session_error)?,
+        SUITE_HYBRID => session::accept_rekey_pqxdh(
+            &identity.identity,
+            identity_doc,
+            &prekeys.signed,
+            prekeys.one_time.as_ref(),
+            prekeys
+                .pq_signed
+                .as_ref()
+                .ok_or_else(|| FfiError::protocol("PQ signed prekey is missing"))?,
+            prekeys.pq_one_time.as_ref(),
+            &envelope,
+            &server_id,
+            now_ms,
+            &existing,
+            capabilities,
+        )
+        .map_err(session_error)?,
+        _ => return Err(FfiError::protocol("unsupported session suite")),
+    };
     Ok(Arc::new(RatchetSession {
         inner: Mutex::new(session),
     }))
@@ -3460,6 +4056,10 @@ pub fn accept_rekey_session_v2(
     server_id_hex: String,
     signed_prekey_secret: Vec<u8>,
     one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
+    pq_signed_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
     initiation_envelope: Vec<u8>,
     now_ms: u64,
     existing_session_state: Vec<u8>,
@@ -3477,21 +4077,27 @@ pub fn accept_rekey_session_v2(
         .handshake
         .as_ref()
         .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
-    let prekeys = restore_classical_prekeys(
+    let prekeys = restore_session_prekeys(
         &bundle,
         handshake,
+        header.suite,
         signed_prekey_secret,
         one_time_prekey_secret,
+        one_time_prekey_public,
+        pq_signed_prekey_secret,
+        pq_one_time_prekey_secret,
+        pq_one_time_prekey_public,
     )?;
     let existing_bytes = Zeroizing::new(existing_session_state);
     let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let identity_doc = local_document_for_bundle(&identity, &bundle);
     let session = session::accept_rekey_envelope_v2(
         &identity.identity,
-        &identity.document,
+        identity_doc,
         &prekeys.signed,
         prekeys.one_time.as_ref(),
-        None,
-        None,
+        prekeys.pq_signed.as_ref(),
+        prekeys.pq_one_time.as_ref(),
         &envelope,
         &server_id,
         now_ms,
@@ -3517,8 +4123,10 @@ pub fn accept_rekey_pqxdh_session(
     server_id_hex: String,
     signed_prekey_secret: Vec<u8>,
     one_time_prekey_secret: Option<Vec<u8>>,
+    one_time_prekey_public: Option<Vec<u8>>,
     pq_signed_prekey_secret: Vec<u8>,
     pq_one_time_prekey_secret: Option<Vec<u8>>,
+    pq_one_time_prekey_public: Option<Vec<u8>>,
     initiation_envelope: Vec<u8>,
     now_ms: u64,
     existing_session_state: Vec<u8>,
@@ -3537,20 +4145,23 @@ pub fn accept_rekey_pqxdh_session(
         handshake,
         signed_prekey_secret,
         one_time_prekey_secret,
+        one_time_prekey_public,
     )?;
     let (pq_signed, pq_one_time) = restore_pq_prekeys(
         &bundle,
         handshake,
         pq_signed_prekey_secret,
         pq_one_time_prekey_secret,
+        pq_one_time_prekey_public,
     )?;
     let capabilities = Capabilities::parse(&peer_capabilities)
         .map_err(|error| FfiError::input(error.to_string()))?;
     let existing_bytes = Zeroizing::new(existing_session_state);
     let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let identity_doc = local_document_for_bundle(&identity, &bundle);
     let session = session::accept_rekey_pqxdh(
         &identity.identity,
-        &identity.document,
+        identity_doc,
         &prekeys.signed,
         prekeys.one_time.as_ref(),
         &pq_signed,
@@ -4574,6 +5185,139 @@ mod tests {
         assert!(verify_prekey_bundle_v2(v1_bytes, hex(&server), 20, true).is_err());
     }
 
+    /// PQ-02/PQ-03: the client generates a v2 bundle plus a PQ one-time prekey
+    /// batch, both verify, and a real PQXDH session establishes end to end.
+    #[test]
+    fn pq02_v2_prekeys_round_trip_and_session_establish() {
+        use syna_core::prekey::PqOneTimePreKey;
+
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let server = server_hex();
+        let first_pq_opk = PQ_ONE_TIME_PREKEY_ID_FLAG | 10;
+        let material = bob
+            .create_prekeys_v2(server.clone(), 1, 2, 3, first_pq_opk, 3, NOW, 1_000_000)
+            .unwrap();
+
+        // Every PQ-OPK in the additive batch is a canonical public record with
+        // both signatures over the v2 transcript.
+        let doc = IdentityDoc::from_bytes(
+            &PreKeyBundle::from_bytes(&material.bundle)
+                .unwrap()
+                .identity_doc,
+        )
+        .unwrap();
+        let pq_public = doc.pq_public_key().unwrap();
+        assert_eq!(material.pq_one_time_prekeys.len(), 3);
+        for expected in 0..3_u32 {
+            let item = &material.pq_one_time_prekeys[usize::try_from(expected).unwrap()];
+            assert_eq!(item.id, first_pq_opk + expected);
+            let value = syna_core::cbor::decode(&item.public).unwrap();
+            let prekey = PqOneTimePreKey::from_value(&value).unwrap();
+            prekey
+                .verify_v2(&doc.signing_public, pq_public, bob.document.syna_id(), 0)
+                .unwrap();
+        }
+
+        // The bundle is a v2 bundle and verifies under the sticky policy.
+        let info =
+            verify_prekey_bundle_v2(material.bundle.clone(), server.clone(), NOW, true).unwrap();
+        assert!(info.pq_signatures);
+        assert_eq!(info.syna_id_hex, bob.syna_id_hex());
+
+        // A later pool refill re-signs only the additive PQ batch and keeps the
+        // v2 bundle shape.
+        let refill = bob
+            .refill_pq_one_time_prekeys(
+                material.bundle.clone(),
+                server.clone(),
+                PQ_ONE_TIME_PREKEY_ID_FLAG | 20,
+                2,
+            )
+            .unwrap();
+        assert_eq!(refill.pq_one_time_prekeys.len(), 2);
+        let refill_info =
+            verify_prekey_bundle_v2(refill.bundle.clone(), server.clone(), NOW, true).unwrap();
+        assert!(refill_info.pq_signatures);
+
+        // Alice initiates with the v2 bundle; Bob accepts with the exact
+        // generated secrets, and the suite-2 ratchet carries a message.
+        let initiation =
+            initiate_pqxdh_session(alice.clone(), material.bundle.clone(), server.clone(), NOW)
+                .unwrap();
+        let pq_one_time_secret = material
+            .pq_one_time_prekeys
+            .iter()
+            .find(|item| item.id == first_pq_opk)
+            .map(|item| item.secret.clone())
+            .expect("inline PQ-OPK secret");
+        let pq_one_time_public = material
+            .pq_one_time_prekeys
+            .iter()
+            .find(|item| item.id == first_pq_opk)
+            .map(|item| item.public.clone())
+            .expect("inline PQ-OPK public record");
+        let pq_one_time_secret_for_replay = pq_one_time_secret.clone();
+        let pq_one_time_public_for_replay = pq_one_time_public.clone();
+        let bob_session = accept_session(
+            bob.clone(),
+            material.bundle.clone(),
+            server.clone(),
+            material.signed_prekey_secret.clone(),
+            material.one_time_prekey_secret.clone(),
+            None,
+            Some(material.pq_signed_prekey_secret.clone()),
+            Some(pq_one_time_secret),
+            Some(pq_one_time_public),
+            initiation.envelope(),
+            NOW,
+            None,
+        )
+        .unwrap();
+        assert_eq!(initiation.session().suite().unwrap(), SUITE_HYBRID);
+        assert_eq!(bob_session.suite().unwrap(), SUITE_HYBRID);
+        let envelope = initiation
+            .session()
+            .encrypt(b"pqxdh round trip".to_vec(), NOW + 1)
+            .unwrap();
+        assert_eq!(
+            bob_session.decrypt(envelope).unwrap(),
+            b"pqxdh round trip".to_vec()
+        );
+
+        // Replaying the init against the established suite-2 session is
+        // idempotently refused, not accepted as a replacement.
+        let replay = accept_session(
+            bob.clone(),
+            material.bundle.clone(),
+            server.clone(),
+            material.signed_prekey_secret.clone(),
+            material.one_time_prekey_secret.clone(),
+            None,
+            Some(material.pq_signed_prekey_secret.clone()),
+            Some(pq_one_time_secret_for_replay),
+            Some(pq_one_time_public_for_replay),
+            initiation.envelope(),
+            NOW + 1,
+            Some(bob_session.state_bytes().unwrap()),
+        );
+        assert!(matches!(replay, Err(FfiError::InitReplay)));
+
+        // The dual-signed v2 update transcript covers both signatures.
+        let digest = syna_core::crypto::sha256(&material.bundle);
+        let signature = bob
+            .sign_prekey_update_v2(
+                server.clone(),
+                vec![4_u8; 32],
+                "prekey".to_owned(),
+                digest.to_vec(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(signature.ed25519.len(), 64);
+        assert!(!signature.pq.is_empty());
+    }
+
     /// PQ-04: server profiles and hellos are dual-signed and a v1 artifact is
     /// refused after promotion.
     #[test]
@@ -4775,6 +5519,7 @@ mod tests {
             signed_prekey_secret: seed,
             one_time_prekey_id: Some(2),
             one_time_prekey_secret: Some(vec![0xEF_u8; 32]),
+            one_time_prekey_public: Some(vec![0x03_u8; 8]),
         };
         let debug = format!("{material:?}");
         assert!(debug.contains("[redacted]"));
@@ -4881,6 +5626,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret,
             bob_prekeys.one_time_prekey_secret,
+            None,
+            None,
+            None,
+            None,
             initiation.envelope(),
             NOW,
             None,
@@ -4934,6 +5683,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret.clone(),
             bob_prekeys.one_time_prekey_secret.clone(),
+            None,
+            None,
+            None,
+            None,
             initiation.envelope(),
             NOW,
             None,
@@ -5002,6 +5755,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret,
             bob_prekeys.one_time_prekey_secret,
+            None,
+            None,
+            None,
+            None,
             rekey.envelope(),
             NOW + 4,
             bob_session.state_bytes().unwrap(),
@@ -5038,6 +5795,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret.clone(),
             bob_prekeys.one_time_prekey_secret.clone(),
+            None,
+            None,
+            None,
+            None,
             initiation.envelope(),
             NOW,
             None,
@@ -5088,6 +5849,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret.clone(),
             bob_prekeys.one_time_prekey_secret.clone(),
+            None,
+            None,
+            None,
+            None,
             rekey.envelope(),
             NOW + 1,
             bob_session.state_bytes().unwrap(),
@@ -5114,6 +5879,10 @@ mod tests {
                 server_hex(),
                 bob_prekeys.signed_prekey_secret,
                 bob_prekeys.one_time_prekey_secret,
+                None,
+                None,
+                None,
+                None,
                 initiation.envelope(),
                 NOW + 3,
                 bob_session.state_bytes().unwrap(),
@@ -5138,6 +5907,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret,
             bob_prekeys.one_time_prekey_secret,
+            None,
+            None,
+            None,
+            None,
             initiation.envelope(),
             NOW,
             None,
@@ -5192,6 +5965,10 @@ mod tests {
             bob_prekeys.bundle,
             server_hex(),
             bob_prekeys.signed_prekey_secret,
+            None,
+            None,
+            None,
+            None,
             None,
             initiation.envelope(),
             NOW,
@@ -5391,6 +6168,10 @@ mod tests {
             server_hex(),
             bob_prekeys.signed_prekey_secret,
             bob_prekeys.one_time_prekey_secret,
+            None,
+            None,
+            None,
+            None,
             initiation.envelope(),
             NOW,
             None,

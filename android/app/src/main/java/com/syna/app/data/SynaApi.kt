@@ -143,7 +143,32 @@ private data class OwnerTransferRequestDto(
 )
 
 @Serializable
-data class BundleResponseDto(val bundle: String)
+data class BundleResponseDto(
+    val bundle: String,
+    /** Unused classical one-time prekeys left after this response. */
+    @SerialName("remaining_opks") val remainingOpks: Long = 0,
+    /** `remaining_opks < OPK_REPLENISH_THRESHOLD`. */
+    val replenish: Boolean = false,
+    /** Unused PQ one-time prekeys left after this response (v2 only). */
+    @SerialName("remaining_pq_opks") val remainingPqOpks: Long = 0,
+    /** `remaining_pq_opks < OPK_REPLENISH_THRESHOLD`; false for v1. */
+    @SerialName("pq_replenish") val pqReplenish: Boolean = false,
+    /** Signed-prekey expiry in Unix milliseconds. */
+    @SerialName("spk_expires_at") val spkExpiresAt: Long = 0,
+    /** Whether the served signed prekey reached the 7-day rotation interval. */
+    @SerialName("spk_rotation_due") val spkRotationDue: Boolean = false,
+)
+
+/** A fetched prekey bundle plus the relay's pool and rotation signals. */
+data class FetchedBundle(
+    val bundle: ByteArray,
+    val remainingOpks: Long,
+    val replenish: Boolean,
+    val remainingPqOpks: Long,
+    val pqReplenish: Boolean,
+    val spkExpiresAt: Long,
+    val spkRotationDue: Boolean,
+)
 
 @Serializable
 data class AvatarResponseDto(
@@ -213,6 +238,11 @@ internal data class BundleUpdateDto(
     val signature: String,
     @SerialName("update_kind") val updateKind: String,
     @SerialName("clear_one_time_prekey") val clearOneTimePrekey: Boolean = false,
+    /**
+     * Additive PQ one-time prekey batch (canonical `PqOneTimePreKey` CBOR,
+     * base64url). Requires a v2 bundle; null keeps the v1 wire byte-for-byte.
+     */
+    @SerialName("pq_one_time_prekeys") val pqOneTimePrekeys: List<String>? = null,
 )
 
 @Serializable
@@ -666,12 +696,32 @@ class SynaApi(
         return body.toString(Charsets.UTF_8)
     }
 
-    suspend fun fetchBundle(synaIdHex: String, token: String): ByteArray {
+    suspend fun fetchBundle(synaIdHex: String, token: String): ByteArray =
+        fetchBundleState(synaIdHex, token).bundle
+
+    /**
+     * Fetches a peer's bundle plus the relay's one-time-pool and rotation
+     * signals.
+     *
+     * `remaining_pq_opks`/`pq_replenish` describe the target peer's PQ pool
+     * (the relay claims one key per fetch); the client uses the same threshold
+     * against its own stored PQ-OPKs because an own-bundle fetch would spend a
+     * key. `spk_rotation_due` lets the caller refresh a stale peer view.
+     */
+    suspend fun fetchBundleState(synaIdHex: String, token: String): FetchedBundle {
         val response = decodeJson(
             getJson("/v1/keys/$synaIdHex", token),
             BundleResponseDto.serializer(),
         )
-        return response.bundle.base64UrlBytes()
+        return FetchedBundle(
+            bundle = response.bundle.base64UrlBytes(),
+            remainingOpks = response.remainingOpks,
+            replenish = response.replenish,
+            remainingPqOpks = response.remainingPqOpks,
+            pqReplenish = response.pqReplenish,
+            spkExpiresAt = response.spkExpiresAt,
+            spkRotationDue = response.spkRotationDue,
+        )
     }
 
     /**
@@ -689,6 +739,7 @@ class SynaApi(
         updateKind: String,
         clearOneTimePrekey: Boolean = false,
         pqSignatureHex: String? = null,
+        pqOneTimePrekeys: List<String>? = null,
     ) {
         putJson(
             "/v1/devices/0/prekeys",
@@ -701,6 +752,7 @@ class SynaApi(
                     signature = signatureHex,
                     updateKind = updateKind,
                     clearOneTimePrekey = clearOneTimePrekey,
+                    pqOneTimePrekeys = pqOneTimePrekeys,
                 ),
             ),
             token,

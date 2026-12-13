@@ -791,6 +791,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_hex_encode(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_initiate_pqxdh_session(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_initiate_rekey_session(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_initiate_rekey_session_v2(
@@ -889,6 +891,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_create_prekeys(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_localidentity_create_prekeys_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_display_name(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_identity_doc(
@@ -896,6 +900,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_method_localidentity_identity_doc_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_rebuild_prekey_bundle(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_localidentity_rebuild_prekey_bundle_v2(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_localidentity_refill_pq_one_time_prekeys(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_rename(
     ): Int
@@ -908,6 +916,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_method_localidentity_sign_deletion(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_sign_prekey_update(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_localidentity_sign_prekey_update_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_localidentity_signing_public(
     ): Int
@@ -1070,6 +1080,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_syna_ffi_fn_method_localidentity_create_prekeys(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`signedPrekeyId`: Int,`oneTimePrekeyId`: Int,`nowMs`: Long,`signedPrekeyTtlMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_localidentity_create_prekeys_v2(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`signedPrekeyId`: Int,`oneTimePrekeyId`: Int,`pqSignedPrekeyId`: Int,`firstPqOneTimePrekeyId`: Int,`pqOneTimePrekeyCount`: Int,`nowMs`: Long,`signedPrekeyTtlMs`: Long,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_display_name(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_identity_doc(`ptr`: Long,uniffi_out_err: Pointer,
@@ -1077,6 +1089,10 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_method_localidentity_identity_doc_v2(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle(`ptr`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle_v2(`ptr`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_localidentity_refill_pq_one_time_prekeys(`ptr`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`firstPqOneTimePrekeyId`: Int,`pqOneTimePrekeyCount`: Int,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_rename(`ptr`: Long,`displayName`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
@@ -1089,6 +1105,8 @@ internal object UniffiLib {
     external fun uniffi_syna_ffi_fn_method_localidentity_sign_deletion(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`timestamp`: Long,`action`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_sign_prekey_update(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`updateKind`: RustBuffer.ByValue,`bundleSha256`: RustBuffer.ByValue,`clearOneTimePrekey`: Byte,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_localidentity_sign_prekey_update_v2(`ptr`: Long,`serverIdHex`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`updateKind`: RustBuffer.ByValue,`bundleSha256`: RustBuffer.ByValue,`clearOneTimePrekey`: Byte,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_localidentity_signing_public(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1200,15 +1218,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_rusttransport_post_json(`ptr`: Long,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
-    external fun uniffi_syna_ffi_fn_func_accept_rekey_pqxdh_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_syna_ffi_fn_func_accept_rekey_pqxdh_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`oneTimePrekeyPublic`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeyPublic`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_accept_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_syna_ffi_fn_func_accept_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`oneTimePrekeyPublic`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeyPublic`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_accept_rekey_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_syna_ffi_fn_func_accept_rekey_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`oneTimePrekeyPublic`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeyPublic`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`oneTimePrekeyPublic`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeyPublic`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
-    external fun uniffi_syna_ffi_fn_func_accept_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_syna_ffi_fn_func_accept_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`oneTimePrekeyPublic`: RustBuffer.ByValue,`pqSignedPrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeySecret`: RustBuffer.ByValue,`pqOneTimePrekeyPublic`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1256,6 +1274,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_hex_encode(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_initiate_pqxdh_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
+    ): Long
     external fun uniffi_syna_ffi_fn_func_initiate_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`peerCapabilities`: RustBuffer.ByValue,`existingSessionState`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_initiate_rekey_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`peerCapabilities`: RustBuffer.ByValue,`existingSessionState`: RustBuffer.ByValue,`expiresAt`: Long,uniffi_out_err: Pointer,
@@ -1455,19 +1475,19 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_pqxdh_session() and 0xFFFF) != 7851) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_pqxdh_session() and 0xFFFF) != 37365) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session() and 0xFFFF) != 37998) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session() and 0xFFFF) != 18588) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session_v2() and 0xFFFF) != 64242) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session_v2() and 0xFFFF) != 59824) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_accept_session() and 0xFFFF) != 31866) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_session() and 0xFFFF) != 19928) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_func_accept_session_v2() and 0xFFFF) != 59326) {
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_session_v2() and 0xFFFF) != 3986) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_add_group_member() and 0xFFFF) != 52640) {
@@ -1537,6 +1557,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_hex_encode() and 0xFFFF) != 3245) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_initiate_pqxdh_session() and 0xFFFF) != 8745) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_initiate_rekey_session() and 0xFFFF) != 49740) {
@@ -1686,6 +1709,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_create_prekeys() and 0xFFFF) != 22410) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_method_localidentity_create_prekeys_v2() and 0xFFFF) != 56331) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_display_name() and 0xFFFF) != 26452) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1696,6 +1722,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_rebuild_prekey_bundle() and 0xFFFF) != 52231) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_localidentity_rebuild_prekey_bundle_v2() and 0xFFFF) != 45686) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_localidentity_refill_pq_one_time_prekeys() and 0xFFFF) != 1983) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_rename() and 0xFFFF) != 48047) {
@@ -1714,6 +1746,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_sign_prekey_update() and 0xFFFF) != 15913) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_localidentity_sign_prekey_update_v2() and 0xFFFF) != 50252) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_localidentity_signing_public() and 0xFFFF) != 16095) {
@@ -3257,6 +3292,19 @@ public interface LocalIdentityInterface {
     fun `createPrekeys`(`serverIdHex`: kotlin.String, `signedPrekeyId`: kotlin.UInt, `oneTimePrekeyId`: kotlin.UInt, `nowMs`: kotlin.ULong, `signedPrekeyTtlMs`: kotlin.ULong): PreKeyMaterial
 
     /**
+     * Creates a v2 (PQXDH) signed prekey, classical one-time prekey, signed
+     * ML-KEM-768 prekey, and a batch of PQ one-time prekeys.
+     *
+     * The bundle carries the composite identity document and one inline PQ
+     * one-time prekey; every generated PQ one-time prekey (including the
+     * inline one) is returned so the caller can upload the additive batch and
+     * keep the seeds for accept. Callers use this only after the relay
+     * advertises `pqxdh`; the v1 path in [`Self::create_prekeys`] is
+     * unchanged.
+     */
+    fun `createPrekeysV2`(`serverIdHex`: kotlin.String, `signedPrekeyId`: kotlin.UInt, `oneTimePrekeyId`: kotlin.UInt, `pqSignedPrekeyId`: kotlin.UInt, `firstPqOneTimePrekeyId`: kotlin.UInt, `pqOneTimePrekeyCount`: kotlin.UInt, `nowMs`: kotlin.ULong, `signedPrekeyTtlMs`: kotlin.ULong): PreKeyMaterialV2
+
+    /**
      * Current display name.
      */
     fun `displayName`(): kotlin.String
@@ -3278,6 +3326,23 @@ public interface LocalIdentityInterface {
      * Rebinds an existing prekey bundle to the current signed identity document.
      */
     fun `rebuildPrekeyBundle`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String): kotlin.ByteArray
+
+    /**
+     * Rebinds an existing v2 prekey bundle to the current composite identity
+     * document.
+     */
+    fun `rebuildPrekeyBundleV2`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String): kotlin.ByteArray
+
+    /**
+     * Replaces the inline PQ one-time prekey in an existing v2 bundle with a
+     * fresh batch, keeping the signed prekeys and composite identity document.
+     *
+     * Used to refill the relay's PQ pool when the client's unused PQ one-time
+     * prekeys drop below the replenishment threshold. The returned bundle is
+     * an ordinary v2 update (same SQL/SPK generation), and every generated
+     * prekey is returned so the caller can upload the additive batch.
+     */
+    fun `refillPqOneTimePrekeys`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `firstPqOneTimePrekeyId`: kotlin.UInt, `pqOneTimePrekeyCount`: kotlin.UInt): PqPreKeyRefill
 
     /**
      * Returns a new identity object with a renamed signed profile.
@@ -3316,6 +3381,12 @@ public interface LocalIdentityInterface {
      * update that omits the one-time prekey.
      */
     fun `signPrekeyUpdate`(`serverIdHex`: kotlin.String, `nonce`: kotlin.ByteArray, `updateKind`: kotlin.String, `bundleSha256`: kotlin.ByteArray, `clearOneTimePrekey`: kotlin.Boolean): kotlin.ByteArray
+
+    /**
+     * Signs the canonical v2 prekey/profile update transcript with both
+     * identity keys.
+     */
+    fun `signPrekeyUpdateV2`(`serverIdHex`: kotlin.String, `nonce`: kotlin.ByteArray, `updateKind`: kotlin.String, `bundleSha256`: kotlin.ByteArray, `clearOneTimePrekey`: kotlin.Boolean): PrekeyUpdateSignatureFfi
 
     /**
      * Ed25519 public key bytes.
@@ -3490,6 +3561,39 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
 
 
     /**
+     * Creates a v2 (PQXDH) signed prekey, classical one-time prekey, signed
+     * ML-KEM-768 prekey, and a batch of PQ one-time prekeys.
+     *
+     * The bundle carries the composite identity document and one inline PQ
+     * one-time prekey; every generated PQ one-time prekey (including the
+     * inline one) is returned so the caller can upload the additive batch and
+     * keep the seeds for accept. Callers use this only after the relay
+     * advertises `pqxdh`; the v1 path in [`Self::create_prekeys`] is
+     * unchanged.
+     */
+    @Throws(FfiException::class)override fun `createPrekeysV2`(`serverIdHex`: kotlin.String, `signedPrekeyId`: kotlin.UInt, `oneTimePrekeyId`: kotlin.UInt, `pqSignedPrekeyId`: kotlin.UInt, `firstPqOneTimePrekeyId`: kotlin.UInt, `pqOneTimePrekeyCount`: kotlin.UInt, `nowMs`: kotlin.ULong, `signedPrekeyTtlMs`: kotlin.ULong): PreKeyMaterialV2 {
+            return FfiConverterTypePreKeyMaterialV2.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_localidentity_create_prekeys_v2(
+        it,
+
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterUInt.lower(`signedPrekeyId`),
+        FfiConverterUInt.lower(`oneTimePrekeyId`),
+        FfiConverterUInt.lower(`pqSignedPrekeyId`),
+        FfiConverterUInt.lower(`firstPqOneTimePrekeyId`),
+        FfiConverterUInt.lower(`pqOneTimePrekeyCount`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterULong.lower(`signedPrekeyTtlMs`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Current display name.
      */override fun `displayName`(): kotlin.String {
             return FfiConverterString.lift(
@@ -3554,6 +3658,53 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
 
         FfiConverterByteArray.lower(`bundleBytes`),
         FfiConverterString.lower(`serverIdHex`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Rebinds an existing v2 prekey bundle to the current composite identity
+     * document.
+     */
+    @Throws(FfiException::class)override fun `rebuildPrekeyBundleV2`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_localidentity_rebuild_prekey_bundle_v2(
+        it,
+
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Replaces the inline PQ one-time prekey in an existing v2 bundle with a
+     * fresh batch, keeping the signed prekeys and composite identity document.
+     *
+     * Used to refill the relay's PQ pool when the client's unused PQ one-time
+     * prekeys drop below the replenishment threshold. The returned bundle is
+     * an ordinary v2 update (same SQL/SPK generation), and every generated
+     * prekey is returned so the caller can upload the additive batch.
+     */
+    @Throws(FfiException::class)override fun `refillPqOneTimePrekeys`(`bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `firstPqOneTimePrekeyId`: kotlin.UInt, `pqOneTimePrekeyCount`: kotlin.UInt): PqPreKeyRefill {
+            return FfiConverterTypePqPreKeyRefill.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_localidentity_refill_pq_one_time_prekeys(
+        it,
+
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterUInt.lower(`firstPqOneTimePrekeyId`),
+        FfiConverterUInt.lower(`pqOneTimePrekeyCount`),_status)
 }
     }
     )
@@ -3673,6 +3824,29 @@ open class LocalIdentity: Disposable, AutoCloseable, LocalIdentityInterface
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_method_localidentity_sign_prekey_update(
+        it,
+
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterByteArray.lower(`nonce`),
+        FfiConverterString.lower(`updateKind`),
+        FfiConverterByteArray.lower(`bundleSha256`),
+        FfiConverterBoolean.lower(`clearOneTimePrekey`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Signs the canonical v2 prekey/profile update transcript with both
+     * identity keys.
+     */
+    @Throws(FfiException::class)override fun `signPrekeyUpdateV2`(`serverIdHex`: kotlin.String, `nonce`: kotlin.ByteArray, `updateKind`: kotlin.String, `bundleSha256`: kotlin.ByteArray, `clearOneTimePrekey`: kotlin.Boolean): PrekeyUpdateSignatureFfi {
+            return FfiConverterTypePrekeyUpdateSignatureFfi.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_localidentity_sign_prekey_update_v2(
         it,
 
         FfiConverterString.lower(`serverIdHex`),
@@ -6132,6 +6306,22 @@ data class EnvelopeInfo (
     var `usesOneTimePrekey`: kotlin.Boolean
     ,
     /**
+     * Classical one-time prekey id named by an `init`, when present.
+     *
+     * Kotlin looks the private secret up by id; a bundle can carry only one
+     * inline OPK, so the id is the unambiguous selector.
+     */
+    var `oneTimePrekeyId`: kotlin.UInt?
+    ,
+    /**
+     * PQ prekey id named by an `init` (signed PQSPK or one-time PQ-OPK).
+     *
+     * The high bit ([`PQ_ONE_TIME_PREKEY_ID_FLAG`]) selects the PQ one-time
+     * pool; a clear bit selects the signed PQ prekey.
+     */
+    var `pqPrekeyId`: kotlin.UInt?
+    ,
+    /**
      * Envelope crypto suite: 1 classic, 2 PQXDH.
      */
     var `suite`: kotlin.UShort
@@ -6175,6 +6365,8 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
             FfiConverterUShort.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
@@ -6196,6 +6388,8 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalByteArray.allocationSize(value.`senderAvatarHash`) +
             FfiConverterOptionalULong.allocationSize(value.`senderProfileVersion`) +
             FfiConverterBoolean.allocationSize(value.`usesOneTimePrekey`) +
+            FfiConverterOptionalUInt.allocationSize(value.`oneTimePrekeyId`) +
+            FfiConverterOptionalUInt.allocationSize(value.`pqPrekeyId`) +
             FfiConverterUShort.allocationSize(value.`suite`) +
             FfiConverterBoolean.allocationSize(value.`rekey`) +
             FfiConverterBoolean.allocationSize(value.`headerConfidential`)
@@ -6216,6 +6410,8 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalByteArray.write(value.`senderAvatarHash`, buf)
             FfiConverterOptionalULong.write(value.`senderProfileVersion`, buf)
             FfiConverterBoolean.write(value.`usesOneTimePrekey`, buf)
+            FfiConverterOptionalUInt.write(value.`oneTimePrekeyId`, buf)
+            FfiConverterOptionalUInt.write(value.`pqPrekeyId`, buf)
             FfiConverterUShort.write(value.`suite`, buf)
             FfiConverterBoolean.write(value.`rekey`, buf)
             FfiConverterBoolean.write(value.`headerConfidential`, buf)
@@ -7158,6 +7354,113 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
 
 
 /**
+ * One PQ one-time prekey's identifier, private seed, and canonical public
+ * record.
+ *
+ * The public record is what the relay's additive `pq_one_time_prekeys` batch
+ * carries; the seed is the private ML-KEM decapsulation material needed to
+ * accept an initiation that claims this id.
+ */
+data class PqOneTimePreKeyMaterial (
+    /**
+     * One-time PQ prekey id; [`PQ_ONE_TIME_PREKEY_ID_FLAG`] is set.
+     */
+    var `id`: kotlin.UInt
+    ,
+    /**
+     * 64-byte ML-KEM-768 decapsulation seed.
+     */
+    var `secret`: kotlin.ByteArray
+    ,
+    /**
+     * Canonical public `PqOneTimePreKey` CBOR bytes for upload.
+     */
+    var `public`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePqOneTimePreKeyMaterial: FfiConverterRustBuffer<PqOneTimePreKeyMaterial> {
+    override fun read(buf: ByteBuffer): PqOneTimePreKeyMaterial {
+        return PqOneTimePreKeyMaterial(
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PqOneTimePreKeyMaterial) = (
+            FfiConverterUInt.allocationSize(value.`id`) +
+            FfiConverterByteArray.allocationSize(value.`secret`) +
+            FfiConverterByteArray.allocationSize(value.`public`)
+    )
+
+    override fun write(value: PqOneTimePreKeyMaterial, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`id`, buf)
+            FfiConverterByteArray.write(value.`secret`, buf)
+            FfiConverterByteArray.write(value.`public`, buf)
+    }
+}
+
+
+
+/**
+ * A refilled PQ one-time prekey pool bound to an existing v2 bundle.
+ */
+data class PqPreKeyRefill (
+    /**
+     * Canonical v2 bundle with a fresh inline PQ-OPK.
+     */
+    var `bundle`: kotlin.ByteArray
+    ,
+    /**
+     * New PQ one-time prekey material for the additive upload batch.
+     */
+    var `pqOneTimePrekeys`: List<PqOneTimePreKeyMaterial>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePqPreKeyRefill: FfiConverterRustBuffer<PqPreKeyRefill> {
+    override fun read(buf: ByteBuffer): PqPreKeyRefill {
+        return PqPreKeyRefill(
+            FfiConverterByteArray.read(buf),
+            FfiConverterSequenceTypePqOneTimePreKeyMaterial.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PqPreKeyRefill) = (
+            FfiConverterByteArray.allocationSize(value.`bundle`) +
+            FfiConverterSequenceTypePqOneTimePreKeyMaterial.allocationSize(value.`pqOneTimePrekeys`)
+    )
+
+    override fun write(value: PqPreKeyRefill, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`bundle`, buf)
+            FfiConverterSequenceTypePqOneTimePreKeyMaterial.write(value.`pqOneTimePrekeys`, buf)
+    }
+}
+
+
+
+/**
  * Generated prekeys and the exact secrets needed to accept initiations.
  */
 data class PreKeyMaterial (
@@ -7185,6 +7488,15 @@ data class PreKeyMaterial (
      * Optional one-time prekey X25519 secret.
      */
     var `oneTimePrekeySecret`: kotlin.ByteArray?
+    ,
+    /**
+     * Canonical public `OneTimePreKey` CBOR for the inline prekey.
+     *
+     * The relay pools one-time prekeys, so the private secret alone is not
+     * enough to know which public key a later claim names. Keeping the exact
+     * public record lets accept verify the same id without re-fetching.
+     */
+    var `oneTimePrekeyPublic`: kotlin.ByteArray?
 
 ){
 
@@ -7206,6 +7518,7 @@ public object FfiConverterTypePreKeyMaterial: FfiConverterRustBuffer<PreKeyMater
             FfiConverterByteArray.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
         )
     }
 
@@ -7214,7 +7527,8 @@ public object FfiConverterTypePreKeyMaterial: FfiConverterRustBuffer<PreKeyMater
             FfiConverterUInt.allocationSize(value.`signedPrekeyId`) +
             FfiConverterByteArray.allocationSize(value.`signedPrekeySecret`) +
             FfiConverterOptionalUInt.allocationSize(value.`oneTimePrekeyId`) +
-            FfiConverterOptionalByteArray.allocationSize(value.`oneTimePrekeySecret`)
+            FfiConverterOptionalByteArray.allocationSize(value.`oneTimePrekeySecret`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`oneTimePrekeyPublic`)
     )
 
     override fun write(value: PreKeyMaterial, buf: ByteBuffer) {
@@ -7223,6 +7537,157 @@ public object FfiConverterTypePreKeyMaterial: FfiConverterRustBuffer<PreKeyMater
             FfiConverterByteArray.write(value.`signedPrekeySecret`, buf)
             FfiConverterOptionalUInt.write(value.`oneTimePrekeyId`, buf)
             FfiConverterOptionalByteArray.write(value.`oneTimePrekeySecret`, buf)
+            FfiConverterOptionalByteArray.write(value.`oneTimePrekeyPublic`, buf)
+    }
+}
+
+
+
+/**
+ * A v2 (PQXDH) prekey bundle plus the secrets needed to accept initiations.
+ */
+data class PreKeyMaterialV2 (
+    /**
+     * Canonical v2 prekey bundle for upload.
+     */
+    var `bundle`: kotlin.ByteArray
+    ,
+    /**
+     * Signed classical prekey identifier.
+     */
+    var `signedPrekeyId`: kotlin.UInt
+    ,
+    /**
+     * Signed classical prekey X25519 secret.
+     */
+    var `signedPrekeySecret`: kotlin.ByteArray
+    ,
+    /**
+     * Optional classical one-time prekey identifier.
+     */
+    var `oneTimePrekeyId`: kotlin.UInt?
+    ,
+    /**
+     * Optional classical one-time prekey X25519 secret.
+     */
+    var `oneTimePrekeySecret`: kotlin.ByteArray?
+    ,
+    /**
+     * Canonical public `OneTimePreKey` CBOR, when the v2 bundle carries one.
+     */
+    var `oneTimePrekeyPublic`: kotlin.ByteArray?
+    ,
+    /**
+     * Signed ML-KEM-768 prekey identifier.
+     */
+    var `pqSignedPrekeyId`: kotlin.UInt
+    ,
+    /**
+     * Signed ML-KEM-768 prekey seed.
+     */
+    var `pqSignedPrekeySecret`: kotlin.ByteArray
+    ,
+    /**
+     * The PQ one-time prekey batch, including the bundle's inline prekey.
+     */
+    var `pqOneTimePrekeys`: List<PqOneTimePreKeyMaterial>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePreKeyMaterialV2: FfiConverterRustBuffer<PreKeyMaterialV2> {
+    override fun read(buf: ByteBuffer): PreKeyMaterialV2 {
+        return PreKeyMaterialV2(
+            FfiConverterByteArray.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterSequenceTypePqOneTimePreKeyMaterial.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PreKeyMaterialV2) = (
+            FfiConverterByteArray.allocationSize(value.`bundle`) +
+            FfiConverterUInt.allocationSize(value.`signedPrekeyId`) +
+            FfiConverterByteArray.allocationSize(value.`signedPrekeySecret`) +
+            FfiConverterOptionalUInt.allocationSize(value.`oneTimePrekeyId`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`oneTimePrekeySecret`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`oneTimePrekeyPublic`) +
+            FfiConverterUInt.allocationSize(value.`pqSignedPrekeyId`) +
+            FfiConverterByteArray.allocationSize(value.`pqSignedPrekeySecret`) +
+            FfiConverterSequenceTypePqOneTimePreKeyMaterial.allocationSize(value.`pqOneTimePrekeys`)
+    )
+
+    override fun write(value: PreKeyMaterialV2, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`bundle`, buf)
+            FfiConverterUInt.write(value.`signedPrekeyId`, buf)
+            FfiConverterByteArray.write(value.`signedPrekeySecret`, buf)
+            FfiConverterOptionalUInt.write(value.`oneTimePrekeyId`, buf)
+            FfiConverterOptionalByteArray.write(value.`oneTimePrekeySecret`, buf)
+            FfiConverterOptionalByteArray.write(value.`oneTimePrekeyPublic`, buf)
+            FfiConverterUInt.write(value.`pqSignedPrekeyId`, buf)
+            FfiConverterByteArray.write(value.`pqSignedPrekeySecret`, buf)
+            FfiConverterSequenceTypePqOneTimePreKeyMaterial.write(value.`pqOneTimePrekeys`, buf)
+    }
+}
+
+
+
+/**
+ * A dual-signed (PQ-04) prekey-update transcript signature.
+ */
+data class PrekeyUpdateSignatureFfi (
+    /**
+     * Ed25519 signature over the v2 transcript.
+     */
+    var `ed25519`: kotlin.ByteArray
+    ,
+    /**
+     * ML-DSA-65 signature over the same v2 transcript.
+     */
+    var `pq`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePrekeyUpdateSignatureFfi: FfiConverterRustBuffer<PrekeyUpdateSignatureFfi> {
+    override fun read(buf: ByteBuffer): PrekeyUpdateSignatureFfi {
+        return PrekeyUpdateSignatureFfi(
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PrekeyUpdateSignatureFfi) = (
+            FfiConverterByteArray.allocationSize(value.`ed25519`) +
+            FfiConverterByteArray.allocationSize(value.`pq`)
+    )
+
+    override fun write(value: PrekeyUpdateSignatureFfi, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`ed25519`, buf)
+            FfiConverterByteArray.write(value.`pq`, buf)
     }
 }
 
@@ -8114,6 +8579,34 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePqOneTimePreKeyMaterial: FfiConverterRustBuffer<List<PqOneTimePreKeyMaterial>> {
+    override fun read(buf: ByteBuffer): List<PqOneTimePreKeyMaterial> {
+        val len = buf.getInt()
+        return List<PqOneTimePreKeyMaterial>(len) {
+            FfiConverterTypePqOneTimePreKeyMaterial.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PqOneTimePreKeyMaterial>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePqOneTimePreKeyMaterial.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PqOneTimePreKeyMaterial>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePqOneTimePreKeyMaterial.write(it, buf)
+        }
+    }
+}
         /**
          * Accepts a PQXDH rekey SESSION_INIT and replaces the existing session.
          *
@@ -8121,7 +8614,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
          * all required. A classic existing session may upgrade to suite 2 here; a
          * suite-2 existing session never accepts a suite-1 init.
          */
-    @Throws(FfiException::class) fun `acceptRekeyPqxdhSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
+    @Throws(FfiException::class) fun `acceptRekeyPqxdhSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `oneTimePrekeyPublic`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeyPublic`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_rekey_pqxdh_session(
@@ -8132,8 +8625,10 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`signedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeyPublic`),
         FfiConverterByteArray.lower(`pqSignedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`pqOneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeyPublic`),
         FfiConverterByteArray.lower(`initiationEnvelope`),
         FfiConverterULong.lower(`nowMs`),
         FfiConverterByteArray.lower(`existingSessionState`),
@@ -8151,7 +8646,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
          * that path returns [`FfiError::DowngradeRejected`] and the caller must show
          * a warning.
          */
-    @Throws(FfiException::class) fun `acceptRekeySession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
+    @Throws(FfiException::class) fun `acceptRekeySession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `oneTimePrekeyPublic`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeyPublic`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_rekey_session(
@@ -8162,6 +8657,10 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`signedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeyPublic`),
+        FfiConverterOptionalByteArray.lower(`pqSignedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeyPublic`),
         FfiConverterByteArray.lower(`initiationEnvelope`),
         FfiConverterULong.lower(`nowMs`),
         FfiConverterByteArray.lower(`existingSessionState`),
@@ -8178,7 +8677,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
          * authenticated marker, capabilities, and suite. The replacement session keeps
          * the v2 layout.
          */
-    @Throws(FfiException::class) fun `acceptRekeySessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
+    @Throws(FfiException::class) fun `acceptRekeySessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `oneTimePrekeyPublic`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeyPublic`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_rekey_session_v2(
@@ -8189,6 +8688,10 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`signedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeyPublic`),
+        FfiConverterOptionalByteArray.lower(`pqSignedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeyPublic`),
         FfiConverterByteArray.lower(`initiationEnvelope`),
         FfiConverterULong.lower(`nowMs`),
         FfiConverterByteArray.lower(`existingSessionState`),
@@ -8201,7 +8704,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         /**
          * Accepts a SESSION_INIT envelope using locally stored prekeys.
          */
-    @Throws(FfiException::class) fun `acceptSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?): RatchetSession {
+    @Throws(FfiException::class) fun `acceptSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `oneTimePrekeyPublic`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeyPublic`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?): RatchetSession {
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_session(
@@ -8212,6 +8715,10 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`signedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeyPublic`),
+        FfiConverterOptionalByteArray.lower(`pqSignedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeyPublic`),
         FfiConverterByteArray.lower(`initiationEnvelope`),
         FfiConverterULong.lower(`nowMs`),
         FfiConverterOptionalByteArray.lower(`existingSession`),_status)
@@ -8228,7 +8735,7 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
          * `header-confidentiality`. A v2 init can never establish a v1 session, and an
          * existing v1 session is never replaced by this path.
          */
-    @Throws(FfiException::class) fun `acceptSessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?, `peerCapabilities`: kotlin.String): RatchetSession {
+    @Throws(FfiException::class) fun `acceptSessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `oneTimePrekeyPublic`: kotlin.ByteArray?, `pqSignedPrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeySecret`: kotlin.ByteArray?, `pqOneTimePrekeyPublic`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?, `peerCapabilities`: kotlin.String): RatchetSession {
             return FfiConverterTypeRatchetSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_accept_session_v2(
@@ -8239,6 +8746,10 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterString.lower(`serverIdHex`),
         FfiConverterByteArray.lower(`signedPrekeySecret`),
         FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeyPublic`),
+        FfiConverterOptionalByteArray.lower(`pqSignedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`pqOneTimePrekeyPublic`),
         FfiConverterByteArray.lower(`initiationEnvelope`),
         FfiConverterULong.lower(`nowMs`),
         FfiConverterOptionalByteArray.lower(`existingSession`),
@@ -8676,6 +9187,29 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         FfiConverterByteArray.lower(`bytes`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Initiates a PQXDH (suite 2) 1:1 session in a classic SESSION_INIT.
+         *
+         * Used when the peer advertised PQXDH and the fetched bundle is v2 but the
+         * relay did not negotiate header-confidential envelopes. Both sides must
+         * support PQXDH; the bundle version is the peer's proof. The embedded identity
+         * document is the composite v2 document, matching what the relay serves.
+         */
+    @Throws(FfiException::class) fun `initiatePqxdhSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong): Initiation {
+            return FfiConverterTypeInitiation.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_initiate_pqxdh_session(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterULong.lower(`nowMs`),_status)
 }
     )
     }

@@ -15,7 +15,7 @@ Last reviewed: 2026-12-14 · client 0.1.7 / relay 0.1.6.
 | Does the relay hide who talks to whom? | Not by default. A negotiated envelope v2 hides the sender-bearing 1:1 header, but the relay still sees the recipient mailbox, group membership, timing, sizes, and IPs; v1 remains the default. |
 | Is there an external audit? | No. Internal reviews and tests are not an external audit. |
 | Are backups encrypted? | Yes by default: a passphrase archive (Argon2id + AES-256-GCM) or a recipient-sealed archive. A plaintext tree requires an explicit opt-out and prints a warning. |
-| Is there post-quantum protection? | Partial and negotiated, not the default: the protocol supports hybrid TLS, PQXDH v2 1:1 establishment, ML-DSA-65 relay identity, and PQ prekeys. A pair only gets them when both sides negotiate them, and the current Android client does not yet publish v2 prekeys, so Android pairs stay classical-only until PQ-02/PQ-03/PQ-04 land. There is no PQ ratchet. |
+| Is there post-quantum protection? | Partial and negotiated, not the default: hybrid TLS, PQXDH v2 1:1 establishment, ML-DSA-65 relay identity, and PQ prekeys are used when the relay advertises the capabilities and both peers support them. A v1 peer or relay stays classical-only, and there is no PQ ratchet. |
 | Is there account recovery or multi-device? | No. Losing the device loses the identity. |
 
 ## What is protected
@@ -61,12 +61,12 @@ Last reviewed: 2026-12-14 · client 0.1.7 / relay 0.1.6.
   implemented.
 - **Post-quantum adversaries.** TLS hybrid key exchange, PQXDH v2 1:1
   establishment, ML-DSA-65 relay identity, and PQ prekeys protect the stages
-  that negotiate them. The current Android client does not yet publish v2
-  prekeys, so an Android pair stays classical-only until PQ-02/PQ-03/PQ-04
-  land. There is no post-quantum ratchet: a recorded classical-only session,
-  or a session whose later compromise exposes classical ratchet state, is not
-  covered against a future quantum computer. A v1 peer or relay gets
-  classical-only protection, and the Security row says so.
+  that negotiate them. A pair gets them only when the relay advertises
+  `pqxdh`/`pq-signatures` and both peers support them; a v1 peer or relay gets
+  classical-only protection, and the Security row says so. There is no
+  post-quantum ratchet: a recorded classical-only session, or a session whose
+  later compromise exposes classical ratchet state, is not covered against a
+  future quantum computer.
 - **TLS channel binding.** The shipped client authenticates with a
   per-connection RFC 9266 exporter by default when the relay advertises
   `tls-exporter`; the relay recomputes and verifies it on the connection that
@@ -99,7 +99,8 @@ The full list with acceptance criteria is the
 
 1. No external audit and no Apple notarization.
 2. The post-quantum work is negotiated, not the default: a v1 peer or relay gets
-   classical-only protection, and there is no post-quantum ratchet.
+   classical-only protection, the device-level v2 upload/fetch proof is still
+   pending, and there is no post-quantum ratchet.
 3. Envelope v2 (recipient-wrapped header) is capability-gated and v1 is still
    the default, so the relay can link a v1 envelope to its sender. Group
    membership and fan-out remain visible to the relay.

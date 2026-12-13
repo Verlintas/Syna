@@ -48,5 +48,6 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 http-body-util = "0.1"
 syna-core = { path = "../core", version = "0.0.0", features = ["rust-transport"] }
+syna-ffi = { path = "../ffi", version = "0.0.0" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

@@ -94,9 +94,9 @@ Android client rekeys on `FfiError.RekeyRequired` (persist, send the marked
 init, then encrypt the queued message) and accepts a marked init only when the
 capability and marker are valid; a peer that sent the marker is the capability
 evidence on the accept path. Duplicate/stale rekeys are idempotent; the old session zeroizes
-after the new one is accepted. The client rekeys suite 1 today because it
-stores only classical prekeys; a suite-2 init is never downgraded and is left
-in place rather than replaced by a session the build cannot complete.
+after the new one is accepted. The client now stores PQ prekeys and rekeys
+suite 2 when the peer's bundle is v2; a suite-2 init is never downgraded to a
+session the build cannot complete.
 
 ## PQ composite signatures (bit 2, PQ-04)
 
@@ -126,7 +126,8 @@ prekeys, the prekey/profile update transcript, server profiles, and server hello
   `verify_server_profile_v2`, and `verify_server_hello_v2`; all return whether the
   artifact was composite so the client can keep a sticky per-peer/per-relay flag, and
   accept `require_pq_signatures` to reject a v1 artifact after promotion. Android stores
-  the v2 identity document alongside v1 but still creates and publishes v1 by default.
+  the v2 identity document alongside v1, publishes v2 only when the relay advertises
+  `pqxdh`/`pq-signatures`, and keeps v1 for a relay that does not.
 
 Suite 3 (`hybrid-pq-signatures`) remains reserved: these signatures protect identities and
 prekey metadata, not envelope contents, and `suite_supported(SUITE_HYBRID_PQ_SIGNATURES)` is

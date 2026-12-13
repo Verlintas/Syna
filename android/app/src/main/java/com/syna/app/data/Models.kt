@@ -265,14 +265,57 @@ data class StoredIdentity(
 )
 
 @Serializable
+data class StoredPqOneTimePrekey(
+    /** `PQ_ONE_TIME_PREKEY_ID_FLAG | counter`. */
+    val id: Long,
+    /** 64-byte ML-KEM-768 decapsulation seed, base64url. */
+    val secret: String,
+    /** Canonical public record for the additive upload batch, base64url. */
+    val public: String = "",
+)
+
+@Serializable
 data class StoredPrekeys(
     val bundle: String,
     val signedPrekeyId: Long,
     val signedPrekeySecret: String,
     val oneTimePrekeyId: Long? = null,
     val oneTimePrekeySecret: String? = null,
+    /**
+     * Canonical public `OneTimePreKey` CBOR for [oneTimePrekeyId], base64url.
+     *
+     * The relay pools one-time prekeys; a later bundle can name a key this
+     * device uploaded earlier, so the exact public record is kept with the
+     * secret and handed to the accept path instead of re-fetching.
+     */
+    val oneTimePrekeyPublic: String = "",
     val createdAt: Long = 0,
     val expiresAt: Long = 0,
+    /**
+     * Canonical v2 (PQXDH) bundle for upload. Empty until the relay
+     * advertises `pqxdh`; a relay that never does keeps the v1 path.
+     */
+    val bundleV2: String = "",
+    /** Signed ML-KEM-768 prekey id (bit 31 clear). */
+    val pqSignedPrekeyId: Long = 0,
+    /** 64-byte ML-KEM-768 seed for [pqSignedPrekeyId], base64url. */
+    val pqSignedPrekeySecret: String = "",
+    /**
+     * True after the full [pqOneTimePrekeys] batch was uploaded with this
+     * bundle. Admission carries only the inline PQ-OPK, so the batch is sent
+     * by a follow-up prekey update; an interrupted upload stays false and is
+     * retried with the same ids.
+     */
+    val pqBatchUploaded: Boolean = false,
+    /**
+     * Unused PQ one-time prekey seeds still available to accept an initiation.
+     *
+     * The relay pools PQ-OPKs and serves at most one per fetched bundle, so the
+     * id must be looked up here before an init can be accepted. The list is
+     * pruned as initiations consume keys and refilled below the relay's
+     * replenishment threshold.
+     */
+    val pqOneTimePrekeys: List<StoredPqOneTimePrekey> = emptyList(),
 )
 
 @Serializable
@@ -776,6 +819,8 @@ data class SessionRecord(
     val sessionIdHex: String,
     val state: String,
     val updatedAt: Long = 0,
+    /** Envelope crypto suite: 1 classic, 2 PQXDH. */
+    val suite: Int = 1,
 )
 
 /**
@@ -921,6 +966,12 @@ data class PersistedServerState(
      */
     val serverPqSignatures: Boolean = false,
     /**
+     * Sticky PQ-02 upgrade marker for this relay: true after the relay
+     * advertised `pqxdh` and this device published a v2 prekey bundle. A relay
+     * that later stops advertising it must not silently downgrade the client.
+     */
+    val serverPqxdh: Boolean = false,
+    /**
      * Sticky MET-13 upgrade marker for this relay: true after a v2 session was
      * established. A later relay document that stops offering
      * `header-confidentiality` is a visible downgrade, not a v1 default.
@@ -980,6 +1031,12 @@ data class PersistedServerState(
     val lastProcessedSeq: Long = 0,
     val lastAckedSeq: Long = 0,
     val nextPrekeyId: Long = 1,
+    /**
+     * Counter for PQ one-time prekey ids. The wire id is
+     * `PQ_ONE_TIME_PREKEY_ID_FLAG | nextPqPrekeyId`, so the two id spaces stay
+     * disjoint. Advanced before the upload, like [nextPrekeyId].
+     */
+    val nextPqPrekeyId: Long = 1,
     val profileSyncPending: Boolean = false,
     val backgroundSync: Boolean = false,
     /**
@@ -1120,6 +1177,12 @@ data class PersistedState(
      */
     val serverPqSignatures: Boolean = false,
     /**
+     * Sticky PQ-02 upgrade marker for this relay: true after the relay
+     * advertised `pqxdh` and this device published a v2 prekey bundle. A relay
+     * that later stops advertising it must not silently downgrade the client.
+     */
+    val serverPqxdh: Boolean = false,
+    /**
      * Sticky MET-13 upgrade marker for this relay: true after a v2 session was
      * established. A later relay document that stops offering
      * `header-confidentiality` is a visible downgrade, not a v1 default.
@@ -1170,6 +1233,12 @@ data class PersistedState(
     val lastProcessedSeq: Long = 0,
     val lastAckedSeq: Long = 0,
     val nextPrekeyId: Long = 1,
+    /**
+     * Counter for PQ one-time prekey ids. The wire id is
+     * `PQ_ONE_TIME_PREKEY_ID_FLAG | nextPqPrekeyId`, so the two id spaces stay
+     * disjoint. Advanced before the upload, like [nextPrekeyId].
+     */
+    val nextPqPrekeyId: Long = 1,
     val onboardingComplete: Boolean = false,
     val profileSyncPending: Boolean = false,
     val backgroundSync: Boolean = false,
@@ -1441,6 +1510,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     serverRole = serverRole,
     serverProfileVersion = serverProfileVersion,
     serverPqSignatures = serverPqSignatures,
+    serverPqxdh = serverPqxdh,
     serverHeaderConfidentiality = serverHeaderConfidentiality,
     serverAvatarId = serverAvatarId,
     serverAvatarHash = serverAvatarHash,
@@ -1473,6 +1543,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     lastProcessedSeq = lastProcessedSeq,
     lastAckedSeq = lastAckedSeq,
     nextPrekeyId = nextPrekeyId,
+    nextPqPrekeyId = nextPqPrekeyId,
     profileSyncPending = profileSyncPending,
     backgroundSync = backgroundSync,
     inviteLinksMayBeStale = inviteLinksMayBeStale,
@@ -1489,6 +1560,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     serverRole = state.serverRole,
     serverProfileVersion = state.serverProfileVersion,
     serverPqSignatures = state.serverPqSignatures,
+    serverPqxdh = state.serverPqxdh,
     serverHeaderConfidentiality = state.serverHeaderConfidentiality,
     serverAvatarId = state.serverAvatarId,
     serverAvatarHash = state.serverAvatarHash,
@@ -1521,6 +1593,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     lastProcessedSeq = state.lastProcessedSeq,
     lastAckedSeq = state.lastAckedSeq,
     nextPrekeyId = state.nextPrekeyId,
+    nextPqPrekeyId = state.nextPqPrekeyId,
     profileSyncPending = state.profileSyncPending,
     backgroundSync = state.backgroundSync,
     inviteLinksMayBeStale = state.inviteLinksMayBeStale,

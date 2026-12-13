@@ -13,6 +13,10 @@ internal fun PersistedState.stagePendingPrekeyRefresh(
 ): PersistedState = copy(
     pendingPrekeys = staged,
     nextPrekeyId = maxOf(nextPrekeyId, staged.signedPrekeyId + 2),
+    nextPqPrekeyId = maxOf(
+        nextPqPrekeyId,
+        staged.pqOneTimePrekeys.maxOfOrNull { pqOpkCounter(it.id) + 1 } ?: nextPqPrekeyId,
+    ),
 )
 
 /**
@@ -26,5 +30,9 @@ internal fun PersistedState.commitPendingPrekeyRefresh(): PersistedState {
         prekeys = staged,
         pendingPrekeys = null,
         nextPrekeyId = maxOf(nextPrekeyId, staged.signedPrekeyId + 2),
+        nextPqPrekeyId = maxOf(
+            nextPqPrekeyId,
+            staged.pqOneTimePrekeys.maxOfOrNull { pqOpkCounter(it.id) + 1 } ?: nextPqPrekeyId,
+        ),
     )
 }
