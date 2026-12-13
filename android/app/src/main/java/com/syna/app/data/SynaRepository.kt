@@ -21,7 +21,9 @@ import com.syna.core.mlsImportState
 import com.syna.core.RatchetSession
 import com.syna.core.RustTransport
 import com.syna.core.acceptRekeySession
+import com.syna.core.acceptRekeySessionV2
 import com.syna.core.acceptSession
+import com.syna.core.acceptSessionV2
 import com.syna.core.addGroupMember
 import com.syna.core.clearGroupAvatar
 import com.syna.core.createGroup
@@ -49,8 +51,12 @@ import com.syna.core.messageBodyKind
 import com.syna.core.GroupChainEventFfi
 import com.syna.core.GroupInfo
 import com.syna.core.inspectEnvelope
+import com.syna.core.inspectEnvelopeV2
 import com.syna.core.initiateRekeySession
+import com.syna.core.initiateRekeySessionV2
 import com.syna.core.initiateSession
+import com.syna.core.initiateSessionV2
+import com.syna.core.isEnvelopeV2
 import com.syna.core.normalizeSynaId
 import com.syna.core.restoreLocalIdentity
 import com.syna.core.synaIdHuman
@@ -255,6 +261,12 @@ class SynaRepository(context: Context) {
     private var lastAvatarRepair = 0L
     private var identityVerifiedThisProcess = false
     private val verifiedServerIds = mutableSetOf<String>()
+    /**
+     * Whether the last authenticated `GET /v1/server` advertised
+     * `header-confidentiality`. Memory only: every fresh authentication
+     * re-reads it, and a new session never uses a stale relay capability.
+     */
+    private var relayOffersHeaderConfidentiality = false
     private var backgroundSyncing = false
     private var lastServerProfileSync = 0L
     /**
@@ -7188,7 +7200,7 @@ class SynaRepository(context: Context) {
             val advancedState = prepared.nextState
             val envelopeId = secureRandomBytes(16).toHex()
             inFlightEnvelopeId = envelopeId
-            val protocolId = inspectEnvelope(envelope).messageIdHex
+            val protocolId = prepared.messageIdHex
             val pendingSend = PendingSend(
                 messageId = messageId,
                 chatIdHex = peerIdHex,
@@ -8358,7 +8370,29 @@ class SynaRepository(context: Context) {
             )
             persistLocked()
             publishLocked()
-            val initiation = initiateSession(id, bundle, current.serverIdHex, nowMs().toULong())
+            // MET-13: the relay advertisement is the negotiation signal for a
+            // new session. Once this device established v2 with this relay, a
+            // relay that stops offering the capability fails closed instead of
+            // silently downgrading to v1.
+            val headerDecision = chooseHeaderConfidentiality(
+                relayOffers = relayOffersHeaderConfidentiality,
+                previouslyUpgraded = current.serverHeaderConfidentiality,
+            )
+            if (headerDecision.refuseLegacy) {
+                throw IllegalStateException(HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING)
+            }
+            val initiation = if (headerDecision.useV2) {
+                initiateSessionV2(
+                    id,
+                    bundle,
+                    current.serverIdHex,
+                    nowMs().toULong(),
+                    HEADER_CONFIDENTIALITY_CAPABILITY,
+                    0u,
+                )
+            } else {
+                initiateSession(id, bundle, current.serverIdHex, nowMs().toULong())
+            }
             try {
                 val envelopeId = secureRandomBytes(16).toHex()
                 client.sendEnvelope(envelopeId, peerIdHex, initiation.envelope(), current.token)
@@ -8370,7 +8404,11 @@ class SynaRepository(context: Context) {
             if (BuildConfig.DEBUG) Log.d(TAG, "Sent init to $peerIdHex")
             sessions[peerIdHex]?.close()
             sessions[peerIdHex] = session
-            current = current.copy(sessions = upsertSessionLocked(peerIdHex, session))
+            current = current.copy(
+                sessions = upsertSessionLocked(peerIdHex, session),
+                serverHeaderConfidentiality = current.serverHeaderConfidentiality ||
+                    headerDecision.useV2,
+            )
             persistLocked()
             publishLocked()
             return session
@@ -8423,20 +8461,35 @@ class SynaRepository(context: Context) {
             persistLocked()
             publishLocked()
             val existingState = existing.stateBytes()
+            val existingIsV2 = existing.headerConfidentiality()
             val initiation = try {
-                initiateRekeySession(
-                    id,
-                    bundle,
-                    current.serverIdHex,
-                    nowMs().toULong(),
-                    SESSION_REKEY_CAPABILITY,
-                    existingState,
-                )
+                if (existingIsV2) {
+                    initiateRekeySessionV2(
+                        id,
+                        bundle,
+                        current.serverIdHex,
+                        nowMs().toULong(),
+                        "$SESSION_REKEY_CAPABILITY,$HEADER_CONFIDENTIALITY_CAPABILITY",
+                        existingState,
+                        0u,
+                    )
+                } else {
+                    initiateRekeySession(
+                        id,
+                        bundle,
+                        current.serverIdHex,
+                        nowMs().toULong(),
+                        SESSION_REKEY_CAPABILITY,
+                        existingState,
+                    )
+                }
             } catch (failure: FfiException) {
                 when (failure) {
                     is FfiException.RekeyNotNegotiated,
                     is FfiException.DowngradeRejected,
                     is FfiException.RekeyMarkerMissing,
+                    is FfiException.HeaderConfidentialityNotNegotiated,
+                    is FfiException.EnvelopeVersionMismatch,
                     -> throw RekeyUnavailableException(cause = failure)
                     else -> throw failure
                 }
@@ -8511,6 +8564,8 @@ class SynaRepository(context: Context) {
             throw failure
         }
         val tlsFingerprint = verifyServerInfoLocked(client, current.serverUrl, info)
+        relayOffersHeaderConfidentiality =
+            relayAdvertisesHeaderConfidentiality(info.capabilities)
         val (authInfo, auth) = authenticatePreferredLocked(
             client = client,
             id = id,
@@ -9356,17 +9411,42 @@ class SynaRepository(context: Context) {
                 val envelope = fetched.envelope.base64UrlBytes()
                 var processed = false
                 try {
-                    val info = inspectEnvelope(envelope)
+                    // MET-13: detect the outer layout first. A v2 envelope has
+                    // no plaintext routing header; it is opened with the local
+                    // identity before dispatch.
+                    val envelopeIsV2 = isEnvelopeV2(envelope)
+                    val info = if (envelopeIsV2) {
+                        inspectEnvelopeV2(id, envelope)
+                    } else {
+                        inspectEnvelope(envelope)
+                    }
                     if (info.recipientIdHex == id.synaIdHex() && info.senderIdHex != id.synaIdHex()) {
-                        when {
-                            info.groupIdHex != null -> processGroupRatchetLocked(client, id, envelope, info)
-                            info.senderIdHex in current.blockedPeerIds ->
-                                processBlockedDirectLocked(client, id, envelope, info)
-                            info.kind == "init" -> processInitLocked(client, id, envelope, info)
-                            info.kind == "ratchet" -> processRatchetLocked(client, envelope, info)
-                            info.kind == "receipt" -> processReceiptLocked(envelope, info)
-                            info.kind == "typing" -> processTypingLocked(envelope, info)
-                            else -> Unit
+                        val existing = sessions[info.senderIdHex]
+                        val downgrade = existing != null &&
+                            envelopeVersionDowngradeDetected(
+                                existing.headerConfidentiality(),
+                                envelopeIsV2,
+                            )
+                        if (downgrade) {
+                            // Never reinterpret v1 bytes for a v2 session. The
+                            // row is consumed with a visible warning instead of
+                            // retried forever.
+                            error = null
+                            notice = HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING
+                            publishLocked()
+                        } else {
+                            when {
+                                info.groupIdHex != null ->
+                                    processGroupRatchetLocked(client, id, envelope, info)
+                                info.senderIdHex in current.blockedPeerIds ->
+                                    processBlockedDirectLocked(client, id, envelope, info)
+                                info.kind == "init" -> processInitLocked(client, id, envelope, info)
+                                info.kind == "ratchet" ->
+                                    processRatchetLocked(client, id, envelope, info)
+                                info.kind == "receipt" -> processReceiptLocked(id, envelope, info)
+                                info.kind == "typing" -> processTypingLocked(id, envelope, info)
+                                else -> Unit
+                            }
                         }
                     }
                     processed = true
@@ -9505,15 +9585,25 @@ class SynaRepository(context: Context) {
             "ratchet" -> {
                 val session = sessions[info.senderIdHex]
                     ?: throw IllegalStateException("No active session for this blocked sender.")
-                val plaintext = session.decrypt(envelope)
+                val plaintext = if (info.headerConfidential) {
+                    session.decryptV2(id, envelope)
+                } else {
+                    session.decrypt(envelope)
+                }
                 plaintext.wipe()
                 current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
                 persistLocked()
             }
-            "receipt" -> processReceiptLocked(envelope, info)
+            "receipt" -> processReceiptLocked(id, envelope, info)
             "typing" -> {
                 val session = sessions[info.senderIdHex] ?: return
-                val plaintext = runCatching { session.decrypt(envelope) }.getOrNull() ?: return
+                val plaintext = runCatching {
+                    if (info.headerConfidential) {
+                        session.decryptV2(id, envelope)
+                    } else {
+                        session.decrypt(envelope)
+                    }
+                }.getOrNull() ?: return
                 plaintext.wipe()
                 current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
                 persistLocked()
@@ -9542,24 +9632,50 @@ class SynaRepository(context: Context) {
             null
         }
         if (BuildConfig.DEBUG) Log.d(TAG, "Accepting init from ${info.senderIdHex} (opk=${info.usesOneTimePrekey})")
-        val existingState = sessions[info.senderIdHex]?.stateBytes()
+        val existingSession = sessions[info.senderIdHex]
+        if (existingSession != null &&
+            !initReplacementAllowed(existingSession.headerConfidentiality(), info.headerConfidential)
+        ) {
+            error = null
+            notice = HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING
+            publishLocked()
+            return
+        }
+        val existingState = existingSession?.stateBytes()
         try {
             val session = try {
-                acceptSession(
-                    id,
-                    prekeys.bundle.base64UrlBytes(),
-                    current.serverIdHex,
-                    signedSecret,
-                    oneTimeSecret,
-                    envelope,
-                    nowMs().toULong(),
-                    existingState,
-                )
+                if (info.headerConfidential) {
+                    acceptSessionV2(
+                        id,
+                        prekeys.bundle.base64UrlBytes(),
+                        current.serverIdHex,
+                        signedSecret,
+                        oneTimeSecret,
+                        envelope,
+                        nowMs().toULong(),
+                        existingState,
+                        HEADER_CONFIDENTIALITY_CAPABILITY,
+                    )
+                } else {
+                    acceptSession(
+                        id,
+                        prekeys.bundle.base64UrlBytes(),
+                        current.serverIdHex,
+                        signedSecret,
+                        oneTimeSecret,
+                        envelope,
+                        nowMs().toULong(),
+                        existingState,
+                    )
+                }
             } finally {
                 existingState?.wipe()
             }
             sessions[info.senderIdHex]?.close()
             sessions[info.senderIdHex] = session
+            if (info.headerConfidential) {
+                current = current.copy(serverHeaderConfidentiality = true)
+            }
             if (!blocked) {
                 val existingContact = current.contactFor(info.senderIdHex)
                 val avatar = resolveAvatarLocked(
@@ -9666,6 +9782,12 @@ class SynaRepository(context: Context) {
             publishLocked()
             return
         }
+        if (!initReplacementAllowed(existing.headerConfidentiality(), info.headerConfidential)) {
+            error = null
+            notice = HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING
+            publishLocked()
+            return
+        }
         val signedSecret = prekeys.signedPrekeySecret.base64UrlBytes()
         val oneTimeSecret = if (info.usesOneTimePrekey) {
             prekeys.oneTimePrekeySecret?.base64UrlBytes()
@@ -9678,22 +9800,39 @@ class SynaRepository(context: Context) {
         val existingState = existing.stateBytes()
         try {
             val session = try {
-                acceptRekeySession(
-                    id,
-                    prekeys.bundle.base64UrlBytes(),
-                    current.serverIdHex,
-                    signedSecret,
-                    oneTimeSecret,
-                    envelope,
-                    nowMs().toULong(),
-                    existingState,
-                    SESSION_REKEY_CAPABILITY,
-                )
+                if (info.headerConfidential) {
+                    acceptRekeySessionV2(
+                        id,
+                        prekeys.bundle.base64UrlBytes(),
+                        current.serverIdHex,
+                        signedSecret,
+                        oneTimeSecret,
+                        envelope,
+                        nowMs().toULong(),
+                        existingState,
+                        "$SESSION_REKEY_CAPABILITY,$HEADER_CONFIDENTIALITY_CAPABILITY",
+                    )
+                } else {
+                    acceptRekeySession(
+                        id,
+                        prekeys.bundle.base64UrlBytes(),
+                        current.serverIdHex,
+                        signedSecret,
+                        oneTimeSecret,
+                        envelope,
+                        nowMs().toULong(),
+                        existingState,
+                        SESSION_REKEY_CAPABILITY,
+                    )
+                }
             } finally {
                 existingState.wipe()
             }
             existing.close()
             sessions[peerIdHex] = session
+            if (info.headerConfidential) {
+                current = current.copy(serverHeaderConfidentiality = true)
+            }
             if (!blocked) {
                 val existingContact = current.contactFor(peerIdHex)
                 val avatar = resolveAvatarLocked(
@@ -9830,13 +9969,18 @@ class SynaRepository(context: Context) {
 
     private suspend fun processRatchetLocked(
         client: SynaApi,
+        id: LocalIdentity,
         envelope: ByteArray,
         info: com.syna.core.EnvelopeInfo,
     ) {
         val session = sessions[info.senderIdHex]
             ?: throw IllegalStateException("No active session for this sender.")
         if (BuildConfig.DEBUG) Log.d(TAG, "Decrypting ratchet from ${info.senderIdHex} id=${info.messageIdHex}")
-        val plaintext = session.decrypt(envelope)
+        val plaintext = if (info.headerConfidential) {
+            session.decryptV2(id, envelope)
+        } else {
+            session.decrypt(envelope)
+        }
         val decoded = runCatching {
             decodeMessageBodyForSender(plaintext, info.senderIdHex)
         }.getOrNull()
@@ -11188,7 +11332,13 @@ class SynaRepository(context: Context) {
         }
         val session = sessions[info.senderIdHex]
             ?: throw IllegalStateException("No active session for this group sender.")
-        val plaintext = session.decrypt(envelope)
+        val plaintext = if (info.headerConfidential) {
+            // A legacy pairwise group message from a peer whose 1:1 session is
+            // v2 still carries its group fields inside the sealed header.
+            session.decryptV2(id, envelope)
+        } else {
+            session.decrypt(envelope)
+        }
         val decoded = runCatching {
             decodeMessageBodyForSender(plaintext, info.senderIdHex)
         }.getOrNull()
@@ -11263,9 +11413,19 @@ class SynaRepository(context: Context) {
         }
     }
 
-    private fun processTypingLocked(envelope: ByteArray, info: com.syna.core.EnvelopeInfo) {
+    private fun processTypingLocked(
+        id: LocalIdentity,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+    ) {
         val session = sessions[info.senderIdHex] ?: return
-        runCatching { session.decrypt(envelope) }.getOrNull() ?: return
+        runCatching {
+            if (info.headerConfidential) {
+                session.decryptV2(id, envelope)
+            } else {
+                session.decrypt(envelope)
+            }
+        }.getOrNull() ?: return
         typingPeers[info.senderIdHex] = nowMs() + TYPING_VISIBLE_MS
         current = current.copy(sessions = upsertSessionLocked(info.senderIdHex, session))
         persistLocked()
@@ -11283,10 +11443,18 @@ class SynaRepository(context: Context) {
         }
     }
 
-    private fun processReceiptLocked(envelope: ByteArray, info: com.syna.core.EnvelopeInfo) {
+    private fun processReceiptLocked(
+        id: LocalIdentity,
+        envelope: ByteArray,
+        info: com.syna.core.EnvelopeInfo,
+    ) {
         val session = sessions[info.senderIdHex]
             ?: throw IllegalStateException("No active session for this receipt.")
-        val ids = session.decryptReceipt(envelope)
+        val ids = if (info.headerConfidential) {
+            session.decryptReceiptV2(id, envelope)
+        } else {
+            session.decryptReceipt(envelope)
+        }
             .map { it.toHex() }
             .toSet()
         if (ids.isNotEmpty()) {
@@ -11797,6 +11965,9 @@ class SynaRepository(context: Context) {
         is TlsPinMismatchException ->
             "The server's TLS certificate changed. Review the new certificate " +
                 "before reconnecting."
+        is FfiException.HeaderConfidentialityNotNegotiated,
+        is FfiException.EnvelopeVersionMismatch,
+        -> HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING
         is FfiException -> failure.message ?: "The secure core rejected that operation."
         is IllegalArgumentException -> failure.message ?: "Invalid input."
         is IllegalStateException -> failure.message ?: "Syna is not ready yet."
