@@ -600,6 +600,160 @@ def render_status(checklist: dict[str, dict[str, str]], entries: list[dict[str, 
     return "\n".join(lines) + "\n"
 
 
+READINESS_DOC = ROOT / "docs" / "security" / "release-readiness.md"
+
+# Blockers that cannot be closed inside this repository, with the reason an
+# operator or maintainer has to act. Keep this list short and specific.
+EXTERNAL_BLOCKERS: dict[str, str] = {
+    "SUP-05": "Requires an HSM/offline token and split custody; the plan and checker exist, the hardware does not.",
+    "SUP-06": "Requires an Apple Developer ID and a Windows code-signing certificate; unsigned status is documented.",
+    "TST-08": "Requires real TEE and StrongBox devices, and real legacy-install migration.",
+    "TST-11": "Requires real StrongBox/TEE hardware and forced key invalidation on a device.",
+    "TST-03": "Requires running old v0.1.0/v0.1.1 binaries against the current tree; emulator-only today.",
+    "PQ-07": "A true KEM ratchet (SPQR-style) is future protocol work; rekeying only bounds the window.",
+    "PQ-06": "MLS PQ ciphersuites are still a draft with provisional code points; pilot only.",
+    "MET-09": "Research: hiding the group roster needs anonymous credentials or per-member fan-out.",
+    "MET-10": "Research: IP unlinkability needs an OHTTP gateway or Tor; opt-in only.",
+}
+
+
+def render_readiness(checklist: dict[str, dict[str, str]], entries: list[dict[str, Any]]) -> str:
+    """Renders the release-readiness page: what blocks a claim, and how to verify."""
+    today = dt.date.today().isoformat()
+    open_controls = [
+        entry
+        for entry in entries
+        if entry.get("status") not in DONE
+    ]
+    lines = [
+        "# Security release readiness",
+        "",
+        f"Generated from `docs/security/controls.toml` on {today}. Do not edit by",
+        "hand; run `python3 scripts/security-program.py --write-readiness`.",
+        "",
+        "This page answers one question: **what blocks a security claim today, and",
+        "what command proves the rest?** It is internal evidence, not an audit.",
+        "",
+        "## Gate readiness",
+        "",
+        "| Gate | Ready | Done | Open |",
+        "| --- | --- | --- | --- |",
+    ]
+    for gate, label in GATES.items():
+        done, blockers = gate_state(entries, checklist, gate)
+        lines.append(
+            f"| {gate} — {label} | {'yes' if not blockers else 'no'} | "
+            f"{len(done)}/{len(done) + len(blockers)} | {len(blockers)} |"
+        )
+    lines.append("")
+
+    lines += ["## Blockers", ""]
+    if not open_controls:
+        lines.append("_None._")
+    else:
+        lines += [
+            "| ID | Phase | Status | Title | Why it is open |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for entry in sorted(open_controls, key=lambda item: (item.get("phase", ""), item["id"])):
+            control_id = str(entry["id"])
+            reason = EXTERNAL_BLOCKERS.get(control_id, "")
+            if not reason:
+                note = str(entry.get("notes", "")).strip()
+                lower = note.lower()
+                cut = lower.rfind("remaining")
+                if cut != -1:
+                    reason = note[cut:].strip()
+                else:
+                    reason = note.split(". ")[0].rstrip(".") + "." if note else ""
+                if len(reason) > 260:
+                    reason = reason[:257].rstrip() + "..."
+                if not reason:
+                    reason = "See controls.toml notes."
+            lines.append(
+                f"| {control_id} | {entry.get('phase')} | {entry.get('status')} | "
+                f"{checklist[control_id]['title']} | {reason} |"
+            )
+    lines.append("")
+
+    lines += [
+        "## Verify the closed controls",
+        "",
+        "Every `verified` control names a command in `controls.toml`. The whole",
+        "programme check is:",
+        "",
+        "```sh",
+        "python3 scripts/security-program.py --check",
+        "python3 scripts/security-program.py --check-status",
+        "python3 scripts/security-program.py --check-readiness",
+        "```",
+        "",
+        "Release gate (refuses a claim while a gate is open):",
+        "",
+        "```sh",
+        "scripts/check-security-release-gate.sh G0 G2 G3 G4",
+        "```",
+        "",
+        "Product checks:",
+        "",
+        "```sh",
+        "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --locked --workspace",
+        "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug",
+        "./scripts/restore-drill.sh",
+        "./scripts/check-decoder-robustness.sh",
+        "./scripts/check-systemd-hardening.sh",
+        "./scripts/check-provenance.sh",
+        "./scripts/check-release-key-custody.sh",
+        "```",
+        "",
+        "## What still requires a human or hardware",
+        "",
+    ]
+    external = [
+        (control_id, reason)
+        for control_id, reason in EXTERNAL_BLOCKERS.items()
+        if control_id in {str(entry["id"]) for entry in open_controls}
+    ]
+    if external:
+        for control_id, reason in external:
+            lines.append(f"- **{control_id}**: {reason}")
+    else:
+        lines.append("- Nothing in the open set is externally blocked.")
+    lines += [
+        "",
+        "## What this page does not claim",
+        "",
+        "- It is not an external audit and does not make a security guarantee.",
+        "- A `verified` control means the named evidence exists and the named test",
+        "  passes; it does not mean the design is optimal.",
+        "- `implemented` controls are deliberately not counted as done.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_readiness() -> int:
+    errors, _warnings, checklist, entries = validate()
+    if errors:
+        for error in errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+    READINESS_DOC.parent.mkdir(parents=True, exist_ok=True)
+    READINESS_DOC.write_text(render_readiness(checklist, entries), encoding="utf-8")
+    print(f"wrote {READINESS_DOC.relative_to(ROOT)}")
+    return 0
+
+
+def check_readiness() -> list[str]:
+    errors, _warnings, checklist, entries = validate()
+    if errors:
+        return errors
+    if not READINESS_DOC.is_file():
+        return [f"{READINESS_DOC.relative_to(ROOT)} is missing; run --write-readiness"]
+    if READINESS_DOC.read_text(encoding="utf-8") != render_readiness(checklist, entries):
+        return [f"{READINESS_DOC.relative_to(ROOT)} is stale; run --write-readiness"]
+    return []
+
+
 def write_status() -> int:
     errors, _warnings, checklist, entries = validate()
     if errors:
@@ -632,6 +786,8 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="machine-readable state")
     parser.add_argument("--write-status", action="store_true", help="regenerate docs/security/programme-status.md")
     parser.add_argument("--check-status", action="store_true", help="CI: fail if the status page is stale")
+    parser.add_argument("--write-readiness", action="store_true", help="regenerate docs/security/release-readiness.md")
+    parser.add_argument("--check-readiness", action="store_true", help="CI: fail if the readiness page is stale")
     args = parser.parse_args()
 
     try:
@@ -641,11 +797,15 @@ def main() -> int:
             return sync()
         if args.write_status:
             return write_status()
+        if args.write_readiness:
+            return write_readiness()
         errors, warnings, checklist, entries = validate()
         if args.check:
             errors = errors + check_plan()
         if args.check_status:
             errors = errors + check_status()
+        if args.check_readiness:
+            errors = errors + check_readiness()
     except Problem as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 1

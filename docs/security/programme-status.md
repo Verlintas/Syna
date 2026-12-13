@@ -1,6 +1,6 @@
 # Security programme status
 
-Generated from `docs/security/controls.toml` on 2026-12-13. Do not edit by
+Generated from `docs/security/controls.toml` on 2026-12-14. Do not edit by
 hand; run `python3 scripts/security-program.py --write-status`.
 
 **107 controls** — 82 verified, 0 waived, 3 not applicable, 17 implemented, 2 in progress, 3 planned.
