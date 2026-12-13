@@ -204,6 +204,12 @@ pub(crate) const TOMBSTONE_RETENTION_MS: u64 = 180 * 24 * 60 * 60 * 1_000;
 
 /// Hard ceiling for one decoded envelope (1 MiB, per `docs/server.md`).
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 1024 * 1024;
+/// Hard ceiling for one decoded v2 envelope (MET-13).
+///
+/// The body keeps the same 1 MiB bucket ceiling; the allowance covers the
+/// routing prefix and a sealed 64-byte-class header. The relay never stores a
+/// v2 envelope larger than this.
+pub(crate) const MAX_ENVELOPE_V2_BYTES: usize = MAX_ENVELOPE_BYTES + 2 * 1024;
 
 /// Total ciphertext-byte budget for one mailbox or group message page.
 pub(crate) const MAX_FETCH_PAGE_BYTES: u64 = 4 * 1024 * 1024;
@@ -5678,6 +5684,7 @@ pub(crate) fn list_server_members(
 /// the same sender with identical envelope bytes wins over quota checks so that
 /// it can always recover its original sequence. The idempotency key bytes count
 /// toward the mailbox byte quota.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn send(
     connection: &mut Connection,
     mailbox_id: SynaId,
@@ -5686,7 +5693,7 @@ pub(crate) fn send(
     envelope: &[u8],
     now_ms: u64,
 ) -> Result<u64, StoreError> {
-    send_with_limits(
+    send_inner(
         connection,
         mailbox_id,
         sender,
@@ -5694,9 +5701,37 @@ pub(crate) fn send(
         envelope,
         now_ms,
         EnvelopeQueueLimits::DEFAULT,
+        MAX_ENVELOPE_BYTES,
     )
 }
 
+/// Sends with an explicit per-envelope byte ceiling.
+///
+/// The HTTP layer uses this for v2 envelopes, whose routing and sealed-header
+/// framing sit on top of the same 1 MiB body bucket. The default [`send`] keeps
+/// the v1 ceiling for every existing caller.
+pub(crate) fn send_capped(
+    connection: &mut Connection,
+    mailbox_id: SynaId,
+    sender: SynaId,
+    envelope_id: &str,
+    envelope: &[u8],
+    now_ms: u64,
+    max_envelope_bytes: usize,
+) -> Result<u64, StoreError> {
+    send_inner(
+        connection,
+        mailbox_id,
+        sender,
+        envelope_id,
+        envelope,
+        now_ms,
+        EnvelopeQueueLimits::DEFAULT,
+        max_envelope_bytes,
+    )
+}
+
+#[cfg(test)]
 fn send_with_limits(
     connection: &mut Connection,
     mailbox_id: SynaId,
@@ -5706,7 +5741,30 @@ fn send_with_limits(
     now_ms: u64,
     limits: EnvelopeQueueLimits,
 ) -> Result<u64, StoreError> {
-    if envelope.len() > MAX_ENVELOPE_BYTES {
+    send_inner(
+        connection,
+        mailbox_id,
+        sender,
+        envelope_id,
+        envelope,
+        now_ms,
+        limits,
+        MAX_ENVELOPE_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_inner(
+    connection: &mut Connection,
+    mailbox_id: SynaId,
+    sender: SynaId,
+    envelope_id: &str,
+    envelope: &[u8],
+    now_ms: u64,
+    limits: EnvelopeQueueLimits,
+    max_envelope_bytes: usize,
+) -> Result<u64, StoreError> {
+    if envelope.len() > max_envelope_bytes {
         return Err(StoreError::EnvelopeTooLarge);
     }
     if envelope_id.is_empty() || envelope_id.len() > MAX_ENVELOPE_ID_BYTES {
