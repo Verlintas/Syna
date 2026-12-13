@@ -471,9 +471,52 @@ cannot parse.
 them, exactly like PQ-03. The relay parses prekeys with the core types, so deploying the
 matching relay build is required; an old relay rejects the new prekey field as
 `unknown_field` rather than silently dropping the signature. The FFI exposes v2 identity,
-prekey, profile, and hello verification and stores both identity documents; the Android
-client keeps publishing v1 documents and v1 bundles by default, so no wire default moves
-until a caller deliberately switches to the v2 creation paths.
+prekey, profile, and hello verification and stores both identity documents. The Android
+client keeps the v1 path for a relay that does not advertise `pqxdh`/`pq-signatures`, and
+switches to v2 creation and publication only after that advertisement, so no wire default
+moves for an old relay or an old peer.
+
+### 3.4 Android client: v2 publish, refill, and use (PQ-02/PQ-03/PQ-04)
+
+A client publishes v2 only after `GET /v1/server` advertises both `pqxdh` and
+`pq-signatures`. The decision is sticky per relay: once a v2 bundle was
+published, a relay that stops advertising `pqxdh` is not silently downgraded —
+the client keeps the v2 material and a failure to serve it is visible.
+
+**Generation and storage.** On admission and on refresh, the client asks the
+FFI for `create_prekeys_v2`: the composite identity document, a dual-signed
+classical SPK, a dual-signed ML-KEM-768 PQSPK, and a batch of 20 dual-signed
+PQ-OPKs (`PQ_OPK_BATCH_SIZE` in `PqxdhPrekeys.kt`). The PQSPK seed and every
+PQ-OPK (id, seed, and exact public record) are stored beside the v1 material.
+The v1 bundle stays for relays that never advertise `pqxdh`. A v2 bundle does
+not carry a new classical one-time prekey; an upgrade keeps the already-pooled
+classical OPK and its stored secret, and the KEM contribution plus the
+documented SPK-only `DH5` covers the session.
+
+**Upload.** `PUT /v1/devices/0/prekeys` carries the v2 bundle, the ML-DSA-65
+`signature_pq` over the v2 update transcript (`prekey-update-v2` /
+`prekey-update-v2-pq`), and the additive `pq_one_time_prekeys` batch. A staged
+upload is retried with the exact same bundle and secrets after a crash or a
+lost `204`, so an SPK/PQSPK id is never reused.
+
+**Rotation and refill.** The classical SPK and PQSPK rotate together on the
+7-day schedule (or when the classical one-time key is consumed). The PQ pool
+is refilled without rotating the SPKs when the locally stored unused PQ-OPKs
+drop below `remaining_pq_opks`/`pq_replenish`'s threshold (20). The relay's
+fields describe the fetched peer's pool; fetching the client's own bundle would
+claim and waste a key, so the same threshold is applied to the local unused
+set. Bundle responses also expose `spk_rotation_due`.
+
+**Use.** A fetched bundle is verified with `verify_prekey_bundle_v2` under the
+sticky per-peer rule. A v2 bundle initiates with `initiate_pqxdh_session`
+(classic SESSION_INIT, suite 2) or `initiate_session_v2`
+(header-confidential), and the peer capability string names `pqxdh`. A v1
+bundle uses the classic path. A peer that already showed a v2 artifact cannot
+be downgraded to v1, and a suite-2 session is never replaced by suite 1. On
+accept, the client resolves the named classical/PQ one-time prekey by id and
+uses the stored public record when the relay served a pooled key; the consumed
+PQ secret is removed. Settings → Security shows the live session suite beside
+the relay identity line.
 
 ## 4. 1:1 handshake
 
@@ -673,10 +716,9 @@ Double-Ratchet-like root/chain ratchet is still classical, so a future quantum
 adversary can derive later root keys after the first ratchet; PQXDH alone is
 **not** PQ forward secrecy. Server PQ prekey storage (PQ-03) and the core
 composite Ed25519 + ML-DSA-65 identity (PQ-04, §2.1 and §3.3) are implemented
-but capability-gated and off by default; Android v2 prekey publication,
-relay-side v2 profile/hello signing, and a PQ ratchet remain separate controls
-(PQ-04/PQ-05/PQ-07/PQ-10). The Android rekey wiring is classic-only until PQ
-prekey storage exists.
+and the Android client now publishes and uses v2 material (§3.4). Relay-side v2
+profile/hello signing is PQ-05, and a PQ ratchet remains PQ-07/PQ-10. The
+Android rekey path now carries suite 2 when the peer's bundle is v2.
 
 ### 4.2 Bounded session lifetime and explicit rekey (PQ-07)
 
