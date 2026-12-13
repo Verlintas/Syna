@@ -343,6 +343,17 @@ def validate() -> tuple[list[str], list[str], dict[str, dict[str, str]], list[di
             if not str(entry.get("notes", "")).strip():
                 errors.append(f"{control_id}: not-applicable without a decision in notes")
 
+        # An implemented/in-progress control must say what is still missing, or
+        # the readiness page can only print "Implemented, not verified." Planned
+        # items are exempt so a fresh --seed is still valid.
+        if status in {"implemented", "in-progress"} and control_id not in EXTERNAL_BLOCKERS:
+            notes = str(entry.get("notes", "")).lower()
+            if "remaining" not in notes:
+                errors.append(
+                    f"{control_id}: {status} without a 'Remaining' sentence; "
+                    "the release-readiness page needs one"
+                )
+
         for item in evidence:
             text = str(item)
             path = local_evidence(text)
