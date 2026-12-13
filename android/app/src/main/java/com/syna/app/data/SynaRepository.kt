@@ -56,6 +56,8 @@ import com.syna.core.initiateRekeySession
 import com.syna.core.initiateRekeySessionV2
 import com.syna.core.initiateSession
 import com.syna.core.initiateSessionV2
+import com.syna.core.initiatePqxdhSession
+import com.syna.core.PreKeyMaterialV2
 import com.syna.core.isEnvelopeV2
 import com.syna.core.normalizeSynaId
 import com.syna.core.restoreLocalIdentity
@@ -145,6 +147,7 @@ class SynaRepository(context: Context) {
                 .takeIf { it != com.syna.app.security.KeySecurityLevel.UNKNOWN },
             localIndexBlindIndexed = store.localMetadataIndexBlindIndexed(),
             relayPqSigned = current.serverPqSignatures,
+            sessionSuites = current.sessions.map { it.suite }.distinct().sorted(),
         )
     }.getOrDefault(com.syna.app.security.SecurityDiagnosticsUi())
 
@@ -267,6 +270,17 @@ class SynaRepository(context: Context) {
      * re-reads it, and a new session never uses a stale relay capability.
      */
     private var relayOffersHeaderConfidentiality = false
+    /**
+     * Whether the last authenticated `GET /v1/server` advertised `pqxdh`
+     * (PQ-02). Memory only; [PersistedState.serverPqxdh] is the sticky copy so
+     * a relay that stops advertising cannot silently downgrade the client.
+     */
+    private var relayOffersPqxdh = false
+    /**
+     * Whether the last authenticated `GET /v1/server` advertised
+     * `pq-signatures`. A v2 identity/bundle requires both capabilities.
+     */
+    private var relayOffersPqSignatures = false
     private var backgroundSyncing = false
     private var lastServerProfileSync = 0L
     /**
@@ -892,6 +906,34 @@ class SynaRepository(context: Context) {
         // from the material the relay has (or is about to have).
         completePendingPrekeyRefreshLocked(client, id)
         val prekeys = current.prekeys ?: return
+        if (prekeys.bundleV2.isNotBlank()) {
+            val source = prekeys.bundleV2.base64UrlBytes()
+            val rebuilt = try {
+                id.rebuildPrekeyBundleV2(source, current.serverIdHex)
+            } finally {
+                source.wipe()
+            }
+            try {
+                uploadPrekeysLocked(
+                    client = client,
+                    id = id,
+                    bundle = rebuilt,
+                    updateKind = "profile",
+                    clearOneTimePrekey = false,
+                    useV2 = true,
+                )
+                current = current.copy(
+                    prekeys = prekeys.copy(bundleV2 = rebuilt.toBase64Url()),
+                    profileSyncPending = false,
+                )
+                persistLocked()
+                publishLocked()
+            } finally {
+                rebuilt.wipe()
+            }
+            sendProfileUpdatesLocked(id)
+            return
+        }
         val rebuilt = id.rebuildPrekeyBundle(
             prekeys.bundle.base64UrlBytes(),
             current.serverIdHex,
@@ -1082,18 +1124,40 @@ class SynaRepository(context: Context) {
                 val now = nowMs()
                 val signedPrekeyId = if (addingServer) 1 else current.nextPrekeyId
                 val oneTimePrekeyId = signedPrekeyId + 1
-                val material = id.createPrekeys(
-                    info.serverId,
-                    signedPrekeyId.toUInt(),
-                    oneTimePrekeyId.toUInt(),
-                    now.toULong(),
-                    PREKEY_TTL_MS.toULong(),
-                )
+                val pqSupported = relayAdvertisesPqxdh(info.capabilities) &&
+                    relayAdvertisesPqSignatures(info.capabilities)
+                val pqSpkId = if (pqSupported) current.nextPqPrekeyId else 0L
+                val materialV2 = if (pqSupported) {
+                    id.createPrekeysV2(
+                        info.serverId,
+                        signedPrekeyId.toUInt(),
+                        oneTimePrekeyId.toUInt(),
+                        pqSpkId.toUInt(),
+                        pqOpkId(pqSpkId + 1).toUInt(),
+                        PQ_OPK_BATCH_SIZE.toUInt(),
+                        now.toULong(),
+                        PREKEY_TTL_MS.toULong(),
+                    )
+                } else {
+                    null
+                }
+                val material = if (materialV2 == null) {
+                    id.createPrekeys(
+                        info.serverId,
+                        signedPrekeyId.toUInt(),
+                        oneTimePrekeyId.toUInt(),
+                        now.toULong(),
+                        PREKEY_TTL_MS.toULong(),
+                    )
+                } else {
+                    null
+                }
+                val admissionBundle = materialV2?.bundle ?: material!!.bundle
                 suspend fun performAdmission(
                     attemptInfo: ServerInfoDto,
                 ): AdmissionResponseDto {
                     val nonceBytes = attemptInfo.nonce.hexToBytes()
-                    val bundleDigest = material.bundle.sha256Bytes()
+                    val bundleDigest = admissionBundle.sha256Bytes()
                     val inviteBytes = inviteId
                         ?.takeIf { !setupMode && it.length == 32 }
                         ?.hexToBytes()
@@ -1114,14 +1178,14 @@ class SynaRepository(context: Context) {
                     return try {
                         if (setupMode) {
                             client.setup(
-                                material.bundle,
+                                admissionBundle,
                                 admissionCode,
                                 attemptInfo.nonce,
                                 admissionSignature,
                             )
                         } else {
                             client.redeemInvite(
-                                material.bundle,
+                                admissionBundle,
                                 admissionCode,
                                 inviteId,
                                 attemptInfo.nonce,
@@ -1228,9 +1292,16 @@ class SynaRepository(context: Context) {
                     serverAvatarPath = "",
                     token = auth.token,
                     tokenExpiresAt = auth.expiresAt,
-                    prekeys = materialToStored(material, now),
+                    prekeys = materialV2?.let { materialV2ToStored(it, now) }
+                        ?: materialToStored(material!!, now),
                     pendingPrekeys = null,
                     nextPrekeyId = signedPrekeyId + 2,
+                    nextPqPrekeyId = if (pqSupported) {
+                        pqOpkCounter(pqOpkId(pqSpkId + 1)) + PQ_OPK_BATCH_SIZE
+                    } else {
+                        current.nextPqPrekeyId
+                    },
+                    serverPqxdh = pqSupported,
                     onboardingComplete = true,
                     contacts = emptyList(),
                     messages = emptyList(),
@@ -8273,11 +8344,19 @@ class SynaRepository(context: Context) {
         }
         if (targets.isEmpty()) return
         ensureAuthLocked(client, id)
-        val body = encodeProfileUpdate(id.identityDoc())
+        val v1Body = encodeProfileUpdate(id.identityDoc())
+        // A peer that already showed a composite document must not receive a
+        // v1 profile update: its sticky policy would reject it as a downgrade.
+        val v2Body = runCatching { encodeProfileUpdate(id.identityDocV2()) }.getOrNull()
         try {
             val prepared = mutableListOf<Triple<String, ByteArray, RatchetSession>>()
             for (peerId in targets) {
                 var session = sessions[peerId] ?: continue
+                val body = if (current.contactFor(peerId)?.pqSignatures == true) {
+                    v2Body ?: v1Body
+                } else {
+                    v1Body
+                }
                 val envelope = try {
                     session.encrypt(body, nowMs().toULong())
                 } catch (rekey: FfiException.RekeyRequired) {
@@ -8338,7 +8417,8 @@ class SynaRepository(context: Context) {
                 publishLocked()
             }
         } finally {
-            body.wipe()
+            v1Body.wipe()
+            v2Body?.wipe()
         }
     }
 
@@ -8381,17 +8461,26 @@ class SynaRepository(context: Context) {
             if (headerDecision.refuseLegacy) {
                 throw IllegalStateException(HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING)
             }
-            val initiation = if (headerDecision.useV2) {
-                initiateSessionV2(
+            val initiation = when {
+                headerDecision.useV2 -> initiateSessionV2(
                     id,
                     bundle,
                     current.serverIdHex,
                     nowMs().toULong(),
-                    HEADER_CONFIDENTIALITY_CAPABILITY,
+                    peerCapabilitiesForSession(
+                        bundleIsV2 = peer.pqSignatures,
+                        headerConfidential = true,
+                        rekey = false,
+                    ),
                     0u,
                 )
-            } else {
-                initiateSession(id, bundle, current.serverIdHex, nowMs().toULong())
+                peer.pqSignatures -> initiatePqxdhSession(
+                    id,
+                    bundle,
+                    current.serverIdHex,
+                    nowMs().toULong(),
+                )
+                else -> initiateSession(id, bundle, current.serverIdHex, nowMs().toULong())
             }
             try {
                 val envelopeId = secureRandomBytes(16).toHex()
@@ -8408,6 +8497,7 @@ class SynaRepository(context: Context) {
                 sessions = upsertSessionLocked(peerIdHex, session),
                 serverHeaderConfidentiality = current.serverHeaderConfidentiality ||
                     headerDecision.useV2,
+                serverPqxdh = current.serverPqxdh || peer.pqSignatures,
             )
             persistLocked()
             publishLocked()
@@ -8462,6 +8552,11 @@ class SynaRepository(context: Context) {
             publishLocked()
             val existingState = existing.stateBytes()
             val existingIsV2 = existing.headerConfidentiality()
+            val capabilities = peerCapabilitiesForSession(
+                bundleIsV2 = peer.pqSignatures,
+                headerConfidential = existingIsV2,
+                rekey = true,
+            )
             val initiation = try {
                 if (existingIsV2) {
                     initiateRekeySessionV2(
@@ -8469,7 +8564,7 @@ class SynaRepository(context: Context) {
                         bundle,
                         current.serverIdHex,
                         nowMs().toULong(),
-                        "$SESSION_REKEY_CAPABILITY,$HEADER_CONFIDENTIALITY_CAPABILITY",
+                        capabilities,
                         existingState,
                         0u,
                     )
@@ -8479,7 +8574,7 @@ class SynaRepository(context: Context) {
                         bundle,
                         current.serverIdHex,
                         nowMs().toULong(),
-                        SESSION_REKEY_CAPABILITY,
+                        capabilities,
                         existingState,
                     )
                 }
@@ -8566,6 +8661,8 @@ class SynaRepository(context: Context) {
         val tlsFingerprint = verifyServerInfoLocked(client, current.serverUrl, info)
         relayOffersHeaderConfidentiality =
             relayAdvertisesHeaderConfidentiality(info.capabilities)
+        relayOffersPqxdh = relayAdvertisesPqxdh(info.capabilities)
+        relayOffersPqSignatures = relayAdvertisesPqSignatures(info.capabilities)
         val (authInfo, auth) = authenticatePreferredLocked(
             client = client,
             id = id,
@@ -8963,6 +9060,21 @@ class SynaRepository(context: Context) {
         )
     }
 
+    /** Whether this relay can publish and serve PQXDH material. */
+    private fun relaySupportsPqxdh(): Boolean =
+        (relayOffersPqxdh || current.serverPqxdh) &&
+            (relayOffersPqSignatures || current.serverPqSignatures)
+
+    /**
+     * Ensures the relay has prekey material that covers this device.
+     *
+     * A v1-only relay keeps the byte-for-byte v1 path. A relay that advertised
+     * `pqxdh` gets a v2 bundle with a signed ML-KEM-768 prekey and a PQ
+     * one-time prekey batch; the PQ pool is refilled below the relay's
+     * replenishment threshold, and the signed prekeys rotate on the 7-day
+     * schedule. A pending upload is always retried with the exact same bytes
+     * and secrets, so a crash or lost response can never reuse an id.
+     */
     private suspend fun ensurePrekeysLocked(client: SynaApi, id: LocalIdentity) {
         // A pending refresh is retried with the exact same material. Generating
         // a new SPK here would risk reusing an id the relay may already have.
@@ -8972,20 +9084,88 @@ class SynaRepository(context: Context) {
         }
         val prekeys = current.prekeys ?: return
         val now = nowMs()
-        val needsRefresh = prekeys.oneTimePrekeySecret == null ||
-            (prekeys.expiresAt > 0 && prekeys.expiresAt - now < PREKEY_REFRESH_WINDOW_MS)
-        if (!needsRefresh) return
-        val signedPrekeyId = current.nextPrekeyId
-        val material = id.createPrekeys(
-            current.serverIdHex,
-            signedPrekeyId.toUInt(),
-            (signedPrekeyId + 1).toUInt(),
-            now.toULong(),
-            PREKEY_TTL_MS.toULong(),
-        )
-        val stored = materialToStored(material, now)
-        material.bundle.wipe()
-        // Persist the staged material and the advanced id before the network
+        val pqSupported = relaySupportsPqxdh()
+        if (pqSupported && prekeys.bundleV2.isNotBlank() && !prekeys.pqBatchUploaded) {
+            // Admission carried only the inline PQ-OPK. Send the rest of the
+            // batch with a prekey update using the same bundle and ids.
+            current = current.stagePendingPrekeyRefresh(prekeys.copy(pqBatchUploaded = true))
+            persistLocked()
+            completePendingPrekeyRefreshLocked(client, id)
+            return
+        }
+        val plan = if (pqSupported && prekeys.bundleV2.isBlank()) {
+            // The relay just negotiated PQXDH. Publish v2 material even when
+            // the v1 prekeys are still fresh; the old classical OPK (if any)
+            // stays in the relay pool and its secret/public are preserved.
+            PrekeyRefreshPlan(
+                kind = PrekeyRefreshKind.FULL,
+                rotateSignedPrekey = true,
+                pqOneTimePrekeyBatch = PQ_OPK_BATCH_SIZE,
+            )
+        } else {
+            planPrekeyRefresh(
+                nowMs = now,
+                createdAtMs = prekeys.createdAt,
+                expiresAtMs = prekeys.expiresAt,
+                hasOneTimePrekey = if (pqSupported) {
+                    prekeys.pqOneTimePrekeys.isNotEmpty()
+                } else {
+                    prekeys.oneTimePrekeySecret != null
+                },
+                pqSupported = pqSupported,
+                unusedPqOneTimePrekeys = prekeys.pqOneTimePrekeys.size,
+            )
+        }
+        if (!plan.needed) return
+        val stored = when (plan.kind) {
+            PrekeyRefreshKind.PQ_REFILL -> {
+                // A PQ refill keeps the signed prekeys and identity document;
+                // only the pooled PQ one-time prekeys are replaced.
+                if (prekeys.bundleV2.isBlank()) return
+                refillPqOneTimePrekeysToStored(id, prekeys, plan.pqOneTimePrekeyBatch)
+            }
+            PrekeyRefreshKind.FULL -> {
+                val signedPrekeyId = current.nextPrekeyId
+                if (pqSupported) {
+                    val material = id.createPrekeysV2(
+                        current.serverIdHex,
+                        signedPrekeyId.toUInt(),
+                        (signedPrekeyId + 1).toUInt(),
+                        current.nextPqPrekeyId.toUInt(),
+                        pqOpkId(current.nextPqPrekeyId + 1).toUInt(),
+                        plan.pqOneTimePrekeyBatch.toUInt(),
+                        now.toULong(),
+                        PREKEY_TTL_MS.toULong(),
+                    )
+                    // An upgrade keeps the already-pooled classical OPK and
+                    // every unused PQ-OPK secret; the relay evicts oldest ids
+                    // beyond its 200-key cap, so keep the newest 200.
+                    val storedV2 = materialV2ToStored(material, now)
+                    val merged = (prekeys.pqOneTimePrekeys + storedV2.pqOneTimePrekeys)
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.id }
+                        .take(PQ_OPK_MAX_STORED)
+                        .sortedBy { it.id }
+                    storedV2.copy(
+                        oneTimePrekeyId = prekeys.oneTimePrekeyId,
+                        oneTimePrekeySecret = prekeys.oneTimePrekeySecret,
+                        oneTimePrekeyPublic = prekeys.oneTimePrekeyPublic,
+                        pqOneTimePrekeys = merged,
+                    )
+                } else {
+                    val material = id.createPrekeys(
+                        current.serverIdHex,
+                        signedPrekeyId.toUInt(),
+                        (signedPrekeyId + 1).toUInt(),
+                        now.toULong(),
+                        PREKEY_TTL_MS.toULong(),
+                    )
+                    materialToStored(material, now).also { material.bundle.wipe() }
+                }
+            }
+            PrekeyRefreshKind.NONE -> return
+        }
+        // Persist the staged material and the advanced ids before the network
         // call. A crash after the relay accepts but before the local commit
         // retries this exact bundle on startup.
         current = current.stagePendingPrekeyRefresh(stored)
@@ -8997,43 +9177,62 @@ class SynaRepository(context: Context) {
      * Uploads the staged prekey material and promotes it on success.
      *
      * On failure [PersistedState.pendingPrekeys] stays populated, so the next
-     * poll retries the same SPK/OPK generation.
+     * poll retries the same SPK/OPK/PQ-OPK generation.
      */
     private suspend fun completePendingPrekeyRefreshLocked(
         client: SynaApi,
         id: LocalIdentity,
     ) {
         val pending = current.pendingPrekeys ?: return
-        val bundle = pending.bundle.base64UrlBytes()
+        val useV2 = pending.bundleV2.isNotBlank()
+        val encoded = if (useV2) pending.bundleV2 else pending.bundle
+        val bundle = encoded.base64UrlBytes()
         try {
-            // A refresh always includes a fresh OPK, so this is a prekey update
-            // and the explicit OPK-clear flag stays false.
+            // A refresh always includes a fresh OPK (classical or PQ), so this
+            // is a prekey update and the explicit OPK-clear flag stays false.
             uploadPrekeysLocked(
                 client = client,
                 id = id,
                 bundle = bundle,
                 updateKind = "prekey",
                 clearOneTimePrekey = false,
+                useV2 = useV2,
+                pqOneTimePrekeys = if (useV2) {
+                    pending.pqOneTimePrekeys.map { it.public }
+                } else {
+                    emptyList()
+                },
             )
         } finally {
             bundle.wipe()
         }
-        current = current.commitPendingPrekeyRefresh()
+        current = current.commitPendingPrekeyRefresh().let { state ->
+            if (useV2) {
+                state.copy(prekeys = state.prekeys?.copy(pqBatchUploaded = true))
+            } else {
+                state
+            }
+        }
         persistLocked()
     }
 
     /**
      * Uploads a bundle with a fresh server nonce and an identity signature.
      *
-     * A replayed or expired nonce is retried once with a new `GET /v1/server`
-     * challenge. Other failures bubble up so the caller's poll backoff applies.
+     * A v2 bundle also carries the ML-DSA-65 update-transcript signature and
+     * the additive PQ one-time prekey batch. A replayed or expired nonce is
+     * retried once with a new `GET /v1/server` challenge. Other failures bubble
+     * up so the caller's poll backoff applies.
      */
+    @Suppress("LongParameterList")
     private suspend fun uploadPrekeysLocked(
         client: SynaApi,
         id: LocalIdentity,
         bundle: ByteArray,
         updateKind: String,
         clearOneTimePrekey: Boolean,
+        useV2: Boolean = false,
+        pqOneTimePrekeys: List<String> = emptyList(),
     ) {
         var retriedNonce = false
         while (true) {
@@ -9041,37 +9240,109 @@ class SynaRepository(context: Context) {
             verifyServerInfoLocked(client, current.serverUrl, info)
             val nonce = info.nonce.hexToBytes()
             val digest = bundle.sha256Bytes()
-            val signature = try {
-                id.signPrekeyUpdate(
-                    info.serverId,
-                    nonce,
-                    updateKind,
-                    digest,
-                    clearOneTimePrekey,
-                )
-            } finally {
-                nonce.wipe()
-                digest.wipe()
-            }
             try {
-                client.uploadPrekeys(
-                    bundle = bundle,
-                    token = current.token,
-                    nonceHex = info.nonce,
-                    signatureHex = signature.toHex(),
-                    updateKind = updateKind,
-                    clearOneTimePrekey = clearOneTimePrekey,
-                )
+                if (useV2) {
+                    val signature = id.signPrekeyUpdateV2(
+                        info.serverId,
+                        nonce,
+                        updateKind,
+                        digest,
+                        clearOneTimePrekey,
+                    )
+                    try {
+                        client.uploadPrekeys(
+                            bundle = bundle,
+                            token = current.token,
+                            nonceHex = info.nonce,
+                            signatureHex = signature.ed25519.toHex(),
+                            updateKind = updateKind,
+                            clearOneTimePrekey = clearOneTimePrekey,
+                            pqSignatureHex = signature.pq.toHex(),
+                            pqOneTimePrekeys = pqOneTimePrekeys.takeIf { it.isNotEmpty() },
+                        )
+                    } finally {
+                        signature.ed25519.wipe()
+                        signature.pq.wipe()
+                    }
+                } else {
+                    val signature = try {
+                        id.signPrekeyUpdate(
+                            info.serverId,
+                            nonce,
+                            updateKind,
+                            digest,
+                            clearOneTimePrekey,
+                        )
+                    } finally {
+                        // The signature bytes are handed to the request as hex.
+                    }
+                    try {
+                        client.uploadPrekeys(
+                            bundle = bundle,
+                            token = current.token,
+                            nonceHex = info.nonce,
+                            signatureHex = signature.toHex(),
+                            updateKind = updateKind,
+                            clearOneTimePrekey = clearOneTimePrekey,
+                        )
+                    } finally {
+                        signature.wipe()
+                    }
+                }
                 return
             } catch (failure: ApiException) {
                 if (failure.code != "invalid_nonce" || retriedNonce) throw failure
                 retriedNonce = true
             } finally {
-                signature.wipe()
+                nonce.wipe()
+                digest.wipe()
             }
         }
     }
 
+    /**
+     * Builds an upload-ready v2 bundle from a fresh PQ one-time prekey batch.
+     *
+     * The signed prekeys and composite identity document are reused, so the
+     * relay's SPK/PQSPK generation does not move; only the additive PQ pool
+     * grows. The new secrets are merged into the active list so an initiation
+     * that claims any of them can still be accepted.
+     */
+    private fun refillPqOneTimePrekeysToStored(
+        id: LocalIdentity,
+        prekeys: StoredPrekeys,
+        count: Int,
+    ): StoredPrekeys {
+        val bundle = prekeys.bundleV2.base64UrlBytes()
+        try {
+            val refill = id.refillPqOneTimePrekeys(
+                bundle,
+                current.serverIdHex,
+                pqOpkId(current.nextPqPrekeyId).toUInt(),
+                count.toUInt(),
+            )
+            return try {
+                prekeys.copy(
+                    bundleV2 = refill.bundle.toBase64Url(),
+                    pqOneTimePrekeys = (prekeys.pqOneTimePrekeys + refill.pqOneTimePrekeys.map {
+                        StoredPqOneTimePrekey(
+                            id = it.id.toLong(),
+                            secret = it.secret.toBase64Url(),
+                            public = it.public.toBase64Url(),
+                        )
+                    }).distinctBy { it.id },
+                )
+            } finally {
+                refill.bundle.wipe()
+                refill.pqOneTimePrekeys.forEach {
+                    it.secret.wipe()
+                    it.public.wipe()
+                }
+            }
+        } finally {
+            bundle.wipe()
+        }
+    }
     private fun startPollingLocked() {
         if (!(foreground || serviceActive || pushWakeActive) ||
             !current.onboardingComplete ||
@@ -9624,6 +9895,7 @@ class SynaRepository(context: Context) {
             acceptRekeyInitLocked(client, id, envelope, info, prekeys, blocked)
             return
         }
+        val bundleBytes = activePrekeyBundleBytes(prekeys)
         val signedSecret = prekeys.signedPrekeySecret.base64UrlBytes()
         val oneTimeSecret = if (info.usesOneTimePrekey) {
             prekeys.oneTimePrekeySecret?.base64UrlBytes()
@@ -9631,7 +9903,41 @@ class SynaRepository(context: Context) {
         } else {
             null
         }
-        if (BuildConfig.DEBUG) Log.d(TAG, "Accepting init from ${info.senderIdHex} (opk=${info.usesOneTimePrekey})")
+        val bundleIsV2 = info.suite.toInt() == SESSION_SUITE_HYBRID
+        val pqPrekeyId = info.pqPrekeyId?.toLong()
+        val usesPqOpk = pqPrekeyId != null && isPqOneTimePrekeyId(pqPrekeyId)
+        val pqSignedSecret = if (bundleIsV2) {
+            prekeys.pqSignedPrekeySecret.base64UrlBytes()
+        } else {
+            null
+        }
+        val oneTimePublic = if (info.usesOneTimePrekey) {
+            prekeys.oneTimePrekeyPublic.takeIf { it.isNotBlank() }?.base64UrlBytes()
+        } else {
+            null
+        }
+        val pqOneTimePublic = if (usesPqOpk) {
+            prekeys.pqOneTimePrekeys.firstOrNull { it.id == pqPrekeyId }?.public
+                ?.takeIf { it.isNotBlank() }
+                ?.base64UrlBytes()
+        } else {
+            null
+        }
+        val pqOneTimeSecret = if (usesPqOpk) {
+            prekeys.pqOneTimePrekeys.firstOrNull { it.id == pqPrekeyId }?.secret?.base64UrlBytes()
+                ?: throw IllegalStateException(
+                    "The PQ one-time prekey for this invitation was already used.",
+                )
+        } else {
+            null
+        }
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                TAG,
+                "Accepting init from ${info.senderIdHex} " +
+                    "(opk=${info.usesOneTimePrekey}, pqxdh=$bundleIsV2, pqOpk=$usesPqOpk)",
+            )
+        }
         val existingSession = sessions[info.senderIdHex]
         if (existingSession != null &&
             !initReplacementAllowed(existingSession.headerConfidentiality(), info.headerConfidential)
@@ -9647,22 +9953,34 @@ class SynaRepository(context: Context) {
                 if (info.headerConfidential) {
                     acceptSessionV2(
                         id,
-                        prekeys.bundle.base64UrlBytes(),
+                        bundleBytes,
                         current.serverIdHex,
                         signedSecret,
                         oneTimeSecret,
+                        oneTimePublic,
+                        pqSignedSecret,
+                        pqOneTimeSecret,
+                        pqOneTimePublic,
                         envelope,
                         nowMs().toULong(),
                         existingState,
-                        HEADER_CONFIDENTIALITY_CAPABILITY,
+                        peerCapabilitiesForSession(
+                            bundleIsV2 = bundleIsV2,
+                            headerConfidential = true,
+                            rekey = false,
+                        ),
                     )
                 } else {
                     acceptSession(
                         id,
-                        prekeys.bundle.base64UrlBytes(),
+                        bundleBytes,
                         current.serverIdHex,
                         signedSecret,
                         oneTimeSecret,
+                        oneTimePublic,
+                        pqSignedSecret,
+                        pqOneTimeSecret,
+                        pqOneTimePublic,
                         envelope,
                         nowMs().toULong(),
                         existingState,
@@ -9675,6 +9993,9 @@ class SynaRepository(context: Context) {
             sessions[info.senderIdHex] = session
             if (info.headerConfidential) {
                 current = current.copy(serverHeaderConfidentiality = true)
+            }
+            if (bundleIsV2) {
+                current = current.copy(serverPqxdh = true)
             }
             if (!blocked) {
                 val existingContact = current.contactFor(info.senderIdHex)
@@ -9703,14 +10024,25 @@ class SynaRepository(context: Context) {
                     prekeys = updated.prekeys?.copy(
                         oneTimePrekeyId = null,
                         oneTimePrekeySecret = null,
+                        oneTimePrekeyPublic = "",
                     ),
+                )
+            }
+            if (usesPqOpk) {
+                updated = updated.copy(
+                    prekeys = updated.prekeys?.let { material ->
+                        material.copy(
+                            pqOneTimePrekeys = material.pqOneTimePrekeys
+                                .filterNot { it.id == pqPrekeyId },
+                        )
+                    },
                 )
             }
             current = updated
             persistLocked()
             publishLocked()
             if (BuildConfig.DEBUG) Log.d(TAG, "Accepted init from ${info.senderIdHex}")
-            if (info.usesOneTimePrekey) {
+            if (info.usesOneTimePrekey || usesPqOpk) {
                 try {
                     ensurePrekeysLocked(client, id)
                 } catch (failure: Exception) {
@@ -9718,8 +10050,13 @@ class SynaRepository(context: Context) {
                 }
             }
         } finally {
+            bundleBytes.wipe()
             signedSecret.wipe()
             oneTimeSecret?.wipe()
+            oneTimePublic?.wipe()
+            pqSignedSecret?.wipe()
+            pqOneTimeSecret?.wipe()
+            pqOneTimePublic?.wipe()
         }
     }
 
@@ -9772,22 +10109,14 @@ class SynaRepository(context: Context) {
                 return
             }
         }
-        if (info.suite.toInt() != SESSION_SUITE_CLASSIC) {
-            // This build stores only classical prekeys, so it cannot
-            // decapsulate a suite-2 rekey. Never replace a working session
-            // with one we cannot complete.
-            error = null
-            notice = "A contact tried to refresh this chat with PQXDH, but this " +
-                "build cannot accept it yet. Existing messages stay readable."
-            publishLocked()
-            return
-        }
         if (!initReplacementAllowed(existing.headerConfidentiality(), info.headerConfidential)) {
             error = null
             notice = HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING
             publishLocked()
             return
         }
+        val bundleBytes = activePrekeyBundleBytes(prekeys)
+        val bundleIsV2 = info.suite.toInt() == SESSION_SUITE_HYBRID
         val signedSecret = prekeys.signedPrekeySecret.base64UrlBytes()
         val oneTimeSecret = if (info.usesOneTimePrekey) {
             prekeys.oneTimePrekeySecret?.base64UrlBytes()
@@ -9797,41 +10126,90 @@ class SynaRepository(context: Context) {
         } else {
             null
         }
+        val pqPrekeyId = info.pqPrekeyId?.toLong()
+        val usesPqOpk = pqPrekeyId != null && isPqOneTimePrekeyId(pqPrekeyId)
+        val pqSignedSecret = if (bundleIsV2) {
+            prekeys.pqSignedPrekeySecret.base64UrlBytes()
+        } else {
+            null
+        }
+        val oneTimePublic = if (info.usesOneTimePrekey) {
+            prekeys.oneTimePrekeyPublic.takeIf { it.isNotBlank() }?.base64UrlBytes()
+        } else {
+            null
+        }
+        val pqOneTimePublic = if (usesPqOpk) {
+            prekeys.pqOneTimePrekeys.firstOrNull { it.id == pqPrekeyId }?.public
+                ?.takeIf { it.isNotBlank() }
+                ?.base64UrlBytes()
+        } else {
+            null
+        }
+        val pqOneTimeSecret = if (usesPqOpk) {
+            prekeys.pqOneTimePrekeys.firstOrNull { it.id == pqPrekeyId }?.secret?.base64UrlBytes()
+                ?: throw IllegalStateException(
+                    "The PQ one-time prekey for this session refresh was already used.",
+                )
+        } else {
+            null
+        }
+        val capabilities = peerCapabilitiesForSession(
+            bundleIsV2 = bundleIsV2,
+            headerConfidential = info.headerConfidential,
+            rekey = true,
+        )
         val existingState = existing.stateBytes()
         try {
             val session = try {
                 if (info.headerConfidential) {
                     acceptRekeySessionV2(
                         id,
-                        prekeys.bundle.base64UrlBytes(),
+                        bundleBytes,
                         current.serverIdHex,
                         signedSecret,
                         oneTimeSecret,
+                        oneTimePublic,
+                        pqSignedSecret,
+                        pqOneTimeSecret,
+                        pqOneTimePublic,
                         envelope,
                         nowMs().toULong(),
                         existingState,
-                        "$SESSION_REKEY_CAPABILITY,$HEADER_CONFIDENTIALITY_CAPABILITY",
+                        capabilities,
                     )
                 } else {
                     acceptRekeySession(
                         id,
-                        prekeys.bundle.base64UrlBytes(),
+                        bundleBytes,
                         current.serverIdHex,
                         signedSecret,
                         oneTimeSecret,
+                        oneTimePublic,
+                        pqSignedSecret,
+                        pqOneTimeSecret,
+                        pqOneTimePublic,
                         envelope,
                         nowMs().toULong(),
                         existingState,
-                        SESSION_REKEY_CAPABILITY,
+                        capabilities,
                     )
                 }
             } finally {
                 existingState.wipe()
+                signedSecret.wipe()
+                oneTimeSecret?.wipe()
+                oneTimePublic?.wipe()
+                pqSignedSecret?.wipe()
+                pqOneTimeSecret?.wipe()
+                pqOneTimePublic?.wipe()
             }
             existing.close()
             sessions[peerIdHex] = session
             if (info.headerConfidential) {
                 current = current.copy(serverHeaderConfidentiality = true)
+            }
+            if (bundleIsV2) {
+                current = current.copy(serverPqxdh = true)
             }
             if (!blocked) {
                 val existingContact = current.contactFor(peerIdHex)
@@ -9860,7 +10238,18 @@ class SynaRepository(context: Context) {
                     prekeys = updated.prekeys?.copy(
                         oneTimePrekeyId = null,
                         oneTimePrekeySecret = null,
+                        oneTimePrekeyPublic = "",
                     ),
+                )
+            }
+            if (usesPqOpk) {
+                updated = updated.copy(
+                    prekeys = updated.prekeys?.let { material ->
+                        material.copy(
+                            pqOneTimePrekeys = material.pqOneTimePrekeys
+                                .filterNot { it.id == pqPrekeyId },
+                        )
+                    },
                 )
             }
             current = updated
@@ -9869,7 +10258,7 @@ class SynaRepository(context: Context) {
             error = null
             publishLocked()
             if (BuildConfig.DEBUG) Log.d(TAG, "Accepted rekey init from $peerIdHex")
-            if (info.usesOneTimePrekey) {
+            if (info.usesOneTimePrekey || usesPqOpk) {
                 try {
                     ensurePrekeysLocked(client, id)
                 } catch (failure: Exception) {
@@ -11496,6 +11885,7 @@ class SynaRepository(context: Context) {
                 sessionIdHex = session.sessionIdHex(),
                 state = bytes.toBase64Url(),
                 updatedAt = nowMs(),
+                suite = session.suite().toInt(),
             )
         } finally {
             bytes.wipe()
@@ -11698,20 +12088,71 @@ class SynaRepository(context: Context) {
         publishLocked()
     }
 
+    /** The bundle bytes to use for this device: v2 when published, else v1. */
+    private fun activePrekeyBundleBytes(prekeys: StoredPrekeys): ByteArray =
+        (prekeys.bundleV2.ifBlank { prekeys.bundle }).base64UrlBytes()
+
     private fun materialToStored(material: com.syna.core.PreKeyMaterial, now: Long): StoredPrekeys {
         val signed = material.signedPrekeySecret
         val oneTime = material.oneTimePrekeySecret
+        val oneTimePublic = material.oneTimePrekeyPublic
         val stored = StoredPrekeys(
             bundle = material.bundle.toBase64Url(),
             signedPrekeyId = material.signedPrekeyId.toLong(),
             signedPrekeySecret = signed.toBase64Url(),
             oneTimePrekeyId = material.oneTimePrekeyId?.toLong(),
             oneTimePrekeySecret = oneTime?.toBase64Url(),
+            oneTimePrekeyPublic = oneTimePublic?.toBase64Url().orEmpty(),
             createdAt = now,
             expiresAt = now + PREKEY_TTL_MS,
         )
         signed.wipe()
         oneTime?.wipe()
+        oneTimePublic?.wipe()
+        return stored
+    }
+
+    /**
+     * Converts freshly generated v2 material into the at-rest record.
+     *
+     * The v1 [StoredPrekeys.bundle] stays empty: a device that published v2 is
+     * never silently served or re-uploaded as v1. Every secret buffer is wiped
+     * after the base64url copies are made.
+     */
+    private fun materialV2ToStored(material: PreKeyMaterialV2, now: Long): StoredPrekeys {
+        val signed = material.signedPrekeySecret
+        val oneTime = material.oneTimePrekeySecret
+        val oneTimePublic = material.oneTimePrekeyPublic
+        val pqSigned = material.pqSignedPrekeySecret
+        val stored = StoredPrekeys(
+            bundle = "",
+            signedPrekeyId = material.signedPrekeyId.toLong(),
+            signedPrekeySecret = signed.toBase64Url(),
+            oneTimePrekeyId = material.oneTimePrekeyId?.toLong(),
+            oneTimePrekeySecret = oneTime?.toBase64Url(),
+            oneTimePrekeyPublic = oneTimePublic?.toBase64Url().orEmpty(),
+            createdAt = now,
+            expiresAt = now + PREKEY_TTL_MS,
+            bundleV2 = material.bundle.toBase64Url(),
+            pqSignedPrekeyId = material.pqSignedPrekeyId.toLong(),
+            pqSignedPrekeySecret = pqSigned.toBase64Url(),
+            pqOneTimePrekeys = material.pqOneTimePrekeys.map {
+                StoredPqOneTimePrekey(
+                    id = it.id.toLong(),
+                    secret = it.secret.toBase64Url(),
+                    public = it.public.toBase64Url(),
+                )
+            },
+        )
+        material.bundle.wipe()
+        signed.wipe()
+        oneTime?.wipe()
+        oneTimePublic?.wipe()
+        pqSigned.wipe()
+        material.pqOneTimePrekeys.forEach {
+            it.secret.wipe()
+            it.public.wipe()
+        }
         return stored
     }
 
@@ -11977,7 +12418,6 @@ class SynaRepository(context: Context) {
     private companion object {
         const val TAG = "SynaRepo"
         const val PREKEY_TTL_MS = 90L * 24 * 60 * 60 * 1000
-        const val PREKEY_REFRESH_WINDOW_MS = 7L * 24 * 60 * 60 * 1000
         const val TOKEN_REFRESH_WINDOW_MS = 60L * 1000
         const val POLL_INTERVAL_MS = 2_500L
         const val BACKGROUND_POLL_INTERVAL_MS = 10_000L

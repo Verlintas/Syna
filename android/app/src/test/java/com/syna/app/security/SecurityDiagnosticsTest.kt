@@ -75,4 +75,14 @@ class SecurityDiagnosticsTest {
         // The line is about the relay identity, not the message payload.
         assertFalse(pq.contains("messages"))
     }
+
+    @Test
+    fun summaryReportsTheLiveSessionSuite() {
+        val classical = SecurityDiagnosticsUi(sessionSuites = listOf(1)).summary()
+        assertTrue(classical.contains("session: classic"))
+        assertFalse(classical.contains("PQXDH"))
+
+        val pq = SecurityDiagnosticsUi(sessionSuites = listOf(1, 2)).summary()
+        assertTrue(pq.contains("session: PQXDH (suite 2)"))
+    }
 }

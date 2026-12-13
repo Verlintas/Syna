@@ -37,6 +37,12 @@ data class SecurityDiagnosticsUi(
      * Null means "no relay configured", so the row stays silent.
      */
     val relayPqSigned: Boolean? = null,
+    /**
+     * Envelope suites of the live 1:1 sessions (1 classic, 2 PQXDH). A suite-2
+     * session means the handshake used ML-KEM-768; it says nothing about
+     * post-quantum forward secrecy after establishment.
+     */
+    val sessionSuites: List<Int> = emptyList(),
 ) {
     val hardwareBacked: Boolean get() = keySecurityLevel.hardwareBacked
 
@@ -58,6 +64,10 @@ data class SecurityDiagnosticsUi(
         relayPqSigned?.let { signed ->
             append(if (signed) " · relay identity: PQ-signed" else " · relay identity: classical only")
         }
+        if (sessionSuites.isNotEmpty()) {
+            append(" · session: ")
+            append(if (sessionSuites.any { it == 2 }) "PQXDH (suite 2)" else "classic")
+        }
     }
 }
 
@@ -73,6 +83,7 @@ object SecurityDiagnostics {
         attachmentLevel: KeySecurityLevel? = null,
         localIndexBlindIndexed: Boolean = false,
         relayPqSigned: Boolean? = null,
+        sessionSuites: List<Int> = emptyList(),
     ): SecurityDiagnosticsUi {
         val levels = stateKeyLevels.toMutableList()
         attachmentLevel?.let(levels::add)
@@ -90,6 +101,7 @@ object SecurityDiagnostics {
             patchBelowFloor = posture.patchBelowFloor,
             localIndexBlindIndexed = localIndexBlindIndexed,
             relayPqSigned = relayPqSigned,
+            sessionSuites = sessionSuites,
         )
     }
 
