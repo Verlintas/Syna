@@ -166,10 +166,33 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   downgrade test.
 - [ ] **PQ-06 MLS PQ ciphersuite pilot.** Keep production on
   `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. Pilot
-  `MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519` (draft-08 code point
-  0x0010) only after identity v2; OpenMLS 0.10.x provisional code points are
-  **not stable** and 0.10 rc PQ group state may not survive upgrades. Wait for
-  RFC/final release before default; do not ship rc code points to users.
+  `MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519` (code point **0x004F**,
+  upstream "TBD1, provisional" — an earlier note here said 0x0010, which is
+  not an OpenMLS code point) only after identity v2; OpenMLS 0.10.x
+  provisional code points are **not stable** and 0.10 rc PQ group state may
+  not survive upgrades. Wait for RFC/final release before default; do not
+  ship rc code points to users.
+  Spike 2026-12-14 (openmls 0.10.0-rc.1/rc.2): **not shippable**, three hard
+  blockers. (1) 0.10.0-rc.x declares MSRV 1.94.0, so the pinned 1.91.0
+  toolchain refuses the build; the MSRV is a declared gate, not a language
+  requirement — on rustc 1.100.1 `syna-core` compiles and passes all 23 MLS
+  tests unchanged, including with `CIPHERSUITE` flipped to 0x004F. (2) 0.9.2
+  and 0.10.0-rc.x cannot coexist in one lockfile
+  (`openmls_serialization_helpers` `^0.1.0` vs `^0.1.1-rc.1`, both `0.1.x`),
+  so a feature-flagged dual-provider build is impossible. (3) The full
+  workspace does not resolve: `openmls_sqlite_storage` needs `rusqlite ^0.41`
+  (`libsqlite3-sys` 0.39) while `syna-server` pins `rusqlite 0.43`
+  (`libsqlite3-sys` 0.40), and both link native `sqlite3`. Measured on the
+  spike: 2/10/100-member commit 699/3,098/29,034 B → 5,440/30,357/273,144 B
+  (7.9–9.8×), Welcome 803/3,687/34,049 B → 5,447/30,086/268,657 B, 100-member
+  commit 6.15 ms → 18.28 ms and 99 joins 273.9 ms → 387.8 ms, application
+  messages unchanged at 150 B, stored state 110,200 B → 600,170 B at 100
+  members with `MLS_STATE_VERSION` still 2. Cross-suite rejection holds in
+  both directions and a feature-off build cannot decode 0x004F
+  (`UnknownValue(79)`). Upstream risk: [openmls#2282](https://github.com/openmls/openmls/issues/2282)
+  changed PQ `DeriveKeyPair` in this line, so a pilot group created now can be
+  stranded by the fix; X-Wing is still `draft-06`. Details and retry
+  conditions: [security/mls-pq-pilot.md](security/mls-pq-pilot.md).
   Acceptance: 2/10/100-member commit/Welcome size+latency, restart/persistence,
   cross-suite rejection, downgrade test, second-implementation interop if
   available.

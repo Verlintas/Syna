@@ -611,7 +611,7 @@ EXTERNAL_BLOCKERS: dict[str, str] = {
     "TST-11": "Requires real StrongBox/TEE hardware and forced key invalidation on a device.",
     "TST-03": "Requires running old v0.1.0/v0.1.1 binaries against the current tree; emulator-only today.",
     "PQ-07": "A true KEM ratchet (SPQR-style) is future protocol work; rekeying only bounds the window.",
-    "PQ-06": "MLS PQ ciphersuites are still a draft with provisional code points; pilot only.",
+    "PQ-06": "MLS PQ ciphersuites are still a draft with provisional code points; the 2026-12-14 spike is blocked on OpenMLS 0.10's MSRV 1.94.0 and on 0.9.2/0.10 coexistence (docs/security/mls-pq-pilot.md).",
     "MET-09": "Research: hiding the group roster needs anonymous credentials or per-member fan-out.",
     "MET-10": "Research: IP unlinkability needs an OHTTP gateway or Tor; opt-in only.",
 }

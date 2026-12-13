@@ -456,7 +456,7 @@ collapse them into a "post-quantum" claim.
 | --- | --- | --- | --- |
 | TLS transport | Hybrid `X25519MLKEM768` key exchange preferred, with classical `X25519` fallback. Relay `rustls 0.23.48`; Android bundles Conscrypt 2.10.0 and offers the hybrid group. | `PQ-08`/`SUP-13` closed 2026-12-11; future work is hybrid-required policy and middlebox detection. | Hybrid key exchange only, not PQ authentication or E2EE. |
 | E2EE payload (1:1) | X3DH-style X25519 handshake and double ratchet; Ed25519 identity. PQXDH (suite 2) is capability-gated and off by default. | `PQ-02` (PQXDH with ML-KEM-768 prekeys), `PQ-04` (dual Ed25519 + ML-DSA-65 identity), `PQ-07` (bounded session lifetime and explicit rekey; a true KEM ratchet remains future work). | No PQ claim, no PQ forward-secrecy claim. |
-| Groups (MLS) | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | `PQ-06` pilot of `MLS_128_MLKEM768X25519_...` after identity v2; provisional code points are not stable. | No PQ group claim. |
+| Groups (MLS) | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | `PQ-06` pilot of `MLS_128_MLKEM768X25519_...` (code point `0x004F`) after identity v2; provisional code points are not stable, and the 2026-12-14 spike is blocked on the OpenMLS 0.10 MSRV and dependency coexistence ([mls-pq-pilot](security/mls-pq-pilot.md)). | No PQ group claim. |
 
 **PQXDH is establishment-only.** Even after `PQ-02`, the first X25519 root
 ratchet replaces the PQ-derived secret; a future quantum adversary could derive

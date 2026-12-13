@@ -27,6 +27,16 @@ Syna identity, admission, and multi-server model.
 ## 3. Ciphersuite and state
 
 - `MLS_128_DHKEMX25519_AES128GCM_SHA256_ED25519`.
+- The PQ pilot (`MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519`, code
+  point `0x004F`) is a feasibility spike only and is not compiled into any
+  shipped build: the workspace toolchain (1.91.0) is below the OpenMLS 0.10
+  MSRV (1.94.0), 0.9.2 and 0.10.0-rc.x cannot share a lockfile, and the
+  provisional code point is not stable. Measurements, blockers, and retry
+  conditions are in [security/mls-pq-pilot.md](security/mls-pq-pilot.md).
+- A group's ciphersuite is fixed for its lifetime, so moving a group to the PQ
+  suite is a new group, not an in-place update. Snapshots stay
+  `MLS_STATE_VERSION` 2 because the suite lives in the MLS group context, not
+  in Syna's CBOR wrapper.
 - Ratchet tree is carried in the Welcome (`use_ratchet_tree_extension(true)`),
   so a joiner needs only the Welcome blob.
 - Sender ratchet configuration: bounded out-of-order tolerance and forward

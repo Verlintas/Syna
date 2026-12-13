@@ -37,7 +37,7 @@ mode), never a silent default.
 | 1 | `pqxdh` | PQXDH-style 1:1 handshake (suite 2) | core spike; relay: yes (v2 prekey storage/serving); Android not wired |
 | 2 | `pq-signatures` | ML-DSA-65 composite identity signatures | core: yes (identity v2, dual-signed prekeys/profile/hello); relay: yes (v2 profile/hello and dual-signed updates, capability-gated); FFI/Android: verify both and store v2 by default, publish v1 until switched; device QR fetch: not yet |
 | 3 | `group-checkpoint` | signed group consistency checkpoints | relay: yes; client: yes |
-| 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no |
+| 4 | `mls-pq` | MLS PQ ciphersuites (experimental) | no — feasibility spike only, see [mls-pq-pilot.md](mls-pq-pilot.md) |
 | 5 | `header-confidentiality` | recipient-encrypted envelope headers | no |
 | 6 | `tls-exporter` | peer derives/verifies the RFC 9266 `tls-exporter` channel binding | relay: yes, only when it terminates TLS itself; client: yes by default (Rust transport) whenever the relay advertises it; OkHttp keeps the fingerprint binding for relays that do not |
 | 7 | `session-rekey` | peer accepts the authenticated 1:1 rekey marker (PQ-07) | core: yes; FFI/Android: classic rekey wired end to end (suite-2 path exposed and tested, not reachable until PQ prekey storage); relay: not needed (prekey store, not a session endpoint) |
