@@ -5257,6 +5257,8 @@ mod tests {
             .find(|item| item.id == first_pq_opk)
             .map(|item| item.public.clone())
             .expect("inline PQ-OPK public record");
+        let pq_one_time_secret_for_replay = pq_one_time_secret.clone();
+        let pq_one_time_public_for_replay = pq_one_time_public.clone();
         let bob_session = accept_session(
             bob.clone(),
             material.bundle.clone(),
@@ -5282,6 +5284,24 @@ mod tests {
             bob_session.decrypt(envelope).unwrap(),
             b"pqxdh round trip".to_vec()
         );
+
+        // Replaying the init against the established suite-2 session is
+        // idempotently refused, not accepted as a replacement.
+        let replay = accept_session(
+            bob.clone(),
+            material.bundle.clone(),
+            server.clone(),
+            material.signed_prekey_secret.clone(),
+            material.one_time_prekey_secret.clone(),
+            None,
+            Some(material.pq_signed_prekey_secret.clone()),
+            Some(pq_one_time_secret_for_replay),
+            Some(pq_one_time_public_for_replay),
+            initiation.envelope(),
+            NOW + 1,
+            Some(bob_session.state_bytes().unwrap()),
+        );
+        assert!(matches!(replay, Err(FfiError::InitReplay)));
 
         // The dual-signed v2 update transcript covers both signatures.
         let digest = syna_core::crypto::sha256(&material.bundle);
