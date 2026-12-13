@@ -690,7 +690,21 @@ impl Session {
         now_ms: u64,
         expires_at: u64,
     ) -> Result<EnvelopeV2, SessionError> {
-        self.prepare_encrypt_envelope_v2(payload, now_ms, expires_at)
+        self.encrypt_kind_envelope_v2(EnvelopeType::Ratchet, payload, now_ms, expires_at)
+    }
+
+    /// Encrypts a payload of `kind` into a header-confidential [`EnvelopeV2`].
+    ///
+    /// Receipts and typing notifications use the same sealed routing prefix as
+    /// text, so their headers stay opaque to the relay too.
+    pub fn encrypt_kind_envelope_v2(
+        &mut self,
+        kind: EnvelopeType,
+        payload: &[u8],
+        now_ms: u64,
+        expires_at: u64,
+    ) -> Result<EnvelopeV2, SessionError> {
+        self.prepare_encrypt_kind_envelope_v2(kind, payload, now_ms, expires_at)
             .map(PendingEncryptionV2::into_envelope)
     }
 
@@ -703,16 +717,28 @@ impl Session {
         now_ms: u64,
         expires_at: u64,
     ) -> Result<PendingEncryptionV2, SessionError> {
+        self.prepare_encrypt_kind_envelope_v2(EnvelopeType::Ratchet, payload, now_ms, expires_at)
+    }
+
+    /// Header-confidential variant of [`Session::prepare_encrypt_kind`].
+    pub fn prepare_encrypt_kind_envelope_v2(
+        &mut self,
+        kind: EnvelopeType,
+        payload: &[u8],
+        now_ms: u64,
+        expires_at: u64,
+    ) -> Result<PendingEncryptionV2, SessionError> {
+        if !matches!(
+            kind,
+            EnvelopeType::Ratchet | EnvelopeType::Receipt | EnvelopeType::Typing
+        ) {
+            return Err(SessionError::InvalidHandshake);
+        }
         let peer_dh = self
             .peer_dh_public
             .ok_or(SessionError::EnvelopeVersionMismatch)?;
-        let prepared = self.prepare_encrypt_checked(
-            EnvelopeType::Ratchet,
-            payload,
-            now_ms,
-            None,
-            Some((peer_dh, expires_at)),
-        )?;
+        let prepared =
+            self.prepare_encrypt_checked(kind, payload, now_ms, None, Some((peer_dh, expires_at)))?;
         let envelope = prepared
             .sealed
             .ok_or(SessionError::EnvelopeVersionMismatch)?;
@@ -2174,6 +2200,179 @@ pub fn accept_envelope_v2(
             &inner,
             server_id,
             now_ms,
+        )?,
+        _ => return Err(SessionError::SuiteMismatch),
+    };
+    let handshake = inner
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    let peer_doc = IdentityDoc::from_bytes(&handshake.identity_doc)?;
+    peer_doc.verify()?;
+    session.header_confidentiality = true;
+    session.peer_dh_public = Some(peer_doc.dh_public);
+    Ok(session)
+}
+
+/// Accepts a header-confidential SESSION_INIT that replaces an existing session.
+///
+/// This is the v2 counterpart of [`accept_replacing`] for a peer that lost its
+/// ratchet state and sent a fresh init. The replay and freshness rules are the
+/// same; only classic suite-1 inits are replaceable here, matching the v1 path.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_envelope_v2_replacing(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    initiation: &EnvelopeV2,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    allow_reset: bool,
+    peer_capabilities: Capabilities,
+) -> Result<Session, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        return Err(SessionError::HeaderConfidentialityNotNegotiated);
+    }
+    if !existing.header_confidentiality {
+        return Err(SessionError::EnvelopeVersionMismatch);
+    }
+    let header = initiation.open(identity)?;
+    if header.suite != SUITE_CLASSIC {
+        return Err(SessionError::SuiteMismatch);
+    }
+    let inner = Envelope {
+        header,
+        ciphertext: initiation.ciphertext.clone(),
+        signature: None,
+    };
+    let mut session = accept_replacing(
+        identity,
+        identity_doc,
+        signed_prekey,
+        one_time_prekey,
+        &inner,
+        server_id,
+        now_ms,
+        existing,
+        allow_reset,
+    )?;
+    let handshake = inner
+        .header
+        .handshake
+        .as_ref()
+        .ok_or(SessionError::InvalidHandshake)?;
+    let peer_doc = IdentityDoc::from_bytes(&handshake.identity_doc)?;
+    peer_doc.verify()?;
+    session.header_confidentiality = true;
+    session.peer_dh_public = Some(peer_doc.dh_public);
+    Ok(session)
+}
+
+/// Initiates an explicit header-confidential rekey (envelope v2, MET-13).
+///
+/// A v2 session must rekey to another v2 session: the replacement init is
+/// sealed to the peer's identity DH key. A missing `header-confidentiality`
+/// capability, or a v1 existing session, fails closed instead of downgrading.
+#[allow(clippy::too_many_arguments)]
+pub fn initiate_rekey_envelope_v2(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    bundle: &PreKeyBundle,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    peer_capabilities: Capabilities,
+    existing: &Session,
+    expires_at: u64,
+) -> Result<InitiationV2, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        return Err(SessionError::HeaderConfidentialityNotNegotiated);
+    }
+    if !existing.header_confidentiality {
+        return Err(SessionError::EnvelopeVersionMismatch);
+    }
+    let mut initiation = initiate_rekey(
+        identity,
+        identity_doc,
+        bundle,
+        server_id,
+        now_ms,
+        peer_capabilities,
+        existing,
+    )?;
+    let peer_doc = bundle.verify(server_id, now_ms)?;
+    initiation.session.header_confidentiality = true;
+    initiation.session.peer_dh_public = Some(peer_doc.dh_public);
+    let envelope = EnvelopeV2::seal(
+        &initiation.envelope.header,
+        &peer_doc.dh_public,
+        initiation.envelope.ciphertext,
+        expires_at,
+    )?;
+    Ok(InitiationV2 {
+        session: initiation.session,
+        envelope,
+    })
+}
+
+/// Accepts a header-confidential rekey SESSION_INIT and replaces `existing`.
+///
+/// The authenticated rekey marker, `session-rekey`, and
+/// `header-confidentiality` are all required. A v1 existing session never
+/// accepts a v2 rekey through this path; that would change the wire layout
+/// without a visible decision.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_rekey_envelope_v2(
+    identity: &Identity,
+    identity_doc: &IdentityDoc,
+    signed_prekey: &SignedPreKeyRecord,
+    one_time_prekey: Option<&OneTimePreKeyRecord>,
+    pq_signed_prekey: Option<&PqSignedPreKeyRecord>,
+    pq_one_time_prekey: Option<&PqOneTimePreKeyRecord>,
+    initiation: &EnvelopeV2,
+    server_id: &[u8; 16],
+    now_ms: u64,
+    existing: &Session,
+    peer_capabilities: Capabilities,
+) -> Result<Session, SessionError> {
+    if !peer_capabilities.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        return Err(SessionError::HeaderConfidentialityNotNegotiated);
+    }
+    if !existing.header_confidentiality {
+        return Err(SessionError::EnvelopeVersionMismatch);
+    }
+    let header = initiation.open(identity)?;
+    let inner = Envelope {
+        header,
+        ciphertext: initiation.ciphertext.clone(),
+        signature: None,
+    };
+    let mut session = match inner.header.suite {
+        SUITE_CLASSIC => accept_rekey(
+            identity,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            &inner,
+            server_id,
+            now_ms,
+            existing,
+            peer_capabilities,
+        )?,
+        SUITE_HYBRID => accept_rekey_pqxdh(
+            identity,
+            identity_doc,
+            signed_prekey,
+            one_time_prekey,
+            pq_signed_prekey.ok_or(SessionError::PreKey(PreKeyError::MissingPqPreKey))?,
+            pq_one_time_prekey,
+            &inner,
+            server_id,
+            now_ms,
+            existing,
+            peer_capabilities,
         )?,
         _ => return Err(SessionError::SuiteMismatch),
     };

@@ -726,6 +726,35 @@ impl EnvelopeV2 {
         Ok(header)
     }
 
+    /// Validates the relay-visible part of untrusted v2 envelope bytes.
+    ///
+    /// The relay needs the recipient mailbox, message id, size class, and
+    /// expiry hint to route and account for a message. This decodes only the
+    /// outer framing and the routing prefix, checks that the declared size
+    /// class matches the ciphertext length, and **never opens or parses the
+    /// sealed header**. Callers that store the envelope MUST store the original
+    /// bytes, not a re-encoding.
+    pub fn relay_routing(bytes: &[u8]) -> Result<Routing, EnvelopeError> {
+        let value = cbor::decode(bytes)?;
+        cbor::require_allowed_keys(&value, &[1, 2, 3])?;
+        let routing = Routing::from_value(
+            cbor::get(&value, 1).ok_or(EnvelopeError::Cbor(CborError::MissingField))?,
+        )?;
+        let wrapped = WrappedHeader::from_value(
+            cbor::get(&value, 2).ok_or(EnvelopeError::Cbor(CborError::MissingField))?,
+        )?;
+        let ciphertext = cbor::require_bytes(&value, 3)?.to_vec();
+        // The framing check is structural only. The sealed header stays opaque:
+        // no key is derived and no header field is decoded here.
+        Self {
+            routing,
+            wrapped,
+            ciphertext,
+        }
+        .validate_wire()?;
+        Ok(routing)
+    }
+
     /// Encodes the envelope as canonical CBOR.
     pub fn to_bytes(&self) -> Result<Vec<u8>, EnvelopeError> {
         Ok(cbor::encode(&self.to_value()?)?)
@@ -776,6 +805,34 @@ impl EnvelopeV2 {
             return Err(EnvelopeError::InvalidField);
         }
         Ok(())
+    }
+}
+
+/// Outer wire layout of an untrusted envelope.
+///
+/// Both encodings are envelope version 1 on the inner header; only the outer
+/// framing differs. A relay or client uses this to pick the correct parser
+/// without guessing or falling back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvelopeWireVersion {
+    /// Plaintext header (the default).
+    V1,
+    /// Recipient-wrapped header ([`EnvelopeV2`], MET-13).
+    V2,
+}
+
+/// Detects the outer wire layout without authenticating or decrypting anything.
+///
+/// The discriminator is field 2: a byte string is the v1 ciphertext, a map is
+/// the v2 wrapped header. Anything else is rejected rather than treated as a
+/// default version.
+pub fn envelope_wire_version(bytes: &[u8]) -> Result<EnvelopeWireVersion, EnvelopeError> {
+    let value = cbor::decode(bytes)?;
+    cbor::require_allowed_keys(&value, &[1, 2, 3])?;
+    match cbor::get(&value, 2) {
+        Some(Value::Bytes(_)) => Ok(EnvelopeWireVersion::V1),
+        Some(Value::Map(_)) => Ok(EnvelopeWireVersion::V2),
+        _ => Err(EnvelopeError::InvalidField),
     }
 }
 
@@ -1201,5 +1258,76 @@ mod tests {
             EnvelopeV2::from_value(&envelope.to_value().unwrap()),
             Err(EnvelopeError::SizeClassMismatch)
         ));
+    }
+
+    #[test]
+    fn wire_version_detection_is_structural() {
+        let (recipient, header) = v2_header();
+        let v2 = EnvelopeV2::seal(
+            &header,
+            &recipient.dh_public(),
+            vec![0xcc; 512],
+            1_700_000_000_000,
+        )
+        .unwrap();
+        let v2_bytes = v2.to_bytes().unwrap();
+        assert_eq!(
+            envelope_wire_version(&v2_bytes).unwrap(),
+            EnvelopeWireVersion::V2
+        );
+        let v1_bytes = Envelope {
+            header,
+            ciphertext: vec![0xcc; 512],
+            signature: None,
+        }
+        .to_bytes()
+        .unwrap();
+        assert_eq!(
+            envelope_wire_version(&v1_bytes).unwrap(),
+            EnvelopeWireVersion::V1
+        );
+        assert!(envelope_wire_version(b"not cbor").is_err());
+    }
+
+    #[test]
+    fn relay_routing_reads_only_the_prefix_and_size_class() {
+        let (recipient, header) = v2_header();
+        let envelope = EnvelopeV2::seal(
+            &header,
+            &recipient.dh_public(),
+            vec![0xcc; 1_024],
+            1_700_000_060_000,
+        )
+        .unwrap();
+        let bytes = envelope.to_bytes().unwrap();
+        let routing = EnvelopeV2::relay_routing(&bytes).unwrap();
+        assert_eq!(routing, envelope.routing);
+        assert_eq!(routing.mailbox, header.recipient);
+        assert_eq!(routing.message_id, header.message_id);
+        assert_eq!(routing.size_class, 1_024);
+
+        // A lying size class is rejected before the relay stores the bytes.
+        let mut changed = envelope.clone();
+        changed.routing.size_class = 2_048;
+        let changed_bytes = changed.to_bytes().unwrap();
+        assert!(matches!(
+            EnvelopeV2::relay_routing(&changed_bytes),
+            Err(EnvelopeError::SizeClassMismatch)
+        ));
+
+        // The relay path never needs the recipient's private key; the sealed
+        // header is not parsed. Garbage in the wrapped blob is still a
+        // structural error, not a silent success.
+        let mut value = cbor::decode(&bytes).unwrap();
+        let Value::Map(entries) = &mut value else {
+            panic!("expected map");
+        };
+        entries
+            .iter_mut()
+            .find(|(key, _)| cbor::integer(key) == Some(2))
+            .expect("wrapped field")
+            .1 = Value::Null;
+        let broken = cbor::encode(&value).unwrap();
+        assert!(EnvelopeV2::relay_routing(&broken).is_err());
     }
 }
