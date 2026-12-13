@@ -53,7 +53,7 @@ import org.junit.runner.RunWith
  * docs/transport.md.
  */
 @RunWith(AndroidJUnit4::class)
-@Pq08DeviceProbe
+@DeviceProbe
 class Pq08TlsProbeInstrumentedTest {
     private val arguments = InstrumentationRegistry.getArguments()
     private val serverUrl = arguments.getString("pq08ServerUrl")

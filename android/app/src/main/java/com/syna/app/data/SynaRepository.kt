@@ -64,7 +64,6 @@ import com.syna.core.signOwnerTransfer
 import com.syna.core.verifyGroupState
 import com.syna.core.verifyGroupLeaveUpdate
 import com.syna.core.verifyIdentityDocV2
-import com.syna.core.verifyServerHelloV2
 import com.syna.core.verifyServerProfileV2
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -11443,20 +11442,11 @@ class SynaRepository(context: Context) {
             info.capabilities,
             previouslyUpgraded = sameServer && current.serverPqSignatures,
         )
-        if (decision.requirePqSignatures && (info.pqServerPub == null || info.pqHelloSig == null)) {
-            throw IllegalStateException(
-                "The relay offered PQ signatures but sent a v1 hello.",
-            )
-        }
-        val upgraded = verifyServerHelloV2(
-            serverPub = info.serverPub.hexToBytes(),
-            serverId = info.serverId.hexToBytes(),
-            nonce = info.nonce.hexToBytes(),
-            tlsFingerprintHex = actualFingerprint,
-            challengeHex = clientChallengeHex.orEmpty(),
-            pqServerPub = info.pqServerPub?.hexToBytes() ?: ByteArray(0),
+        val upgraded = verifyRelayHelloCore(
+            info = info,
+            actualFingerprint = actualFingerprint,
             signature = signature,
-            pqSignature = info.pqHelloSig?.hexToBytes() ?: ByteArray(0),
+            clientChallengeHex = clientChallengeHex,
             requirePqSignatures = decision.requirePqSignatures,
         )
         if (trackSticky && sameServer) {

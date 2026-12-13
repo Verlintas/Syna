@@ -26,6 +26,16 @@
 > emulator negotiated `X25519MLKEM768` for both a raw socket and OkHttp. TLS 1.3
 > and certificate pinning still pass. PQ-08 is `verified`. Method, raw handshake
 > lines, and the fallback caveat: §3.1.
+>
+> **PQ-05 device-measurement note (2026-12-13).** The shipped Android client
+> offered `pq-signatures`, received the relay's dual-signed v2 `GET /v1/server`
+> hello, and verified both Ed25519 and ML-DSA-65 signatures through
+> `verifyRelayHelloCore` on the API 30 emulator against the deployed relay
+> identity. A v1 answer to the offering client, a tampered PQ signature, a
+> changed PQ key, a changed server key, and a changed TLS fingerprint were all
+> refused; the setup link carried no PQ material and the client fetched and
+> verified the hello after parsing it. PQ-05 is `verified`. Method and raw
+> lines: §4.
 
 # Transport Security Baseline
 
@@ -264,6 +274,81 @@ client that does not offer the capability receives the v1 response unchanged.
   The TLS pin is a second, independent layer: recomputing `server_id` and the
   fingerprint from `server_pub` still rejects a changed key under an unchanged
   pin.
+
+### Device measurement (API 30, 2026-12-13)
+
+Method:
+
+- Relay: debug `syna-server` from this tree on a byte-copy of the deployed data
+  root (`SYNA_DATA_ROOT=/tmp/pq05-relay-data`, copied from `/tmp/syna-test` so
+  the deployed tree stays untouched), `SYNA_TLS=1 SYNA_BIND=127.0.0.1:9450`. The
+  copy keeps the deployed server identity: `Server ID
+  3ac0bb710c1844c61a3ed829f5f68796`, `TLS fingerprint b33cf569…`.
+- Device: emulator `test30`, Android 11 (API 30), arm64; debug APK
+  (`com.syna.app.glass`).
+- Probe: `Pq05ServerHelloProbeInstrumentedTest`, run with
+  `scripts/android-pq05-probe.sh https://10.0.2.2:9450 <pin> v2 emulator-5556`.
+  It calls `verifyRelayHelloCore`, the function `SynaRepository.verifyRelayHello`
+  uses, and never verifies a signature itself.
+- Downgrade case: `scripts/pq05-hello-tap.py --mode strip` terminates TLS with
+  the relay's own certificate and key (so the pin still matches) and removes
+  `pq_server_pub`/`pq_hello_sig` from `GET /v1/server`; the probe then runs with
+  `pq05Expect v1` against `https://10.0.2.2:9451`.
+
+Observed v2 hello and the verification result:
+
+```
+SERVER_INFO server_id=3ac0bb710c1844c61a3ed829f5f68796 fingerprint=42f56ba63f2f1bf89c4b89e27c26b598 capabilities=pq-tls,pqxdh,pq-signatures,group-checkpoint,tls-exporter tls_fingerprint=b33cf569a072a5a35e2f51911e30ddc0f121272cf41152e938a8a9570cbceed4 pq_server_pub_hex=3904 pq_hello_sig_hex=6618 hello_sig_hex=128
+VERIFY_OK upgraded=true ed25519=ok ml_dsa_65=ok
+IDENTITY_BINDING_OK server_pub derives server_id and fingerprint
+```
+
+`pq_server_pub_hex=3904` and `pq_hello_sig_hex=6618` are hex lengths: the
+1952-byte ML-DSA-65 key and the 3309-byte signature.
+
+Negative cases on the device, all fail closed:
+
+```
+DOWNGRADE_REJECTED v1 hello after promotion -> IllegalStateException: The relay offered PQ signatures but sent a v1 hello.
+TAMPERED_PQ_SIGNATURE_REJECTED tampered pq_hello_sig -> Protocol: reason=ML-DSA-65 signature verification failed
+CHANGED_PQ_KEY_REJECTED changed pq_server_pub -> Protocol: reason=signature verification failed
+CHANGED_TLS_FINGERPRINT_REJECTED changed TLS fingerprint -> Protocol: reason=signature verification failed
+CHANGED_SERVER_KEY_REJECTED changed server_pub -> IllegalStateException: The server's signed identity fields do not match its public key.
+V1_TO_V2_CLIENT_REJECTED v1 hello to an offering client -> IllegalStateException: The relay offered PQ signatures but sent a v1 hello.
+```
+
+The last line is the tap run: the stripped response still carried the v1
+`hello_sig` (128 hex) and the relay's own `capabilities` list, and the client
+refused it because it offered `pq-signatures`. A `--mode passthrough` run
+through the same tap verified `upgraded=true`, so the refusal is caused by the
+removed fields, not by the proxy.
+
+Setup-link path (PQ-04 QR budget, fetch-after-scan):
+
+```
+SETUP_LINK length=141 link=syna://setup?url=https%3A%2F%2F10.0.2.2%3A9450&code=…&mode=setup&fp=b33cf569…
+SETUP_LINK_FETCH_OK link_bytes=141 fetched_pq_server_pub_hex=3904 fetched_pq_hello_sig_hex=6618
+```
+
+The probe builds the link with the app's `buildSetupLink`, asserts its query is
+exactly `url`, `code`, `mode`, `fp`, that it contains neither `server_pub` nor
+any PQ field, and that it stays under 512 bytes; then it parses the link with
+`parseSetupLink`, pins `fp`, fetches `GET /v1/server`, and verifies the
+dual-signed hello. The PQ material is fetched after the scan and is never
+carried by the link.
+
+What this proves and what it does not:
+
+- **Proved on the device:** the shipped client offers `pq-signatures`, the relay
+  answers with a dual-signed v2 hello, both signatures verify through the app's
+  Rust FFI path, `server_pub` re-derives the declared `server_id` and
+  fingerprint under the unchanged pin, and every downgrade/tamper variant above
+  is refused.
+- **Not proved:** the TLS certificate signature is still classical (ECDSA
+  P-256), and the E2EE payload keeps its own PQXDH schedule. This is
+  server-identity hardening, not post-quantum confidentiality. The negative
+  cases are locally modified copies of a genuine response plus one
+  TLS-terminating test proxy; no real hostile relay was deployed.
 
 ## 5. Authentication and tokens
 

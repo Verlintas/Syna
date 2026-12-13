@@ -280,11 +280,12 @@ android {
         versionCode = synaVersionCode
         versionName = synaVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // The PQ-08 probe needs a running relay and a pin, so the ordinary
-        // instrumented suite excludes it; scripts/android-pq08-probe.sh invokes
-        // it directly with `am instrument -e class`, which bypasses this.
+        // The PQ-08 and PQ-05 probes need a running relay and a pin, so the
+        // ordinary instrumented suite excludes them; scripts/android-pq08-probe.sh
+        // and scripts/android-pq05-probe.sh invoke one directly with
+        // `am instrument -e class`, which bypasses this.
         testInstrumentationRunnerArguments["notAnnotation"] =
-            "com.syna.app.data.Pq08DeviceProbe"
+            "com.syna.app.data.DeviceProbe"
     }
 
     compileOptions {
