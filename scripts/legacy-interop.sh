@@ -38,8 +38,12 @@ fi
 
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/syna-legacy-interop.XXXXXX")"
 PIDS=()
+TREES=""
 
 cleanup() {
+  for dir in $TREES; do
+    git -C "$ROOT" worktree remove --force "$dir" >/dev/null 2>&1 || true
+  done
   for pid in "${PIDS[@]:-}"; do
     if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
@@ -152,6 +156,7 @@ run_direction() {
 note "building relays and harnesses"
 V010="$(tag_worktree v0.1.0)"
 V011="$(tag_worktree v0.1.1)"
+TREES="$V010 $V011"
 (cd "$V010" && cargo build --locked -p syna-server $BUILD_ARG)
 (cd "$V011" && cargo build --locked -p syna-server $BUILD_ARG)
 (cd "$ROOT" && cargo build --locked -p syna-server $BUILD_ARG)

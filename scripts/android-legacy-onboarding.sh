@@ -21,10 +21,14 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/syna-legacy-android.XXXXXX")"
 RELAY_PID=""
+TREE=""
 cleanup() {
   if [ -n "$RELAY_PID" ] && kill -0 "$RELAY_PID" 2>/dev/null; then
     kill "$RELAY_PID" 2>/dev/null || true
     wait "$RELAY_PID" 2>/dev/null || true
+  fi
+  if [ -n "$TREE" ]; then
+    git -C "$ROOT" worktree remove --force "$TREE" >/dev/null 2>&1 || true
   fi
   rm -rf "$BASE"
 }
