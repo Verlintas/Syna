@@ -33,6 +33,12 @@ because they are listed here.
 | [security/release-readiness.md](security/release-readiness.md) | Generated release view: gate readiness, every open blocker with its reason, and the exact verification commands. |
 | [security/capabilities.md](security/capabilities.md) | Crypto-suite and capability registry: suite ids, negotiation rules, rollout checklist, and what a capability claim does not prove. |
 | [security/envelope-header-confidentiality.md](security/envelope-header-confidentiality.md) | MET-13 design: why the sender is visible today, three options, recommended recipient-wrapped header format, downgrade protection, and migration. |
+| [security/interop-matrix.md](security/interop-matrix.md) | TST-03: tagged v0.1.0/v0.1.1 relay binaries and APK onboarding, what is pinned in-process, and the remaining manual gaps. |
+| [security/crash-dump-audit.md](security/crash-dump-audit.md) | PRO-03: crash/log/backtrace audit, process-kill recovery evidence, and the residual memory-dump risk. |
+| [security/mls-pq-pilot.md](security/mls-pq-pilot.md) | PQ-06: OpenMLS PQ ciphersuite feasibility, measured sizes/latency, and the MSRV/lockfile blockers. |
+| [security/traffic-analysis.md](security/traffic-analysis.md) | MET-05/MET-12: padding buckets, send jitter, measured residual size/timing leakage, and the capture plan. |
+| [security/key-transparency.md](security/key-transparency.md) | MET-11/PRO-06: identity pins, signed checkpoints, safety numbers, and why v1 has no transparency log. |
+| [security/release-key-custody.md](security/release-key-custody.md) | SUP-05: signing-key custody, HSM/offline-token plan, and the unsigned fallback. |
 | [security/backup-recipients.md](security/backup-recipients.md) | BKP-07 design: public-key (HPKE) sealed backups, suite ids, key custody, migration, and acceptance. |
 | [security/sealed-sender.md](security/sealed-sender.md) | MET-07 decision: what the relay sees, Signal-style vs blind-credential designs, prerequisites, and why v1 keeps the current model. |
 | [adr/0005-transport-ownership.md](adr/0005-transport-ownership.md) | SRV-01 migration: why OkHttp cannot produce an RFC 9266 exporter, the Rust-transport options, staged rollout, rollback, and acceptance. |
