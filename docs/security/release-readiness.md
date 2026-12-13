@@ -16,7 +16,7 @@ what command proves the rest?** It is internal evidence, not an audit.
 | G3 — Transport and server identity | yes | 12/12 | 0 |
 | G4 — Android endpoint hardening | yes | 11/11 | 0 |
 | G5 — Metadata and traffic-analysis privacy | no | 6/13 | 7 |
-| G6 — Protocol and key lifecycle | no | 12/22 | 10 |
+| G6 — Protocol and key lifecycle | no | 13/22 | 9 |
 | G7 — Assurance, testing, and operations | no | 18/21 | 3 |
 
 ## Blockers
@@ -26,7 +26,6 @@ what command proves the rest?** It is internal evidence, not an audit.
 | MET-03 | P1 | implemented | Remove sender linkage from relay indexes | Remaining for verified: a v1 1:1 envelope body still carries the sender-bearing plaintext header. MET-13 now stores negotiated v2 envelopes opaquely, but v1 remains the default wire layout, so a full dump can still map a v1 envelope row to its sender. |
 | MET-05 | P1 | implemented | Padding and batching parity for 1:1 and MLS | Remaining for verified: an on-device battery delta (<2%/day) and a real-device latency measurement. Lift is size-only: no cover traffic, so message count, sender/recipient set, ciphertext bucket, and coarse timing remain observable. |
 | MET-08 | P1 | implemented | Group/profile metadata minimization | Remaining for verified: the unencrypted signed GroupMembership still needs a plaintext groups.name/avatar_id mirror because GET /v1/groups and invite redemption return the current name to wire-compatible clients; the mirror has no index, is never logged, an... |
-| PRO-03 | P1 | in-progress | Key deletion and zeroization | Remaining: a crash-dump/backtrace audit of the Android client and a process-kill recovery test harness, so the control stays in-progress. |
 | PRO-07 | P1 | implemented | RNG and all-zero checks | Remaining for verified: no hardware or OS attestation for a CSPRNG that silently returns zeros without an error, so detection is limited to getrandom errors and the test-only hook. |
 | SUP-05 | P1 | implemented | Release key protection | Requires an HSM/offline token and split custody; the plan and checker exist, the hardware does not. |
 | SUP-06 | P1 | implemented | Platform signing | Requires an Apple Developer ID and a Windows code-signing certificate; unsigned status is documented. |

@@ -151,6 +151,29 @@ check "security status surface exists" \
 check "security diagnostics row exists" \
     "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt" 'Encryption'
 
+# PRO-03 crash-dump hygiene. No crash reporter or app-level uploader, no
+# secret-looking value interpolated into an Android log, and the process-kill
+# recovery harness exists.
+refute "no Crashlytics dependency" "android/app/build.gradle.kts" 'crashlytics'
+refute "no Sentry dependency" "android/app/build.gradle.kts" 'io\.sentry|sentry-'
+refute "no ACRA dependency" "android/app/build.gradle.kts" 'org\.acra|acra'
+refute "no Bugsnag dependency" "android/app/build.gradle.kts" 'bugsnag'
+refute "no app-level uncaught-exception uploader" \
+    "android/app/src/main/java" 'setDefaultUncaughtExceptionHandler'
+refute "release manifest never sets debuggable" "$main" 'android:debuggable'
+secret_logs=$(grep -RnE 'Log\.[dviwe]\(' android/app/src/main/java |
+    grep -iE 'token|secret|password|passphrase|signingSeed|dhSecret|messageKey|plaintext' || true)
+if [[ -n "$secret_logs" ]]; then
+    printf 'FAIL secret-looking value in an Android log: %s\n' "$secret_logs"
+    fail=1
+else
+    printf 'ok   no secret-looking value in an Android log\n'
+fi
+check "process-kill recovery harness exists" \
+    "android/app/src/androidTest/java/com/syna/app/data/EncryptedStateDatabaseProcessKillInstrumentedTest.kt" 'SIGKILL'
+check "crash-dump audit is recorded" \
+    "docs/security/crash-dump-audit.md" 'Residual risk'
+
 if [[ "$fail" -ne 0 ]]; then
     printf '\nAndroid hardening checks failed.\n'
     exit 1

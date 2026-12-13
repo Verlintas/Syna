@@ -717,11 +717,11 @@ waiver_expires = ""
 [[controls]]
 id = "PRO-03"
 phase = "P1"
-status = "in-progress"
+status = "verified"
 owner = "protocol agent"
-evidence = ["core/src/session.rs", "ffi/src/lib.rs", "core/src/crypto.rs", "docs/security-upgrade-checklist.md"]
-tests = ["cargo test --locked -p syna-ffi --lib secret_ffi_records_redact_debug_output", "cargo test --locked -p syna-core --lib crypto::tests::x25519_rejects_low_order_and_zero_public_keys"]
-notes = "Concrete fixes landed: used message keys/nonces and replaced chains are zeroized before being dropped, the session-state Drop wipes root/chain/skipped keys, the derived sk copy used for root folding is now Zeroizing, and the FFI IdentitySecrets/PreKeyMaterial records redact secrets in Debug. Remaining: a crash-dump/backtrace audit of the Android client and a process-kill recovery test harness, so the control stays in-progress."
+evidence = ["core/src/session.rs", "ffi/src/lib.rs", "core/src/crypto.rs", "docs/security-upgrade-checklist.md", "docs/security/crash-dump-audit.md", "scripts/check-android-hardening.sh", "android/app/src/androidTest/java/com/syna/app/data/EncryptedStateDatabaseProcessKillInstrumentedTest.kt", "core/tests/secret_hygiene.rs"]
+tests = ["cargo test --locked -p syna-ffi --lib secret_ffi_records_redact_debug_output", "cargo test --locked -p syna-core --lib crypto::tests::x25519_rejects_low_order_and_zero_public_keys", "cargo test --locked -p syna-core --test secret_hygiene", "cargo test --locked -p syna-core --test session_resilience", "./scripts/check-android-hardening.sh", "cd android && ./gradlew --no-daemon :app:connectedDebugAndroidTest"]
+notes = "Crash-dump and backtrace audit recorded in docs/security/crash-dump-audit.md: no third-party crash reporter, no app-level uncaught-exception handler, release never debuggable, no secret-looking value in an Android Log call, FFI records redact Debug, panic/error strings do not interpolate secrets, and EncryptedStateDatabaseProcessKillInstrumentedTest SIGKILLs a separate writer after a partial save and proves last-good recovery. scripts/check-android-hardening.sh enforces the static checks. Used message keys, replaced chains, skipped keys, and session state are zeroized on normalize/eviction/Drop paths (session_resilience tests cover the deletion semantics; secret_hygiene covers Debug/error leakage). Residual risk: OS tombstones, swap, root, and freed SQLite pages can still hold live or deleted material; memory locking is PRO-08, not this control."
 waiver_reason = ""
 waiver_expires = ""
 
