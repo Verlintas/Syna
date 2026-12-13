@@ -636,6 +636,13 @@ at rest**, and **traffic shape**—not key substitution.
   ratchet reset, crash/restart, forged headers.
 - [ ] **TST-03 Interop matrix.** Old/new client/relay combinations, downgrade
   attempts, capability negotiation, PQ/classical pairs.
+  Landed: `scripts/legacy-interop.sh` builds the real v0.1.0/v0.1.1 relay
+  binaries and a client from the tagged core, then runs setup/auth/invite/
+  prekeys/SESSION_INIT/ratchet/ack/reply/mailbox isolation in both directions;
+  `scripts/android-legacy-onboarding.sh` runs the shipped APK's repository
+  against the same tagged relays on the API 30 emulator. Remaining: the tagged
+  APK's own UI/group wake-up, PQ/classical pairs (TST-04/PQ-08), and the
+  user-visible backup-manifest/ownership-transfer difference.
 - [ ] **TST-04 PQ KATs.** Hybrid handshake, signatures, prekeys, TLS group
   negotiation, RNG failure.
 - [ ] **TST-05 Metadata leakage tests.** Scan DB/logs/network for peer IDs,
