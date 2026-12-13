@@ -102,6 +102,31 @@ jobs:
       - name: Decoder robustness gate
         run: ./scripts/check-decoder-robustness.sh
 
+  # TST-03: run the real v0.1.0/v0.1.1 relay binaries and a client compiled
+  # from the tagged core in both directions. fetch-depth: 0 is required because
+  # the script creates worktrees from the release tags.
+  legacy-interop:
+    name: Legacy binary interop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository and tags
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" \
+            --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+
+      - name: Run legacy binary interop
+        env:
+          SYNA_INTEROP_PROFILE: debug
+        run: ./scripts/legacy-interop.sh
+
   # SUP-01 and SUP-08: a required dependency-audit job. It fails the build on
   # any advisory outside docs/security/advisory-exceptions.toml (which is
   # dated and expiring), on unmaintained crates, and on a license/source/bans

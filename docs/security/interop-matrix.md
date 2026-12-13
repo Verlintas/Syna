@@ -26,20 +26,46 @@ when a legacy and a v0.1.2+ side are mixed. Adding a release to
 `compatibility.toml` without adding it to the coverage lists in
 `core/tests/interop.rs` fails `every_supported_or_partial_release_pair_is_named_by_a_test`.
 
+## Actual legacy binaries (automated)
+
+`scripts/legacy-interop.sh` builds the **real relay binaries** from the
+`v0.1.0` and `v0.1.1` tags and a **real client executable** from the tagged
+`core` crate (`scripts/legacy/interop_harness.rs`), then runs the v1 flow
+against a live relay: setup, auth, invite, bundle fetch, SESSION_INIT, ratchet
+text, fetch, accept/decrypt, ack, reply, and mailbox isolation. The second
+bundle fetch is also asserted to be SPK-only.
+
+It runs four directions:
+
+| Client core | Relay binary |
+| --- | --- |
+| `v0.1.0` | current tree |
+| current tree | `v0.1.0` |
+| `v0.1.0` | `v0.1.1` |
+| current tree | `v0.1.1` |
+
+A passing run prints one line per direction, for example:
+
+```
+LEGACY_INTEROP_OK server=335b33b1... fingerprint=ca7ad433... session=1c8ee476... init_seq=1 reply_seq=1
+```
+
+This closes the "old relay and old client source" half of the manual gap: the
+tagged relay binaries accept and serve the current v1 client, and the tagged
+core client completes the full v1 exchange against the current relay. The
+harness is not the old APK, so it does not prove the old Android UI, group
+wake-up, or profile-refresh behaviour.
+
 ## Manual gap
 
-The following combinations cannot be exercised honestly in-process on this
-branch, so they are **not** claimed by TST-03 yet:
+The following combinations are not claimed by TST-03 yet:
 
-- **Actual v0.1.0/v0.1.1 binaries.** The legacy client is simulated by the one
-  code path that differs at the boundary: an SPK-only initiation that does not
-  bind responder identity DH5. Running the old APK/relay binaries, including
-  their prekey/profile refresh and group-wakeup behaviour, is a manual release
-  check.
-- **Android client ↔ relay pairs.** The Rust suite exercises the relay and core
-  library. The client's own pin/rotation/identity-binding logic is covered by
-  JVM tests (`ServerIdentityBindingTest`, `TlsPinRotationTest`) but not by a
-  real device talking to an old relay.
+- **The old Android APK UI.** The legacy client above is compiled from the
+  tagged `core`; onboarding screens, setup-link scanning, background refresh,
+  and group wake-up in the APK are a manual release check.
+- **Android client ↔ old relay on a device.** The Rust suite and the harness
+  exercise the relay and core library, but not the current APK's pin/rotation
+  and identity-binding path on a device against an old relay.
 - **PQ/classical pairs.** Hybrid TLS capability advertisement is covered by
   `server/tests/hardening.rs`; a PQXDH/MLS PQ handshake between old and new
   clients belongs to TST-04/PQ-08 and is not part of this matrix.

@@ -700,6 +700,7 @@ def render_readiness(checklist: dict[str, dict[str, str]], entries: list[dict[st
         "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --locked --workspace",
         "cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug",
         "./scripts/restore-drill.sh",
+        "./scripts/legacy-interop.sh",
         "./scripts/check-decoder-robustness.sh",
         "./scripts/check-systemd-hardening.sh",
         "./scripts/check-provenance.sh",
