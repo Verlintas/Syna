@@ -163,3 +163,35 @@ still `false`.
   can lie about them, and only the protocol transcript (suite inside the
   signature) makes a lie detectable in the cases where that matters.
 - It does not implement any algorithm. It records what exists.
+
+
+## Dual-stack matrix and sunset (PQ-10)
+
+A pair uses PQ only where **both** sides negotiated it. The matrix the client
+and relay must follow:
+
+| Client | Relay | Result |
+| --- | --- | --- |
+| v1 (no capability) | any | Classical: fingerprint binding, v1 envelopes, v1 identity/prekeys. The UI says "relay identity: classical only". |
+| PQ-capable, relay advertises only TLS hybrid | old relay | Classical E2EE: hybrid protects the transport key exchange only. Not a PQ message claim. |
+| PQ-capable | advertises `pq-signatures` | v2 server hello/profile dual-signed; client is sticky (a later v1 artifact is a downgrade). |
+| PQ-capable | advertises `pqxdh` + v2 bundle | Suite 2 1:1 session; rekey stays suite 2. |
+| PQ-capable | advertises `header-confidentiality` | Envelope v2 (wrapped header) when both sides enable it. |
+| PQ-capable | advertises `tls-exporter` | Rust transport with a per-connection exporter. |
+
+Rules:
+
+- **Never claim PQ message protection for a pair that negotiated classical
+  only.** Hybrid TLS protects the handshake, not the E2EE payload; PQXDH
+  protects establishment, not a PQ ratchet.
+- **Minimum supported client:** the current release keeps v1 clients working.
+  The capability-based switch means an old client sees the old behaviour
+  without a version gate. A future release that makes v2 the default must bump
+  the minimum client version in [compatibility.toml](../compatibility.toml) and
+  document the sunset.
+- **Sunset proposal:** after two releases with v2 as the default, refuse v1 for
+  new sessions while keeping read support for one further release. No date is
+  set until v2 is the default; do not pre-announce one.
+- **Downgrade:** a client that accepted a v2 artifact is sticky. A relay that
+  stops advertising a capability is visible as a downgrade and must be surfaced,
+  not silently followed.

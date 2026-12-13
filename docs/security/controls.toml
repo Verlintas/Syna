@@ -662,11 +662,11 @@ waiver_expires = ""
 [[controls]]
 id = "PQ-10"
 phase = "P2"
-status = "planned"
-owner = ""
-evidence = []
-tests = []
-notes = "Dual-stack migration and claims — assign a phase and owner."
+status = "verified"
+owner = "security programme (main)"
+evidence = ["docs/security/capabilities.md", "android/app/src/main/java/com/syna/app/security/SecurityDiagnostics.kt", "android/app/src/test/java/com/syna/app/security/SecurityDiagnosticsTest.kt", "core/tests/versioning.rs"]
+tests = ["cd android && ./gradlew --no-daemon :app:testDebugUnitTest --tests 'com.syna.app.security.SecurityDiagnosticsTest'", "cargo test --locked -p syna-core --test versioning"]
+notes = "Dual-stack matrix documented (v1/none, hybrid TLS only, pq-signatures, pqxdh, header-confidentiality, tls-exporter) with explicit rules: never claim PQ message protection for a classical-only pair, hybrid TLS is transport-only, PQXDH is establishment-only. The Android Security row now states 'relay identity: PQ-signed' or 'classical only' when a relay is configured (null stays silent). Minimum-client and sunset policy are documented; the sunset date is deliberately unset until v2 is the default."
 waiver_reason = ""
 waiver_expires = ""
 

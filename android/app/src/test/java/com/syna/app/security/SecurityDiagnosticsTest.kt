@@ -63,4 +63,16 @@ class SecurityDiagnosticsTest {
         )
         assertTrue(migrated.summary().contains("local index: blind-indexed"))
     }
+
+    @Test
+    fun summaryStatesWhetherTheRelayIdentityIsPqSigned() {
+        val classical = SecurityDiagnosticsUi(relayPqSigned = false).summary()
+        assertTrue(classical.contains("relay identity: classical only"))
+        assertFalse(classical.contains("PQ-signed"))
+
+        val pq = SecurityDiagnosticsUi(relayPqSigned = true).summary()
+        assertTrue(pq.contains("relay identity: PQ-signed"))
+        // The line is about the relay identity, not the message payload.
+        assertFalse(pq.contains("messages"))
+    }
 }

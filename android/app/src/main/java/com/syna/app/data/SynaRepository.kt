@@ -139,6 +139,7 @@ class SynaRepository(context: Context) {
             attachmentLevel = localAttachments.keySecurityLevel()
                 .takeIf { it != com.syna.app.security.KeySecurityLevel.UNKNOWN },
             localIndexBlindIndexed = store.localMetadataIndexBlindIndexed(),
+            relayPqSigned = current.serverPqSignatures,
         )
     }.getOrDefault(com.syna.app.security.SecurityDiagnosticsUi())
 

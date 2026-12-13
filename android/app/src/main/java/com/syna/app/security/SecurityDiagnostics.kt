@@ -30,6 +30,13 @@ data class SecurityDiagnosticsUi(
      * database or an incomplete migration.
      */
     val localIndexBlindIndexed: Boolean = false,
+    /**
+     * True when this relay's identity/hello is dual-signed (PQ-05). False means
+     * the relay is classical-only. It says nothing about the E2EE payload or the
+     * session suite; the summary must not imply post-quantum message protection.
+     * Null means "no relay configured", so the row stays silent.
+     */
+    val relayPqSigned: Boolean? = null,
 ) {
     val hardwareBacked: Boolean get() = keySecurityLevel.hardwareBacked
 
@@ -48,6 +55,9 @@ data class SecurityDiagnosticsUi(
         }
         if (patchBelowFloor) append(" · old security patch")
         if (localIndexBlindIndexed) append(" · local index: blind-indexed")
+        relayPqSigned?.let { signed ->
+            append(if (signed) " · relay identity: PQ-signed" else " · relay identity: classical only")
+        }
     }
 }
 
@@ -62,6 +72,7 @@ object SecurityDiagnostics {
         stateKeyLevels: Collection<KeySecurityLevel>,
         attachmentLevel: KeySecurityLevel? = null,
         localIndexBlindIndexed: Boolean = false,
+        relayPqSigned: Boolean? = null,
     ): SecurityDiagnosticsUi {
         val levels = stateKeyLevels.toMutableList()
         attachmentLevel?.let(levels::add)
@@ -78,6 +89,7 @@ object SecurityDiagnostics {
             securityPatch = android.os.Build.VERSION.SECURITY_PATCH.orEmpty(),
             patchBelowFloor = posture.patchBelowFloor,
             localIndexBlindIndexed = localIndexBlindIndexed,
+            relayPqSigned = relayPqSigned,
         )
     }
 
