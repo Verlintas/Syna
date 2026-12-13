@@ -33,6 +33,7 @@ because they are listed here.
 | [security/release-readiness.md](security/release-readiness.md) | Generated release view: gate readiness, every open blocker with its reason, and the exact verification commands. |
 | [security/capabilities.md](security/capabilities.md) | Crypto-suite and capability registry: suite ids, negotiation rules, rollout checklist, and what a capability claim does not prove. |
 | [security/envelope-header-confidentiality.md](security/envelope-header-confidentiality.md) | MET-13 design: why the sender is visible today, three options, recommended recipient-wrapped header format, downgrade protection, and migration. |
+| [security/pq04-device-proof.md](security/pq04-device-proof.md) | PQ-04 device proof: QR Syna ID to dual-signed v2 bundle fetch and a header-confidential suite-2 message accepted by a host v2 peer. |
 | [security/interop-matrix.md](security/interop-matrix.md) | TST-03: tagged v0.1.0/v0.1.1 relay binaries and APK onboarding, what is pinned in-process, and the remaining manual gaps. |
 | [security/crash-dump-audit.md](security/crash-dump-audit.md) | PRO-03: crash/log/backtrace audit, process-kill recovery evidence, and the residual memory-dump risk. |
 | [security/mls-pq-pilot.md](security/mls-pq-pilot.md) | PQ-06: OpenMLS PQ ciphersuite feasibility, measured sizes/latency, and the MSRV/lockfile blockers. |

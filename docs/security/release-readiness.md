@@ -16,7 +16,7 @@ what command proves the rest?** It is internal evidence, not an audit.
 | G3 — Transport and server identity | yes | 12/12 | 0 |
 | G4 — Android endpoint hardening | yes | 11/11 | 0 |
 | G5 — Metadata and traffic-analysis privacy | no | 6/13 | 7 |
-| G6 — Protocol and key lifecycle | no | 13/22 | 9 |
+| G6 — Protocol and key lifecycle | no | 14/22 | 8 |
 | G7 — Assurance, testing, and operations | no | 18/21 | 3 |
 
 ## Blockers
@@ -37,7 +37,6 @@ what command proves the rest?** It is internal evidence, not an audit.
 | MET-13 | P2 | implemented | Recipient-encrypted envelope headers | Remaining for verified: multi-device per-device wrapping is unimplemented, and the MET-05/MET-12 size table has not been captured on a real device and relay. Header wrapping also has no forward secrecy because it uses the long-term identity DH key; that is... |
 | PQ-02 | P2 | implemented | PQXDH 1:1 handshake (X25519 + ML-KEM-768) | Remaining before verified: a real-device size/performance budget (PQ-09) and a PQ ratchet (PQ-07). PQXDH alone is not PQ forward secrecy. |
 | PQ-03 | P2 | implemented | PQ prekeys and server ordering | Remaining before verified: a live rollback drill on real data and a recorded device-level upload/fetch proof against a deployed relay; the automated suite covers the storage, claim, expiry, quota, deletion, serving, and downgrade invariants. |
-| PQ-04 | P2 | implemented | PQ identity and signatures (Ed25519 + ML-DSA-65) | Remaining before verified: a device-level QR/setup-link fetch test (scan a v2 identity on a real device and fetch/verify the dual-signed document). |
 | PQ-06 | P2 | planned | MLS PQ ciphersuite pilot | MLS PQ ciphersuites are still a draft with provisional code points; the 2026-12-14 spike is blocked on OpenMLS 0.10's MSRV 1.94.0 and on 0.9.2/0.10 coexistence (docs/security/mls-pq-pilot.md). |
 | PQ-09 | P2 | implemented | Performance and size budget | Remaining: on-device battery and low-end-device latency measurement for the PQ handshake. |
 | PRO-06 | P2 | implemented | Key transparency / identity continuity | Remaining for verified: Android contact storage and blocking warning UI wiring, and an end-to-end profile/prekey fetch-and-update test on a device. |
