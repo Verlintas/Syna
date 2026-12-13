@@ -29,7 +29,7 @@ PAGES = {
         "what is not protected",
         "unaudited",
         "post-quantum",
-        "backups are plaintext",
+        "backups encrypted",
     ),
     "docs/security/claims-policy.md": (
         "what may be claimed",

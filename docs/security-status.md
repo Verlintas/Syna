@@ -4,7 +4,7 @@
 security audit. Do not use it for sensitive communications yet. This page is the
 honest one-page answer to "what does Syna protect, and what does it not?".
 
-Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
+Last reviewed: 2026-12-14 · client 0.1.7 / relay 0.1.6.
 
 ## At a glance
 
@@ -12,10 +12,10 @@ Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
 | --- | --- |
 | Are messages encrypted end to end? | Yes. Messages and attachments are encrypted on the device; the relay stores ciphertext. |
 | Can the relay read message content? | No. It can read the metadata listed below. |
-| Does the relay hide who talks to whom? | No: the relay sees sender and recipient, group membership, timing, sizes, and IPs. |
+| Does the relay hide who talks to whom? | Not by default. A negotiated envelope v2 hides the sender-bearing 1:1 header, but the relay still sees the recipient mailbox, group membership, timing, sizes, and IPs; v1 remains the default. |
 | Is there an external audit? | No. Internal reviews and tests are not an external audit. |
-| Are backups encrypted? | Not by default. Server backups are plaintext file trees; encrypt them before moving them off-host. |
-| Is there post-quantum protection? | No. Not for transport, not for message content. |
+| Are backups encrypted? | Yes by default: a passphrase archive (Argon2id + AES-256-GCM) or a recipient-sealed archive. A plaintext tree requires an explicit opt-out and prints a warning. |
+| Is there post-quantum protection? | Partial and negotiated, not the default: the protocol supports hybrid TLS, PQXDH v2 1:1 establishment, ML-DSA-65 relay identity, and PQ prekeys. A pair only gets them when both sides negotiate them, and the current Android client does not yet publish v2 prekeys, so Android pairs stay classical-only until PQ-02/PQ-03/PQ-04 land. There is no PQ ratchet. |
 | Is there account recovery or multi-device? | No. Losing the device loses the identity. |
 
 ## What is protected
@@ -29,9 +29,14 @@ Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
 - **Group membership changes** are signed by the acting owner/admin and are
   verified by clients. A malicious relay cannot silently invent membership.
 - **Local state** (message rows, attachment cache) is encrypted at rest with
-  Android Keystore-backed keys. Android backup and device transfer are disabled.
+  Android Keystore-backed keys. Chat-list previews use a blind index, so the
+  index itself does not store searchable plaintext. Android backup and device
+  transfer are disabled.
 - **Server identity** is pinned: the client checks the signed server identity
   and fingerprint before authenticating, and a changed identity is rejected.
+  When both sides negotiate PQ signatures, the hello and profile are dual-signed
+  with Ed25519 and ML-DSA-65; a relay that offers the capability cannot fall
+  back to a v1 document.
 - **The relay cannot forge messages.** Content integrity comes from the
   end-to-end protocol, not from trusting the relay.
 - **Deletion is best effort on the device.** Disappearing messages and group burn
@@ -39,10 +44,13 @@ Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
 
 ## What is not protected
 
-- **Metadata.** The relay sees sender and recipient IDs, group IDs and epochs,
-  membership, display names, group names, avatars, server profile, attachment
-  blob IDs, timing, sizes, and IPs. The network sees TLS endpoints and traffic
-  shape. There is no sealed sender, mixnet, or cover traffic.
+- **Metadata.** By default the relay sees sender and recipient IDs, group IDs
+  and epochs, membership, display names, group names, avatars, server profile,
+  attachment blob IDs, timing, sizes, and IPs. A negotiated v2 envelope hides
+  the sender-bearing 1:1 header from the relay, and the relay stores v2 bytes
+  opaquely, but v1 remains the default and the recipient mailbox, group
+  fan-out, timing, sizes, and IPs remain visible. There is no mixnet or cover
+  traffic.
 - **Endpoint compromise.** Malware, root, an unlocked device, a malicious
   accessibility service, screenshots, notification previews, and clipboard
   readers can see plaintext. Keystore limits key extraction, not key use.
@@ -51,9 +59,14 @@ Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
 - **Metadata hiding in groups.** MLS groups fan out through the relay, so the
   relay sees the roster and each fan-out copy. Full membership hiding is not
   implemented.
-- **Post-quantum adversaries.** A recorded session could be decrypted by a future
-  quantum computer. TLS hybrid key exchange, PQXDH, PQ identity, and a PQ
-  ratchet are all post-v1 work and are **not** present.
+- **Post-quantum adversaries.** TLS hybrid key exchange, PQXDH v2 1:1
+  establishment, ML-DSA-65 relay identity, and PQ prekeys protect the stages
+  that negotiate them. The current Android client does not yet publish v2
+  prekeys, so an Android pair stays classical-only until PQ-02/PQ-03/PQ-04
+  land. There is no post-quantum ratchet: a recorded classical-only session,
+  or a session whose later compromise exposes classical ratchet state, is not
+  covered against a future quantum computer. A v1 peer or relay gets
+  classical-only protection, and the Security row says so.
 - **TLS channel binding.** The shipped client authenticates with a
   per-connection RFC 9266 exporter by default when the relay advertises
   `tls-exporter`; the relay recomputes and verifies it on the connection that
@@ -67,9 +80,11 @@ Last reviewed: 2026-12-10 · client 0.1.7 / relay 0.1.6.
 - **Compromised or malicious server operator.** They can withhold, delay, or
   partition messages, and they see all of the metadata above. They still cannot
   forge message content or identity signatures without client keys.
-- **Server backups and host root.** Backups are plaintext and include the server
-  identity and TLS keys; a host root can read ciphertext, metadata, and the audit
-  log.
+- **Server backups and host root.** A backup contains the server identity seed,
+  TLS private key, bearer-token digests, ciphertext, and metadata. It is sealed
+  by default, so an off-host archive needs the passphrase or recipient private
+  key; a host root during a backup run can still read the live database, the
+  running relay, and the passphrase/key file.
 - **Deletion and old media.** Deleting a message or account removes rows and
   unlinks files; it does not securely overwrite freed pages, the WAL, filesystem
   snapshots, or backups.
@@ -83,22 +98,32 @@ The full list with acceptance criteria is the
 [threat model](threat-model.md). The most user-relevant gaps today:
 
 1. No external audit and no Apple notarization.
-2. No encryption for server backups by default.
-3. TLS channel binding uses a per-connection RFC 9266 exporter by default when
+2. The post-quantum work is negotiated, not the default: a v1 peer or relay gets
+   classical-only protection, and there is no post-quantum ratchet.
+3. Envelope v2 (recipient-wrapped header) is capability-gated and v1 is still
+   the default, so the relay can link a v1 envelope to its sender. Group
+   membership and fan-out remain visible to the relay.
+4. Key transparency ships as identity pins, signed checkpoints, and safety
+   numbers, not as an append-only public log. A relay that serves a consistent
+   split view is limited by out-of-band comparison, not by a global log.
+5. TLS channel binding uses a per-connection RFC 9266 exporter by default when
    the relay advertises `tls-exporter`; a relay that does not keeps the
    certificate-fingerprint fallback. The relay verifies the exporter on every
    authenticated request.
-4. One-time prekeys are best-effort, not an atomic pool.
-5. No post-quantum protection anywhere.
-6. Local message index stores peer/group IDs and timestamps in clear.
-7. Keystore security level is not surfaced and keys are not auth-bound.
-8. No key transparency, sealed sender, or traffic-analysis resistance.
+6. Classical one-time prekeys are best-effort; the PQ prekey pool uses an
+   atomic claim. A relay can still exhaust or withhold prekey material.
+7. Keystore security level and device posture are surfaced in Settings, but
+   keys are not auth-bound and no attestation is verified.
+8. Padding and a uniform send delay reduce size and timing leakage; there is no
+   cover traffic, so count, recipients, bucket, and coarse timing remain
+   observable.
 
 ## What you should do
 
 - Run your own relay, or use one run by someone you trust with metadata.
 - Compare safety numbers out of band for high-value contacts.
-- Encrypt server backups yourself before moving them off-host.
+- Keep the backup passphrase or recipient private key off the relay host, and
+  do not use the plaintext opt-out unless you have another control.
 - Keep the device locked and patched, and do not use a rooted device.
 - Treat the current release as test software, not as a security product.
 
