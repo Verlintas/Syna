@@ -34,7 +34,7 @@ what command proves the rest?** It is internal evidence, not an audit.
 | TST-08 | P1 | implemented | Device matrix | Requires real TEE and StrongBox devices, and real legacy-install migration. |
 | TST-11 | P1 | implemented | TEE failure-class matrix | Requires real StrongBox/TEE hardware and forced key invalidation on a device. |
 | MET-07 | P2 | in-progress | Sealed sender (opt-in, contacts-only) | Remaining: implement the opt-in contacts-only design after MET-03/MET-13, abuse controls, and a default-off toggle exist. |
-| MET-09 | P2 | planned | Group membership hiding (research) | Research: hiding the group roster needs anonymous credentials or per-member fan-out. |
+| MET-09 | P2 | planned | Group membership hiding (research) | Research: hiding the group roster needs blind-signature credentials or per-member fan-out. |
 | MET-13 | P2 | implemented | Recipient-encrypted envelope headers | Remaining for verified: multi-device per-device wrapping is unimplemented, and the MET-05/MET-12 size table has not been captured on a real device and relay. Header wrapping also has no forward secrecy because it uses the long-term identity DH key; that is... |
 | PQ-02 | P2 | implemented | PQXDH 1:1 handshake (X25519 + ML-KEM-768) | Remaining before verified: FFI/Android wiring, a real-device size/performance budget (PQ-09), and a PQ ratchet (PQ-07). PQXDH alone is not PQ forward secrecy. |
 | PQ-03 | P2 | implemented | PQ prekeys and server ordering | Remaining before verified: an end-to-end v2 upload/fetch from the Android/FFI client against a deployed relay and a live rollback drill on real data; the automated suite covers the storage, claim, expiry, quota, deletion, serving, and downgrade invariants. |
@@ -84,7 +84,7 @@ cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:a
 - **TST-03**: Requires running old v0.1.0/v0.1.1 binaries against the current tree; emulator-only today.
 - **PQ-07**: A true KEM ratchet (SPQR-style) is future protocol work; rekeying only bounds the window.
 - **PQ-06**: MLS PQ ciphersuites are still a draft with provisional code points; the 2026-12-14 spike is blocked on OpenMLS 0.10's MSRV 1.94.0 and on 0.9.2/0.10 coexistence (docs/security/mls-pq-pilot.md).
-- **MET-09**: Research: hiding the group roster needs anonymous credentials or per-member fan-out.
+- **MET-09**: Research: hiding the group roster needs blind-signature credentials or per-member fan-out.
 - **MET-10**: Research: IP unlinkability needs an OHTTP gateway or Tor; opt-in only.
 
 ## What this page does not claim

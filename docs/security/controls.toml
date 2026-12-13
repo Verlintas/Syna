@@ -402,7 +402,7 @@ status = "planned"
 owner = ""
 evidence = []
 tests = []
-notes = "Group membership hiding (research) — assign a phase and owner. Research: hiding the roster needs anonymous credentials or per-member fan-out; tracked for P3."
+notes = "Group membership hiding (research) — assign a phase and owner. Research: hiding the roster needs blind-signature credentials or per-member fan-out; tracked for P3."
 waiver_reason = ""
 waiver_expires = ""
 
