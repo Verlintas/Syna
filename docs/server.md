@@ -229,6 +229,23 @@ read the new schema because the raw columns and counter table are gone. A
 legacy row whose sender cannot be parsed keeps an empty tag, so it remains
 fetchable but cannot match a retry from that sender.
 
+**Envelope header confidentiality (MET-13).** When both sides negotiate the
+`header-confidentiality` capability, a 1:1 envelope uses the v2 outer layout:
+`{routing, wrapped_header, ciphertext}`. The relay sees only the recipient
+mailbox, a random message id, the ciphertext size class, and an expiry hint;
+the sender, devices, timestamp, session id, ratchet keys, and message kind are
+inside a header sealed to the recipient's identity DH key. The relay validates
+the routing prefix and framing, checks `routing.mailbox` against the requested
+mailbox, bounds a non-zero `expires_at` to the retention window, and stores the
+submitted bytes unchanged. It never opens, re-encodes, or logs the sealed
+header. `GET /v1/server` includes `header-confidentiality` only for a client
+that offers it in `X-Syna-Capabilities`; an unnegotiated client receives the
+same capability list as before. The envelope cap is 1 MiB + 2 KiB for v2 (the
+same 1 MiB body bucket plus a bounded wrapper allowance) and 1 MiB for v1.
+Idempotency and quota continue to use the authenticated uploader through the
+keyed `sender_tag` only. A v2 session never downgrades to v1; legacy v1
+envelopes still decrypt for the documented sunset window.
+
 **Group log write quota.** A group keeps at most 10,000 live rows and 256 MiB of
 ciphertext, and one sender may occupy at most 5,000 rows / 128 MiB of that log.
 The per-sender share prevents a single member from denying the log to everyone
@@ -1571,7 +1588,8 @@ the manager role inside their mutation transaction.
 
 | Resource | Limit | Exceed |
 |---|---|---|
-| Envelope | 1 MiB body (+16 KiB header) | `413` |
+| Envelope (v1) | 1 MiB body (+16 KiB header) | `413` |
+| Envelope (v2) | 1 MiB body bucket + 2 KiB wrapper allowance | `413 envelope_too_large` |
 | Envelope id | 1..64 lowercase hex; bytes count toward mailbox quota | `400 invalid_envelope_id` |
 | Batch | 100 envelopes | `413 too_large` |
 | Fetch | 50 envelopes / 4 MiB per response | Paginate with `after_seq` |

@@ -2,7 +2,8 @@
 
 Status: deterministic harness plus residual-risk record. Syna is unaudited; this
 page describes what the harness measures, not a traffic-analysis resistance
-claim. Owner: security programme.
+claim. Owner: security programme. The v1 and v2 1:1 paths are both measured;
+the v2 numbers were added by MET-13.
 
 ## 1. What the harness measures
 
@@ -14,6 +15,31 @@ part of that exposure:
   payload length to the smallest shared bucket in `PAD_BUCKETS` (512 B … 1 MiB).
   The test covers every bucket boundary, the bucket maximum, one byte past the
   maximum, and mid-bucket sizes.
+- **Size, v2 path (MET-13).** The v2 recipient-wrapped header keeps the body on
+  the same bucket and adds a fixed outer framing. Measured by
+  `cargo test -p syna-core --test envelope_v2 padding_report_v2`:
+  a v1 ratchet envelope is bucket + 143 B (145 B from 65,536 B because the CBOR
+  `size_class` widens), and a v2 ratchet envelope is bucket + 311 B (315 B from
+  65,536 B). The offset is constant inside each width class, so v2 does not add
+  a new content class for ordinary ratchets; it shifts every wire boundary.
+  A SESSION_INIT keeps its own larger 64-byte header class, as in v1.
+
+  Measured wire boundaries (ratchet kind, one envelope):
+
+  | body bucket | v1 envelope | v2 envelope |
+  | ---: | ---: | ---: |
+  | 512 | 655 | 823 |
+  | 1,024 | 1,167 | 1,335 |
+  | 2,048 | 2,191 | 2,359 |
+  | 4,096 | 4,239 | 4,407 |
+  | 8,192 | 8,335 | 8,503 |
+  | 16,384 | 16,527 | 16,695 |
+  | 32,768 | 32,911 | 33,079 |
+  | 65,536 | 65,681 | 65,851 |
+  | 131,072 | 131,217 | 131,387 |
+  | 262,144 | 262,289 | 262,459 |
+  | 524,288 | 524,433 | 524,603 |
+  | 1,048,576 | 1,048,721 | 1,048,891 |
 - **Size, MLS path.** It creates real MLS application messages through
   `MlsClient::create_message`, records the serialized wire length, and checks
   that the bucket ciphertext is the same shared bucket plus the fixed 62–64-byte
@@ -33,7 +59,10 @@ The test asserts:
 2. the bucket sequence is monotonic in payload length;
 3. both paths reach the same 12-bucket set — the regression gate that fails if
    MLS padding, framing, or a new bucket drifts away from the 1:1 path;
-4. the jitter policy stays inside `0..=500 ms`, reaches both boundaries, has a
+4. the v2 ratchet wrapper overhead is exactly 311 B up to the 32,768 B bucket
+   and 315 B from 65,536 B, so a padding or framing change cannot silently add
+   a size class;
+5. the jitter policy stays inside `0..=500 ms`, reaches both boundaries, has a
    mean near 250 ms, a standard deviation near `501 / sqrt(12) ≈ 144.6 ms`, and
    populates every 50 ms band.
 
@@ -49,6 +78,7 @@ of the workspace suite:
 
 ```sh
 cargo test --locked -p syna-core --test traffic_shape
+cargo test --locked -p syna-core --test envelope_v2 padding_report_v2 -- --nocapture
 ```
 
 ## 3. What the harness proves
@@ -80,7 +110,9 @@ can correlate traffic):
 - **Ciphertext bucket.** Padding hides the exact payload length inside a bucket,
   but the bucket itself is a coarse content class. A 512 B message and a 1 MiB
   message are distinguishable, and repeated traffic in one bucket can be
-  compared.
+  compared. A v2 envelope is bucket + a fixed 311/315 B offset, so it does not
+  refine the bucket; it does make the stored length differ from v1 by a constant
+  that identifies the layout (v1 vs v2) and, for an init, the header class.
 - **Timing.** The 0–500 ms delay blunts sub-second correlation between an event
   (typing, receipt, notification, another message) and the following send. It is
   not cover traffic: message rate, burst shape, time of day, and relative order

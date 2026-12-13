@@ -1001,6 +1001,41 @@ inconsistent with the stored bytes. The header is padded per 64-byte class;
 header length still reveals the coarse header class (a SESSION_INIT header is
 larger than a ratchet header), which is recorded as residual metadata.
 
+**Relay acceptance and storage.** The relay accepts either layout on
+`POST /v1/envelopes` and detects it structurally (field 2 is a byte string for
+v1, a map for v2). For v2 it validates only the routing prefix, the wrapper
+framing, and the `size_class`/ciphertext agreement, checks
+`routing.mailbox == mailbox_id`, and bounds a non-zero `expires_at` to the relay
+retention window. It stores the original bytes unchanged and returns them
+unchanged; it never opens the sealed header, re-encodes it, or logs it. The
+per-envelope cap is 1 MiB + 2 KiB for v2 (the same 1 MiB body bucket plus a
+bounded wrapper allowance) and 1 MiB for v1. Idempotency and quota still use the
+authenticated uploader, but only through the keyed `sender_tag` column (MET-03);
+the relay does not learn the in-envelope sender.
+
+**Capability advertisement.** `GET /v1/server` lists `header-confidentiality`
+only when the client offers it in `X-Syna-Capabilities`. A v1 client that does
+not offer it receives the pre-MET-13 capability list byte for byte. The relay
+still accepts v2 bytes from any authenticated uploader, so deployment order does
+not drop messages.
+
+**Size re-measurement (MET-05/MET-13).** The body stays on the same twelve
+ciphertext buckets. The *stored envelope* size is the bucket plus the fixed
+outer framing: 143 bytes for a v1 ratchet header and 145 bytes for v1 at
+65,536 B and above (CBOR width step), versus 311/315 bytes for a v2 ratchet
+envelope. The v2 wrapper therefore shifts every wire boundary by a constant
+inside each width class; it does not add a new content class for ordinary
+ratchets. `cargo test -p syna-core --test envelope_v2 padding_report_v2`
+prints and pins the table, and `scripts/padding-report.sh` runs it with the MLS
+report. A SESSION_INIT keeps its own larger 64-byte header class, as it already
+did in v1.
+
+**Receipts, typing, and rekey.** `Session::encrypt_kind_envelope_v2` seals
+receipt and typing kinds with the same routing prefix, so their headers are
+opaque too. `initiate_rekey_envelope_v2`/`accept_rekey_envelope_v2` keep a v2
+session v2 across a bounded-lifetime rekey; a v1 session never accepts a v2
+rekey through that path, and a v2 session never emits a v1 rekey.
+
 **Capability and downgrade rules.**
 
 - `initiate_envelope_v2` and `accept_envelope_v2` require
@@ -1017,7 +1052,10 @@ larger than a ratchet header), which is recorded as residual metadata.
   no per-message toggle.
 - The relay MUST NOT downgrade or rewrite a v2 envelope. A stripped capability
   is detectable only by the peer checkpoint/gossip controls; the core refuses
-  the downgrade at the session boundary in the meantime.
+  the downgrade at the session boundary in the meantime. The Android client
+  keeps a sticky per-relay upgrade marker: once a v2 session exists, a relay
+  that stops advertising the capability fails a new session closed with a
+  visible warning instead of silently using v1.
 
 **What the relay still sees.** Recipient mailbox, the opaque random
 `message_id`, the ciphertext size class, `expires_at`, receive timing, and the
@@ -1028,12 +1066,14 @@ recipient's long-term identity DH key, so the header has **no forward secrecy**;
 the body keeps the ratchet's forward secrecy. Multi-device would require
 per-device wrapping and is not implemented.
 
-**Migration.** v1 remains the default and stays byte-for-byte identical. The
-relay must accept and store v2 opaquely, and clients must add the capability
-only after that deployment. Legacy v1 envelopes keep decrypting for the
-documented sunset window; stored v1 bytes are never rewritten. Relay and
-Android wiring, the size-class re-measurement in §12, and multi-device wrapping
-remain open (MET-13 is `implemented`, not `verified`).
+**Migration.** v1 remains the default and stays byte-for-byte identical; the
+relay stores v1 exactly as before. The relay accepts and serves v2 opaquely and
+advertises the capability only to clients that offer it. Android selects v2 for
+new 1:1 sessions when the relay advertises it, sends every kind through the
+session's layout, and refuses a v1 envelope or init once a v2 session exists.
+Legacy v1 envelopes keep decrypting for the documented sunset window; stored v1
+bytes are never rewritten. Multi-device per-device wrapping and the real-device
+traffic-shape capture remain open (MET-13 is `implemented`, not `verified`).
 
 **Payload dispatch.** For `t = 2`, `3`, or `4`, `ct` decrypts to a padded `Payload`. The
 payload union carries an explicit type tag inside the AEAD plaintext; receivers MUST NOT
