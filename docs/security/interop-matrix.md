@@ -56,16 +56,36 @@ core client completes the full v1 exchange against the current relay. The
 harness is not the old APK, so it does not prove the old Android UI, group
 wake-up, or profile-refresh behaviour.
 
+## Current Android client against legacy relays
+
+`scripts/android-legacy-onboarding.sh` starts a **real relay binary** from the
+`v0.1.0` or `v0.1.1` tag with TLS on the host loopback and runs the opt-in
+`LegacyRelayOnboardingInstrumentedTest` on the API 30 emulator. The test uses
+the app's process-wide `SynaRepository` (not a standalone client): it pins the
+scanned certificate, performs admission with the setup code, authenticates,
+and checks the stored server ID, pin, and identity-bound token.
+
+Measured on 2026-12-14:
+
+```
+LEGACY_ONBOARD server_url=https://10.0.2.2:62547 server_id=6c7d00bb... \
+  tls_pin=50ecfbc0... identity=ebc1ef35... token_present=true   # v0.1.1 relay
+LEGACY_ONBOARD server_url=https://10.0.2.2:62711 server_id=5231d623... \
+  tls_pin=53c3acef... identity=ebc1ef35... token_present=true   # v0.1.0 relay
+```
+
+This exercises the shipped pin/TOFU decision, admission transcript, auth
+transcript (the old relay uses the certificate fingerprint as its channel
+binding), and identity binding against a legacy server. It does not send a
+message or exercise group wake-up.
+
 ## Manual gap
 
 The following combinations are not claimed by TST-03 yet:
 
-- **The old Android APK UI.** The legacy client above is compiled from the
-  tagged `core`; onboarding screens, setup-link scanning, background refresh,
-  and group wake-up in the APK are a manual release check.
-- **Android client ↔ old relay on a device.** The Rust suite and the harness
-  exercise the relay and core library, but not the current APK's pin/rotation
-  and identity-binding path on a device against an old relay.
+- **The old Android APK itself.** The current APK is exercised against old
+  relays (above), but the tagged APK's onboarding UI, setup-link scanning,
+  background refresh, and group wake-up are still a manual release check.
 - **PQ/classical pairs.** Hybrid TLS capability advertisement is covered by
   `server/tests/hardening.rs`; a PQXDH/MLS PQ handshake between old and new
   clients belongs to TST-04/PQ-08 and is not part of this matrix.
