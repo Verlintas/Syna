@@ -15,7 +15,9 @@ use syna_core::blob::{self, BLOB_KEY_BYTES, BLOB_NONCE_PREFIX_BYTES};
 use syna_core::capability::Capabilities;
 use syna_core::consistency::GroupCheckpoint;
 use syna_core::deletion::DeletionTranscript;
-use syna_core::envelope::{Envelope, HandshakeHeader};
+use syna_core::envelope::{
+    Envelope, EnvelopeV2, EnvelopeWireVersion, HandshakeHeader, envelope_wire_version,
+};
 use syna_core::group::{
     GroupEvent, GroupEventInfo as CoreGroupEventInfo, GroupId, GroupMembership, GroupRole,
     SignedGroupState, verify_group_event_chain as verify_core_group_event_chain,
@@ -88,6 +90,15 @@ pub enum FfiError {
     /// A SESSION_INIT is older than the accepted session and was ignored.
     #[error("SESSION_INIT is older than the accepted session")]
     StaleInit,
+    /// The peer did not negotiate the `header-confidentiality` capability.
+    #[error("header confidentiality is not negotiated for this peer")]
+    HeaderConfidentialityNotNegotiated,
+    /// The envelope layout does not match the session's header confidentiality.
+    ///
+    /// A v2 session only accepts v2 envelopes and a v1 session only accepts
+    /// v1; the caller must not fall back silently in either direction.
+    #[error("envelope layout does not match the session's header confidentiality")]
+    EnvelopeVersionMismatch,
 }
 
 impl FfiError {
@@ -122,6 +133,10 @@ fn session_error(error: SessionError) -> FfiError {
         SessionError::DowngradeRejected => FfiError::DowngradeRejected,
         SessionError::InitReplay => FfiError::InitReplay,
         SessionError::StaleInit => FfiError::StaleInit,
+        SessionError::HeaderConfidentialityNotNegotiated => {
+            FfiError::HeaderConfidentialityNotNegotiated
+        }
+        SessionError::EnvelopeVersionMismatch => FfiError::EnvelopeVersionMismatch,
         other => FfiError::protocol(other.to_string()),
     }
 }
@@ -220,6 +235,8 @@ pub struct EnvelopeInfo {
     pub suite: u16,
     /// Whether an `init` is an explicit rekey (authenticated marker, key 9).
     pub rekey: bool,
+    /// Whether this envelope used the v2 recipient-wrapped header (MET-13).
+    pub header_confidential: bool,
 }
 
 /// The pure 1:1 session lifetime policy this build enforces.
@@ -255,6 +272,11 @@ pub struct PreparedEnvelopeFfi {
     pub envelope: Vec<u8>,
     /// Complete session snapshot after this encryption.
     pub next_state: Vec<u8>,
+    /// Protocol message ID as hex, read from the inner header before sealing.
+    ///
+    /// The sender cannot open its own v2 envelope (it is sealed to the
+    /// recipient), so the ID must be returned here instead of re-inspecting.
+    pub message_id_hex: String,
 }
 
 // `next_state` is serialized session state: root key, chains, and skipped
@@ -266,6 +288,7 @@ impl std::fmt::Debug for PreparedEnvelopeFfi {
             .debug_struct("PreparedEnvelopeFfi")
             .field("envelope_len", &self.envelope.len())
             .field("next_state", &"[redacted]")
+            .field("message_id_hex", &self.message_id_hex)
             .finish()
     }
 }
@@ -2062,11 +2085,52 @@ fn verify_server_profile_with_policy(
 /// identity document when present.
 #[uniffi::export]
 pub fn inspect_envelope(envelope_bytes: Vec<u8>) -> Result<EnvelopeInfo, FfiError> {
-    use syna_core::envelope::EnvelopeType;
-
     let envelope = Envelope::from_bytes(&envelope_bytes)
         .map_err(|error| FfiError::protocol(error.to_string()))?;
-    let header = &envelope.header;
+    envelope_info(&envelope.header, false)
+}
+
+/// Extracts routing metadata from a header-confidential (v2) envelope.
+///
+/// The sealed header is opened with `identity` before any field is returned, so
+/// a v2 envelope is never interpreted from its routing prefix alone. `kind`,
+/// sender, session, group, and handshake fields come from the authenticated
+/// inner header; `header_confidential` tells the caller to use the v2 decrypt
+/// path.
+#[uniffi::export]
+pub fn inspect_envelope_v2(
+    identity: Arc<LocalIdentity>,
+    envelope_bytes: Vec<u8>,
+) -> Result<EnvelopeInfo, FfiError> {
+    let envelope = EnvelopeV2::from_bytes(&envelope_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let header = envelope
+        .open(&identity.identity)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    envelope_info(&header, true)
+}
+
+/// Returns whether `envelope_bytes` is the v2 (wrapped-header) layout.
+///
+/// Detection is structural and does not authenticate or decrypt anything. A
+/// malformed envelope is reported as an error, never guessed as v1.
+#[uniffi::export]
+pub fn is_envelope_v2(envelope_bytes: Vec<u8>) -> Result<bool, FfiError> {
+    match envelope_wire_version(&envelope_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?
+    {
+        EnvelopeWireVersion::V1 => Ok(false),
+        EnvelopeWireVersion::V2 => Ok(true),
+    }
+}
+
+/// Builds the Kotlin-facing metadata record from an authenticated header.
+fn envelope_info(
+    header: &syna_core::envelope::Header,
+    header_confidential: bool,
+) -> Result<EnvelopeInfo, FfiError> {
+    use syna_core::envelope::EnvelopeType;
+
     let mut sender_display_name = None;
     let mut sender_signing_public = None;
     let mut sender_avatar_id = None;
@@ -2119,6 +2183,7 @@ pub fn inspect_envelope(envelope_bytes: Vec<u8>) -> Result<EnvelopeInfo, FfiErro
             .handshake
             .as_ref()
             .is_some_and(|handshake| handshake.rekey),
+        header_confidential,
     })
 }
 
@@ -2436,6 +2501,18 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        if session.header_confidentiality() {
+            return session
+                .encrypt_kind_envelope_v2(
+                    syna_core::envelope::EnvelopeType::Ratchet,
+                    &payload,
+                    now_ms,
+                    0,
+                )
+                .map_err(session_error)?
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()));
+        }
         session
             .encrypt(&payload, now_ms)
             .map_err(|error| FfiError::protocol(error.to_string()))?
@@ -2448,7 +2525,8 @@ impl RatchetSession {
     ///
     /// Persist `next_state` before sending `envelope`. A retry after a crash
     /// must resend the same envelope, never re-encrypt with the same chain
-    /// step.
+    /// step. A header-confidential session transparently emits envelope v2;
+    /// the wire layout is never chosen per message.
     pub fn prepare_encrypt(
         &self,
         payload: Vec<u8>,
@@ -2459,21 +2537,19 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
-        let pending = session
-            .prepare_encrypt(&payload, now_ms)
-            .map_err(session_error)?;
-        let envelope = pending
-            .envelope
-            .to_bytes()
-            .map_err(|error| FfiError::protocol(error.to_string()))?;
-        Ok(PreparedEnvelopeFfi {
-            envelope,
-            next_state: pending.next_state.to_vec(),
-        })
+        prepare_locked(
+            &mut session,
+            syna_core::envelope::EnvelopeType::Ratchet,
+            &payload,
+            now_ms,
+        )
     }
 
     /// Encrypts a payload of the given kind (`ratchet`, `typing`, or `receipt`)
     /// and returns the envelope plus the advanced session state.
+    ///
+    /// A header-confidential session emits v2 for every kind, so a receipt or
+    /// typing indicator does not reveal a plaintext header.
     pub fn prepare_encrypt_kind(
         &self,
         kind: String,
@@ -2486,20 +2562,14 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
-        let pending = session
-            .prepare_encrypt_kind(kind, &payload, now_ms)
-            .map_err(session_error)?;
-        let envelope = pending
-            .envelope
-            .to_bytes()
-            .map_err(|error| FfiError::protocol(error.to_string()))?;
-        Ok(PreparedEnvelopeFfi {
-            envelope,
-            next_state: pending.next_state.to_vec(),
-        })
+        prepare_locked(&mut session, kind, &payload, now_ms)
     }
 
-    /// Decrypts a canonical RATCHET envelope.
+    /// Decrypts a canonical v1 RATCHET envelope.
+    ///
+    /// A header-confidential session must use [`Self::decrypt_v2`]; this method
+    /// fails with [`FfiError::EnvelopeVersionMismatch`] instead of treating v2
+    /// bytes as v1.
     pub fn decrypt(&self, envelope_bytes: Vec<u8>) -> Result<Vec<u8>, FfiError> {
         let envelope = Envelope::from_bytes(&envelope_bytes)
             .map_err(|error| FfiError::protocol(error.to_string()))?;
@@ -2508,6 +2578,26 @@ impl RatchetSession {
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         session.decrypt(&envelope).map_err(session_error)
+    }
+
+    /// Decrypts a header-confidential (v2) RATCHET envelope.
+    ///
+    /// `identity` opens the sealed header; the session must itself be v2. A v1
+    /// session returns [`FfiError::EnvelopeVersionMismatch`].
+    pub fn decrypt_v2(
+        &self,
+        identity: Arc<LocalIdentity>,
+        envelope_bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, FfiError> {
+        let envelope = EnvelopeV2::from_bytes(&envelope_bytes)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        session
+            .decrypt_envelope_v2(&identity.identity, &envelope)
+            .map_err(session_error)
     }
 
     /// Encrypts a pairwise group message with authenticated group routing.
@@ -2540,6 +2630,13 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        if session.header_confidentiality() {
+            return session
+                .encrypt_kind_envelope_v2(syna_core::envelope::EnvelopeType::Typing, &[], now_ms, 0)
+                .map_err(session_error)?
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()));
+        }
         session
             .encrypt_typing(now_ms)
             .map_err(session_error)?
@@ -2566,6 +2663,18 @@ impl RatchetSession {
             .inner
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        if session.header_confidentiality() {
+            return session
+                .encrypt_kind_envelope_v2(
+                    syna_core::envelope::EnvelopeType::Receipt,
+                    &payload,
+                    now_ms,
+                    0,
+                )
+                .map_err(session_error)?
+                .to_bytes()
+                .map_err(|error| FfiError::protocol(error.to_string()));
+        }
         session
             .encrypt_receipt(&payload, now_ms)
             .map_err(session_error)?
@@ -2585,13 +2694,33 @@ impl RatchetSession {
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         let plaintext = Zeroizing::new(session.decrypt(&envelope).map_err(session_error)?);
-        let receipt = Receipt::from_bytes(&plaintext)
+        receipt_ids(&plaintext)
+    }
+
+    /// Decrypts a header-confidential (v2) receipt envelope.
+    pub fn decrypt_receipt_v2(
+        &self,
+        identity: Arc<LocalIdentity>,
+        envelope_bytes: Vec<u8>,
+    ) -> Result<Vec<Vec<u8>>, FfiError> {
+        let envelope = EnvelopeV2::from_bytes(&envelope_bytes)
             .map_err(|error| FfiError::protocol(error.to_string()))?;
-        Ok(receipt
-            .message_ids
-            .into_iter()
-            .map(|id| id.as_bytes().to_vec())
-            .collect())
+        let header = envelope
+            .open(&identity.identity)
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        if header.kind != syna_core::envelope::EnvelopeType::Receipt {
+            return Err(FfiError::protocol("envelope is not a receipt"));
+        }
+        let mut session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        let plaintext = Zeroizing::new(
+            session
+                .decrypt_envelope_v2(&identity.identity, &envelope)
+                .map_err(session_error)?,
+        );
+        receipt_ids(&plaintext)
     }
 
     /// Returns a secret snapshot for encrypted at-rest storage.
@@ -2631,6 +2760,19 @@ impl RatchetSession {
             .lock()
             .map_err(|_| FfiError::protocol("session lock poisoned"))?;
         Ok(session.suite())
+    }
+
+    /// Whether this session uses the v2 recipient-wrapped header (MET-13).
+    ///
+    /// The setting is fixed when the session is created and persisted with the
+    /// ratchet state. Kotlin may use it for UI/diagnostics; encryption already
+    /// follows it automatically.
+    pub fn header_confidentiality(&self) -> Result<bool, FfiError> {
+        let session = self
+            .inner
+            .lock()
+            .map_err(|_| FfiError::protocol("session lock poisoned"))?;
+        Ok(session.header_confidentiality())
     }
 
     /// Returns whether an envelope belongs to this session.
@@ -2674,6 +2816,53 @@ impl RatchetSession {
     }
 }
 
+/// Encrypts one envelope in the layout fixed by the session.
+///
+/// The caller holds the session lock. A header-confidential session emits v2
+/// for every kind; there is no per-call switch and no fallback.
+fn prepare_locked(
+    session: &mut Session,
+    kind: syna_core::envelope::EnvelopeType,
+    payload: &[u8],
+    now_ms: u64,
+) -> Result<PreparedEnvelopeFfi, FfiError> {
+    let (envelope, message_id_hex, next_state) = if session.header_confidentiality() {
+        let pending = session
+            .prepare_encrypt_kind_envelope_v2(kind, payload, now_ms, 0)
+            .map_err(session_error)?;
+        (
+            pending.envelope.to_bytes(),
+            hex(pending.envelope.routing.message_id.as_bytes()),
+            pending.next_state.to_vec(),
+        )
+    } else {
+        let pending = session
+            .prepare_encrypt_kind(kind, payload, now_ms)
+            .map_err(session_error)?;
+        (
+            pending.envelope.to_bytes(),
+            hex(pending.envelope.header.message_id.as_bytes()),
+            pending.next_state.to_vec(),
+        )
+    };
+    Ok(PreparedEnvelopeFfi {
+        envelope: envelope.map_err(|error| FfiError::protocol(error.to_string()))?,
+        next_state,
+        message_id_hex,
+    })
+}
+
+/// Parses a decrypted receipt payload into 16-byte message IDs.
+fn receipt_ids(plaintext: &[u8]) -> Result<Vec<Vec<u8>>, FfiError> {
+    let receipt =
+        Receipt::from_bytes(plaintext).map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(receipt
+        .message_ids
+        .into_iter()
+        .map(|id| id.as_bytes().to_vec())
+        .collect())
+}
+
 /// Returns the session lifetime policy this build enforces.
 ///
 /// Kotlin mirrors this pure policy for scheduling, but the Rust session remains
@@ -2709,6 +2898,49 @@ pub fn initiate_session(
         now_ms,
     )
     .map_err(|error| FfiError::protocol(error.to_string()))?;
+    Ok(Arc::new(Initiation {
+        session: Arc::new(RatchetSession {
+            inner: Mutex::new(initiation.session),
+        }),
+        envelope: initiation
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        peer_id_hex: bundle.syna_id.to_hex(),
+    }))
+}
+
+/// Initiates a header-confidential 1:1 session (envelope v2, MET-13).
+///
+/// `peer_capabilities` is the comma-separated capability intersection with the
+/// peer. The `header-confidentiality` bit is required; without it the call
+/// fails with [`FfiError::HeaderConfidentialityNotNegotiated`] and does not
+/// fall back to a plaintext header. The returned SESSION_INIT is a v2 envelope.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn initiate_session_v2(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+    peer_capabilities: String,
+    expires_at: u64,
+) -> Result<Arc<Initiation>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let initiation = session::initiate_envelope_v2(
+        &identity.identity,
+        &identity.document,
+        &bundle,
+        &server_id,
+        now_ms,
+        capabilities,
+        expires_at,
+    )
+    .map_err(session_error)?;
     Ok(Arc::new(Initiation {
         session: Arc::new(RatchetSession {
             inner: Mutex::new(initiation.session),
@@ -2858,6 +3090,97 @@ pub fn accept_session(
     }))
 }
 
+/// Accepts a header-confidential SESSION_INIT (envelope v2, MET-13).
+///
+/// The sealed header is opened with the local identity DH key and the ordinary
+/// prekey handshake runs inside it. `peer_capabilities` must contain
+/// `header-confidentiality`. A v2 init can never establish a v1 session, and an
+/// existing v1 session is never replaced by this path.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn accept_session_v2(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+    initiation_envelope: Vec<u8>,
+    now_ms: u64,
+    existing_session: Option<Vec<u8>>,
+    peer_capabilities: String,
+) -> Result<Arc<RatchetSession>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if bundle.syna_id != identity.document.syna_id() {
+        return Err(FfiError::protocol(
+            "prekey bundle belongs to another identity",
+        ));
+    }
+    let expected_doc = identity
+        .document
+        .to_bytes()
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    if bundle.identity_doc != expected_doc || bundle.server_id != server_id {
+        return Err(FfiError::protocol(
+            "prekey bundle does not match local identity",
+        ));
+    }
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let envelope = EnvelopeV2::from_bytes(&initiation_envelope)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let header = envelope
+        .open(&identity.identity)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let handshake = header
+        .handshake
+        .as_ref()
+        .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
+    let prekeys = restore_classical_prekeys(
+        &bundle,
+        handshake,
+        signed_prekey_secret,
+        one_time_prekey_secret,
+    )?;
+    let session = if let Some(existing_bytes) = existing_session {
+        let existing_bytes = Zeroizing::new(existing_bytes);
+        let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+        let recent = header.timestamp <= now_ms.saturating_add(INIT_RESET_FRESHNESS_MS)
+            && header.timestamp.saturating_add(INIT_RESET_FRESHNESS_MS) >= now_ms;
+        session::accept_envelope_v2_replacing(
+            &identity.identity,
+            &identity.document,
+            &prekeys.signed,
+            prekeys.one_time.as_ref(),
+            &envelope,
+            &server_id,
+            now_ms,
+            &existing,
+            recent,
+            capabilities,
+        )
+        .map_err(session_error)?
+    } else {
+        session::accept_envelope_v2(
+            &identity.identity,
+            &identity.document,
+            &prekeys.signed,
+            prekeys.one_time.as_ref(),
+            None,
+            None,
+            &envelope,
+            &server_id,
+            now_ms,
+            capabilities,
+        )
+        .map_err(session_error)?
+    };
+    Ok(Arc::new(RatchetSession {
+        inner: Mutex::new(session),
+    }))
+}
+
 /// Initiates an explicit rekey of an established 1:1 session.
 ///
 /// `peer_capabilities` is the comma-separated capability intersection with the
@@ -2895,6 +3218,52 @@ pub fn initiate_rekey_session(
         now_ms,
         capabilities,
         &existing,
+    )
+    .map_err(session_error)?;
+    Ok(Arc::new(Initiation {
+        session: Arc::new(RatchetSession {
+            inner: Mutex::new(initiation.session),
+        }),
+        envelope: initiation
+            .envelope
+            .to_bytes()
+            .map_err(|error| FfiError::protocol(error.to_string()))?,
+        peer_id_hex: bundle.syna_id.to_hex(),
+    }))
+}
+
+/// Initiates a header-confidential rekey (envelope v2, MET-13).
+///
+/// The `header-confidentiality` and `session-rekey` capabilities are both
+/// required. The replacement SESSION_INIT keeps the v2 layout; a v1 existing
+/// session or a missing capability fails closed instead of downgrading.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn initiate_rekey_session_v2(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    now_ms: u64,
+    peer_capabilities: String,
+    existing_session_state: Vec<u8>,
+    expires_at: u64,
+) -> Result<Arc<Initiation>, FfiError> {
+    let server_id = parse_server_id(&server_id_hex)?;
+    let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let existing_bytes = Zeroizing::new(existing_session_state);
+    let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let initiation = session::initiate_rekey_envelope_v2(
+        &identity.identity,
+        &identity.document,
+        &bundle,
+        &server_id,
+        now_ms,
+        capabilities,
+        &existing,
+        expires_at,
     )
     .map_err(session_error)?;
     Ok(Arc::new(Initiation {
@@ -3066,6 +3435,63 @@ pub fn accept_rekey_session(
         &identity.document,
         &prekeys.signed,
         prekeys.one_time.as_ref(),
+        &envelope,
+        &server_id,
+        now_ms,
+        &existing,
+        capabilities,
+    )
+    .map_err(session_error)?;
+    Ok(Arc::new(RatchetSession {
+        inner: Mutex::new(session),
+    }))
+}
+
+/// Accepts a header-confidential rekey SESSION_INIT (envelope v2, MET-13).
+///
+/// The sealed header is opened first, then the normal rekey path validates the
+/// authenticated marker, capabilities, and suite. The replacement session keeps
+/// the v2 layout.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn accept_rekey_session_v2(
+    identity: Arc<LocalIdentity>,
+    bundle_bytes: Vec<u8>,
+    server_id_hex: String,
+    signed_prekey_secret: Vec<u8>,
+    one_time_prekey_secret: Option<Vec<u8>>,
+    initiation_envelope: Vec<u8>,
+    now_ms: u64,
+    existing_session_state: Vec<u8>,
+    peer_capabilities: String,
+) -> Result<Arc<RatchetSession>, FfiError> {
+    let (bundle, server_id) = verified_local_bundle(&identity, &bundle_bytes, &server_id_hex)?;
+    let capabilities = Capabilities::parse(&peer_capabilities)
+        .map_err(|error| FfiError::input(error.to_string()))?;
+    let envelope = EnvelopeV2::from_bytes(&initiation_envelope)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let header = envelope
+        .open(&identity.identity)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let handshake = header
+        .handshake
+        .as_ref()
+        .ok_or_else(|| FfiError::protocol("envelope is not a session initiation"))?;
+    let prekeys = restore_classical_prekeys(
+        &bundle,
+        handshake,
+        signed_prekey_secret,
+        one_time_prekey_secret,
+    )?;
+    let existing_bytes = Zeroizing::new(existing_session_state);
+    let existing = Session::from_state_bytes(&existing_bytes).map_err(session_error)?;
+    let session = session::accept_rekey_envelope_v2(
+        &identity.identity,
+        &identity.document,
+        &prekeys.signed,
+        prekeys.one_time.as_ref(),
+        None,
+        None,
         &envelope,
         &server_id,
         now_ms,
@@ -4364,6 +4790,7 @@ mod tests {
         let prepared = PreparedEnvelopeFfi {
             envelope: vec![0x11_u8; 4],
             next_state: vec![0x42_u8; 32],
+            message_id_hex: "00".repeat(16),
         };
         let debug = format!("{prepared:?}");
         assert!(debug.contains("[redacted]"));
@@ -4474,6 +4901,122 @@ mod tests {
         );
         let next = restored.encrypt(b"after restart".to_vec(), NOW).unwrap();
         assert_eq!(bob_session.decrypt(next).unwrap(), b"after restart");
+    }
+
+    #[test]
+    fn ffi_v2_session_uses_wrapped_headers_end_to_end() {
+        let caps = "header-confidentiality,session-rekey".to_owned();
+        let alice = identity("Alice V2");
+        let bob = identity("Bob V2");
+        let bob_prekeys = bob
+            .create_prekeys(server_hex(), 31, 32, NOW, 60_000)
+            .unwrap();
+
+        let initiation = initiate_session_v2(
+            alice.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            NOW,
+            caps.clone(),
+            0,
+        )
+        .unwrap();
+        assert!(is_envelope_v2(initiation.envelope()).unwrap());
+        let info = inspect_envelope_v2(bob.clone(), initiation.envelope()).unwrap();
+        assert_eq!(info.kind, "init");
+        assert!(info.header_confidential);
+        assert_eq!(info.sender_id_hex, alice.syna_id_hex());
+        assert_eq!(info.sender_display_name.as_deref(), Some("Alice V2"));
+
+        let bob_session = accept_session_v2(
+            bob.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            bob_prekeys.signed_prekey_secret.clone(),
+            bob_prekeys.one_time_prekey_secret.clone(),
+            initiation.envelope(),
+            NOW,
+            None,
+            caps.clone(),
+        )
+        .unwrap();
+        let alice_session = initiation.session();
+        assert!(alice_session.header_confidentiality().unwrap());
+        assert!(bob_session.header_confidentiality().unwrap());
+
+        // Every send path follows the session layout, including receipts and
+        // typing, and the prepared record carries the unlinkable message id.
+        let prepared = alice_session
+            .prepare_encrypt(b"sealed".to_vec(), NOW + 1)
+            .unwrap();
+        assert!(is_envelope_v2(prepared.envelope.clone()).unwrap());
+        assert_eq!(prepared.message_id_hex.len(), 32);
+        assert_eq!(
+            bob_session
+                .decrypt_v2(bob.clone(), prepared.envelope.clone())
+                .unwrap(),
+            b"sealed"
+        );
+        // A v2 session refuses the v1 decrypt path rather than guessing.
+        assert!(matches!(
+            bob_session.decrypt(prepared.envelope),
+            Err(FfiError::Protocol { .. })
+        ));
+
+        let receipt = alice_session
+            .encrypt_receipt(vec![vec![7_u8; 16]], NOW + 2)
+            .unwrap();
+        assert!(is_envelope_v2(receipt.clone()).unwrap());
+        assert_eq!(
+            bob_session
+                .decrypt_receipt_v2(bob.clone(), receipt)
+                .unwrap(),
+            vec![vec![7_u8; 16]]
+        );
+
+        let typing = alice_session.encrypt_typing(NOW + 3).unwrap();
+        assert!(is_envelope_v2(typing.clone()).unwrap());
+        assert!(
+            bob_session
+                .decrypt_v2(bob.clone(), typing)
+                .unwrap()
+                .is_empty()
+        );
+
+        // A rekey keeps the v2 layout; there is no downgrade to a plaintext
+        // header after the session is past its bound.
+        let rekey = initiate_rekey_session_v2(
+            alice.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            NOW + 4,
+            caps.clone(),
+            alice_session.state_bytes().unwrap(),
+            0,
+        )
+        .unwrap();
+        assert!(is_envelope_v2(rekey.envelope()).unwrap());
+        let bob_rekeyed = accept_rekey_session_v2(
+            bob.clone(),
+            bob_prekeys.bundle.clone(),
+            server_hex(),
+            bob_prekeys.signed_prekey_secret,
+            bob_prekeys.one_time_prekey_secret,
+            rekey.envelope(),
+            NOW + 4,
+            bob_session.state_bytes().unwrap(),
+            caps,
+        )
+        .unwrap();
+        assert!(bob_rekeyed.header_confidentiality().unwrap());
+        let after = rekey
+            .session()
+            .prepare_encrypt(b"after rekey".to_vec(), NOW + 5)
+            .unwrap();
+        assert_eq!(
+            bob_rekeyed.decrypt_v2(bob, after.envelope).unwrap(),
+            b"after rekey"
+        );
     }
 
     #[test]

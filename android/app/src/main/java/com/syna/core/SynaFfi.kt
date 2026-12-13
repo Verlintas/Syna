@@ -739,7 +739,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_accept_rekey_session(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_accept_rekey_session_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_accept_session(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_accept_session_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_add_group_member(
     ): Int
@@ -789,9 +793,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_initiate_rekey_session(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_initiate_rekey_session_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_initiate_session(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_initiate_session_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_inspect_envelope(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_inspect_envelope_v2(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_func_is_envelope_v2(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_leave_group(
     ): Int
@@ -947,6 +959,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_receipt(
     ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_receipt_v2(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_v2(
+    ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_encrypt(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_group(
@@ -954,6 +970,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_receipt(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_typing(
+    ): Int
+    external fun uniffi_syna_ffi_checksum_method_ratchetsession_header_confidentiality(
     ): Int
     external fun uniffi_syna_ffi_checksum_method_ratchetsession_lifetime(
     ): Int
@@ -1134,6 +1152,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt_v2(`ptr`: Long,`identity`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_decrypt_v2(`ptr`: Long,`identity`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt(`ptr`: Long,`payload`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_group(`ptr`: Long,`payload`: RustBuffer.ByValue,`groupIdHex`: RustBuffer.ByValue,`groupEpoch`: Long,`membershipHashHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
@@ -1142,6 +1164,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_encrypt_typing(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_method_ratchetsession_header_confidentiality(`ptr`: Long,uniffi_out_err: Pointer,
+    ): Byte
     external fun uniffi_syna_ffi_fn_method_ratchetsession_lifetime(`ptr`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_method_ratchetsession_matches_envelope(`ptr`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1180,7 +1204,11 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_syna_ffi_fn_func_accept_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
+    external fun uniffi_syna_ffi_fn_func_accept_rekey_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSessionState`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
     external fun uniffi_syna_ffi_fn_func_accept_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_syna_ffi_fn_func_accept_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`signedPrekeySecret`: RustBuffer.ByValue,`oneTimePrekeySecret`: RustBuffer.ByValue,`initiationEnvelope`: RustBuffer.ByValue,`nowMs`: Long,`existingSession`: RustBuffer.ByValue,`peerCapabilities`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1230,10 +1258,18 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_initiate_rekey_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`peerCapabilities`: RustBuffer.ByValue,`existingSessionState`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Long
+    external fun uniffi_syna_ffi_fn_func_initiate_rekey_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`peerCapabilities`: RustBuffer.ByValue,`existingSessionState`: RustBuffer.ByValue,`expiresAt`: Long,uniffi_out_err: Pointer,
+    ): Long
     external fun uniffi_syna_ffi_fn_func_initiate_session(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
+    ): Long
+    external fun uniffi_syna_ffi_fn_func_initiate_session_v2(`identity`: Long,`bundleBytes`: RustBuffer.ByValue,`serverIdHex`: RustBuffer.ByValue,`nowMs`: Long,`peerCapabilities`: RustBuffer.ByValue,`expiresAt`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_inspect_envelope(`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_inspect_envelope_v2(`identity`: Long,`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_is_envelope_v2(`envelopeBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    ): Byte
     external fun uniffi_syna_ffi_fn_func_leave_group(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_message_body_kind(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer,
@@ -1425,7 +1461,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session() and 0xFFFF) != 37998) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_rekey_session_v2() and 0xFFFF) != 64242) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_accept_session() and 0xFFFF) != 31866) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_accept_session_v2() and 0xFFFF) != 59326) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_add_group_member() and 0xFFFF) != 52640) {
@@ -1500,10 +1542,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_func_initiate_rekey_session() and 0xFFFF) != 49740) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_initiate_rekey_session_v2() and 0xFFFF) != 56947) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_initiate_session() and 0xFFFF) != 26103) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_func_initiate_session_v2() and 0xFFFF) != 43634) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_func_inspect_envelope() and 0xFFFF) != 2832) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_inspect_envelope_v2() and 0xFFFF) != 54893) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_is_envelope_v2() and 0xFFFF) != 58874) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_leave_group() and 0xFFFF) != 31123) {
@@ -1731,10 +1785,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_mlshandle_select_group() and 0xFFFF) != 18860) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_decrypt() and 0xFFFF) != 29143) {
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_decrypt() and 0xFFFF) != 53760) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_receipt() and 0xFFFF) != 4878) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_receipt_v2() and 0xFFFF) != 9942) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_decrypt_v2() and 0xFFFF) != 37988) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_encrypt() and 0xFFFF) != 10279) {
@@ -1749,6 +1809,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_encrypt_typing() and 0xFFFF) != 53672) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_header_confidentiality() and 0xFFFF) != 58636) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_lifetime() and 0xFFFF) != 20210) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1758,10 +1821,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_peer_id_hex() and 0xFFFF) != 44020) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt() and 0xFFFF) != 27593) {
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt() and 0xFFFF) != 23703) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt_kind() and 0xFFFF) != 29465) {
+    if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_prepare_encrypt_kind() and 0xFFFF) != 41700) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_method_ratchetsession_rekey_required() and 0xFFFF) != 59186) {
@@ -4608,7 +4671,11 @@ public object FfiConverterTypeMlsHandle: FfiConverter<MlsHandle, Long> {
 public interface RatchetSessionInterface {
 
     /**
-     * Decrypts a canonical RATCHET envelope.
+     * Decrypts a canonical v1 RATCHET envelope.
+     *
+     * A header-confidential session must use [`Self::decrypt_v2`]; this method
+     * fails with [`FfiError::EnvelopeVersionMismatch`] instead of treating v2
+     * bytes as v1.
      */
     fun `decrypt`(`envelopeBytes`: kotlin.ByteArray): kotlin.ByteArray
 
@@ -4616,6 +4683,19 @@ public interface RatchetSessionInterface {
      * Decrypts a receipt envelope and returns its 16-byte message IDs.
      */
     fun `decryptReceipt`(`envelopeBytes`: kotlin.ByteArray): List<kotlin.ByteArray>
+
+    /**
+     * Decrypts a header-confidential (v2) receipt envelope.
+     */
+    fun `decryptReceiptV2`(`identity`: LocalIdentity, `envelopeBytes`: kotlin.ByteArray): List<kotlin.ByteArray>
+
+    /**
+     * Decrypts a header-confidential (v2) RATCHET envelope.
+     *
+     * `identity` opens the sealed header; the session must itself be v2. A v1
+     * session returns [`FfiError::EnvelopeVersionMismatch`].
+     */
+    fun `decryptV2`(`identity`: LocalIdentity, `envelopeBytes`: kotlin.ByteArray): kotlin.ByteArray
 
     /**
      * Encrypts a payload and returns a canonical RATCHET envelope.
@@ -4642,6 +4722,15 @@ public interface RatchetSessionInterface {
     fun `encryptTyping`(`nowMs`: kotlin.ULong): kotlin.ByteArray
 
     /**
+     * Whether this session uses the v2 recipient-wrapped header (MET-13).
+     *
+     * The setting is fixed when the session is created and persisted with the
+     * ratchet state. Kotlin may use it for UI/diagnostics; encryption already
+     * follows it automatically.
+     */
+    fun `headerConfidentiality`(): kotlin.Boolean
+
+    /**
      * Returns the session lifetime counters (`established_at_ms`, messages,
      * bytes).
      */
@@ -4663,13 +4752,17 @@ public interface RatchetSessionInterface {
      *
      * Persist `next_state` before sending `envelope`. A retry after a crash
      * must resend the same envelope, never re-encrypt with the same chain
-     * step.
+     * step. A header-confidential session transparently emits envelope v2;
+     * the wire layout is never chosen per message.
      */
     fun `prepareEncrypt`(`payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi
 
     /**
      * Encrypts a payload of the given kind (`ratchet`, `typing`, or `receipt`)
      * and returns the envelope plus the advanced session state.
+     *
+     * A header-confidential session emits v2 for every kind, so a receipt or
+     * typing indicator does not reveal a plaintext header.
      */
     fun `prepareEncryptKind`(`kind`: kotlin.String, `payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi
 
@@ -4814,7 +4907,11 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
 
 
     /**
-     * Decrypts a canonical RATCHET envelope.
+     * Decrypts a canonical v1 RATCHET envelope.
+     *
+     * A header-confidential session must use [`Self::decrypt_v2`]; this method
+     * fails with [`FfiError::EnvelopeVersionMismatch`] instead of treating v2
+     * bytes as v1.
      */
     @Throws(FfiException::class)override fun `decrypt`(`envelopeBytes`: kotlin.ByteArray): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
@@ -4841,6 +4938,47 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt(
         it,
 
+        FfiConverterByteArray.lower(`envelopeBytes`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Decrypts a header-confidential (v2) receipt envelope.
+     */
+    @Throws(FfiException::class)override fun `decryptReceiptV2`(`identity`: LocalIdentity, `envelopeBytes`: kotlin.ByteArray): List<kotlin.ByteArray> {
+            return FfiConverterSequenceByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_decrypt_receipt_v2(
+        it,
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`envelopeBytes`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Decrypts a header-confidential (v2) RATCHET envelope.
+     *
+     * `identity` opens the sealed header; the session must itself be v2. A v1
+     * session returns [`FfiError::EnvelopeVersionMismatch`].
+     */
+    @Throws(FfiException::class)override fun `decryptV2`(`identity`: LocalIdentity, `envelopeBytes`: kotlin.ByteArray): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_decrypt_v2(
+        it,
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
         FfiConverterByteArray.lower(`envelopeBytes`),_status)
 }
     }
@@ -4932,6 +5070,27 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
 
 
     /**
+     * Whether this session uses the v2 recipient-wrapped header (MET-13).
+     *
+     * The setting is fixed when the session is created and persisted with the
+     * ratchet state. Kotlin may use it for UI/diagnostics; encryption already
+     * follows it automatically.
+     */
+    @Throws(FfiException::class)override fun `headerConfidentiality`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_method_ratchetsession_header_confidentiality(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Returns the session lifetime counters (`established_at_ms`, messages,
      * bytes).
      */
@@ -4990,7 +5149,8 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
      *
      * Persist `next_state` before sending `envelope`. A retry after a crash
      * must resend the same envelope, never re-encrypt with the same chain
-     * step.
+     * step. A header-confidential session transparently emits envelope v2;
+     * the wire layout is never chosen per message.
      */
     @Throws(FfiException::class)override fun `prepareEncrypt`(`payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi {
             return FfiConverterTypePreparedEnvelopeFfi.lift(
@@ -5011,6 +5171,9 @@ open class RatchetSession: Disposable, AutoCloseable, RatchetSessionInterface
     /**
      * Encrypts a payload of the given kind (`ratchet`, `typing`, or `receipt`)
      * and returns the envelope plus the advanced session state.
+     *
+     * A header-confidential session emits v2 for every kind, so a receipt or
+     * typing indicator does not reveal a plaintext header.
      */
     @Throws(FfiException::class)override fun `prepareEncryptKind`(`kind`: kotlin.String, `payload`: kotlin.ByteArray, `nowMs`: kotlin.ULong): PreparedEnvelopeFfi {
             return FfiConverterTypePreparedEnvelopeFfi.lift(
@@ -5977,6 +6140,11 @@ data class EnvelopeInfo (
      * Whether an `init` is an explicit rekey (authenticated marker, key 9).
      */
     var `rekey`: kotlin.Boolean
+    ,
+    /**
+     * Whether this envelope used the v2 recipient-wrapped header (MET-13).
+     */
+    var `headerConfidential`: kotlin.Boolean
 
 ){
 
@@ -6009,6 +6177,7 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterBoolean.read(buf),
             FfiConverterUShort.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -6028,7 +6197,8 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterOptionalULong.allocationSize(value.`senderProfileVersion`) +
             FfiConverterBoolean.allocationSize(value.`usesOneTimePrekey`) +
             FfiConverterUShort.allocationSize(value.`suite`) +
-            FfiConverterBoolean.allocationSize(value.`rekey`)
+            FfiConverterBoolean.allocationSize(value.`rekey`) +
+            FfiConverterBoolean.allocationSize(value.`headerConfidential`)
     )
 
     override fun write(value: EnvelopeInfo, buf: ByteBuffer) {
@@ -6048,6 +6218,7 @@ public object FfiConverterTypeEnvelopeInfo: FfiConverterRustBuffer<EnvelopeInfo>
             FfiConverterBoolean.write(value.`usesOneTimePrekey`, buf)
             FfiConverterUShort.write(value.`suite`, buf)
             FfiConverterBoolean.write(value.`rekey`, buf)
+            FfiConverterBoolean.write(value.`headerConfidential`, buf)
     }
 }
 
@@ -7074,6 +7245,14 @@ data class PreparedEnvelopeFfi (
      * Complete session snapshot after this encryption.
      */
     var `nextState`: kotlin.ByteArray
+    ,
+    /**
+     * Protocol message ID as hex, read from the inner header before sealing.
+     *
+     * The sender cannot open its own v2 envelope (it is sealed to the
+     * recipient), so the ID must be returned here instead of re-inspecting.
+     */
+    var `messageIdHex`: kotlin.String
 
 ){
 
@@ -7092,17 +7271,20 @@ public object FfiConverterTypePreparedEnvelopeFfi: FfiConverterRustBuffer<Prepar
         return PreparedEnvelopeFfi(
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: PreparedEnvelopeFfi) = (
             FfiConverterByteArray.allocationSize(value.`envelope`) +
-            FfiConverterByteArray.allocationSize(value.`nextState`)
+            FfiConverterByteArray.allocationSize(value.`nextState`) +
+            FfiConverterString.allocationSize(value.`messageIdHex`)
     )
 
     override fun write(value: PreparedEnvelopeFfi, buf: ByteBuffer) {
             FfiConverterByteArray.write(value.`envelope`, buf)
             FfiConverterByteArray.write(value.`nextState`, buf)
+            FfiConverterString.write(value.`messageIdHex`, buf)
     }
 }
 
@@ -7462,6 +7644,27 @@ sealed class FfiException: kotlin.Exception() {
             get() = ""
     }
 
+    /**
+     * The peer did not negotiate the `header-confidentiality` capability.
+     */
+    class HeaderConfidentialityNotNegotiated(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
+    /**
+     * The envelope layout does not match the session's header confidentiality.
+     *
+     * A v2 session only accepts v2 envelopes and a v1 session only accepts
+     * v1; the caller must not fall back silently in either direction.
+     */
+    class EnvelopeVersionMismatch(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+
 
 
 
@@ -7496,6 +7699,8 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             7 -> FfiException.DowngradeRejected()
             8 -> FfiException.InitReplay()
             9 -> FfiException.StaleInit()
+            10 -> FfiException.HeaderConfidentialityNotNegotiated()
+            11 -> FfiException.EnvelopeVersionMismatch()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -7541,6 +7746,14 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
+            is FfiException.HeaderConfidentialityNotNegotiated -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.EnvelopeVersionMismatch -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -7583,6 +7796,14 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             }
             is FfiException.StaleInit -> {
                 buf.putInt(9)
+                Unit
+            }
+            is FfiException.HeaderConfidentialityNotNegotiated -> {
+                buf.putInt(10)
+                Unit
+            }
+            is FfiException.EnvelopeVersionMismatch -> {
+                buf.putInt(11)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -7951,6 +8172,33 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Accepts a header-confidential rekey SESSION_INIT (envelope v2, MET-13).
+         *
+         * The sealed header is opened first, then the normal rekey path validates the
+         * authenticated marker, capabilities, and suite. The replacement session keeps
+         * the v2 layout.
+         */
+    @Throws(FfiException::class) fun `acceptRekeySessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSessionState`: kotlin.ByteArray, `peerCapabilities`: kotlin.String): RatchetSession {
+            return FfiConverterTypeRatchetSession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_accept_rekey_session_v2(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterByteArray.lower(`signedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterByteArray.lower(`initiationEnvelope`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterByteArray.lower(`existingSessionState`),
+        FfiConverterString.lower(`peerCapabilities`),_status)
+}
+    )
+    }
+
+
+        /**
          * Accepts a SESSION_INIT envelope using locally stored prekeys.
          */
     @Throws(FfiException::class) fun `acceptSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?): RatchetSession {
@@ -7967,6 +8215,34 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
         FfiConverterByteArray.lower(`initiationEnvelope`),
         FfiConverterULong.lower(`nowMs`),
         FfiConverterOptionalByteArray.lower(`existingSession`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Accepts a header-confidential SESSION_INIT (envelope v2, MET-13).
+         *
+         * The sealed header is opened with the local identity DH key and the ordinary
+         * prekey handshake runs inside it. `peer_capabilities` must contain
+         * `header-confidentiality`. A v2 init can never establish a v1 session, and an
+         * existing v1 session is never replaced by this path.
+         */
+    @Throws(FfiException::class) fun `acceptSessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `signedPrekeySecret`: kotlin.ByteArray, `oneTimePrekeySecret`: kotlin.ByteArray?, `initiationEnvelope`: kotlin.ByteArray, `nowMs`: kotlin.ULong, `existingSession`: kotlin.ByteArray?, `peerCapabilities`: kotlin.String): RatchetSession {
+            return FfiConverterTypeRatchetSession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_accept_session_v2(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterByteArray.lower(`signedPrekeySecret`),
+        FfiConverterOptionalByteArray.lower(`oneTimePrekeySecret`),
+        FfiConverterByteArray.lower(`initiationEnvelope`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterOptionalByteArray.lower(`existingSession`),
+        FfiConverterString.lower(`peerCapabilities`),_status)
 }
     )
     }
@@ -8437,6 +8713,31 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Initiates a header-confidential rekey (envelope v2, MET-13).
+         *
+         * The `header-confidentiality` and `session-rekey` capabilities are both
+         * required. The replacement SESSION_INIT keeps the v2 layout; a v1 existing
+         * session or a missing capability fails closed instead of downgrading.
+         */
+    @Throws(FfiException::class) fun `initiateRekeySessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong, `peerCapabilities`: kotlin.String, `existingSessionState`: kotlin.ByteArray, `expiresAt`: kotlin.ULong): Initiation {
+            return FfiConverterTypeInitiation.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_initiate_rekey_session_v2(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterString.lower(`peerCapabilities`),
+        FfiConverterByteArray.lower(`existingSessionState`),
+        FfiConverterULong.lower(`expiresAt`),_status)
+}
+    )
+    }
+
+
+        /**
          * Initiates a 1:1 session and returns the SESSION_INIT envelope to send.
          */
     @Throws(FfiException::class) fun `initiateSession`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong): Initiation {
@@ -8455,6 +8756,31 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
 
 
         /**
+         * Initiates a header-confidential 1:1 session (envelope v2, MET-13).
+         *
+         * `peer_capabilities` is the comma-separated capability intersection with the
+         * peer. The `header-confidentiality` bit is required; without it the call
+         * fails with [`FfiError::HeaderConfidentialityNotNegotiated`] and does not
+         * fall back to a plaintext header. The returned SESSION_INIT is a v2 envelope.
+         */
+    @Throws(FfiException::class) fun `initiateSessionV2`(`identity`: LocalIdentity, `bundleBytes`: kotlin.ByteArray, `serverIdHex`: kotlin.String, `nowMs`: kotlin.ULong, `peerCapabilities`: kotlin.String, `expiresAt`: kotlin.ULong): Initiation {
+            return FfiConverterTypeInitiation.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_initiate_session_v2(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`bundleBytes`),
+        FfiConverterString.lower(`serverIdHex`),
+        FfiConverterULong.lower(`nowMs`),
+        FfiConverterString.lower(`peerCapabilities`),
+        FfiConverterULong.lower(`expiresAt`),_status)
+}
+    )
+    }
+
+
+        /**
          * Extracts routing metadata from an envelope and verifies an initiator's
          * identity document when present.
          */
@@ -8462,6 +8788,46 @@ public object FfiConverterSequenceTypeGroupMemberInfo: FfiConverterRustBuffer<Li
             return FfiConverterTypeEnvelopeInfo.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_syna_ffi_fn_func_inspect_envelope(
+
+
+        FfiConverterByteArray.lower(`envelopeBytes`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Extracts routing metadata from a header-confidential (v2) envelope.
+         *
+         * The sealed header is opened with `identity` before any field is returned, so
+         * a v2 envelope is never interpreted from its routing prefix alone. `kind`,
+         * sender, session, group, and handshake fields come from the authenticated
+         * inner header; `header_confidential` tells the caller to use the v2 decrypt
+         * path.
+         */
+    @Throws(FfiException::class) fun `inspectEnvelopeV2`(`identity`: LocalIdentity, `envelopeBytes`: kotlin.ByteArray): EnvelopeInfo {
+            return FfiConverterTypeEnvelopeInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_inspect_envelope_v2(
+
+
+        FfiConverterTypeLocalIdentity.lower(`identity`),
+        FfiConverterByteArray.lower(`envelopeBytes`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Returns whether `envelope_bytes` is the v2 (wrapped-header) layout.
+         *
+         * Detection is structural and does not authenticate or decrypt anything. A
+         * malformed envelope is reported as an error, never guessed as v1.
+         */
+    @Throws(FfiException::class) fun `isEnvelopeV2`(`envelopeBytes`: kotlin.ByteArray): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_is_envelope_v2(
 
 
         FfiConverterByteArray.lower(`envelopeBytes`),_status)

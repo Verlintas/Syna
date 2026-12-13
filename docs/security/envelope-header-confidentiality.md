@@ -1,10 +1,12 @@
 # Envelope header confidentiality (MET-13)
 
-Status: core step implemented (envelope v2 wire format, capability-gated session
-init/ratchet, KATs); relay and Android wiring, size-class re-measurement, and
-multi-device wrapping remain. This page records the problem, the options, and
-the shipped format. Do not claim "the relay cannot see who sent what" until the
-relay stores v2 opaquely and the client sends it by default.
+Status: core, relay, and Android wired (envelope v2 wire format,
+capability-gated session init/ratchet/rekey, relay opaque storage and
+advertisement, client selection and downgrade refusal, size-class
+re-measurement); multi-device wrapping and the real-device traffic capture
+remain. This page records the problem, the options, and the shipped format. Do
+not claim "the relay cannot see who sent what" until every deployment stores v2
+opaquely and clients send it by default; v1 remains the default.
 
 ## Problem
 
@@ -160,22 +162,44 @@ envelope_v2 = { 1: routing, 2: wrapped, 3: ciphertext }
 - A downgrade from v2 to v1 after agreement fails closed and warns.
 - Padding classes are re-measured; tests assert no size-class regression.
 
-## Implementation status (core step)
+## Implementation status (core, relay, Android)
 
-`core/src/envelope.rs` now implements `EnvelopeV2`, `Routing`, `WrappedHeader`,
-the 64-byte header padding, and the X25519 + HKDF-SHA256 + AES-256-GCM wrapper
-with routing CBOR as AAD. `core/src/session.rs` adds
-`initiate_envelope_v2`/`accept_envelope_v2` and
-`Session::encrypt_envelope_v2`/`decrypt_envelope_v2`, requires
+`core/src/envelope.rs` implements `EnvelopeV2`, `Routing`, `WrappedHeader`, the
+64-byte header padding, the X25519 + HKDF-SHA256 + AES-256-GCM wrapper with
+routing CBOR as AAD, `envelope_wire_version`, and
+`EnvelopeV2::relay_routing` (routing-only validation that never opens the sealed
+header). `core/src/session.rs` adds `initiate_envelope_v2`/`accept_envelope_v2`,
+`Session::encrypt_kind_envelope_v2`/`decrypt_envelope_v2` (ratchet, receipt, and
+typing), and v2 rekey/init-replacement paths, requires
 `CAPABILITY_HEADER_CONFIDENTIALITY`, and rejects any v1/v2 mix. The flag and the
 peer identity DH key are serialized under session-state key 19; v1 state bytes
-are unchanged. `core/tests/envelope_v2.rs` covers the capability gate, two-way
-init/ratchet, tampering, wrong recipient, v1↔v2 parsing and session rejection,
-size classes, and state round trips; `core/src/envelope.rs` pins deterministic
-routing/wrapped/sha256 vectors.
+are unchanged.
 
-The acceptance above is **not** fully met: the relay does not accept or store v2
-yet, Android does not send it, the MET-05/MET-12 size buckets have not been
-re-measured with the wrapper overhead, and multi-device wrapping is unimplemented.
-Accordingly `docs/security/controls.toml` records MET-13 as `implemented`, not
-`verified`.
+`server/src/api.rs` detects the outer layout, accepts v2 bytes on
+`POST /v1/envelopes`, validates only the routing prefix/framing/size class and
+mailbox, bounds the expiry hint, stores the original bytes, and serves them
+unchanged. It advertises `header-confidentiality` in `GET /v1/server` only to a
+client that offers it. `server/src/store.rs` keeps the sender linkage to the
+keyed `sender_tag` and adds a bounded 2 KiB wrapper allowance on top of the
+1 MiB body cap.
+
+The FFI adds v2 session init/accept/rekey, `inspect_envelope_v2`,
+`is_envelope_v2`, `decrypt_v2`, `decrypt_receipt_v2`, and transparent v2
+encryption for every session kind; Android selects v2 for a new session from
+the relay capability, keeps a sticky upgrade marker, and refuses a v1 envelope
+or init once a v2 session exists with a visible warning.
+
+`core/tests/envelope_v2.rs` covers the capability gate, two-way init/ratchet,
+receipts/typing, rekey, tampering, wrong recipient, v1↔v2 parsing and session
+rejection, size classes, state round trips, and the re-measured wrapper
+overhead; `core/src/envelope.rs` pins deterministic routing/wrapped/digest
+vectors. Server tests cover opaque storage/serving, the size cap, both
+capability-advertisement modes, and a v2 init + ratchet that decrypts on the
+recipient after passing through the relay. FFI tests cover the v2 session,
+receipt, typing, and rekey paths; Android JVM tests pin the capability policy
+and downgrade refusal.
+
+The acceptance above is **not** fully met: multi-device per-device wrapping is
+unimplemented, and the MET-05/MET-12 size classes have been re-measured
+deterministically but not captured on a real device and relay. Accordingly
+`docs/security/controls.toml` records MET-13 as `implemented`, not `verified`.

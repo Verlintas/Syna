@@ -29,7 +29,7 @@ use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
 use syna_core::deletion::DeletionTranscript;
 use syna_core::encoding::generate_code;
-use syna_core::envelope::Envelope;
+use syna_core::envelope::{Envelope, EnvelopeV2, EnvelopeWireVersion, envelope_wire_version};
 use syna_core::group::{
     GroupAction, GroupError, GroupEvent, GroupId, GroupMembership, GroupRole, GroupUpdate,
     SignedGroupState,
@@ -3082,7 +3082,7 @@ async fn server_info(
         claimed,
         versions: vec![1],
         suites: vec![1],
-        capabilities: relay_capabilities(&state).as_str(),
+        capabilities: relay_capabilities(&state, requested_capabilities(&headers)).as_str(),
         setup_required: !claimed,
         tls_fingerprint: tls_fingerprint.map(|value| hex_encode(&value)),
         hello_sig,
@@ -3112,7 +3112,7 @@ fn client_negotiated_pq_signatures(headers: &HeaderMap) -> bool {
     requested_capabilities(headers).supports(syna_core::capability::CAPABILITY_PQ_SIGNATURES)
 }
 
-/// Capabilities this relay build offers (PQ-01/PQ-03/PQ-04/SRV-01).
+/// Capabilities this relay build offers (PQ-01/PQ-03/PQ-04/SRV-01/MET-13).
 ///
 /// Only what the relay itself performs: hybrid TLS is offered by the transport,
 /// group consistency checkpoints are published, PQXDH v2 bundles are accepted
@@ -3120,20 +3120,32 @@ fn client_negotiated_pq_signatures(headers: &HeaderMap) -> bool {
 /// profiles/hellos and accept dual-signed prekey updates (only to clients that
 /// negotiate it), and `tls-exporter` appears only when this process terminates
 /// TLS itself and can recompute the exporter for every authenticated request.
-/// MLS PQ ciphersuites and header confidentiality are not implemented, so they
-/// must not appear here.
-fn relay_capabilities(state: &AppState) -> syna_core::capability::Capabilities {
+///
+/// `header-confidentiality` is offered only to a client that offers it. The
+/// relay always accepts and serves v2 envelope bytes opaquely, but an
+/// unnegotiated client keeps the exact v1 server document it received before
+/// MET-13, so no default wire shape changes. MLS PQ ciphersuites remain
+/// unimplemented and never appear here.
+fn relay_capabilities(
+    state: &AppState,
+    client: syna_core::capability::Capabilities,
+) -> syna_core::capability::Capabilities {
     use syna_core::capability::{
-        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_PQ_SIGNATURES, CAPABILITY_PQ_TLS, CAPABILITY_PQXDH,
-        CAPABILITY_TLS_EXPORTER, Capabilities,
+        CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_HEADER_CONFIDENTIALITY, CAPABILITY_PQ_SIGNATURES,
+        CAPABILITY_PQ_TLS, CAPABILITY_PQXDH, CAPABILITY_TLS_EXPORTER, Capabilities,
     };
     let capabilities = Capabilities::none()
         .with(CAPABILITY_PQ_TLS)
         .with(CAPABILITY_PQXDH)
         .with(CAPABILITY_PQ_SIGNATURES)
         .with(CAPABILITY_GROUP_CHECKPOINT);
-    if state.tls_exporter_active {
+    let capabilities = if state.tls_exporter_active {
         capabilities.with(CAPABILITY_TLS_EXPORTER)
+    } else {
+        capabilities
+    };
+    if client.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+        capabilities.with(CAPABILITY_HEADER_CONFIDENTIALITY)
     } else {
         capabilities
     }
@@ -5165,17 +5177,73 @@ async fn send_envelope(
     }
     let mailbox_id = parse_syna_id(&body.mailbox_id)?;
     let envelope_bytes = decode_b64(&body.envelope)?;
-    if envelope_bytes.len() > store::MAX_ENVELOPE_BYTES {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "envelope_too_large",
-            "envelope exceeds the size limit",
-        ));
-    }
-    let envelope = Envelope::from_bytes(&envelope_bytes)
-        .map_err(|_| ApiError::bad_request("invalid_envelope", "invalid envelope"))?;
-    if envelope.header.sender != caller || envelope.header.recipient != mailbox_id {
-        return Err(ApiError::forbidden("envelope address mismatch"));
+    // Absolute ceiling before any parse: an unparseable body must still be a
+    // 413, not a 400 that probes the parser with megabytes of input. The extra
+    // allowance is only reachable by a structurally detected v2 envelope.
+    let wire = envelope_wire_version(&envelope_bytes);
+    let wire = match wire {
+        Ok(EnvelopeWireVersion::V2) if envelope_bytes.len() <= store::MAX_ENVELOPE_V2_BYTES => {
+            EnvelopeWireVersion::V2
+        }
+        Ok(EnvelopeWireVersion::V1) if envelope_bytes.len() <= store::MAX_ENVELOPE_BYTES => {
+            EnvelopeWireVersion::V1
+        }
+        Ok(_) => {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "envelope_too_large",
+                "envelope exceeds the size limit",
+            ));
+        }
+        Err(_) if envelope_bytes.len() > store::MAX_ENVELOPE_BYTES => {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "envelope_too_large",
+                "envelope exceeds the size limit",
+            ));
+        }
+        Err(_) => {
+            return Err(ApiError::bad_request(
+                "invalid_envelope",
+                "invalid envelope",
+            ));
+        }
+    };
+    let max_envelope_bytes = match wire {
+        EnvelopeWireVersion::V1 => store::MAX_ENVELOPE_BYTES,
+        EnvelopeWireVersion::V2 => store::MAX_ENVELOPE_V2_BYTES,
+    };
+    match wire {
+        EnvelopeWireVersion::V1 => {
+            let envelope = Envelope::from_bytes(&envelope_bytes)
+                .map_err(|_| ApiError::bad_request("invalid_envelope", "invalid envelope"))?;
+            if envelope.header.sender != caller || envelope.header.recipient != mailbox_id {
+                return Err(ApiError::forbidden("envelope address mismatch"));
+            }
+        }
+        EnvelopeWireVersion::V2 => {
+            // The relay validates only the routing prefix and framing. It does
+            // not open the sealed header and never learns the sender, device,
+            // timestamp, session, ratchet keys, or message kind. The
+            // authenticated uploader is still used for per-sender dedup and
+            // quota, but only through the keyed `sender_tag` column.
+            let routing = EnvelopeV2::relay_routing(&envelope_bytes)
+                .map_err(|_| ApiError::bad_request("invalid_envelope", "invalid envelope"))?;
+            if routing.mailbox != mailbox_id {
+                return Err(ApiError::forbidden("envelope address mismatch"));
+            }
+            // The hint is client-authenticated metadata, not the relay TTL.
+            // Validate it so a malformed or absurd value cannot be stored.
+            if routing.expires_at != 0
+                && (routing.expires_at < now
+                    || routing.expires_at > now.saturating_add(store::ENVELOPE_TTL_MS))
+            {
+                return Err(ApiError::bad_request(
+                    "invalid_expiry_hint",
+                    "expires_at must be zero or within the relay retention window",
+                ));
+            }
+        }
     }
     // `store::send` performs the sender-scoped idempotency lookup before quota
     // checks: an identical retry returns its original sequence without consuming
@@ -5195,13 +5263,14 @@ async fn send_envelope(
         mailbox_id,
         (envelope_bytes.len() + body.envelope_id.len()) as u64,
     )?;
-    let seq = store::send(
+    let seq = store::send_capped(
         &mut db,
         mailbox_id,
         caller,
         &body.envelope_id,
         &envelope_bytes,
         now,
+        max_envelope_bytes,
     )
     .map_err(ApiError::from_store)?;
     drop(db);
@@ -7380,6 +7449,58 @@ mod tests {
         }
     }
 
+    /// Invites `member` with `bundle` and returns a bearer token for it.
+    async fn admit_member(
+        state: &Arc<AppState>,
+        owner_token: &str,
+        member: &Identity,
+        bundle: &PreKeyBundle,
+    ) -> String {
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/invites")
+                    .header("authorization", format!("Bearer {owner_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, invite) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let invite_id = invite["invite_id"].as_str().unwrap().to_owned();
+        let code = invite["code"].as_str().unwrap().to_owned();
+        let bundle_bytes = bundle.to_bytes().unwrap();
+        let (nonce, signature) = signed_admission(
+            state,
+            member,
+            &bundle_bytes,
+            AdmissionMode::Invite,
+            Some(hex_array::<16>(&invite_id).unwrap()),
+        );
+        let body = json!({
+            "bundle": encode_b64(&bundle_bytes),
+            "code": code,
+            "invite_id": invite_id,
+            "nonce": nonce,
+            "signature": signature,
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/invites/redeem")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        bearer_token(state, member).await
+    }
+
     async fn setup_owner(state: &Arc<AppState>, identity: &Identity, bundle: &PreKeyBundle) {
         let bytes = bundle.to_bytes().unwrap();
         let (nonce, signature) =
@@ -7704,7 +7825,12 @@ mod tests {
                 .unwrap(),
         );
         assert!(
-            relay_capabilities(&state).supports(syna_core::capability::CAPABILITY_PQ_SIGNATURES)
+            relay_capabilities(
+                &state,
+                syna_core::capability::Capabilities::none()
+                    .with(syna_core::capability::CAPABILITY_PQ_SIGNATURES)
+            )
+            .supports(syna_core::capability::CAPABILITY_PQ_SIGNATURES)
         );
         let owner = Identity::generate().unwrap();
         let owner_doc = owner.document("Owner", None, 0, 1).unwrap();
@@ -8292,6 +8418,446 @@ mod tests {
             .unwrap();
         // Alice cannot read Bob's mailbox.
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    fn header_confidentiality_caps() -> syna_core::capability::Capabilities {
+        syna_core::capability::Capabilities::none()
+            .with(syna_core::capability::CAPABILITY_HEADER_CONFIDENTIALITY)
+            .with(syna_core::capability::CAPABILITY_SESSION_REKEY)
+    }
+
+    fn test_ratchet_header(sender: &Identity, recipient: SynaId) -> syna_core::envelope::Header {
+        syna_core::envelope::Header {
+            version: 1,
+            kind: syna_core::envelope::EnvelopeType::Ratchet,
+            suite: 1,
+            sender: sender.syna_id(),
+            sender_device: 0,
+            recipient,
+            recipient_device: 0,
+            message_id: syna_core::MessageId::from_bytes([4_u8; 16]),
+            timestamp: now_ms(),
+            group_id: None,
+            group_epoch: None,
+            membership_hash: None,
+            session_id: Some([5_u8; 16]),
+            ratchet: Some(syna_core::envelope::RatchetHeader {
+                dh_public: [6_u8; 32],
+                previous_chain_length: 0,
+                message_number: 0,
+            }),
+            handshake: None,
+        }
+    }
+
+    /// MET-13: the relay advertises the capability only to a client that offers
+    /// it, so an unnegotiated v1 client sees the pre-MET-13 document unchanged.
+    #[tokio::test]
+    async fn v2_capability_is_advertised_only_when_the_client_offers_it() {
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path()).unwrap(),
+        );
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, plain) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            !plain["capabilities"]
+                .as_str()
+                .unwrap()
+                .contains("header-confidentiality")
+        );
+
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/server")
+                    .header(CAPABILITIES_HEADER, "header-confidentiality")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, offered) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            offered["capabilities"]
+                .as_str()
+                .unwrap()
+                .contains("header-confidentiality")
+        );
+        // The offer changes only the one additive token.
+        let plain_tokens: Vec<_> = plain["capabilities"].as_str().unwrap().split(',').collect();
+        let offered_tokens: Vec<_> = offered["capabilities"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .collect();
+        assert_eq!(offered_tokens.len(), plain_tokens.len() + 1);
+        for token in plain_tokens {
+            assert!(offered_tokens.contains(&token));
+        }
+    }
+
+    /// MET-13: a v2 envelope is stored byte-for-byte and served unchanged, and
+    /// neither the bytes nor the row can name the sender.
+    #[tokio::test]
+    async fn v2_envelope_is_stored_opaque_and_served_unchanged() {
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path()).unwrap(),
+        );
+        let alice = Identity::generate().unwrap();
+        let alice_doc = alice.document("Alice", None, 0, 1).unwrap();
+        let (alice_bundle, _) = make_bundle(&alice, &alice_doc, state.server_id());
+        setup_owner(&state, &alice, &alice_bundle).await;
+        let alice_token = bearer_token(&state, &alice).await;
+
+        let bob = Identity::generate().unwrap();
+        let bob_doc = bob.document("Bob", None, 0, 1).unwrap();
+        let (bob_bundle, _) = make_bundle(&bob, &bob_doc, state.server_id());
+        admit_member(&state, &alice_token, &bob, &bob_bundle).await;
+        let bob_token = bearer_token(&state, &bob).await;
+
+        let header = test_ratchet_header(&alice, bob.syna_id());
+        let envelope = EnvelopeV2::seal(&header, &bob_doc.dh_public, vec![0xab; 512], 0).unwrap();
+        let bytes = envelope.to_bytes().unwrap();
+        // The relay does not need any secret to read the routing prefix.
+        let routing = EnvelopeV2::relay_routing(&bytes).unwrap();
+        assert_eq!(routing.mailbox, bob.syna_id());
+        assert_eq!(routing.size_class, 512);
+
+        let send_body = json!({
+            "envelope_id": "0000000000000000000000000000000a",
+            "mailbox_id": bob.syna_id().to_hex(),
+            "envelope": encode_b64(&bytes),
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/envelopes")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .body(Body::from(send_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/v1/mailboxes/{}/envelopes",
+                        bob.syna_id().to_hex()
+                    ))
+                    .header("authorization", format!("Bearer {bob_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let fetched = body["envelopes"][0]["envelope"].as_str().unwrap();
+        assert_eq!(decode_b64(fetched).unwrap(), bytes);
+        assert_eq!(
+            EnvelopeV2::relay_routing(&decode_b64(fetched).unwrap()).unwrap(),
+            routing
+        );
+
+        // A database dump of the row: the opaque envelope has no sender id,
+        // and the only sender linkage is the per-relay keyed tag.
+        let db = state.db().unwrap();
+        let (stored, sender_tag): (Vec<u8>, String) = db
+            .query_row("SELECT envelope, sender_tag FROM envelopes", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(stored, bytes);
+        assert!(
+            !stored
+                .windows(alice.syna_id().as_bytes().len())
+                .any(|window| window == alice.syna_id().as_bytes())
+        );
+        assert_ne!(sender_tag, alice.syna_id().to_hex());
+        assert_eq!(sender_tag.len(), 32);
+        // The plaintext session/ratchet fields are not in the stored bytes.
+        assert!(
+            !stored
+                .windows(16)
+                .any(|window| window == header.session_id.unwrap())
+        );
+        drop(db);
+    }
+
+    /// MET-13: both layouts keep a hard envelope cap, and the v2 allowance is
+    /// bounded by the wrapper, not unbounded.
+    #[tokio::test]
+    async fn v2_send_enforces_the_size_cap_before_any_parsing() {
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path()).unwrap(),
+        );
+        let alice = Identity::generate().unwrap();
+        let alice_doc = alice.document("Alice", None, 0, 1).unwrap();
+        let (alice_bundle, _) = make_bundle(&alice, &alice_doc, state.server_id());
+        setup_owner(&state, &alice, &alice_bundle).await;
+        let alice_token = bearer_token(&state, &alice).await;
+        let bob = Identity::generate().unwrap();
+        let bob_doc = bob.document("Bob", None, 0, 1).unwrap();
+        let (bob_bundle, _) = make_bundle(&bob, &bob_doc, state.server_id());
+        admit_member(&state, &alice_token, &bob, &bob_bundle).await;
+
+        // A structurally valid v2 map whose ciphertext exceeds the bounded cap.
+        let oversized = syna_core::cbor::encode(
+            &syna_core::cbor::map(vec![
+                (
+                    1,
+                    syna_core::cbor::map(vec![
+                        (1, syna_core::cbor::bytes(bob.syna_id().as_bytes())),
+                        (2, syna_core::cbor::bytes(&[9_u8; 16])),
+                        (3, syna_core::cbor::uint(1_048_576)),
+                        (4, syna_core::cbor::uint(0)),
+                    ])
+                    .unwrap(),
+                ),
+                (
+                    2,
+                    syna_core::cbor::map(vec![
+                        (1, syna_core::cbor::bytes(&[1_u8; 32])),
+                        (2, syna_core::cbor::bytes(&[2_u8; 12])),
+                        (3, syna_core::cbor::bytes(&[3_u8; 80])),
+                    ])
+                    .unwrap(),
+                ),
+                (
+                    3,
+                    syna_core::cbor::bytes(&vec![0xcd_u8; store::MAX_ENVELOPE_V2_BYTES + 1]),
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let send_body = json!({
+            "envelope_id": "0000000000000000000000000000000b",
+            "mailbox_id": bob.syna_id().to_hex(),
+            "envelope": encode_b64(&oversized),
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/envelopes")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .body(Body::from(send_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let (_, body) = json_response(response).await;
+        assert_eq!(body["code"], "envelope_too_large");
+
+        // A routing prefix for another mailbox is refused.
+        let header = test_ratchet_header(&alice, bob.syna_id());
+        let wrong = EnvelopeV2::seal(&header, &bob_doc.dh_public, vec![0xab; 512], 0).unwrap();
+        let send_body = json!({
+            "envelope_id": "0000000000000000000000000000000c",
+            "mailbox_id": alice.syna_id().to_hex(),
+            "envelope": encode_b64(&wrong.to_bytes().unwrap()),
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/envelopes")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .body(Body::from(send_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// MET-13 acceptance wire test: a v2 init and ratchet sent through the
+    /// relay decrypt on the recipient, and the relay never sees the sender.
+    #[tokio::test]
+    async fn v2_envelope_round_trips_through_the_relay_and_decrypts() {
+        use syna_core::identity::Identity as CoreIdentity;
+        use syna_core::session::{accept_envelope_v2, initiate_envelope_v2};
+
+        let blobs = tempfile::tempdir().unwrap();
+        let avatars = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new_with_dirs(":memory:", None, blobs.path(), avatars.path()).unwrap(),
+        );
+        let server_id = state.server_id();
+
+        let alice = CoreIdentity::generate().unwrap();
+        let alice_doc = alice.document("Alice", None, 0, 1).unwrap();
+        let (alice_bundle, _) = make_bundle(&alice, &alice_doc, server_id);
+        setup_owner(&state, &alice, &alice_bundle).await;
+        let alice_token = bearer_token(&state, &alice).await;
+
+        let bob = CoreIdentity::generate().unwrap();
+        let bob_doc = bob.document("Bob", None, 0, 1).unwrap();
+        let bob_spk = SignedPreKeyRecord::create(&bob, 1, 1, now_ms() + 600_000).unwrap();
+        let bob_opk = OneTimePreKeyRecord::create(&bob, 2).unwrap();
+        let bob_bundle = PreKeyBundle {
+            version: PREKEY_BUNDLE_VERSION,
+            syna_id: bob.syna_id(),
+            device_id: 0,
+            identity_doc: bob_doc.to_bytes().unwrap(),
+            signed_prekey: bob_spk.public.clone(),
+            one_time_prekey: Some(bob_opk.public.clone()),
+            server_id,
+            pq_signed_prekey: None,
+            pq_one_time_prekey: None,
+        };
+        admit_member(&state, &alice_token, &bob, &bob_bundle).await;
+        let bob_token = bearer_token(&state, &bob).await;
+        let caps = header_confidentiality_caps();
+
+        let initiation = initiate_envelope_v2(
+            &alice,
+            &alice_doc,
+            &bob_bundle,
+            &server_id,
+            now_ms(),
+            caps,
+            0,
+        )
+        .unwrap();
+        let init_bytes = initiation.envelope.to_bytes().unwrap();
+        send_v2(
+            &state,
+            &alice_token,
+            bob.syna_id(),
+            "00000000000000000000000000000001",
+            &init_bytes,
+        )
+        .await;
+        let page = fetch_page(&state, &bob_token, bob.syna_id()).await;
+        let fetched_init =
+            EnvelopeV2::from_bytes(&decode_b64(page[0]["envelope"].as_str().unwrap()).unwrap())
+                .unwrap();
+        let mut bob_session = accept_envelope_v2(
+            &bob,
+            &bob_doc,
+            &bob_spk,
+            Some(&bob_opk),
+            None,
+            None,
+            &fetched_init,
+            &server_id,
+            now_ms(),
+            caps,
+        )
+        .unwrap();
+        let mut alice_session = initiation.session;
+
+        let text = alice_session
+            .encrypt_envelope_v2(b"sealed hello", now_ms(), 0)
+            .unwrap();
+        send_v2(
+            &state,
+            &alice_token,
+            bob.syna_id(),
+            "00000000000000000000000000000002",
+            &text.to_bytes().unwrap(),
+        )
+        .await;
+        let page = fetch_page(&state, &bob_token, bob.syna_id()).await;
+        let fetched = EnvelopeV2::from_bytes(
+            &decode_b64(page.last().unwrap()["envelope"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bob_session.decrypt_envelope_v2(&bob, &fetched).unwrap(),
+            b"sealed hello"
+        );
+
+        // The relay's stored bytes still contain no sender id.
+        let db = state.db().unwrap();
+        let stored: Vec<Vec<u8>> = {
+            let mut statement = db.prepare("SELECT envelope FROM envelopes").unwrap();
+            statement
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect()
+        };
+        for row in stored {
+            assert!(
+                !row.windows(alice.syna_id().as_bytes().len())
+                    .any(|window| window == alice.syna_id().as_bytes())
+            );
+        }
+    }
+
+    async fn send_v2(
+        state: &Arc<AppState>,
+        token: &str,
+        mailbox: SynaId,
+        envelope_id: &str,
+        bytes: &[u8],
+    ) {
+        let body = json!({
+            "envelope_id": envelope_id,
+            "mailbox_id": mailbox.to_hex(),
+            "envelope": encode_b64(bytes),
+        });
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/envelopes")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header(CAPABILITIES_HEADER, "header-confidentiality")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn fetch_page(state: &Arc<AppState>, token: &str, mailbox: SynaId) -> Vec<JsonValue> {
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/mailboxes/{}/envelopes", mailbox.to_hex()))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::OK);
+        body["envelopes"].as_array().unwrap().clone()
     }
 
     fn nonce_test_state() -> (tempfile::TempDir, tempfile::TempDir, AppState) {

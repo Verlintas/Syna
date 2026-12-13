@@ -398,3 +398,94 @@ fn session_state_round_trip_preserves_v2_mode() {
         b"after restart"
     );
 }
+
+/// MET-13 size re-measurement: the v2 wrapper adds a fixed overhead to the
+/// shared ciphertext bucket for a given envelope kind. Run with `--nocapture`
+/// to print the operator table.
+#[test]
+fn padding_report_v2() {
+    use syna_core::crypto::TAG_LEN;
+    use syna_core::padding::PAD_LEN_BYTES;
+
+    let fixture = fixture();
+    let (mut alice, mut bob, initiation) = v2_pair(&fixture);
+    let (mut alice_v1, mut bob_v1) = v1_pair(&fixture);
+    let mut timestamp = 100_u64;
+    let mut overheads = Vec::new();
+    let mut v1_sizes = Vec::new();
+    for bucket in PAD_BUCKETS {
+        let payload = vec![0x5a_u8; bucket - TAG_LEN - PAD_LEN_BYTES];
+        let envelope = alice.encrypt_envelope_v2(&payload, timestamp, 0).unwrap();
+        timestamp += 1;
+        let wire = envelope.to_bytes().unwrap();
+        assert_eq!(envelope.ciphertext.len(), bucket);
+        let overhead = wire.len() - bucket;
+        println!(
+            "v2 bucket {bucket:>8} B: wire {:>8} B (overhead {overhead} B)",
+            wire.len()
+        );
+        overheads.push(overhead);
+        assert_eq!(
+            bob.decrypt_envelope_v2(&fixture.bob.identity, &envelope)
+                .unwrap(),
+            payload
+        );
+
+        let v1 = alice_v1.encrypt(&payload, timestamp).unwrap();
+        timestamp += 1;
+        let v1_wire = v1.to_bytes().unwrap();
+        assert_eq!(v1.ciphertext.len(), bucket);
+        println!(
+            "v1 bucket {bucket:>8} B: wire {:>8} B (overhead {} B)",
+            v1_wire.len(),
+            v1_wire.len() - bucket
+        );
+        v1_sizes.push(v1_wire.len());
+        assert_eq!(bob_v1.decrypt(&v1).unwrap(), payload);
+    }
+    // The ratchet header is one fixed 64-byte class, so the wrapper overhead is
+    // constant except for one CBOR width step at 65,536 (size_class needs four
+    // bytes from there on). Only the bucket boundaries shift.
+    assert!(
+        overheads
+            .iter()
+            .all(|overhead| *overhead == overheads[0] || *overhead == overheads[0] + 4),
+        "unexpected v2 overhead: {overheads:?}"
+    );
+    assert_eq!(
+        overheads[..7]
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [311].into_iter().collect::<std::collections::BTreeSet<_>>()
+    );
+    assert_eq!(
+        overheads[7..]
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [315].into_iter().collect::<std::collections::BTreeSet<_>>()
+    );
+    let v1_overheads: Vec<_> = v1_sizes
+        .iter()
+        .zip(PAD_BUCKETS)
+        .map(|(wire, bucket)| wire - bucket)
+        .collect();
+    assert!(
+        v1_overheads
+            .iter()
+            .all(|overhead| *overhead == 143 || *overhead == 145),
+        "unexpected v1 overhead: {v1_overheads:?}"
+    );
+
+    // A SESSION_INIT header is larger but still a fixed class; report it so
+    // the documented residual (init vs ratchet class) is measured.
+    let init_wire = initiation.to_bytes().unwrap();
+    println!(
+        "v2 SESSION_INIT: wire {} B, ciphertext {} B, wrapper {} B",
+        init_wire.len(),
+        initiation.ciphertext.len(),
+        init_wire.len() - initiation.ciphertext.len()
+    );
+    assert!(init_wire.len() - initiation.ciphertext.len() > overheads[0]);
+}

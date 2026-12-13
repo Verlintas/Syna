@@ -254,6 +254,20 @@ Remaining risks and work:
 - A stolen old server key can sign a rotation; rotation is damage control, not
   recovery. Document this.
 
+**Envelope header confidentiality (MET-13, capability-gated).** The client
+offers `header-confidentiality` in `X-Syna-Capabilities` on `GET /v1/server`.
+A relay that can accept and serve v2 envelopes echoes the token in its
+capability list; an old relay ignores the offer and keeps the v1 response. The
+transport does not change: `POST /v1/envelopes` and mailbox `GET` carry the
+v2 bytes base64url-encoded exactly like v1, and the relay stores and returns
+them unchanged. The Android send path chooses v2 for a new 1:1 session only
+when the relay advertised the capability, and every later message, receipt,
+typing indicator, and rekey follows the session's fixed layout. A v2 session
+refuses v1 bytes and a v1 init cannot replace it; the client shows
+`HEADER_CONFIDENTIALITY_DOWNGRADE_WARNING` instead of silently downgrading.
+The v2 envelope cap is 1 MiB + 2 KiB, so a maximum-bucket body still fits the
+bounded wrapper allowance.
+
 **Composite server hello (PQ-05, capability-gated).** A client that offers
 `pq-signatures` in `X-Syna-Capabilities` receives a v2 `GET /v1/server`
 response: the ML-DSA-65 server public key (`pq_server_pub`) and a second

@@ -920,6 +920,12 @@ data class PersistedServerState(
      * hello or profile was accepted. A later v1 relay document is a downgrade.
      */
     val serverPqSignatures: Boolean = false,
+    /**
+     * Sticky MET-13 upgrade marker for this relay: true after a v2 session was
+     * established. A later relay document that stops offering
+     * `header-confidentiality` is a visible downgrade, not a v1 default.
+     */
+    val serverHeaderConfidentiality: Boolean = false,
     val serverAvatarId: String = "",
     val serverAvatarHash: String = "",
     val serverAvatarPath: String = "",
@@ -1113,6 +1119,12 @@ data class PersistedState(
      * hello or profile was accepted. A later v1 relay document is a downgrade.
      */
     val serverPqSignatures: Boolean = false,
+    /**
+     * Sticky MET-13 upgrade marker for this relay: true after a v2 session was
+     * established. A later relay document that stops offering
+     * `header-confidentiality` is a visible downgrade, not a v1 default.
+     */
+    val serverHeaderConfidentiality: Boolean = false,
     val serverAvatarId: String = "",
     val serverAvatarHash: String = "",
     val serverAvatarPath: String = "",
@@ -1429,6 +1441,7 @@ fun PersistedState.toServerState(): PersistedServerState = PersistedServerState(
     serverRole = serverRole,
     serverProfileVersion = serverProfileVersion,
     serverPqSignatures = serverPqSignatures,
+    serverHeaderConfidentiality = serverHeaderConfidentiality,
     serverAvatarId = serverAvatarId,
     serverAvatarHash = serverAvatarHash,
     serverAvatarPath = serverAvatarPath,
@@ -1476,6 +1489,7 @@ fun PersistedState.withServerState(state: PersistedServerState): PersistedState 
     serverRole = state.serverRole,
     serverProfileVersion = state.serverProfileVersion,
     serverPqSignatures = state.serverPqSignatures,
+    serverHeaderConfidentiality = state.serverHeaderConfidentiality,
     serverAvatarId = state.serverAvatarId,
     serverAvatarHash = state.serverAvatarHash,
     serverAvatarPath = state.serverAvatarPath,
