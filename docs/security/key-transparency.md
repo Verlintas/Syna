@@ -80,10 +80,12 @@ prekey-bundle update the client calls `advance`:
 | `Rollback` | Older profile version than the pin. | Ignore or fail closed; never downgrade. |
 | `Verify(Downgrade)` | v1 document after a v2 document, or v1 under a negotiated PQ peer. | Fail closed. |
 
-The pin is client-local state, not a network protocol. Android integration is a
-contact-record field holding the document bytes (or the pin's fields), a call to
-`PinnedIdentity::advance` after `GET /v1/profiles/{syna_id}` or a prekey-bundle
-fetch, and a blocking warning on every error. It must not be presented as key
+The pin is client-local state, not a network protocol. Android stores the
+exact document bytes in the contact record, calls the FFI
+`advance_identity_pin` (core `PinnedIdentity::advance`) after every prekey-bundle
+fetch, and blocks new sends while the outcome is an attack until the user
+compares the safety number and accepts the reviewed document. The device proof
+is `docs/security/identity-pin-device-proof.md`. It must not be presented as key
 transparency: a relay that shows each client one stable view is still
 undetected, and a lone client has nothing to compare.
 

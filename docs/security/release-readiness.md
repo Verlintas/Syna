@@ -16,7 +16,7 @@ what command proves the rest?** It is internal evidence, not an audit.
 | G3 — Transport and server identity | yes | 12/12 | 0 |
 | G4 — Android endpoint hardening | yes | 11/11 | 0 |
 | G5 — Metadata and traffic-analysis privacy | no | 6/13 | 7 |
-| G6 — Protocol and key lifecycle | no | 14/22 | 8 |
+| G6 — Protocol and key lifecycle | no | 15/22 | 7 |
 | G7 — Assurance, testing, and operations | no | 18/21 | 3 |
 
 ## Blockers
@@ -39,7 +39,6 @@ what command proves the rest?** It is internal evidence, not an audit.
 | PQ-03 | P2 | implemented | PQ prekeys and server ordering | Remaining before verified: a live rollback drill on real data and a recorded device-level upload/fetch proof against a deployed relay; the automated suite covers the storage, claim, expiry, quota, deletion, serving, and downgrade invariants. |
 | PQ-06 | P2 | planned | MLS PQ ciphersuite pilot | MLS PQ ciphersuites are still a draft with provisional code points; the 2026-12-14 spike is blocked on OpenMLS 0.10's MSRV 1.94.0 and on 0.9.2/0.10 coexistence (docs/security/mls-pq-pilot.md). |
 | PQ-09 | P2 | implemented | Performance and size budget | Remaining: on-device battery and low-end-device latency measurement for the PQ handshake. |
-| PRO-06 | P2 | implemented | Key transparency / identity continuity | Remaining for verified: Android contact storage and blocking warning UI wiring, and an end-to-end profile/prekey fetch-and-update test on a device. |
 | PRO-08 | P2 | implemented | Constant-time and secret handling | Remaining: no memory locking (mlock/madvise) or allocator hygiene, so swapped/coredumped pages are outside this control; the constant-time argument rests on RustCrypto/dalek primitives and on the public-input all-zero shared-secret rejection, not on a forma... |
 | MET-10 | P3 | planned | IP unlinkability (research) | Research: IP unlinkability needs an OHTTP gateway or Tor; opt-in only. |
 | PQ-07 | P3 | implemented | PQ ratchet / post-compromise security | A true KEM ratchet (SPQR-style) is future protocol work; rekeying only bounds the window. |

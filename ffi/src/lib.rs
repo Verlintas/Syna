@@ -23,7 +23,8 @@ use syna_core::group::{
     GroupEvent, GroupEventInfo as CoreGroupEventInfo, GroupId, GroupMembership, GroupRole,
     SignedGroupState, verify_group_event_chain as verify_core_group_event_chain,
 };
-use syna_core::identity::{AvatarRef, IDENTITY_DOC_VERSION, Identity, IdentityDoc};
+use syna_core::identity::{AvatarRef, IDENTITY_DOC_VERSION, Identity, IdentityDoc, IdentityError};
+use syna_core::identity_pin::{IdentityPinError, PinOutcome, PinnedIdentity};
 use syna_core::message_body::{AttachmentDescriptor, MessageBody, MessageKind, ReplyRef};
 use syna_core::mls::{MlsClient, MlsError};
 use syna_core::owner_transfer::OwnerTransferTranscript;
@@ -199,6 +200,21 @@ pub struct PeerInfo {
     /// downgrade and must be rejected by passing `require_pq_signatures = true`
     /// on the next verification.
     pub pq_signatures: bool,
+    /// Exact verified identity document bytes, for the per-contact pin.
+    pub identity_document: Vec<u8>,
+}
+
+/// Result of advancing a per-contact identity pin.
+#[derive(Debug, Record)]
+pub struct IdentityPinResult {
+    /// One of `pinned`, `unchanged`, `profile_updated`, `pq_upgraded`,
+    /// `identity_changed`, `equivocation`, `rollback`, `different_identity`,
+    /// `downgrade`, or `invalid`.
+    pub outcome: String,
+    /// Whether the new document was adopted (and should replace the pin).
+    pub accepted: bool,
+    /// The document to keep: the new one when accepted, otherwise the pin.
+    pub document: Vec<u8>,
 }
 
 /// Routing information extracted from an envelope without decrypting it.
@@ -1919,6 +1935,7 @@ fn peer_info(bundle: &PreKeyBundle, document: &IdentityDoc) -> PeerInfo {
         avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
         profile_version: document.profile_version,
         pq_signatures: document.is_v2(),
+        identity_document: bundle.identity_doc.clone(),
     }
 }
 
@@ -2016,7 +2033,75 @@ fn verify_identity_doc_with_policy(
         avatar_hash: document.avatar.map(|avatar| avatar.hash.to_vec()),
         profile_version: document.profile_version,
         pq_signatures: document.is_v2(),
+        identity_document: identity_doc,
     })
+}
+
+/// Advances a per-contact identity pin with a newly fetched document.
+///
+/// `pinned_document` is `None` for the first sight. A legitimate successor
+/// (`unchanged`, `profile_updated`, `pq_upgraded`) is accepted; every attack or
+/// downgrade returns `accepted = false` with the original pin, so the caller can
+/// warn and block without losing the last trusted document.
+#[uniffi::export]
+pub fn advance_identity_pin(
+    pinned_document: Option<Vec<u8>>,
+    new_document: Vec<u8>,
+    require_pq_signatures: bool,
+) -> Result<IdentityPinResult, FfiError> {
+    let new = IdentityDoc::from_bytes(&new_document)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    let Some(pinned_bytes) = pinned_document else {
+        PinnedIdentity::new(&new, pq_policy_state(require_pq_signatures))
+            .map_err(|error| FfiError::protocol(error.to_string()))?;
+        return Ok(IdentityPinResult {
+            outcome: "pinned".to_owned(),
+            accepted: true,
+            document: new_document,
+        });
+    };
+    let pinned = IdentityDoc::from_bytes(&pinned_bytes)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    // The pinned document's own generation decides the sticky state: a v1 pin
+    // may legitimately advance to v2, while a v2 pin must never accept v1.
+    let pinned_state = if pinned.is_v2() {
+        PqSignatureState::required()
+    } else {
+        PqSignatureState::compatibility()
+    };
+    let mut pin = PinnedIdentity::new(&pinned, pinned_state)
+        .map_err(|error| FfiError::protocol(error.to_string()))?;
+    match pin.advance(&new) {
+        Ok(outcome) => Ok(IdentityPinResult {
+            outcome: pin_outcome_name(outcome).to_owned(),
+            accepted: true,
+            document: new_document,
+        }),
+        Err(error) => Ok(IdentityPinResult {
+            outcome: pin_error_name(&error).to_owned(),
+            accepted: false,
+            document: pinned_bytes,
+        }),
+    }
+}
+
+fn pin_outcome_name(outcome: PinOutcome) -> &'static str {
+    match outcome {
+        PinOutcome::Unchanged => "unchanged",
+        PinOutcome::ProfileUpdated => "profile_updated",
+        PinOutcome::PqUpgraded => "pq_upgraded",
+    }
+}
+
+fn pin_error_name(error: &IdentityPinError) -> &'static str {
+    match error {
+        IdentityPinError::DifferentIdentity => "different_identity",
+        IdentityPinError::IdentityChanged => "identity_changed",
+        IdentityPinError::Equivocation => "equivocation",
+        IdentityPinError::Rollback => "rollback",
+        IdentityPinError::Verify(IdentityError::Downgrade) => "downgrade",
+        IdentityPinError::Verify(_) => "invalid",
+    }
 }
 
 /// Derives the 12-group safety number for two signing public keys.
@@ -5058,6 +5143,73 @@ mod tests {
 
     fn identity(name: &str) -> Arc<LocalIdentity> {
         create_local_identity(name.to_owned(), NOW).unwrap()
+    }
+
+    #[test]
+    fn identity_pin_advances_and_rejects_attacks() {
+        use syna_core::identity::Identity;
+
+        let signing = [7_u8; 32];
+        let identity = Identity::from_secrets(signing, [8_u8; 32]);
+        let doc1 = identity
+            .document_v2("A", None, 1, 1)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let doc2 = identity
+            .document_v2("B", None, 2, 2)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let equivocation = identity
+            .document_v2("C", None, 2, 2)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let rotated = Identity::from_secrets(signing, [9_u8; 32])
+            .document_v2("D", None, 3, 3)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+
+        let pinned = advance_identity_pin(None, doc1.clone(), false).unwrap();
+        assert!(pinned.accepted);
+        assert_eq!(pinned.outcome, "pinned");
+        assert_eq!(pinned.document, doc1);
+
+        let updated = advance_identity_pin(Some(doc1.clone()), doc2.clone(), false).unwrap();
+        assert!(updated.accepted);
+        assert_eq!(updated.outcome, "profile_updated");
+
+        let rollback = advance_identity_pin(Some(doc2.clone()), doc1, false).unwrap();
+        assert!(!rollback.accepted);
+        assert_eq!(rollback.outcome, "rollback");
+        assert_eq!(rollback.document, doc2);
+
+        let equivocal = advance_identity_pin(Some(doc2.clone()), equivocation, false).unwrap();
+        assert!(!equivocal.accepted);
+        assert_eq!(equivocal.outcome, "equivocation");
+        assert_eq!(equivocal.document, doc2);
+
+        let changed = advance_identity_pin(Some(doc2.clone()), rotated, false).unwrap();
+        assert!(!changed.accepted);
+        assert_eq!(changed.outcome, "identity_changed");
+
+        let v1 = identity
+            .document("A", None, 1, 1)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let v2_same_profile = identity
+            .document_v2("A", None, 1, 1)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let v1_pinned = advance_identity_pin(None, v1.clone(), false).unwrap();
+        assert!(v1_pinned.accepted);
+        let upgraded = advance_identity_pin(Some(v1), v2_same_profile, true).unwrap();
+        assert!(upgraded.accepted);
+        assert_eq!(upgraded.outcome, "pq_upgraded");
     }
 
     #[test]

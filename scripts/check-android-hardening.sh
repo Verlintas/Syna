@@ -174,6 +174,18 @@ check "process-kill recovery harness exists" \
 check "crash-dump audit is recorded" \
     "docs/security/crash-dump-audit.md" 'Residual risk'
 
+# PRO-06 identity continuity.
+check "contact stores the pinned document" \
+    "android/app/src/main/java/com/syna/app/data/Models.kt" 'pinnedIdentityDocument'
+check "contact stores a pin warning" \
+    "android/app/src/main/java/com/syna/app/data/Models.kt" 'pinWarning'
+check "contact advances the core pin" \
+    "android/app/src/main/java/com/syna/app/data/SynaRepository.kt" 'advanceIdentityPin'
+check "sending checks the pin warning" \
+    "android/app/src/main/java/com/syna/app/data/SynaRepository.kt" 'requireContactTrusted'
+check "the FFI exposes the pin advance" \
+    "ffi/src/lib.rs" 'advance_identity_pin'
+
 if [[ "$fail" -ne 0 ]]; then
     printf '\nAndroid hardening checks failed.\n'
     exit 1

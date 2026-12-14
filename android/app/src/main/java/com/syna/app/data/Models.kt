@@ -337,6 +337,16 @@ data class Contact(
      */
     val pqSignatures: Boolean = false,
     val keyChangedAt: Long = 0,
+    /**
+     * Exact identity document bytes last accepted for this contact, base64url.
+     * The per-contact pin (PRO-06) advances only through a legitimate profile
+     * or PQ upgrade; an attack leaves this unchanged and sets [pinWarning].
+     */
+    val pinnedIdentityDocument: String = "",
+    /** A fetched document that failed the pin check and awaits user review. */
+    val pinPendingDocument: String = "",
+    /** Pin outcome (`identity_changed`, `rollback`, ...) when send is blocked. */
+    val pinWarning: String = "",
 )
 
 @Serializable

@@ -308,10 +308,13 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   from a different validly signed document for the same Syna ID, an
   equivocation at one `profile_version`, a rollback, and a v2→v1 downgrade.
   `core/tests/identity_continuity.rs` covers all four v1/v2 safety-number
-  combinations and every pin outcome; the integration path is documented in
-  `docs/security/key-transparency.md` and `docs/protocol.md` §2. Remaining for
-  `verified`: Android contact storage and warning UI wiring, and an end-to-end
-  fetch/update test on a device.
+  combinations and every pin outcome. Android stores the exact document per
+  contact, advances the pin through the FFI after every bundle fetch, and blocks
+  sends on `identity_changed`/rollback/equivocation/downgrade until the user
+  verifies the new safety number. `scripts/android-pro06-device.sh` proves the
+  first pin, an accepted profile update, a DH-rotation warning that blocks send,
+  and the post-verification send on the API 30 emulator; recorded in
+  `docs/security/identity-pin-device-proof.md`.
 - [ ] **PRO-07 RNG and all-zero checks.** Test getrandom failure, all-zero
   X25519/ML-KEM secrets, low-order points, and rejection behavior; never
   generate keys from a degraded RNG.
@@ -754,7 +757,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-9/18 done in this phase.
+10/18 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

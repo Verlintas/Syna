@@ -37,6 +37,11 @@ Last reviewed: 2026-12-14 · client 0.1.7 / relay 0.1.6.
   When both sides negotiate PQ signatures, the hello and profile are dual-signed
   with Ed25519 and ML-DSA-65; a relay that offers the capability cannot fall
   back to a v1 document.
+- **Contact identity continuity.** The client pins the exact signed identity
+  document per contact. A legitimate profile update or v1→v2 upgrade advances
+  the pin; a changed DH or signing key, a rollback, an equivocation, or a
+  downgrade sets a warning and blocks new sends until the user compares the
+  safety number and accepts the reviewed document.
 - **The relay cannot forge messages.** Content integrity comes from the
   end-to-end protocol, not from trusting the relay.
 - **Deletion is best effort on the device.** Disappearing messages and group burn

@@ -23,6 +23,7 @@ import com.syna.core.RustTransport
 import com.syna.core.acceptRekeySession
 import com.syna.core.acceptRekeySessionV2
 import com.syna.core.acceptSession
+import com.syna.core.advanceIdentityPin
 import com.syna.core.acceptSessionV2
 import com.syna.core.addGroupMember
 import com.syna.core.clearGroupAvatar
@@ -2375,6 +2376,7 @@ class SynaRepository(context: Context) {
                         avatar.path,
                         peer.profileVersion.toLong(),
                         pqSignatures = peer.pqSignatures,
+                        identityDocument = peer.identityDocument,
                         visible = true,
                     )
                     error = null
@@ -2425,6 +2427,7 @@ class SynaRepository(context: Context) {
                         avatar.path,
                         peer.profileVersion.toLong(),
                         pqSignatures = peer.pqSignatures,
+                        identityDocument = peer.identityDocument,
                         visible = true,
                     )
                     error = null
@@ -7234,6 +7237,7 @@ class SynaRepository(context: Context) {
         val client = api ?: throw IllegalStateException("Connect to a server first.")
         val contact = current.contactFor(peerIdHex)
             ?: throw IllegalStateException("Add this contact before sending a message.")
+        requireContactTrusted(peerIdHex)
         ensureNotBlocked(peerIdHex)
         ensureAuthLocked(client, id)
         val sendServerId = current.serverIdHex
@@ -8447,9 +8451,11 @@ class SynaRepository(context: Context) {
                 avatar.path,
                 peer.profileVersion.toLong(),
                 pqSignatures = peer.pqSignatures,
+                identityDocument = peer.identityDocument,
             )
             persistLocked()
             publishLocked()
+            requireContactTrusted(peer.synaIdHex)
             // MET-13: the relay advertisement is the negotiation signal for a
             // new session. Once this device established v2 with this relay, a
             // relay that stops offering the capability fails closed instead of
@@ -8547,9 +8553,11 @@ class SynaRepository(context: Context) {
                 avatar.path,
                 peer.profileVersion.toLong(),
                 pqSignatures = peer.pqSignatures,
+                identityDocument = peer.identityDocument,
             )
             persistLocked()
             publishLocked()
+            requireContactTrusted(peer.synaIdHex)
             val existingState = existing.stateBytes()
             val existingIsV2 = existing.headerConfidentiality()
             val capabilities = peerCapabilitiesForSession(
@@ -11543,6 +11551,7 @@ class SynaRepository(context: Context) {
                 ownerPeer.synaIdHuman,
                 ownerPeer.signingPublic.toBase64Url(),
                 pqSignatures = ownerPeer.pqSignatures,
+                identityDocument = ownerPeer.identityDocument,
             )
             persistLocked()
             return info
@@ -11571,6 +11580,7 @@ class SynaRepository(context: Context) {
                 peer.synaIdHuman,
                 peer.signingPublic.toBase64Url(),
                 pqSignatures = peer.pqSignatures,
+                identityDocument = peer.identityDocument,
             )
             persistLocked()
             info
@@ -12015,6 +12025,20 @@ class SynaRepository(context: Context) {
         }
     }
 
+    /**
+     * Refuses new traffic while a contact's pin is in a warning state and the
+     * user has not compared the new safety number (PRO-06).
+     */
+    private fun requireContactTrusted(peerIdHex: String) {
+        val contact = current.contactFor(peerIdHex) ?: return
+        if (!contact.verified && contact.pinWarning.isNotBlank()) {
+            throw IllegalStateException(
+                "This contact's identity changed (${contact.pinWarning}). " +
+                    "Compare the new safety number in Chat Info before continuing.",
+            )
+        }
+    }
+
     private fun upsertContactLocked(
         peerIdHex: String,
         displayName: String,
@@ -12026,6 +12050,7 @@ class SynaRepository(context: Context) {
         profileVersion: Long = 0,
         visible: Boolean? = null,
         pqSignatures: Boolean = false,
+        identityDocument: ByteArray? = null,
     ) {
         val existing = current.contacts.firstOrNull { it.synaIdHex == peerIdHex }
         if (existing != null && profileVersion < existing.profileVersion) {
@@ -12040,9 +12065,39 @@ class SynaRepository(context: Context) {
         }
         val hidden = visible?.let { !it } ?: existing?.hidden ?: false
         val newSigning = signingPublic?.takeIf { it.isNotBlank() }
-        val keyChanged = newSigning != null &&
-            existing?.signingPublic?.isNotBlank() == true &&
-            existing.signingPublic != newSigning
+        val pinnedDocument = existing?.pinnedIdentityDocument
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { it.base64UrlBytes() }.getOrNull() }
+        val pinResult = identityDocument?.let { document ->
+            runCatching {
+                advanceIdentityPin(
+                    pinnedDocument = pinnedDocument,
+                    newDocument = document,
+                    requirePqSignatures = existing?.pqSignatures == true || pqSignatures,
+                )
+            }.getOrNull()
+        }
+        val pinWarning = if (pinResult != null && !pinResult.accepted) {
+            pinResult.outcome
+        } else {
+            existing?.pinWarning.orEmpty()
+        }
+        val nextPinnedDocument = when {
+            pinResult?.accepted == true && identityDocument != null ->
+                identityDocument.toBase64Url()
+            else -> existing?.pinnedIdentityDocument.orEmpty()
+        }
+        val nextPendingDocument =
+            if (pinResult != null && !pinResult.accepted && identityDocument != null) {
+                identityDocument.toBase64Url()
+            } else {
+                existing?.pinPendingDocument.orEmpty()
+            }
+        val keyChanged = pinWarning.isNotBlank() || (
+            newSigning != null &&
+                existing?.signingPublic?.isNotBlank() == true &&
+                existing.signingPublic != newSigning
+            )
         val contact = if (existing == null) {
             Contact(
                 synaIdHex = peerIdHex,
@@ -12056,6 +12111,9 @@ class SynaRepository(context: Context) {
                 profileVersion = profileVersion,
                 hidden = hidden,
                 pqSignatures = pqSignatures,
+                pinnedIdentityDocument = nextPinnedDocument,
+                pinPendingDocument = nextPendingDocument,
+                pinWarning = pinWarning,
             )
         } else {
             existing.copy(
@@ -12070,6 +12128,9 @@ class SynaRepository(context: Context) {
                 profileVersion = profileVersion,
                 hidden = hidden,
                 pqSignatures = existing.pqSignatures || pqSignatures,
+                pinnedIdentityDocument = nextPinnedDocument,
+                pinPendingDocument = nextPendingDocument,
+                pinWarning = pinWarning,
             )
         }
         current = current.copy(
@@ -12081,7 +12142,24 @@ class SynaRepository(context: Context) {
     suspend fun setContactVerified(peerIdHex: String, verified: Boolean) = mutex.withLock {
         current = current.copy(
             contacts = current.contacts.map {
-                if (it.synaIdHex == peerIdHex) it.copy(verified = verified) else it
+                if (it.synaIdHex != peerIdHex) {
+                    it
+                } else if (verified) {
+                    // The user compared the new safety number: adopt the
+                    // document that triggered the warning, then clear it.
+                    val promoted = it.pinPendingDocument
+                        .takeIf { pending -> pending.isNotBlank() }
+                        ?: it.pinnedIdentityDocument
+                    it.copy(
+                        verified = true,
+                        keyChangedAt = 0,
+                        pinWarning = "",
+                        pinnedIdentityDocument = promoted,
+                        pinPendingDocument = "",
+                    )
+                } else {
+                    it.copy(verified = false)
+                }
             },
         )
         persistLocked()

@@ -747,6 +747,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_syna_ffi_checksum_func_add_group_member(
     ): Int
+    external fun uniffi_syna_ffi_checksum_func_advance_identity_pin(
+    ): Int
     external fun uniffi_syna_ffi_checksum_func_blob_chunk_count(
     ): Int
     external fun uniffi_syna_ffi_checksum_func_blob_ciphertext_size(
@@ -1230,6 +1232,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_syna_ffi_fn_func_add_group_member(`identity`: Long,`stateBytes`: RustBuffer.ByValue,`memberSynaIdHex`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
+    external fun uniffi_syna_ffi_fn_func_advance_identity_pin(`pinnedDocument`: RustBuffer.ByValue,`newDocument`: RustBuffer.ByValue,`requirePqSignatures`: Byte,uniffi_out_err: Pointer,
+    ): RustBuffer.ByValue
     external fun uniffi_syna_ffi_fn_func_blob_chunk_count(`plaintextSize`: Long,uniffi_out_err: Pointer,
     ): Long
     external fun uniffi_syna_ffi_fn_func_blob_ciphertext_size(`plaintextSize`: Long,uniffi_out_err: Pointer,
@@ -1491,6 +1495,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_add_group_member() and 0xFFFF) != 52640) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_syna_ffi_checksum_func_advance_identity_pin() and 0xFFFF) != 23156) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_syna_ffi_checksum_func_blob_chunk_count() and 0xFFFF) != 31030) {
@@ -6920,6 +6927,63 @@ public object FfiConverterTypeGroupUpdate: FfiConverterRustBuffer<GroupUpdate> {
 
 
 /**
+ * Result of advancing a per-contact identity pin.
+ */
+data class IdentityPinResult (
+    /**
+     * One of `pinned`, `unchanged`, `profile_updated`, `pq_upgraded`,
+     * `identity_changed`, `equivocation`, `rollback`, `different_identity`,
+     * `downgrade`, or `invalid`.
+     */
+    var `outcome`: kotlin.String
+    ,
+    /**
+     * Whether the new document was adopted (and should replace the pin).
+     */
+    var `accepted`: kotlin.Boolean
+    ,
+    /**
+     * The document to keep: the new one when accepted, otherwise the pin.
+     */
+    var `document`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeIdentityPinResult: FfiConverterRustBuffer<IdentityPinResult> {
+    override fun read(buf: ByteBuffer): IdentityPinResult {
+        return IdentityPinResult(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: IdentityPinResult) = (
+            FfiConverterString.allocationSize(value.`outcome`) +
+            FfiConverterBoolean.allocationSize(value.`accepted`) +
+            FfiConverterByteArray.allocationSize(value.`document`)
+    )
+
+    override fun write(value: IdentityPinResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`outcome`, buf)
+            FfiConverterBoolean.write(value.`accepted`, buf)
+            FfiConverterByteArray.write(value.`document`, buf)
+    }
+}
+
+
+
+/**
  * Identity secrets for the client's encrypted local store.
  */
 data class IdentitySecrets (
@@ -7301,6 +7365,11 @@ data class PeerInfo (
      * on the next verification.
      */
     var `pqSignatures`: kotlin.Boolean
+    ,
+    /**
+     * Exact verified identity document bytes, for the per-contact pin.
+     */
+    var `identityDocument`: kotlin.ByteArray
 
 ){
 
@@ -7325,6 +7394,7 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterByteArray.read(buf),
         )
     }
 
@@ -7336,7 +7406,8 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
             FfiConverterOptionalByteArray.allocationSize(value.`avatarId`) +
             FfiConverterOptionalByteArray.allocationSize(value.`avatarHash`) +
             FfiConverterULong.allocationSize(value.`profileVersion`) +
-            FfiConverterBoolean.allocationSize(value.`pqSignatures`)
+            FfiConverterBoolean.allocationSize(value.`pqSignatures`) +
+            FfiConverterByteArray.allocationSize(value.`identityDocument`)
     )
 
     override fun write(value: PeerInfo, buf: ByteBuffer) {
@@ -7348,6 +7419,7 @@ public object FfiConverterTypePeerInfo: FfiConverterRustBuffer<PeerInfo> {
             FfiConverterOptionalByteArray.write(value.`avatarHash`, buf)
             FfiConverterULong.write(value.`profileVersion`, buf)
             FfiConverterBoolean.write(value.`pqSignatures`, buf)
+            FfiConverterByteArray.write(value.`identityDocument`, buf)
     }
 }
 
@@ -8773,6 +8845,28 @@ public object FfiConverterSequenceTypePqOneTimePreKeyMaterial: FfiConverterRustB
         FfiConverterByteArray.lower(`stateBytes`),
         FfiConverterString.lower(`memberSynaIdHex`),
         FfiConverterULong.lower(`nowMs`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Advances a per-contact identity pin with a newly fetched document.
+         *
+         * `pinned_document` is `None` for the first sight. A legitimate successor
+         * (`unchanged`, `profile_updated`, `pq_upgraded`) is accepted; every attack or
+         * downgrade returns `accepted = false` with the original pin, so the caller can
+         * warn and block without losing the last trusted document.
+         */
+    @Throws(FfiException::class) fun `advanceIdentityPin`(`pinnedDocument`: kotlin.ByteArray?, `newDocument`: kotlin.ByteArray, `requirePqSignatures`: kotlin.Boolean): IdentityPinResult {
+            return FfiConverterTypeIdentityPinResult.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_syna_ffi_fn_func_advance_identity_pin(
+
+
+        FfiConverterOptionalByteArray.lower(`pinnedDocument`),
+        FfiConverterByteArray.lower(`newDocument`),
+        FfiConverterBoolean.lower(`requirePqSignatures`),_status)
 }
     )
     }
