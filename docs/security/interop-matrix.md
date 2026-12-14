@@ -85,7 +85,11 @@ The following combinations are not claimed by TST-03 yet:
 
 - **The old Android APK itself.** The current APK is exercised against old
   relays (above), but the tagged APK's onboarding UI, setup-link scanning,
-  background refresh, and group wake-up are still a manual release check.
+  background refresh, and group wake-up are still a manual release check. A
+  2026-12-14 manual attempt with the v0.1.1 APK on API 30 against the current
+  relay stopped at "The server public key does not match the server identity
+  saved on this device" in the manual-field first-connect path; the tagged core
+  client and the current APK paths pass. The old UI path is not claimed.
 - **PQ/classical pairs.** Hybrid TLS capability advertisement is covered by
   `server/tests/hardening.rs`; a PQXDH/MLS PQ handshake between old and new
   clients belongs to TST-04/PQ-08 and is not part of this matrix.
