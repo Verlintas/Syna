@@ -127,8 +127,12 @@ until PQXDH/PQ signatures land, and PQXDH alone is **not** PQ forward secrecy.
   watermark, reports `remaining_pq_opks`/`pq_replenish`, refuses v2→v1
   downgrades, and stores v2 without inline one-time prekeys so a rollback serves
   a valid last-resort v2 bundle. Server-before-client ordering and rollback are
-  documented in `docs/server.md`. Remaining for `verified`: Android/FFI
-  end-to-end and a live rollback drill.
+  documented in `docs/server.md`. Closeout: Android/FFI end-to-end is recorded
+  in `docs/security/pq04-device-proof.md`; the live rollback drill shows a
+  v0.1.2 binary cannot open a current database (`no such column: sender_id`),
+  so restore is the supported path, and `scripts/pq03-restore-drill.sh` proves
+  a v2 identity/PQSPK survives an encrypted backup/restore and is served as a
+  valid v2 bundle.
 - [x] **PQ-04 PQ identity and signatures (Ed25519 + ML-DSA-65).** Identity doc
   v2 carries both public keys and **both** signatures; cross-bind both keys in
   both signed payloads so an attacker cannot strip one. Keep the Syna ID
@@ -757,7 +761,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-10/18 done in this phase.
+11/18 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

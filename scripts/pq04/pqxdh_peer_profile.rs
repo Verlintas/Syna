@@ -309,6 +309,7 @@ async fn main() {
             "invite_code": invite["code"],
             "invite_id": invite["invite_id"],
             "server_id": hex(&server_id),
+            "token": owner.token(),
         })
         .to_string(),
     )
