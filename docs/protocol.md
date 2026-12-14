@@ -344,9 +344,12 @@ Rules:
   so a relay rollback that serves the stored bytes verbatim still yields a
   valid PQSPK-only v2 bundle and can never repeat an OPK. The relay advertises
   `pqxdh` in `GET /v1/server` because it can now serve v2. Deploy the relay
-  before clients that upload v2; rolling the relay back to a v1-only build
-  leaves stored v2 bytes intact for v2 peers (no downgrade) while v1 peers keep
-  their v1 bundles. See [server.md](server.md) for the API and rollout.
+  before clients that upload v2. A live drill shows that an older v1-only
+  **binary** cannot open a database that has run the current migrations
+  (`no such column: sender_id`); roll back by restoring the pre-upgrade backup,
+  not by pointing v0.1.2 at the newer database. A current relay retains v1
+  bundles for v1 peers throughout. See [server.md](server.md) for the API and
+  rollout.
 
 **Rotation and consumption.** The SPK rotates every 7 days; the client should publish a
 fresh signed prekey when the relay reports `spk_rotation_due`, and the relay keeps only the

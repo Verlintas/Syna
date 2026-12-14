@@ -631,11 +631,15 @@ avatars are unchanged.
 **Rollout and rollback.** Deploy the relay **before** clients that upload v2. A relay
 that accepts v2 advertises `pqxdh` in `GET /v1/server`; a v1-only relay rejects a v2
 upload with `400 unsupported_version`, so a new client must be able to fall back to v1
-until its relay is upgraded. Rolling the relay back to a v1-only build does not strand
-PQ sessions: the stored v2 bytes contain the PQSPK and no one-time prekeys, so an old
-relay that serves the stored bundle verbatim still returns a valid last-resort v2
-bundle, and a new relay on the same database rehydrates the pools normally. v1 peers
-keep receiving their v1 bundles throughout.
+until its relay is upgraded. Rolling the **binary** back to a v1-only release on a
+database that has already run the current migrations is not supported: a live drill
+with the v0.1.2 relay on a v2 data directory stops at startup with
+`no such column: sender_id` because schema changes are forward-only. Roll back by
+restoring the pre-upgrade backup (or keep the newer relay); do not point an older
+binary at a newer database. The stored-bytes property still matters for a compatible
+build: the v2 bundle contains the PQSPK and no inline one-time prekeys, so a relay that
+serves the stored bytes verbatim returns a valid last-resort v2 bundle and cannot
+repeat an OPK. v1 peers keep receiving their retained v1 bundles from a current relay.
 
 Identity key rotation does not exist in v1; a new key is a new Syna ID. The update path
 is also served by the per-identity send bucket.
