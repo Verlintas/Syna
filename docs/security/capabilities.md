@@ -193,6 +193,11 @@ Rules:
 - **Sunset proposal:** after two releases with v2 as the default, refuse v1 for
   new sessions while keeping read support for one further release. No date is
   set until v2 is the default; do not pre-announce one.
+- **Early opt-in:** `SYNA_REQUIRE_V2_ENVELOPES=1` makes a relay refuse v1
+  setup/invite bundles, v1 prekey updates, non-negotiating bundle fetches, and
+  v1 envelopes with `426 v2_required`. It is a per-deployment hardening switch,
+  not the default; a mixed old-client fleet must set the minimum client
+  version first.
 - **Downgrade:** a client that accepted a v2 artifact is sticky. A relay that
   stops advertising a capability is visible as a downgrade and must be surfaced,
   not silently followed.

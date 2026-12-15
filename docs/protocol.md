@@ -2757,6 +2757,7 @@ resurrect deleted ciphertext and metadata, and old backups remain sensitive.
 | 409 | `transfer_replay` | Server-owner transfer nonce was already used | No |
 | 409 | `prekey_unavailable` | No OPK; SPK-only disallowed or SPK expired | Re-fetch |
 | 409 | `pq_prekey_unavailable` | No PQ-OPK; PQSPK-only last resort disallowed | Re-fetch |
+| 426 | `v2_required` | Relay runs the opt-in v2-only mode and the client used a v1 bundle or envelope | Upgrade the client |
 | 409 | `prekey_version_rollback` | A v2 device tried to publish a v1 bundle | No |
 | 409 | `replay` | Replayed nonce, code, or message | No |
 | 413 | `too_large` | Envelope, header, blob, or batch limit | No |

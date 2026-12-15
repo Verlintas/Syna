@@ -147,6 +147,9 @@ pub struct AppState {
     /// 9266 exporter on each connection (SRV-01). Only such a relay may
     /// advertise the `tls-exporter` capability.
     tls_exporter_active: bool,
+    /// Opt-in v1 sunset (MET-03): refuse v1 prekey bundles and v1 envelopes so
+    /// a v2-only deployment never stores a sender-bearing plaintext header.
+    require_v2_envelopes: bool,
 }
 
 /// Optional source address supplied by axum's `ConnectInfo`.
@@ -763,7 +766,23 @@ impl AppState {
                 std::env::var("SYNA_REQUIRE_TLS_EXPORTER").ok().as_deref(),
             ),
             tls_exporter_active: false,
+            require_v2_envelopes: matches!(
+                std::env::var("SYNA_REQUIRE_V2_ENVELOPES").as_deref(),
+                Ok("1" | "true" | "yes")
+            ),
         })
+    }
+
+    /// Enables or disables the opt-in v2-only mode. Tests use this instead of
+    /// mutating the process environment.
+    pub fn set_require_v2_envelopes(&mut self, require: bool) {
+        self.require_v2_envelopes = require;
+    }
+
+    /// Whether this relay refuses v1 prekey bundles and envelopes.
+    #[must_use]
+    pub const fn require_v2_envelopes(&self) -> bool {
+        self.require_v2_envelopes
     }
 
     /// Records that this process terminates TLS with the relay's own rustls
@@ -2179,6 +2198,14 @@ struct ApiError {
 }
 
 impl ApiError {
+    fn v2_required() -> Self {
+        Self::new(
+            StatusCode::UPGRADE_REQUIRED,
+            "v2_required",
+            "this relay requires PQXDH v2 prekey bundles and v2 envelopes",
+        )
+    }
+
     fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
@@ -3307,6 +3334,9 @@ async fn setup(
     let bundle_bytes = decode_b64(&body.bundle)?;
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid prekey bundle"))?;
+    if state.require_v2_envelopes && !bundle.is_pqxdh() {
+        return Err(ApiError::v2_required());
+    }
     let now = now_ms();
     bundle
         .verify(&state.server_id, now)
@@ -4059,6 +4089,9 @@ async fn redeem(
     }
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid prekey bundle"))?;
+    if state.require_v2_envelopes && !bundle.is_pqxdh() {
+        return Err(ApiError::v2_required());
+    }
     bundle
         .verify(&state.server_id, now)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "bundle verification failed"))?;
@@ -4452,6 +4485,9 @@ async fn get_bundle(
     // serves the retained classical view instead, or fails closed when the
     // identity upgraded before any v1 view existed.
     let pq_signatures = client_negotiated_pq_signatures(&headers);
+    if state.require_v2_envelopes && !pq_signatures {
+        return Err(ApiError::v2_required());
+    }
     let servable = match store::servable_bundle_for_client(&db, syna_id, now, pq_signatures)
         .map_err(ApiError::from_store)?
     {
@@ -4525,6 +4561,9 @@ async fn put_prekeys(
     let bundle_bytes = decode_b64(&body.bundle)?;
     let bundle = PreKeyBundle::from_bytes(&bundle_bytes)
         .map_err(|_| ApiError::bad_request("invalid_bundle", "invalid prekey bundle"))?;
+    if state.require_v2_envelopes && !bundle.is_pqxdh() {
+        return Err(ApiError::v2_required());
+    }
     if bundle.syna_id != caller {
         return Err(ApiError::forbidden("cannot update another identity"));
     }
@@ -5209,6 +5248,9 @@ async fn send_envelope(
             ));
         }
     };
+    if state.require_v2_envelopes && wire == EnvelopeWireVersion::V1 {
+        return Err(ApiError::v2_required());
+    }
     let max_envelope_bytes = match wire {
         EnvelopeWireVersion::V1 => store::MAX_ENVELOPE_BYTES,
         EnvelopeWireVersion::V2 => store::MAX_ENVELOPE_V2_BYTES,

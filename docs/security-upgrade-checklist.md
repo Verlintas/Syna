@@ -417,6 +417,10 @@ at rest**, and **traffic shape**—not key substitution.
   a Syna ID without `server_meta`; a dump that includes the key can recompute
   tags, and `envelopes.envelope` still carries the sender until MET-13, so the
   control stays `implemented`, not `verified`.
+  **Opt-in (2026-12-15):** `SYNA_REQUIRE_V2_ENVELOPES=1` refuses v1
+  setup/invite bundles, v1 prekey updates, non-negotiating fetches, and v1
+  envelopes with `426 v2_required`. This prepares the v1 sunset without moving
+  the default; the default remains v1, so the control is still not verified.
 - [ ] **MET-13 Recipient-encrypted envelope headers.** The 1:1 header
   (sender, kind, message id, ratchet public key) is canonical CBOR in the clear
   inside the stored envelope so the relay can route and the recipient can
@@ -428,6 +432,11 @@ at rest**, and **traffic shape**—not key substitution.
   Acceptance: a stored envelope plus a full database dump does not reveal the
   sender; legacy envelopes remain decryptable; envelope version or a capability
   bit gates the new format and old clients keep working until the sunset.
+  **Landed:** the v2 layout and relay opaque storage are shipped; a relay can
+  set `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 at the edge. The default still
+  accepts v1 and `server_meta.sender_tag_key` can recompute the keyed tag, so
+  the full-dump acceptance is not met by default; the control stays
+  `implemented`.
 - [ ] **MET-04 Log, retention, and IP minimization.** Default logs must contain
   no Syna ID, mailbox/group ID, path IDs, or tokens; access logs opt-in and
   ≤24 h; IP hash keyed per boot and truncated; audit retention 30–90 days;

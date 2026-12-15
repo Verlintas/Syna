@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use syna_core::admission::{AdmissionMode, AdmissionTranscript};
 use syna_core::auth::AuthTranscript;
 use syna_core::crypto;
-use syna_core::envelope::{Envelope, EnvelopeType, Header, RatchetHeader};
+use syna_core::envelope::{Envelope, EnvelopeType, EnvelopeV2, Header, RatchetHeader};
 use syna_core::identity::{AvatarRef, Identity, IdentityDoc};
 use syna_core::prekey::{
     OneTimePreKeyRecord, PQ_ONE_TIME_PREKEY_ID_FLAG, PREKEY_BUNDLE_VERSION,
@@ -134,9 +134,54 @@ async fn test_env(limits: StorageLimits) -> TestEnv {
     .await
 }
 
+async fn test_env_v2_only() -> TestEnv {
+    let identity = Identity::generate().expect("identity");
+    test_env_for_mode(
+        identity,
+        StorageLimits::default(),
+        true,
+        |state, identity| {
+            let doc = identity
+                .document_v2("Owner", None, 0, now_ms())
+                .expect("v2 document");
+            let spk = SignedPreKeyRecord::create_v2(identity, 1, now_ms(), now_ms() + 3_600_000)
+                .expect("SPK");
+            let pqspk =
+                PqSignedPreKeyRecord::create_v2(identity, 1, now_ms(), now_ms() + 3_600_000)
+                    .expect("PQSPK");
+            let pqopk = PqOneTimePreKeyRecord::create_v2(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2)
+                .expect("PQ-OPK");
+            PreKeyBundle {
+                version: PREKEY_BUNDLE_VERSION_V2,
+                syna_id: identity.syna_id(),
+                device_id: DEVICE_ID,
+                identity_doc: doc.to_bytes().unwrap(),
+                signed_prekey: spk.public,
+                one_time_prekey: None,
+                server_id: state.server_id(),
+                pq_signed_prekey: Some(pqspk.public),
+                pq_one_time_prekey: Some(pqopk.public),
+            }
+        },
+    )
+    .await
+}
+
 /// Registers `identity` with `bundle` (v1 or v2) and returns an authenticated
 /// environment. The bundle is built inside so it can bind `state.server_id()`.
 async fn test_env_for<F>(identity: Identity, limits: StorageLimits, build: F) -> TestEnv
+where
+    F: FnOnce(&Arc<AppState>, &Identity) -> PreKeyBundle,
+{
+    test_env_for_mode(identity, limits, false, build).await
+}
+
+async fn test_env_for_mode<F>(
+    identity: Identity,
+    limits: StorageLimits,
+    v2_only: bool,
+    build: F,
+) -> TestEnv
 where
     F: FnOnce(&Arc<AppState>, &Identity) -> PreKeyBundle,
 {
@@ -144,10 +189,11 @@ where
     let avatars = tempfile::tempdir().expect("avatar dir");
     let blob_dir = blobs.path().to_path_buf();
     let avatar_dir = avatars.path().to_path_buf();
-    let state = Arc::new(
+    let mut state =
         AppState::new_with_dirs_and_limits(":memory:", None, &blob_dir, &avatar_dir, 180, limits)
-            .expect("in-memory server"),
-    );
+            .expect("in-memory server");
+    state.set_require_v2_envelopes(v2_only);
+    let state = Arc::new(state);
     let bundle = build(&state, &identity);
     let bundle_bytes = bundle.to_bytes().unwrap();
     let (_, info, _) = call(&state, request("GET", "/v1/server", None, None)).await;
@@ -1280,4 +1326,135 @@ async fn server_info_advertises_only_implemented_capabilities() {
             "relay must not advertise an unimplemented capability: {capabilities}"
         );
     }
+}
+
+#[tokio::test]
+async fn v2_only_mode_rejects_v1_envelopes_and_v1_bundles() {
+    let env = test_env_v2_only().await;
+
+    // v1 envelope: 426 before any parsing/address check.
+    let (status, body) = send_envelope(&env, 1, 128).await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
+    assert_eq!(body["code"], "v2_required");
+
+    // A non-negotiating client cannot fetch a v1 view.
+    let uri = format!("/v1/keys/{}", env.owner.identity.syna_id().to_hex());
+    let (status, body, _) = call(
+        &env.state,
+        request("GET", &uri, Some(&env.owner.token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
+
+    // A v1 prekey update is refused before signature/state work.
+    let identity = &env.owner.identity;
+    let v1_doc = identity.document("Owner", None, 1, now_ms()).unwrap();
+    let v1_spk = SignedPreKeyRecord::create(identity, 3, now_ms(), now_ms() + 3_600_000).unwrap();
+    let v1_bundle = PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION,
+        syna_id: identity.syna_id(),
+        device_id: DEVICE_ID,
+        identity_doc: v1_doc.to_bytes().unwrap(),
+        signed_prekey: v1_spk.public,
+        one_time_prekey: None,
+        server_id: env.state.server_id(),
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
+    };
+    let body = signed_bundle_update(
+        &env.state,
+        identity,
+        &v1_bundle,
+        "profile",
+        false,
+        challenge(&env.state).await,
+    );
+    let (status, body) = put_bundle(&env, &body).await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
+
+    // A v2 envelope is accepted and stored opaquely.
+    let header = envelope(
+        env.owner.identity.syna_id(),
+        env.owner.identity.syna_id(),
+        128,
+    )
+    .header;
+    let v2 =
+        EnvelopeV2::seal(&header, &env.owner.identity.dh_public(), vec![9_u8; 128], 0).unwrap();
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/envelopes",
+            Some(&env.owner.token),
+            Some(&json!({
+                "envelope_id": "00000000000000000000000000000002",
+                "mailbox_id": env.owner.identity.syna_id().to_hex(),
+                "envelope": encode_b64(&v2.to_bytes().unwrap()),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn v2_only_mode_rejects_v1_setup_before_verification() {
+    let blobs = tempfile::tempdir().expect("blob dir");
+    let avatars = tempfile::tempdir().expect("avatar dir");
+    let mut state = AppState::new_with_dirs_and_limits(
+        ":memory:",
+        None,
+        blobs.path(),
+        avatars.path(),
+        180,
+        StorageLimits::default(),
+    )
+    .expect("in-memory server");
+    state.set_require_v2_envelopes(true);
+    let state = Arc::new(state);
+    let identity = Identity::generate().unwrap();
+    let doc = identity.document("Owner", None, 0, now_ms()).unwrap();
+    let spk = SignedPreKeyRecord::create(&identity, 1, now_ms(), now_ms() + 3_600_000).unwrap();
+    let opk = OneTimePreKeyRecord::create(&identity, 2).unwrap();
+    let bundle = PreKeyBundle {
+        version: PREKEY_BUNDLE_VERSION,
+        syna_id: identity.syna_id(),
+        device_id: DEVICE_ID,
+        identity_doc: doc.to_bytes().unwrap(),
+        signed_prekey: spk.public,
+        one_time_prekey: Some(opk.public),
+        server_id: state.server_id(),
+        pq_signed_prekey: None,
+        pq_one_time_prekey: None,
+    };
+    let bytes = bundle.to_bytes().unwrap();
+    let (_, info, _) = call(&state, request("GET", "/v1/server", None, None)).await;
+    let nonce: [u8; 32] = decode_hex(info["nonce"].as_str().unwrap());
+    let signature = AdmissionTranscript {
+        server_id: &state.server_id(),
+        nonce: &nonce,
+        mode: AdmissionMode::Setup,
+        invite_id: None,
+        bundle_sha256: &crypto::sha256(&bytes),
+    }
+    .sign(&identity)
+    .unwrap();
+    let (status, body, _) = call(
+        &state,
+        request(
+            "POST",
+            "/v1/setup",
+            None,
+            Some(&json!({
+                "bundle": encode_b64(&bytes),
+                "code": state.setup_code(),
+                "nonce": encode_hex(&nonce),
+                "signature": encode_hex(&signature),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
+    assert_eq!(body["code"], "v2_required");
 }
