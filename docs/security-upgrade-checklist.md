@@ -78,8 +78,8 @@ tell the checklist where the first hours should go.
   per-relay keyed sender tags (plus a non-indexed sealed value for the group
   fetch field), so a partial dump or query view without `server_meta` cannot
   name a sender. The 1:1 envelope body still carries the plaintext sender
-  header until MET-13, and a dump including `server_meta.sender_tag_key` can
-  recompute tags.
+  header until MET-13; the key is now a sibling file, so a database-only dump
+  cannot recompute tags, but a full backup/host copy including the key still can.
 - Group name/avatar and a plaintext `group_members` mirror are relay-visible;
   MLS plus server fan-out cannot hide the roster. See MET-08/MET-09.
 - Existing useful primitives: 512 B–1 MB padding, signed epoch chain with
@@ -409,18 +409,22 @@ at rest**, and **traffic shape**—not key substitution.
   operator view exposes. Do not claim "the relay cannot see who sent what"
   before MET-13 ships.
   **Implemented (2026-12-12):** `sender_tag` columns hold a 128-bit
-  `HMAC-SHA256` tag under `server_meta.sender_tag_key`; the group fetch field is
-  served from a non-indexed AES-GCM `sender_sealed` value; `storage_sender_ledger`
-  keeps group quota separate. The one-transaction migration backfills legacy
+  `HMAC-SHA256` tag under the sibling `syna.db.sender-tag.key` file (mode 0600,
+  migrated out of `server_meta` on first open); the group fetch field is served
+  from a non-indexed AES-GCM `sender_sealed` value; `storage_sender_ledger` keeps
+  group quota separate. The one-transaction migration backfills legacy
   rows, verifies counts, rolls back on failure, refuses a newer generation, and
-  fails closed if the key is lost. A partial dump/query view cannot map a row to
-  a Syna ID without `server_meta`; a dump that includes the key can recompute
-  tags, and `envelopes.envelope` still carries the sender until MET-13, so the
-  control stays `implemented`, not `verified`.
+  fails closed if the key is lost. The key is a 0600 sibling file, not a
+  `server_meta` row, so a database-only dump cannot recompute tags; a host or
+  backup copy including the key file still can.
   **Opt-in (2026-12-15):** `SYNA_REQUIRE_V2_ENVELOPES=1` refuses v1
   setup/invite bundles, v1 prekey updates, non-negotiating fetches, and v1
   envelopes with `426 v2_required`. This prepares the v1 sunset without moving
-  the default; the default remains v1, so the control is still not verified.
+  the default.
+  **Verified (2026-12-15):** index minimization is done for its stated
+  acceptance. The default still accepts a v1 body with a plaintext sender, and a
+  key-file-inclusive host dump still maps; the complete sender-hiding claim is
+  MET-13, which remains `implemented`.
 - [ ] **MET-13 Recipient-encrypted envelope headers.** The 1:1 header
   (sender, kind, message id, ratchet public key) is canonical CBOR in the clear
   inside the stored envelope so the relay can route and the recipient can
@@ -434,9 +438,9 @@ at rest**, and **traffic shape**—not key substitution.
   bit gates the new format and old clients keep working until the sunset.
   **Landed:** the v2 layout and relay opaque storage are shipped; a relay can
   set `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 at the edge. The default still
-  accepts v1 and `server_meta.sender_tag_key` can recompute the keyed tag, so
-  the full-dump acceptance is not met by default; the control stays
-  `implemented`.
+  accepts v1 by default; with v2-only mode plus the key file, a database-only
+  dump has neither a sender body nor the tag key. The default still accepts v1,
+  so the control stays `implemented`.
 - [ ] **MET-04 Log, retention, and IP minimization.** Default logs must contain
   no Syna ID, mailbox/group ID, path IDs, or tokens; access logs opt-in and
   ≤24 h; IP hash keyed per boot and truncated; audit retention 30–90 days;
@@ -759,7 +763,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PRO-01`, `PRO-02`, `PRO-03`, `PRO-04`, `PRO-07`, `PRO-10` |
 | G7 — Assurance, testing, and operations | `OPS-01`, `OPS-02`, `OPS-03`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-07`, `OPS-08`, `TST-02`, `TST-03`, `TST-05`, `TST-06`, `TST-07`, `TST-08`, `TST-09`, `TST-10`, `TST-11` |
 
-43/52 done in this phase.
+44/52 done in this phase.
 
 ### Phase 2 — 3–6 months, protocol/privacy migration
 

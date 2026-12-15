@@ -86,10 +86,10 @@ Last reviewed: 2026-12-14 · client 0.1.7 / relay 0.1.6.
   partition messages, and they see all of the metadata above. They still cannot
   forge message content or identity signatures without client keys.
 - **Server backups and host root.** A backup contains the server identity seed,
-  TLS private key, bearer-token digests, ciphertext, and metadata. It is sealed
-  by default, so an off-host archive needs the passphrase or recipient private
-  key; a host root during a backup run can still read the live database, the
-  running relay, and the passphrase/key file.
+  TLS private key, sender-tag key file, bearer-token digests, ciphertext, and
+  metadata. It is sealed by default, so an off-host archive needs the passphrase
+  or recipient private key; a host root during a backup run can still read the
+  live database, the running relay, and the passphrase/key files.
 - **Deletion and old media.** Deleting a message or account removes rows and
   unlinks files; it does not securely overwrite freed pages, the WAL, filesystem
   snapshots, or backups.

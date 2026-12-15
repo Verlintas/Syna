@@ -4,6 +4,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::path::{Path, PathBuf};
 use syna_core::SynaId;
 use syna_core::crypto::{AeadKey, CryptoError, NONCE_LEN, random_bytes, sha256};
 use syna_core::envelope::Envelope;
@@ -811,6 +812,9 @@ pub(crate) fn open_replica(path: &str) -> Result<Connection, StoreError> {
     restrict_database_permissions(path)?;
     let connection = Connection::open(path)?;
     configure_connection(&connection)?;
+    let key_path = sender_tag_key_path(Path::new(path));
+    let key = read_sender_tag_key_file(&key_path)?.ok_or(StoreError::SenderTagKeyMissing)?;
+    install_sender_tag_key(&connection, &key)?;
     Ok(connection)
 }
 
@@ -839,15 +843,69 @@ fn configure_connection(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Loads the sender-tag key, failing closed when a tag-bearing database has
-/// lost its key.
+/// Returns the key file for a file-backed database.
+///
+/// The key deliberately lives beside the database rather than in
+/// `server_meta`: a database dump alone must not be able to recompute sender
+/// tags or open `sender_sealed` group senders. Backups copy this file as key
+/// material.
+pub(crate) fn sender_tag_key_path(database_path: &Path) -> PathBuf {
+    let name = database_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("syna.db");
+    database_path.with_file_name(format!("{name}.sender-tag.key"))
+}
+
+fn read_sender_tag_key_file(path: &Path) -> Result<Option<[u8; 32]>, StoreError> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let bytes: [u8; 32] = bytes.try_into().map_err(|_| StoreError::Conflict)?;
+            Ok(Some(bytes))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(StoreError::Io(error)),
+    }
+}
+
+fn write_sender_tag_key_file(path: &Path, bytes: &[u8; 32]) -> Result<(), StoreError> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Installs the per-connection key into a TEMP table.
+///
+/// Store functions receive only a `Connection`; a TEMP table keeps the
+/// database-readable state free of the key while avoiding a key parameter on
+/// every quota/idempotency call. Replicas install the same file key when the
+/// pool opens them.
+fn install_sender_tag_key(connection: &Connection, key: &[u8; 32]) -> Result<(), StoreError> {
+    connection.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS sender_tag_key_mem (key BLOB NOT NULL);
+         DELETE FROM sender_tag_key_mem;",
+    )?;
+    connection.execute(
+        "INSERT INTO sender_tag_key_mem (key) VALUES (?1)",
+        params![key.as_slice()],
+    )?;
+    Ok(())
+}
+
+/// Loads the sender-tag key from the connection's TEMP table, failing closed
+/// when this connection was not initialized.
 pub(crate) fn load_sender_tag_key(connection: &Connection) -> Result<SenderTagKey, StoreError> {
     let stored: Option<Vec<u8>> = connection
-        .query_row(
-            "SELECT value FROM server_meta WHERE key = ?1",
-            params![SENDER_TAG_KEY_META],
-            |row| row.get(0),
-        )
+        .query_row("SELECT key FROM sender_tag_key_mem", [], |row| row.get(0))
         .optional()?;
     match stored {
         Some(bytes) => SenderTagKey::from_bytes(&bytes),
@@ -855,43 +913,92 @@ pub(crate) fn load_sender_tag_key(connection: &Connection) -> Result<SenderTagKe
     }
 }
 
-/// Loads the sender-tag key, creating it on first open of a legacy database.
-fn load_or_create_sender_tag_key(connection: &Connection) -> Result<SenderTagKey, StoreError> {
-    if let Ok(key) = load_sender_tag_key(connection) {
-        return Ok(key);
-    }
-    let schema: Option<Vec<u8>> = connection
+/// Loads or migrates the sender-tag key and installs it for this connection.
+///
+/// A legacy database keeps one raw key in `server_meta`; the first open under
+/// this build writes that key to the sibling file and removes the raw row. A
+/// tag-bearing database whose file/key is missing fails closed; a fresh
+/// database creates a new file.
+fn load_or_create_sender_tag_key(
+    database_path: &str,
+    connection: &Connection,
+) -> Result<[u8; 32], StoreError> {
+    let stored: Option<Vec<u8>> = connection
         .query_row(
             "SELECT value FROM server_meta WHERE key = ?1",
-            params![SENDER_TAG_SCHEMA_META],
+            params![SENDER_TAG_KEY_META],
             |row| row.get(0),
         )
         .optional()?;
-    if schema.is_some() {
-        return Err(StoreError::SenderTagKeyMissing);
+    let stored: Option<[u8; 32]> = stored
+        .map(|bytes| bytes.try_into().map_err(|_| StoreError::Conflict))
+        .transpose()?;
+
+    if database_path == ":memory:" {
+        let key = match stored {
+            Some(key) => key,
+            None => random_bytes::<32>()?,
+        };
+        install_sender_tag_key(connection, &key)?;
+        return Ok(key);
     }
-    // A database that already has tag columns and rows must not silently get a
-    // fresh key: the old tags and sealed senders would become unreadable.
-    let envelopes_tagged = has_column(connection, "envelopes", "sender_tag")?
-        && !has_column(connection, "envelopes", "sender")?;
-    let groups_tagged = has_column(connection, "group_messages", "sender_tag")?
-        && !has_column(connection, "group_messages", "sender_id")?;
-    if envelopes_tagged && groups_tagged {
-        let rows: i64 = connection.query_row(
-            "SELECT (SELECT COUNT(*) FROM envelopes) + (SELECT COUNT(*) FROM group_messages)",
-            [],
-            |row| row.get(0),
-        )?;
-        if rows > 0 {
-            return Err(StoreError::SenderTagKeyMissing);
+
+    let key_path = sender_tag_key_path(Path::new(database_path));
+    let file_key = read_sender_tag_key_file(&key_path)?;
+    let key = match (file_key, stored) {
+        (Some(file), Some(legacy)) => {
+            if file != legacy {
+                return Err(StoreError::Conflict);
+            }
+            connection.execute(
+                "DELETE FROM server_meta WHERE key = ?1",
+                params![SENDER_TAG_KEY_META],
+            )?;
+            file
         }
-    }
-    let key = random_bytes::<32>()?;
-    connection.execute(
-        "INSERT OR IGNORE INTO server_meta (key, value) VALUES (?1, ?2)",
-        params![SENDER_TAG_KEY_META, key.as_slice()],
-    )?;
-    load_sender_tag_key(connection)
+        (Some(file), None) => file,
+        (None, Some(legacy)) => {
+            write_sender_tag_key_file(&key_path, &legacy)?;
+            connection.execute(
+                "DELETE FROM server_meta WHERE key = ?1",
+                params![SENDER_TAG_KEY_META],
+            )?;
+            legacy
+        }
+        (None, None) => {
+            // A tag-bearing database must not silently receive a fresh key:
+            // old tags and sealed group senders would become unreadable.
+            let schema: Option<Vec<u8>> = connection
+                .query_row(
+                    "SELECT value FROM server_meta WHERE key = ?1",
+                    params![SENDER_TAG_SCHEMA_META],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if schema.is_some() {
+                return Err(StoreError::SenderTagKeyMissing);
+            }
+            let envelopes_tagged = has_column(connection, "envelopes", "sender_tag")?
+                && !has_column(connection, "envelopes", "sender")?;
+            let groups_tagged = has_column(connection, "group_messages", "sender_tag")?
+                && !has_column(connection, "group_messages", "sender_id")?;
+            if envelopes_tagged && groups_tagged {
+                let rows: i64 = connection.query_row(
+                    "SELECT (SELECT COUNT(*) FROM envelopes) + (SELECT COUNT(*) FROM group_messages)",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if rows > 0 {
+                    return Err(StoreError::SenderTagKeyMissing);
+                }
+            }
+            let key = random_bytes::<32>()?;
+            write_sender_tag_key_file(&key_path, &key)?;
+            key
+        }
+    };
+    install_sender_tag_key(connection, &key)?;
+    Ok(key)
 }
 
 /// Reads the sender-linkage schema generation, refusing a newer database.
@@ -1532,7 +1639,7 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     // MET-03: a database written by a newer binary is refused rather than
     // silently read with the wrong sender-linkage generation.
     check_sender_tag_schema(&connection)?;
-    let sender_tag_key = load_or_create_sender_tag_key(&connection)?;
+    let sender_tag_key = load_or_create_sender_tag_key(path, &connection)?;
     migrate_avatars_to_pending_schema(&connection)?;
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS avatars_owner ON avatars (owner);
@@ -1671,6 +1778,7 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
     )?;
     // One client message ID names at most one row per group. The partial index
     // leaves ordinary sends without a retry ID unconstrained.
+    let sender_tag_key = SenderTagKey::from_bytes(&sender_tag_key)?;
     migrate_group_messages_to_sender_tags(&connection, &sender_tag_key)?;
     // Per-sender quota accounting without scanning every group row.
     connection.execute(
@@ -12135,14 +12243,17 @@ mod tests {
         assert_eq!(group_tag, tag);
         assert_eq!(usage_tag, tag);
         assert_eq!(key.open(&sealed).unwrap(), sender);
-        let raw_key: Vec<u8> = connection
+        let raw_key = std::fs::read(sender_tag_key_path(Path::new(path))).unwrap();
+        assert_eq!(raw_key.len(), 32);
+        let db_key: Option<Vec<u8>> = connection
             .query_row(
                 "SELECT value FROM server_meta WHERE key = 'sender_tag_key'",
                 [],
                 |row| row.get(0),
             )
+            .optional()
             .unwrap();
-        assert_eq!(raw_key.len(), 32);
+        assert!(db_key.is_none(), "the raw key must leave the database");
         // Reopening an already-migrated database is idempotent.
         drop(connection);
         let reopened = open(path).unwrap();
@@ -12226,9 +12337,10 @@ mod tests {
         let path = path.to_str().unwrap();
         {
             let connection = open(path).unwrap();
-            connection
-                .execute("DELETE FROM server_meta WHERE key = 'sender_tag_key'", [])
-                .unwrap();
+            let key_path = sender_tag_key_path(Path::new(path));
+            assert!(key_path.is_file());
+            std::fs::remove_file(key_path).unwrap();
+            drop(connection);
         }
         assert!(matches!(open(path), Err(StoreError::SenderTagKeyMissing)));
     }

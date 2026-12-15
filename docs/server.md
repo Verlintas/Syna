@@ -180,13 +180,14 @@ plaintext sender header, recipient mailbox, message sizes, timestamps, sequence
 numbers), attachment/blob metadata, avatar images, invite and ban records, the
 owner audit rows above, and any access logs their own deployment enabled. Group
 message rows expose the sender only through the keyed `sender_tag` and sealed
-`sender_sealed` value, and the relay must hold `server_meta.sender_tag_key` to
-name a sender. Message bodies, attachment bytes, MLS group ciphertext, and
+`sender_sealed` value, and the relay must hold the sibling
+`syna.db.sender-tag.key` file (not a database row) to name a sender. Message bodies, attachment bytes, MLS group ciphertext, and
 private keys are ciphertext or absent. Application logs do not
 add a second copy of the social graph: they carry per-boot labels and no stable
 identifiers, and the relay does not log endpoint URLs, tokens, or IP addresses.
-Backups contain the database, blobs, avatars, and TLS/server keys; operators
-MUST encrypt backups and treat them as the same disclosure surface.
+Backups contain the database, blobs, avatars, TLS/server keys, and the
+sender-tag key file; operators MUST encrypt backups and treat them as the same
+disclosure surface.
 
 **M1 group log retention.** `SYNA_GROUP_LOG_RETENTION_DAYS` sets the relay-side
 retention window for group log ciphertext. It defaults to `180`; `0` disables the
@@ -204,8 +205,11 @@ already delivered to clients, and backups may still contain older rows.
 Syna ID. `envelopes.sender_tag`, `group_messages.sender_tag`, and
 `group_log_sender_usage.sender_tag` hold a 128-bit truncated
 `HMAC-SHA256(sender-index-tag-key, "sender\0" || syna_id)`. The per-relay key
-is one random 32-byte `server_meta.sender_tag_key` row created on first open;
-the tag key and a separately derived AES-256-GCM sealing key are never derived
+is one random 32-byte file beside the database (`syna.db.sender-tag.key`, mode
+0600), created on first open and loaded into a per-connection TEMP table; it is
+not a `server_meta` row, so a database-only dump cannot recompute tags. A legacy
+`server_meta.sender_tag_key` row is moved to the file and deleted on first open.
+The tag key and a separately derived AES-256-GCM sealing key are never derived
 from a client value. Envelope idempotency is `(mailbox_id, sender_tag,
 envelope_id)` and group retry IDs are `(group_id, sender_tag,
 client_message_id)`, so deduplication and the per-sender quota still work. The

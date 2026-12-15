@@ -1049,6 +1049,11 @@ mod tests {
             )
             .unwrap();
         drop(connection);
+        fs::write(
+            crate::store::sender_tag_key_path(&database_path),
+            [0x6B_u8; 32],
+        )
+        .unwrap();
         let blobs = root.join("blobs");
         fs::create_dir_all(&blobs).unwrap();
         fs::write(blobs.join("b1"), b"blob one").unwrap();

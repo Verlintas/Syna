@@ -308,6 +308,9 @@ pub enum BackupError {
         /// Which tree was short: blob, avatar, or TLS.
         kind: &'static str,
     },
+    /// The sender-tag key file beside the database is missing.
+    #[error("database has no sender-tag key file; start the relay once to migrate it")]
+    MissingSenderTagKey,
     /// The database lacks the persisted server identity seed.
     #[error("database does not contain the server identity seed")]
     MissingServerIdentity,
@@ -511,13 +514,31 @@ fn write_backup(
     mode: BackupMode,
     secret: Option<BackupSecret<'_>>,
 ) -> Result<BackupReport, BackupError> {
-    let database = destination.join("syna.db");
+    let database = destination.join(crate::restore::DATABASE_NAME);
     let connection = rusqlite::Connection::open(database_path)?;
     let database_text = database.to_string_lossy().to_string();
     connection.execute("VACUUM INTO ?1", rusqlite::params![database_text])?;
     restrict_file(&database)?;
 
     let mut files = Vec::new();
+    // The sender-tag key and the group-sender sealing key must travel with the
+    // database; without this file the restored relay fails closed and cannot
+    // serve group senders. It stays outside the database so a DB-only dump
+    // cannot recompute tags.
+    let sender_key_source = crate::store::sender_tag_key_path(database_path);
+    if !sender_key_source.is_file() {
+        return Err(BackupError::MissingSenderTagKey);
+    }
+    let sender_key_name = format!("{}.sender-tag.key", crate::restore::DATABASE_NAME);
+    let sender_key_destination = destination.join(&sender_key_name);
+    fs::copy(&sender_key_source, &sender_key_destination)?;
+    restrict_file(&sender_key_destination)?;
+    sync_file(&sender_key_destination)?;
+    files.push(ManifestFile {
+        path: sender_key_name,
+        sha256: hash_file(&sender_key_destination)?,
+        bytes: fs::metadata(&sender_key_destination)?.len(),
+    });
     let blobs = if blobs_dir.is_dir() {
         copy_tree(
             blobs_dir,
@@ -912,6 +933,8 @@ mod tests {
             )
             .unwrap();
         record_tls_enabled(&connection, tls_enabled).unwrap();
+        let key = crate::store::sender_tag_key_path(&database);
+        fs::write(&key, [0x5A_u8; 32]).unwrap();
         database
     }
 
@@ -1001,6 +1024,23 @@ mod tests {
             .unwrap();
         assert_eq!(value, "one");
         assert!(verified.tree.path().join("blobs/b1").is_file());
+        // The sender-tag key travels with the backup but not inside the DB.
+        assert!(
+            verified
+                .tree
+                .path()
+                .join("syna.db.sender-tag.key")
+                .is_file()
+        );
+        let raw_key: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'sender_tag_key'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(raw_key.is_none());
     }
 
     #[test]
@@ -1312,6 +1352,13 @@ mod tests {
             .unwrap();
         assert_eq!(value, "one");
         assert!(verified.tree.path().join("blobs/b1").is_file());
+        assert!(
+            verified
+                .tree
+                .path()
+                .join("syna.db.sender-tag.key")
+                .is_file()
+        );
         // The public manifest names the mode but holds no key material.
         let public_manifest = fs::read_to_string(destination.join("backup.json")).unwrap();
         assert!(public_manifest.contains("\"seal_mode\": \"recipient\""));

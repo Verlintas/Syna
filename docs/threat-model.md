@@ -507,11 +507,13 @@ metadata-free. The residual risks a reviewer must keep in view:
   `HMAC-SHA256` tag (`MET-03`). The group fetch wire field is served by
   decrypting a non-indexed sealed sender, and group-log/storage quota counters
   use the same tag. A partial dump or ordinary query view of the row tables
-  therefore cannot map a row to a Syna ID without `server_meta.sender_tag_key`;
-  a dump that includes that key, or the running relay, can recompute tags for
-  candidate IDs and decrypt the sealed group sender. A negotiated `MET-13` v2
-  1:1 envelope seals the sender-bearing header to the recipient, so those rows
-  do not expose a sender even in a full dump; v1 remains the default and its
+  therefore cannot map a row to a Syna ID without the sibling
+  `syna.db.sender-tag.key` file; a dump that includes that file, or the running
+  relay, can recompute tags for candidate IDs and decrypt the sealed group
+  sender. A negotiated `MET-13` v2 1:1 envelope seals the sender-bearing header
+  to the recipient, so those rows do not expose a sender even in a full dump; a
+  relay can also run `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 at the edge. v1
+  remains the default and its
   plaintext CBOR header still maps 1:1 ciphertext to a sender. Contact and
   co-membership graphs also remain inferable from routing, `group_members`, and
   the envelope body. The Android state DB stores peer/group IDs, timestamps,

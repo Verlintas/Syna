@@ -1,9 +1,12 @@
 # Server backup and restore
 
-Syna keeps the relay database, TLS identity, encrypted blob files, and avatar
-files on the host. A backup is only useful if **all four** travel together; the
-database contains the server signing seed and the TLS directory contains the
-private certificate key.
+Syna keeps the relay database, TLS identity, encrypted blob files, avatar files,
+and the sender-tag key file (`syna.db.sender-tag.key`, mode 0600) on the host. A
+backup is only useful if **all five** travel together; the database contains the
+server signing seed, the TLS directory contains the private certificate key, and
+the sender-tag key is required for group sender delivery and quota accounting.
+The key is a sibling file, not a database row, so a database-only dump cannot
+recompute sender tags.
 
 Backups are **encrypted by default** and **fail closed**: a backup without a
 passphrase is an error, not a plaintext archive. This document describes the
@@ -53,11 +56,14 @@ Backup mode fails closed when:
   the pair must load as a TLS server configuration);
 - a source contains a symlink or special file;
 - the live database is not a SQLite file;
+- the sender-tag key file beside the database is missing (start the relay once
+  to create/migrate it);
 - the destination is not new/empty or the database is missing.
 
 Missing blob/avatar directories are treated as empty. This is safe for a relay
 with no attachments, but the manifest does not prove that every blob referenced
-by the database is present; keep the database and all four trees together.
+by the database is present; keep the database, the sender-tag key, and all four
+trees together.
 
 ### Plaintext mode (explicit, loud, local only)
 
