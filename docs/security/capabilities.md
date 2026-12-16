@@ -197,7 +197,8 @@ Rules:
   setup/invite bundles, v1 prekey updates, non-negotiating bundle fetches, and
   v1 envelopes with `426 v2_required`. It is a per-deployment hardening switch,
   not the default; a mixed old-client fleet must set the minimum client
-  version first.
+  version first. The canary metric `v2_required_total` and the release sequence
+  are in [v2-default-rollout.md](v2-default-rollout.md).
 - **Downgrade:** a client that accepted a v2 artifact is sticky. A relay that
   stops advertising a capability is visible as a downgrade and must be surfaced,
   not silently followed.

@@ -1,6 +1,6 @@
 # Security release readiness
 
-Generated from `docs/security/controls.toml` on 2026-12-15. Do not edit by
+Generated from `docs/security/controls.toml` on 2026-12-16. Do not edit by
 hand; run `python3 scripts/security-program.py --write-readiness`.
 
 This page answers one question: **what blocks a security claim today, and

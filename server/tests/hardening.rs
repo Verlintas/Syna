@@ -22,7 +22,7 @@ use syna_core::prekey::{
     SignedPreKeyRecord,
 };
 use syna_core::{MessageId, SynaId};
-use syna_server::api::{AppState, StorageLimits, app};
+use syna_server::api::{AppState, StorageLimits, app, counters};
 use tower::ServiceExt;
 
 const DEVICE_ID: u16 = 0;
@@ -1333,9 +1333,11 @@ async fn v2_only_mode_rejects_v1_envelopes_and_v1_bundles() {
     let env = test_env_v2_only().await;
 
     // v1 envelope: 426 before any parsing/address check.
+    let v2_required_before = counters().v2_required_total();
     let (status, body) = send_envelope(&env, 1, 128).await;
     assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
     assert_eq!(body["code"], "v2_required");
+    assert!(counters().v2_required_total() > v2_required_before);
 
     // A non-negotiating client cannot fetch a v1 view.
     let uri = format!("/v1/keys/{}", env.owner.identity.syna_id().to_hex());

@@ -2199,6 +2199,7 @@ struct ApiError {
 
 impl ApiError {
     fn v2_required() -> Self {
+        metrics::record_v2_required();
         Self::new(
             StatusCode::UPGRADE_REQUIRED,
             "v2_required",

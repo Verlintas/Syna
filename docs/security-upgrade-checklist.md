@@ -437,10 +437,12 @@ at rest**, and **traffic shape**—not key substitution.
   sender; legacy envelopes remain decryptable; envelope version or a capability
   bit gates the new format and old clients keep working until the sunset.
   **Landed:** the v2 layout and relay opaque storage are shipped; a relay can
-  set `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 at the edge. The default still
-  accepts v1 by default; with v2-only mode plus the key file, a database-only
-  dump has neither a sender body nor the tag key. The default still accepts v1,
-  so the control stays `implemented`.
+  set `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 at the edge, and
+  `v2_required_total` measures canary refusals. The default still accepts v1;
+  with v2-only mode plus the sibling key file, a database-only dump has neither
+  a sender body nor the tag key. The default rollout, minimum client, rollback,
+  and acceptance are in `docs/security/v2-default-rollout.md`; the control stays
+  `implemented` until the default flips.
 - [ ] **MET-04 Log, retention, and IP minimization.** Default logs must contain
   no Syna ID, mailbox/group ID, path IDs, or tokens; access logs opt-in and
   ≤24 h; IP hash keyed per boot and truncated; audit retention 30–90 days;

@@ -2052,6 +2052,7 @@ The fields are (all aggregate):
 | --- | --- |
 | `failed_admissions_total` | failed setup/invite admissions (guesses plus refusals) |
 | `failed_admissions_per_min` | failed admissions in the current one-minute slot |
+| `v2_required_total` | v1 requests refused by the opt-in v2-only mode |
 | `auth_failures_total` / `auth_failures_per_min` | failed authentications, total and per minute |
 | `ws_connections_total` / `ws_connections_current` | WebSocket connections ever opened / open now |
 | `ws_rejected_total` | WebSocket handshakes refused by a cap |

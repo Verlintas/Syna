@@ -54,6 +54,7 @@ pub struct OpsCounters {
     group_log_bytes: AtomicU64,
     backup_last_at_ms: AtomicU64,
     backups_failed_total: AtomicU64,
+    v2_required_total: AtomicU64,
     /// Ring of per-minute failure counts; `rotation` names the slot that the
     /// current minute writes to. Guarded by the mutex, off the hot path.
     window: Mutex<FailureWindow>,
@@ -143,6 +144,12 @@ impl OpsCounters {
     pub fn ws_rejected_total(&self) -> u64 {
         self.ws_rejected_total.load(Ordering::Relaxed)
     }
+
+    /// Total requests refused by the opt-in v2-only mode.
+    #[must_use]
+    pub fn v2_required_total(&self) -> u64 {
+        self.v2_required_total.load(Ordering::Relaxed)
+    }
 }
 
 fn now_ms() -> u64 {
@@ -188,6 +195,11 @@ pub fn record_auth_failure() {
 /// Records a WebSocket connection that hit a cap (global, per-IP, per-identity).
 pub fn record_ws_rejected() {
     counters().ws_rejected_total.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Records one v1 request refused by the opt-in v2-only mode.
+pub fn record_v2_required() {
+    counters().v2_required_total.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Records a WebSocket connection that opened.
@@ -342,6 +354,7 @@ fn snapshot(state: &AppState) -> Result<serde_json::Value, ApiError> {
         "counters": {
             "failed_admissions_total": c.failed_admission_total.load(Ordering::Relaxed),
             "failed_admissions_per_min": admission_1m,
+            "v2_required_total": c.v2_required_total.load(Ordering::Relaxed),
             "auth_failures_total": c.auth_failure_total.load(Ordering::Relaxed),
             "auth_failures_per_min": auth_1m,
             "ws_connections_total": c.ws_connections_total.load(Ordering::Relaxed),

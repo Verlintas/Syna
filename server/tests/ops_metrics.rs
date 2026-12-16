@@ -97,6 +97,7 @@ async fn metrics_programme_wide_counts_are_aggregate_only() {
     for key in [
         "failed_admissions_total",
         "failed_admissions_per_min",
+        "v2_required_total",
         "auth_failures_per_min",
         "ws_connections_current",
         "envelope_queued",
