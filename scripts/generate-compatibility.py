@@ -207,6 +207,12 @@ def pair_detail(
         generation_label = "legacy prekey/SPK" if legacy else "v0.1.2+ prekey/SPK"
         if legacy:
             reason = f"Both sides use the {generation_label} generation (envelope 1)."
+        elif server == "0.1.7":
+            reason = (
+                "Both sides use the v0.1.2+ prekey/SPK generation (envelope 1). "
+                "Relay 0.1.7 defaults to v2-only envelopes and requires client "
+                "0.1.7 or later."
+            )
         else:
             reason = (
                 "Both sides use the v0.1.2+ prekey/SPK generation (envelope 1). "
