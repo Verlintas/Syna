@@ -12,7 +12,7 @@ status is tracked by SUP-01/SUP-11.
 | Component | Version | Build code | Source |
 | --- | --- | --- | --- |
 | Android client | 0.1.7 | 9 | `android/gradle.properties` |
-| Rust relay (and desktop console) | 0.1.6 | 8 | `server/version.properties` |
+| Rust relay (and desktop console) | 0.1.7 | 9 | `server/version.properties` |
 
 ## Toolchain
 

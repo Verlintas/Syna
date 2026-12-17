@@ -185,20 +185,21 @@ Rules:
 - **Never claim PQ message protection for a pair that negotiated classical
   only.** Hybrid TLS protects the handshake, not the E2EE payload; PQXDH
   protects establishment, not a PQ ratchet.
-- **Minimum supported client:** the current release keeps v1 clients working.
-  The capability-based switch means an old client sees the old behaviour
-  without a version gate. A future release that makes v2 the default must bump
-  the minimum client version in [compatibility.toml](../compatibility.toml) and
-  document the sunset.
-- **Sunset proposal:** after two releases with v2 as the default, refuse v1 for
-  new sessions while keeping read support for one further release. No date is
-  set until v2 is the default; do not pre-announce one.
-- **Early opt-in:** `SYNA_REQUIRE_V2_ENVELOPES=1` makes a relay refuse v1
-  setup/invite bundles, v1 prekey updates, non-negotiating bundle fetches, and
-  v1 envelopes with `426 v2_required`. It is a per-deployment hardening switch,
-  not the default; a mixed old-client fleet must set the minimum client
-  version first. The canary metric `v2_required_total` and the release sequence
-  are in [v2-default-rollout.md](v2-default-rollout.md).
+- **Minimum supported client:** server 0.1.7 defaults to v2-only envelopes and
+  requires client 0.1.7 or later; older clients are refused with
+  `426 v2_required` and listed as incompatible in
+  [compatibility.toml](../compatibility.toml). `SYNA_REQUIRE_V2_ENVELOPES=0`
+  is the one-release compatibility opt-out.
+- **Sunset:** v2-only is the default for new envelopes since server 0.1.7.
+  Remove the opt-out and retire v1 send support after one further release;
+  v1 read support may last one more release, with a removal date announced in
+  the release notes.
+- **Default in server 0.1.7:** the relay refuses v1 setup/invite bundles, v1
+  prekey updates, non-negotiating bundle fetches, and v1 envelopes with
+  `426 v2_required`. Client 0.1.7 and later negotiate v2 envelopes. The
+  one-release opt-out `SYNA_REQUIRE_V2_ENVELOPES=0` is documented in
+  [v2-default-rollout.md](v2-default-rollout.md); the canary metric is
+  `v2_required_total`.
 - **Downgrade:** a client that accepted a v2 artifact is sticky. A relay that
   stops advertising a capability is visible as a downgrade and must be surfaced,
   not silently followed.

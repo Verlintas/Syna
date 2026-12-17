@@ -1,8 +1,9 @@
 # v2-default rollout plan (MET-13)
 
-Status: **prepared, not enabled by default.** This page is the release decision
-and operator runbook for turning the current capability-gated v2 layout into the
-relay default. It does not move a version, tag, or the default in this tree.
+Status: **enabled by default in server 0.1.7 (2026-12-17).** This page is the
+release decision and operator runbook for the v2-only default and its one-release
+compatibility opt-out. The client stays 0.1.7; the server has its own version and
+tag (`server-v0.1.7`).
 
 ## Where the tree is today
 
@@ -11,9 +12,9 @@ relay default. It does not move a version, tag, or the default in this tree.
 - A current 1:1 session is v2 when both sides negotiate it. The relay still
   accepts v1 from older clients, so a default deployment can hold v1 rows whose
   plaintext header names the sender.
-- `SYNA_REQUIRE_V2_ENVELOPES=1` is the canary switch. It refuses v1 setup,
-  v1 prekey updates, non-negotiating fetches, and v1 envelopes with
-  `426 v2_required`; v2 paths continue to work.
+- The 0.1.7 relay refuses v1 setup, v1 prekey updates, non-negotiating
+  fetches, and v1 envelopes with `426 v2_required`; v2 paths continue to work.
+  `SYNA_REQUIRE_V2_ENVELOPES=0` is the one-release compatibility opt-out.
 - The sender-tag key is a 0600 sibling file. A database-only dump cannot
   recompute tags; a backup/host copy containing the key still can.
 
@@ -27,15 +28,14 @@ must upgrade. That is a deliberate minimum-client-version change.
 ## Prerequisites before the default flips
 
 1. **Minimum client version.** The compatibility matrix names 0.1.7 (the
-   current client) as the minimum for a v2-only relay. Older releases are not
+   current client) as the minimum for relay 0.1.7. Older releases are not
    supported against that relay, even where their wire format is otherwise
-   readable. The release notes and download page must say so before the default
-   changes.
-2. **Canary evidence.** Run one relay with
-   `SYNA_REQUIRE_V2_ENVELOPES=1` for at least one release cycle. Watch the
-   aggregate `v2_required_total` counter in `GET /v1/ops/metrics` (loopback or
-   private peer, `SYNA_OPS_METRICS=1`). A non-zero count means clients older
-   than the minimum are still active; do not flip the default yet.
+   readable. The release notes and download page state the minimum.
+2. **Canary evidence.** The default is on in 0.1.7; watch the aggregate
+   `v2_required_total` counter in `GET /v1/ops/metrics` (loopback or private
+   peer, `SYNA_OPS_METRICS=1`). A non-zero count means clients older than the
+   minimum are still active; keep `SYNA_REQUIRE_V2_ENVELOPES=0` for the
+   one-release compatibility window.
 3. **Drain and inspect.** Confirm the relay has no live v1 envelopes to serve.
    A v2-only relay must not keep a v1 queue for a client that can no longer
    fetch it. Existing v1 rows can be delivered before the flip, or retained only
@@ -50,14 +50,12 @@ must upgrade. That is a deliberate minimum-client-version change.
 
 ## Rollout sequence
 
-1. Merge the v2-only switch and the canary metric; keep the default off.
-2. Enable the switch on one canary relay; monitor `v2_required_total` and the
-   426 rate. Keep the switch off everywhere else.
-3. When the canary has no v1 refusals for a full release cycle, publish the
-   server release with the default on. Keep an explicit operator opt-out for one
-   release (the inverse switch must be documented and tested before shipping).
-4. Update the compatibility page and README minimum version in the same release.
-5. After one further release, remove the opt-out and retire v1 send support
+1. Server 0.1.7 defaults to v2-only and records `v2_required_total`.
+2. Operators with a mixed fleet keep `SYNA_REQUIRE_V2_ENVELOPES=0` for the
+   one-release compatibility window and monitor 426 refusals.
+3. The compatibility page names client 0.1.7 as the minimum and marks older
+   clients incompatible with relay 0.1.7.
+4. After one further release, remove the opt-out and retire v1 send support
    entirely. v1 **read** support may last one more release, with a removal date.
 
 ## Rollback

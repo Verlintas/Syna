@@ -23,7 +23,9 @@
 #   protocol/storage/compatibility behavior is unchanged; v0.1.6 changes relay
 #   storage paths/config but explicitly keeps protocol and storage formats.
 # - v0.1.1 is withdrawn because the published binaries do not match tag
-#   v0.1.1. v0.1.7 is client-only; the relay stays at 0.1.6.
+#   v0.1.1. The v0.1.7 client tag is client-only and kept relay 0.1.6; a
+#   separate server-v0.1.7 release defaults to v2-only envelopes (min_client
+#   0.1.7).
 # - ADR 0005 stage 4 (client default transport) needs no minimum-client-version
 #   gate and no wire change: the client selects the Rust RFC 9266 exporter only
 #   when `GET /v1/server` advertises `tls-exporter`. Old relays do not
@@ -32,8 +34,15 @@
 #   binding. `SYNA_REQUIRE_TLS_EXPORTER=1` is the explicit operator opt-in that
 #   rejects old clients, and it is where a minimum version would be enforced.
 
+# - Server 0.1.7 defaults to v2-only envelopes (MET-13): a release may carry
+#   `min_client = "0.1.7"`; the compatibility generator and the interop test mark
+#   older clients as `incompatible` against that relay. The default is not a
+#   protocol/wire envelope bump: v2 is the negotiated header-confidential layout
+#   and v1 clients are refused with 426 v2_required. `SYNA_REQUIRE_V2_ENVELOPES=0`
+#   is the documented one-release opt-out.
+
 schema = 1
-updated = "2026-12-10"
+updated = "2026-12-17"
 
 [protocol]
 # Wire envelope version used by every listed release.
@@ -50,11 +59,22 @@ legacy_generation = "legacy"
 
 [[releases]]
 client = "0.1.7"
+server = "0.1.7"
+generation = "v0.1.2"
+channel = "Community"
+date = "2026-12-17"
+status = "current"
+min_client = "0.1.7"
+summary = "Server-only release: the relay defaults to v2-only envelopes; v1 clients are refused with 426 v2_required."
+notes = "Server 0.1.7 pairs with client 0.1.7. Clients older than 0.1.7 cannot register, fetch bundles, or send against the default relay; SYNA_REQUIRE_V2_ENVELOPES=0 is the one-release compatibility opt-out. The sender-tag key is a sibling file carried by backups."
+
+[[releases]]
+client = "0.1.7"
 server = "0.1.6"
 generation = "v0.1.2"
 channel = "Community"
 date = "2026-12-09"
-status = "current"
+status = "superseded"
 summary = "Client-only release: UI detail pass, theme/a11y fixes, and the generated compatibility checker."
 notes = "The relay is unchanged from 0.1.6, so no server packages are rebuilt for this release. Existing 0.1.6 server artifacts remain valid."
 

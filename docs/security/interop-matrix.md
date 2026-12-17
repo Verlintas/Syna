@@ -44,6 +44,15 @@ It runs four directions:
 | `v0.1.0` | `v0.1.1` |
 | current tree | `v0.1.1` |
 
+The current relay defaults to v2-only since server 0.1.7, so the legacy
+directions start it with `SYNA_REQUIRE_V2_ENVELOPES=0` (the documented
+one-release compatibility opt-out). The script also runs the default relay
+against the legacy client and asserts the expected refusal:
+
+```
+LEGACY_V1_REJECTED 426 v2_required (default v2-only relay)
+```
+
 A passing run prints one line per direction, for example:
 
 ```

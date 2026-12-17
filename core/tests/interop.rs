@@ -52,6 +52,7 @@ struct Release {
     generation: String,
     status: String,
     date: String,
+    min_client: Option<String>,
 }
 
 #[derive(Debug)]
@@ -68,6 +69,7 @@ struct ReleaseBuilder {
     server: Option<String>,
     generation: Option<String>,
     status: Option<String>,
+    min_client: Option<String>,
     date: Option<String>,
 }
 
@@ -79,6 +81,7 @@ impl ReleaseBuilder {
             generation: self.generation.expect("release.generation"),
             status: self.status.expect("release.status"),
             date: self.date.unwrap_or_default(),
+            min_client: self.min_client,
         }
     }
 }
@@ -137,6 +140,7 @@ fn load_compatibility() -> Compatibility {
                 "generation" => builder.generation = toml_string(value),
                 "status" => builder.status = toml_string(value),
                 "date" => builder.date = toml_string(value),
+                "min_client" => builder.min_client = toml_string(value),
                 _ => {}
             }
         }
@@ -199,6 +203,12 @@ fn unique_versions(releases: &[Release], side: Side) -> Vec<String> {
 fn pair_status(client: &Release, server: &Release) -> &'static str {
     if client.status == "withdrawn" || server.status == "withdrawn" {
         "withdrawn"
+    } else if server
+        .min_client
+        .as_deref()
+        .is_some_and(|minimum| version_key(&client.client) < version_key(minimum))
+    {
+        "incompatible"
     } else if client.generation == server.generation {
         "supported"
     } else {
@@ -266,6 +276,7 @@ const CURRENT_SUPPORTED: &[(&str, &str)] = &[
     ("0.1.7", "0.1.4"),
     ("0.1.7", "0.1.5"),
     ("0.1.7", "0.1.6"),
+    ("0.1.7", "0.1.7"),
 ];
 
 const LEGACY_CLIENT_PARTIAL: &[(&str, &str)] = &[
@@ -478,10 +489,10 @@ fn every_supported_or_partial_release_pair_is_named_by_a_test() {
 
     for (client, server, status) in &pairs {
         let pair = (client.clone(), server.clone());
-        if *status == "withdrawn" {
+        if *status == "withdrawn" || *status == "incompatible" {
             assert!(
                 !named.contains(&pair),
-                "withdrawn pair {client}↔{server} must not be presented as evidence"
+                "withdrawn/incompatible pair {client}↔{server} must not be presented as evidence"
             );
             continue;
         }

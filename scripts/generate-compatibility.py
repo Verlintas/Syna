@@ -31,10 +31,16 @@ STATUS_LABELS = {
     "supported": "Compatible",
     "partial": "Partially compatible",
     "withdrawn": "Withdrawn",
+    "incompatible": "Incompatible",
 }
-SHORT_LABELS = {"supported": "Compatible", "partial": "Partial", "withdrawn": "Withdrawn"}
-STATUS_ICONS = {"supported": "✓", "partial": "!", "withdrawn": "✕"}
-STATUS_ORDER = ("supported", "partial", "withdrawn")
+SHORT_LABELS = {
+    "supported": "Compatible",
+    "partial": "Partial",
+    "withdrawn": "Withdrawn",
+    "incompatible": "Incompatible",
+}
+STATUS_ICONS = {"supported": "✓", "partial": "!", "withdrawn": "✕", "incompatible": "✕"}
+STATUS_ORDER = ("supported", "partial", "incompatible", "withdrawn")
 RELEASE_LABELS = {
     "current": "Current",
     "supported": "Supported",
@@ -147,6 +153,37 @@ def pair_detail(
                 "If v0.1.1 was already installed, take a backup before replacing it.",
                 "Upgrade both sides; check /healthz, server ID, and TLS fingerprint.",
                 "Smoke-test one send/receive and one attachment.",
+            ],
+            "recommended": recommended,
+        }
+
+    minimum_client = server_release.get("min_client")
+    if minimum_client and version_key(client) < version_key(str(minimum_client)):
+        return {
+            "status": "incompatible",
+            "current": False,
+            "reason": (
+                f"Relay {server} requires client {minimum_client} or later because it "
+                "defaults to v2-only envelopes. This client does not negotiate "
+                "header-confidentiality, so it is refused with 426 v2_required."
+            ),
+            "incompatible": [
+                "v1 setup and invite bundles (426 v2_required)",
+                "v1 prekey updates and non-negotiating bundle fetches",
+                "v1 envelope sends (the relay stores only v2 envelopes)",
+            ],
+            "where": (
+                f"Upgrade the Android client to {minimum_client} or later. The current "
+                f"pair is client {latest_client} ↔ relay {latest_server}. Relay {server} "
+                "also has SYNA_REQUIRE_V2_ENVELOPES=0 as a one-release compatibility opt-out."
+            ),
+            "runbook": [
+                "Take a sealed hot backup and keep the previous server package.",
+                f"Upgrade the Android client to {latest_client} (the minimum for relay {server}).",
+                "Start the relay; it logs 'Envelope policy: v2-only'.",
+                "Confirm an old client receives 426 v2_required and a current client can onboard, send, and fetch.",
+                "If a mixed fleet cannot upgrade yet, set SYNA_REQUIRE_V2_ENVELOPES=0 for this release window only.",
+                "Verify /healthz, server ID, TLS fingerprint, and one send/receive before reopening.",
             ],
             "recommended": recommended,
         }
@@ -400,7 +437,8 @@ BEHAVIOR_ROWS = [
     ("Background send", "0.1.5", "Client-side threading; same wire messages.", "No server action."),
     ("Data root / storage paths", "0.1.6", "No protocol change. Config schema 5; older server-gui.json files load without migration.", "Stop relay before changing paths; set Data root; migrate; keep old folder; safety copy in migration-safety/."),
     ("SQLite read pool / hardware sizing", "0.1.6", "Internal server change; no wire or storage-format change.", "None; startup log prints the hardware profile."),
-    ("Client-only release", "0.1.7", "No relay change; relay stays 0.1.6.", "Do not rebuild server packages for 0.1.7."),
+    ("Client-only release", "0.1.7", "The v0.1.7 client tag did not change the relay; relay 0.1.7 is a separate server release.", "Do not rebuild server packages for a client-only tag."),
+    ("v2-only relay default", "0.1.7", "Relay 0.1.7 refuses v1 setup/prekey bundles, non-negotiating fetches, and v1 envelopes with 426 v2_required. Clients 0.1.7 and later negotiate v2 envelopes.", "Upgrade clients to 0.1.7+; SYNA_REQUIRE_V2_ENVELOPES=0 is a one-release opt-out."),
     ("Group WebSocket events", "0.1.2", "Older clients may miss group wakeups until their next poll.", "Upgrade the client."),
     ("SPK-only sessions", "0.1.2", "Responder identity DH5 changed; old and new endpoints cannot complete SPK-only sessions. OPK sessions are unchanged.", "Upgrade both sides, or ensure an OPK is available."),
     ("Signed prekey/profile refresh", "0.1.2", "Older clients fail to refresh prekeys or profile data.", "Upgrade both sides."),
@@ -417,7 +455,7 @@ EVIDENCE_ROWS = [
     "core/ and ffi/ diff is empty from v0.1.2 through v0.1.7.",
     "v0.1.4..v0.1.5 core/server/ffi diff is empty; the typing change is Android-only.",
     "v0.1.5..v0.1.6 core/ffi diff is empty; server changes are data root/DB pool/hardware sizing.",
-    "v0.1.6..v0.1.7 changes only server/version.properties.",
+    "v0.1.6..v0.1.7 changes the client/release tooling; server/version.properties stays 0.1.6 at the client tag. Server 0.1.7 is a separate release with the v2-only default.",
     "v0.1.0..v0.1.1 core/server/ffi diff is empty; v0.1.1 is withdrawn for provenance, not wire incompatibility.",
 ]
 
@@ -595,6 +633,7 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .result[data-status="supported"] { border-left-color: var(--ok); }
 .result[data-status="partial"] { border-left-color: var(--warn); }
 .result[data-status="withdrawn"] { border-left-color: var(--bad); }
+.result[data-status="incompatible"] { border-left-color: var(--bad); }
 .result-icon {
   display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
   font-size: 22px; font-weight: 800; background: var(--surface-2); color: var(--ink-2);
@@ -602,11 +641,13 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .result[data-status="supported"] .result-icon { background: var(--ok-bg); color: var(--ok); }
 .result[data-status="partial"] .result-icon { background: var(--warn-bg); color: var(--warn); }
 .result[data-status="withdrawn"] .result-icon { background: var(--bad-bg); color: var(--bad); }
+.result[data-status="incompatible"] .result-icon { background: var(--bad-bg); color: var(--bad); }
 .result-kicker { margin: 0; color: var(--ink-3); font-size: 12px; font-weight: 600; letter-spacing: .03em; }
 .result-title { margin: 3px 0 5px; font-size: 25px; letter-spacing: -.02em; }
 .result[data-status="supported"] .result-title { color: var(--ok); }
 .result[data-status="partial"] .result-title { color: var(--warn); }
 .result[data-status="withdrawn"] .result-title { color: var(--bad); }
+.result[data-status="incompatible"] .result-title { color: var(--bad); }
 .result-reason { margin: 0; color: var(--ink-2); }
 .result-where { margin-top: 12px; padding: 11px 13px; border-radius: 12px; background: var(--surface-2); color: var(--ink); font-size: 13px; }
 .result-actions { margin-top: 12px; }
@@ -653,6 +694,7 @@ h2 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.015em; }
 .cell[data-status="supported"] { background: var(--ok-bg); color: var(--ok); }
 .cell[data-status="partial"] { background: var(--warn-bg); color: var(--warn); }
 .cell[data-status="withdrawn"] { background: var(--bad-bg); color: var(--bad); }
+.cell[data-status="incompatible"] { background: var(--bad-bg); color: var(--bad); }
 .cell-icon { font-size: 12px; font-weight: 800; }
 .cell-label { font-size: 9px; font-weight: 700; letter-spacing: .01em; }
 
@@ -702,7 +744,7 @@ footer a { color: var(--ink-2); }
   <header class="hero">
     <div class="eyebrow"><span class="spark"></span>Syna Community</div>
     <h1>Compatibility checker</h1>
-    <p>Pick the Android client on the left and the Rust relay on the right. The result says whether the pair is fully or partially compatible; when it is partial or withdrawn, it lists the exact incompatibilities, the side to upgrade, and an operational checklist covering backup, stop, replace, migration, verification, and rollback.</p>
+    <p>Pick the Android client on the left and the Rust relay on the right. The result says whether the pair is fully or partially compatible; when it is partial, incompatible, or withdrawn, it lists the exact incompatibilities, the side to upgrade, and an operational checklist covering backup, stop, replace, migration, verification, and rollback.</p>
     <p class="updated">Last reviewed __UPDATED__ · Source: <code>docs/compatibility.toml</code></p>
   </header>
 
@@ -715,7 +757,7 @@ footer a { color: var(--ink-2); }
 
   <section aria-labelledby="checker-heading">
     <h2 id="checker-heading">Check a pair</h2>
-    <p class="lede">All releases use envelope version 1. v0.1.2 changed the prekey/SPK generation; 0.1.0/0.1.1 are legacy and only OPK sessions remain compatible. v0.1.1 is withdrawn and must not be used. Every release from 0.1.0 is listed.</p>
+    <p class="lede">All releases use envelope version 1. v0.1.2 changed the prekey/SPK generation; 0.1.0/0.1.1 are legacy and only OPK sessions remain compatible. v0.1.1 is withdrawn and must not be used. Relay 0.1.7 defaults to v2-only envelopes and requires client 0.1.7 or later. Every release from 0.1.0 is listed.</p>
     <div class="checker">
 __SELECTORS__
     </div>
@@ -784,8 +826,9 @@ __INITIAL_RESULT__
     supported: "Compatible",
     partial: "Partially compatible",
     withdrawn: "Withdrawn",
+    incompatible: "Incompatible",
   };
-  const STATUS_ICON = { supported: "✓", partial: "!", withdrawn: "✕" };
+  const STATUS_ICON = { supported: "✓", partial: "!", withdrawn: "✕", incompatible: "✕" };
   const RELEASE_LABEL = {
     current: "Current",
     supported: "Supported",

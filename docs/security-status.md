@@ -106,11 +106,10 @@ The full list with acceptance criteria is the
 2. The post-quantum work is negotiated, not the default: a v1 peer or relay gets
    classical-only protection, the device-level v2 upload/fetch proof is still
    pending, and there is no post-quantum ratchet.
-3. Envelope v2 (recipient-wrapped header) is capability-gated and v1 is still
-   the default, so the relay can link a v1 envelope to its sender. An operator
-   can set `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 bundles and envelopes
-   (`426 v2_required`), but a mixed fleet needs a client minimum-version gate
-   first. Group membership and fan-out remain visible to the relay.
+3. Relay 0.1.7 defaults to v2-only envelopes and requires client 0.1.7 or
+   later; older clients get `426 v2_required`. The one-release compatibility
+   opt-out `SYNA_REQUIRE_V2_ENVELOPES=0` still accepts v1 when a mixed fleet
+   needs it, and group membership/fan-out remain visible to the relay.
 4. Key transparency ships as identity pins, signed checkpoints, and safety
    numbers, not as an append-only public log. A relay that serves a consistent
    split view is limited by out-of-band comparison, not by a global log.

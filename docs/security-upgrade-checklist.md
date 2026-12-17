@@ -436,13 +436,17 @@ at rest**, and **traffic shape**—not key substitution.
   Acceptance: a stored envelope plus a full database dump does not reveal the
   sender; legacy envelopes remain decryptable; envelope version or a capability
   bit gates the new format and old clients keep working until the sunset.
-  **Landed:** the v2 layout and relay opaque storage are shipped; a relay can
-  set `SYNA_REQUIRE_V2_ENVELOPES=1` to refuse v1 at the edge, and
-  `v2_required_total` measures canary refusals. The default still accepts v1;
-  with v2-only mode plus the sibling key file, a database-only dump has neither
-  a sender body nor the tag key. The default rollout, minimum client, rollback,
-  and acceptance are in `docs/security/v2-default-rollout.md`; the control stays
-  `implemented` until the default flips.
+  **Landed:** server 0.1.7 defaults to v2-only envelopes: v1 setup/prekey
+  bundles, non-negotiating fetches, and v1 envelopes get `426 v2_required`.
+  `v2_required_total` measures refusals for the one-release opt-out
+  `SYNA_REQUIRE_V2_ENVELOPES=0`. With the sibling sender-tag key file, a
+  database-only dump has neither a sender body nor the tag key. The rollout,
+  minimum client 0.1.7, rollback, and acceptance are in
+  `docs/security/v2-default-rollout.md`. Accepted residuals: header wrapping
+  uses the long-term identity DH (no header forward secrecy); a physical-device
+  size capture belongs to MET-05/MET-12; per-device wrapping is required only if
+  multi-device is added (not in v1). The control is `verified` for its stated
+  acceptance.
 - [ ] **MET-04 Log, retention, and IP minimization.** Default logs must contain
   no Syna ID, mailbox/group ID, path IDs, or tokens; access logs opt-in and
   ≤24 h; IP hash keyed per boot and truncated; audit retention 30–90 days;
@@ -776,7 +780,7 @@ appears in exactly one phase below.
 | G6 — Protocol and key lifecycle | `PQ-01`, `PQ-02`, `PQ-03`, `PQ-04`, `PQ-05`, `PQ-06`, `PQ-09`, `PQ-10`, `PQ-11`, `PQ-12`, `PRO-05`, `PRO-06`, `PRO-08` |
 | G7 — Assurance, testing, and operations | `TST-04` |
 
-11/18 done in this phase.
+12/18 done in this phase.
 
 ### Phase 3 — 6–12 months, research and default flips
 

@@ -1,6 +1,6 @@
 # Security release readiness
 
-Generated from `docs/security/controls.toml` on 2026-12-16. Do not edit by
+Generated from `docs/security/controls.toml` on 2026-12-17. Do not edit by
 hand; run `python3 scripts/security-program.py --write-readiness`.
 
 This page answers one question: **what blocks a security claim today, and
@@ -15,7 +15,7 @@ what command proves the rest?** It is internal evidence, not an audit.
 | G2 — Data protection at rest: backup, keys, restore | yes | 7/7 | 0 |
 | G3 — Transport and server identity | yes | 12/12 | 0 |
 | G4 — Android endpoint hardening | yes | 11/11 | 0 |
-| G5 — Metadata and traffic-analysis privacy | no | 7/13 | 6 |
+| G5 — Metadata and traffic-analysis privacy | no | 8/13 | 5 |
 | G6 — Protocol and key lifecycle | no | 16/22 | 6 |
 | G7 — Assurance, testing, and operations | no | 18/21 | 3 |
 
@@ -33,7 +33,6 @@ what command proves the rest?** It is internal evidence, not an audit.
 | TST-11 | P1 | implemented | TEE failure-class matrix | Requires real StrongBox/TEE hardware and forced key invalidation on a device. |
 | MET-07 | P2 | in-progress | Sealed sender (opt-in, contacts-only) | Remaining: implement the opt-in contacts-only design after MET-03/MET-13, abuse controls, and a default-off toggle exist. |
 | MET-09 | P2 | planned | Group membership hiding (research) | Research: hiding the group roster needs blind-signature credentials or per-member fan-out. |
-| MET-13 | P2 | implemented | Recipient-encrypted envelope headers | Remaining for verified: multi-device per-device wrapping is unimplemented, and the MET-05/MET-12 size table has not been captured on a real device and relay. Header wrapping also has no forward secrecy because it uses the long-term identity DH key; that is... |
 | PQ-02 | P2 | implemented | PQXDH 1:1 handshake (X25519 + ML-KEM-768) | Remaining before verified: a real-device size/performance budget (PQ-09) and a PQ ratchet (PQ-07). PQXDH alone is not PQ forward secrecy. |
 | PQ-06 | P2 | planned | MLS PQ ciphersuite pilot | MLS PQ ciphersuites are still a draft with provisional code points; the 2026-12-14 spike is blocked on OpenMLS 0.10's MSRV 1.94.0 and on 0.9.2/0.10 coexistence (docs/security/mls-pq-pilot.md). |
 | PQ-09 | P2 | implemented | Performance and size budget | Remaining: on-device battery and low-end-device latency measurement for the PQ handshake. |

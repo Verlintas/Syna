@@ -120,7 +120,7 @@ run_direction() {
   (
     cd "$cwd"
     SYNA_DB="$db" SYNA_BIND="127.0.0.1:$port" SYNA_TLS=0 \
-      "$relay_bin" >"$log" 2>&1
+      SYNA_REQUIRE_V2_ENVELOPES=0 "$relay_bin" >"$log" 2>&1
   ) &
   local pid=$!
   PIDS+=("$pid")
@@ -153,6 +153,43 @@ run_direction() {
   wait "$pid" 2>/dev/null || true
 }
 
+run_v2_only_reject() {
+  local port db cwd log code output
+  port="$(free_port)"
+  db="$BASE/db-v2only-$port.db"
+  cwd="$BASE/run-v2only-$port"
+  log="$BASE/relay-v2only-$port.log"
+  mkdir -p "$cwd"
+  note "legacy client -> current relay default (v2-only): expect 426"
+  (
+    cd "$cwd"
+    SYNA_DB="$db" SYNA_BIND="127.0.0.1:$port" SYNA_TLS=0 \
+      "$NEW_RELAY" >"$log" 2>&1
+  ) &
+  local pid=$!
+  PIDS+=("$pid")
+  for _ in $(seq 1 100); do
+    if grep -q '^Setup code: ' "$log" 2>/dev/null &&
+      curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
+  code="$(sed -n 's/^Setup code: //p' "$log" | head -1)"
+  if output="$("$LEGACY_HARNESS" "http://127.0.0.1:$port" "$code" 2>&1)"; then
+    echo "legacy v1 client unexpectedly succeeded against default v2-only relay" >&2
+    return 1
+  fi
+  echo "$output" | grep -q 'v2_required' || {
+    echo "default v2-only refusal did not return v2_required:" >&2
+    echo "$output" >&2
+    return 1
+  }
+  echo "LEGACY_V1_REJECTED 426 v2_required (default v2-only relay)"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
 note "building relays and harnesses"
 V010="$(tag_worktree v0.1.0)"
 V011="$(tag_worktree v0.1.1)"
@@ -172,5 +209,7 @@ run_direction "legacy v0.1.0 client -> current relay" "$NEW_RELAY" "$LEGACY_HARN
 run_direction "current client -> v0.1.0 relay" "$OLD010_RELAY" "$CURRENT_HARNESS"
 run_direction "legacy v0.1.0 client -> v0.1.1 relay" "$OLD011_RELAY" "$LEGACY_HARNESS"
 run_direction "current client -> v0.1.1 relay" "$OLD011_RELAY" "$CURRENT_HARNESS"
+
+run_v2_only_reject
 
 note "all legacy interop directions passed"

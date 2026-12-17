@@ -645,16 +645,17 @@ build: the v2 bundle contains the PQSPK and no inline one-time prekeys, so a rel
 serves the stored bytes verbatim returns a valid last-resort v2 bundle and cannot
 repeat an OPK. v1 peers keep receiving their retained v1 bundles from a current relay.
 
-**Opt-in v2-only mode (`SYNA_REQUIRE_V2_ENVELOPES=1`).** A hardened deployment can
-refuse v1 at the relay: v1 setup/invite bundles and v1 prekey updates get
+**v2-only default (server 0.1.7, MET-13).** The 0.1.7 relay refuses v1 at the
+edge by default: v1 setup/invite bundles and v1 prekey updates get
 `426 v2_required`, a non-negotiating client cannot fetch a bundle, and a v1
 envelope send gets `426 v2_required` before the body is parsed. v2 admission,
 prekey updates, fetches with `pq-signatures`, and v2 envelopes keep working, so
-a current client is unaffected. This is the v1-sunset switch, not the default:
-without it, v1 clients and the sender-bearing v1 header remain accepted, and
-MET-03/MET-13 stay `implemented`. A v2-only relay still needs a plan for any
-retained v1 rows and old clients; do not enable it on a mixed fleet without a
-client minimum-version gate.
+client 0.1.7 is unaffected. `SYNA_REQUIRE_V2_ENVELOPES=0` is the one-release
+compatibility opt-out for a mixed fleet; set it only with the backup/upgrade
+runbook in `docs/security/v2-default-rollout.md`. The startup log states the
+policy, and `v2_required_total` in `/v1/ops/metrics` counts refusals for a
+canary. A relay upgraded from 0.1.6 may still hold old v1 rows; drain them or
+keep the opt-out until old clients have upgraded.
 
 Identity key rotation does not exist in v1; a new key is a new Syna ID. The update path
 is also served by the per-identity send bucket.

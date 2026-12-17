@@ -520,6 +520,9 @@ async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
             // capability (SRV-01).
             state.enable_tls_exporter();
         }
+        // MET-13 default: a server release refuses v1 at the edge. The
+        // compatibility opt-out keeps v1 for one release window.
+        state.set_require_v2_envelopes(syna_server::api::v2_only_default_from_env());
         state
     });
     // The startup pass already ran. Keep draining old group log rows in
@@ -572,6 +575,11 @@ async fn run_server() -> Result<(), Box<dyn Error + Send + Sync>> {
     println!("Syna server blobs: {}", paths.blobs.display());
     println!("Syna server avatars: {}", paths.avatars.display());
     println!("Server ID: {}", hex(&server_id));
+    if state.require_v2_envelopes() {
+        println!("Envelope policy: v2-only (v1 refused with 426 v2_required)");
+    } else {
+        println!("Envelope policy: v1 compatibility enabled (SYNA_REQUIRE_V2_ENVELOPES=0)");
+    }
     if let Some(material) = material.as_ref() {
         println!("TLS certificate: {}", material.certificate.display());
         println!("TLS fingerprint: {}", hex(&material.fingerprint));

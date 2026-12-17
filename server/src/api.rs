@@ -60,6 +60,19 @@ pub use metrics::{
     record_ws_open, record_ws_rejected,
 };
 
+/// Parses the v2-only opt-out value. Production defaults to v2-only; only an
+/// explicit `0`/`false`/`no` keeps v1 acceptance for the compatibility window.
+#[must_use]
+pub fn v2_only_from_value(value: Option<&str>) -> bool {
+    !matches!(value, Some("0" | "false" | "no"))
+}
+
+/// Reads the production v2-only policy from `SYNA_REQUIRE_V2_ENVELOPES`.
+#[must_use]
+pub fn v2_only_default_from_env() -> bool {
+    v2_only_from_value(std::env::var("SYNA_REQUIRE_V2_ENVELOPES").ok().as_deref())
+}
+
 /// Shared server state.
 pub struct AppState {
     db: Arc<crate::db::DbPool>,
@@ -7407,6 +7420,16 @@ mod tests {
         OneTimePreKeyRecord, PREKEY_BUNDLE_VERSION, PreKeyBundle, SignedPreKeyRecord,
     };
     use tower::ServiceExt;
+
+    #[test]
+    fn production_v2_only_policy_defaults_on_and_has_an_explicit_opt_out() {
+        assert!(v2_only_from_value(None));
+        assert!(v2_only_from_value(Some("1")));
+        assert!(v2_only_from_value(Some("true")));
+        assert!(!v2_only_from_value(Some("0")));
+        assert!(!v2_only_from_value(Some("false")));
+        assert!(!v2_only_from_value(Some("no")));
+    }
 
     fn make_bundle(
         identity: &Identity,
