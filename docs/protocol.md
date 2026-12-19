@@ -2758,6 +2758,9 @@ resurrect deleted ciphertext and metadata, and old backups remain sensitive.
 | 409 | `prekey_unavailable` | No OPK; SPK-only disallowed or SPK expired | Re-fetch |
 | 409 | `pq_prekey_unavailable` | No PQ-OPK; PQSPK-only last resort disallowed | Re-fetch |
 | 426 | `v2_required` | Relay runs the opt-in v2-only mode and the client used a v1 bundle or envelope | Upgrade the client |
+| 401 | `invalid_sealed_token` | Sealed delivery token is unknown, expired, or for another mailbox | Obtain a fresh token |
+| 409 | `sealed_token_used` | Sealed delivery token was already used with a different envelope id | Use a fresh token |
+| 429 | `sealed_token_quota` | Recipient has too many active sealed tokens or asked for too many | Revoke or wait for expiry |
 | 409 | `prekey_version_rollback` | A v2 device tried to publish a v1 bundle | No |
 | 409 | `replay` | Replayed nonce, code, or message | No |
 | 413 | `too_large` | Envelope, header, blob, or batch limit | No |

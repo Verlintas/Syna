@@ -1,6 +1,6 @@
 # Security release readiness
 
-Generated from `docs/security/controls.toml` on 2026-12-17. Do not edit by
+Generated from `docs/security/controls.toml` on 2026-12-19. Do not edit by
 hand; run `python3 scripts/security-program.py --write-readiness`.
 
 This page answers one question: **what blocks a security claim today, and
@@ -31,7 +31,7 @@ what command proves the rest?** It is internal evidence, not an audit.
 | TST-03 | P1 | implemented | Interop matrix | Requires running old v0.1.0/v0.1.1 binaries against the current tree; emulator-only today. |
 | TST-08 | P1 | implemented | Device matrix | Requires real TEE and StrongBox devices, and real legacy-install migration. |
 | TST-11 | P1 | implemented | TEE failure-class matrix | Requires real StrongBox/TEE hardware and forced key invalidation on a device. |
-| MET-07 | P2 | in-progress | Sealed sender (opt-in, contacts-only) | Remaining: implement the opt-in contacts-only design after MET-03/MET-13, abuse controls, and a default-off toggle exist. |
+| MET-07 | P2 | implemented | Sealed sender (opt-in, contacts-only) | Remaining: wire the opt-in contacts-only client path and verify the relay cannot link a sealed delivery to its sender. |
 | MET-09 | P2 | planned | Group membership hiding (research) | Research: hiding the group roster needs blind-signature credentials or per-member fan-out. |
 | PQ-02 | P2 | implemented | PQXDH 1:1 handshake (X25519 + ML-KEM-768) | Remaining before verified: a real-device size/performance budget (PQ-09) and a PQ ratchet (PQ-07). PQXDH alone is not PQ forward secrecy. |
 | PQ-06 | P2 | planned | MLS PQ ciphersuite pilot | MLS PQ ciphersuites are still a draft with provisional code points; the 2026-12-14 spike is blocked on OpenMLS 0.10's MSRV 1.94.0 and on 0.9.2/0.10 coexistence (docs/security/mls-pq-pilot.md). |

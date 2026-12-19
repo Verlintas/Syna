@@ -54,6 +54,10 @@ pub const CAPABILITY_TLS_EXPORTER: u64 = 1 << 6;
 /// advertise it must not be sent a rekey SESSION_INIT: the additive handshake
 /// field would be an unknown field to an older decoder.
 pub const CAPABILITY_SESSION_REKEY: u64 = 1 << 7;
+/// Capability: the relay accepts token-authenticated sealed deliveries
+/// (MET-07, opt-in, contacts-only). The recipient issues single-use tokens;
+/// the sender presents one without a bearer token.
+pub const CAPABILITY_SEALED_SENDER: u64 = 1 << 8;
 
 /// Capabilities this build can offer, in the order they are rendered.
 const KNOWN: &[(u64, &str)] = &[
@@ -65,6 +69,7 @@ const KNOWN: &[(u64, &str)] = &[
     (CAPABILITY_HEADER_CONFIDENTIALITY, "header-confidentiality"),
     (CAPABILITY_TLS_EXPORTER, "tls-exporter"),
     (CAPABILITY_SESSION_REKEY, "session-rekey"),
+    (CAPABILITY_SEALED_SENDER, "sealed-sender"),
 ];
 
 /// Errors returned while parsing, rendering, or negotiating capabilities.
@@ -304,7 +309,7 @@ mod tests {
     fn all_lists_every_known_bit() {
         assert_eq!(
             Capabilities::all().as_str(),
-            "pq-tls,pqxdh,pq-signatures,group-checkpoint,mls-pq,header-confidentiality,tls-exporter,session-rekey"
+            "pq-tls,pqxdh,pq-signatures,group-checkpoint,mls-pq,header-confidentiality,tls-exporter,session-rekey,sealed-sender"
         );
     }
 }

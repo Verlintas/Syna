@@ -645,6 +645,21 @@ build: the v2 bundle contains the PQSPK and no inline one-time prekeys, so a rel
 serves the stored bytes verbatim returns a valid last-resort v2 bundle and cannot
 repeat an OPK. v1 peers keep receiving their retained v1 bundles from a current relay.
 
+**Sealed delivery tokens (MET-07, opt-in, default off).** With
+`SYNA_SEALED_SENDER=1` a recipient can call `POST /v1/sealed/tokens` with its
+bearer token to issue up to 20 single-use 32-byte tokens (only SHA-256 stored,
+7-day expiry; 200 active max). A sender presents one to
+`POST /v1/sealed/envelopes` without a bearer token; the relay requires a v2
+envelope, validates routing, redeems the token atomically, and stores the
+envelope under `sealed:<token-hash>` rather than a sender tag. The token is the
+contact allowlist; blocking is implemented by `DELETE /v1/sealed/tokens` to
+revoke unused tokens. Unknown/expired tokens return `401 invalid_sealed_token`;
+a used token with a different envelope id returns `409 sealed_token_used`;
+identical retries return the original sequence. Per-IP delivery rate is 30
+burst / 30 per minute. `GET /v1/server` advertises `sealed-sender` only when
+the feature is enabled and the client offers it. Android token exchange and
+UX are not wired yet.
+
 **v2-only default (server 0.1.7, MET-13).** The 0.1.7 relay refuses v1 at the
 edge by default: v1 setup/invite bundles and v1 prekey updates get
 `426 v2_required`, a non-negotiating client cannot fetch a bundle, and a v1

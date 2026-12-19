@@ -489,6 +489,11 @@ at rest**, and **traffic shape**—not key substitution.
   `SynaApi.kt`, `PushRegistration.kt`.
   Acceptance: relay cannot learn sender for opted-in messages; abuse controls
   tested; docs state the small-anonymity-set limitation.
+  **Landed (2026-12-19):** opt-in relay tokens and `POST /v1/sealed/envelopes`
+  (token-only, v2-only, single-use, expiry, revocation, rate limit, capability
+  gated; stored under `sealed:<token-hash>`). Android token exchange/UX,
+  block-revokes-tokens wiring, and a device-level unlinkability test remain;
+  status is `implemented`, not `verified`.
 - [ ] **MET-08 Group/profile metadata minimization.** Move group name/avatar
   into the signed encrypted group state where possible; relay stores opaque
   bytes/hash; avatars served only to members; strip EXIF; prune profile history

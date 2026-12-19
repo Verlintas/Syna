@@ -163,6 +163,8 @@ pub struct AppState {
     /// Opt-in v1 sunset (MET-03): refuse v1 prekey bundles and v1 envelopes so
     /// a v2-only deployment never stores a sender-bearing plaintext header.
     require_v2_envelopes: bool,
+    /// Opt-in sealed deliveries (MET-07): token-authenticated v2 envelope send.
+    sealed_sender_enabled: bool,
 }
 
 /// Optional source address supplied by axum's `ConnectInfo`.
@@ -783,6 +785,10 @@ impl AppState {
                 std::env::var("SYNA_REQUIRE_V2_ENVELOPES").as_deref(),
                 Ok("1" | "true" | "yes")
             ),
+            sealed_sender_enabled: matches!(
+                std::env::var("SYNA_SEALED_SENDER").as_deref(),
+                Ok("1" | "true" | "yes")
+            ),
         })
     }
 
@@ -796,6 +802,18 @@ impl AppState {
     #[must_use]
     pub const fn require_v2_envelopes(&self) -> bool {
         self.require_v2_envelopes
+    }
+
+    /// Enables or disables sealed deliveries. Tests use this instead of
+    /// mutating the process environment.
+    pub fn set_sealed_sender_enabled(&mut self, enabled: bool) {
+        self.sealed_sender_enabled = enabled;
+    }
+
+    /// Whether this relay accepts token-authenticated sealed deliveries.
+    #[must_use]
+    pub const fn sealed_sender_enabled(&self) -> bool {
+        self.sealed_sender_enabled
     }
 
     /// Records that this process terminates TLS with the relay's own rustls
@@ -2109,6 +2127,11 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/v1/keys/{syna_id}", get(get_bundle))
         .route("/v1/devices/{device_id}/prekeys", put(put_prekeys))
         .route("/v1/envelopes", post(send_envelope))
+        .route(
+            "/v1/sealed/tokens",
+            post(sealed_issue_tokens).delete(sealed_revoke_tokens),
+        )
+        .route("/v1/sealed/envelopes", post(sealed_send_envelope))
         .route("/v1/mailboxes/{mailbox_id}/envelopes", get(fetch_envelopes))
         .route("/v1/mailboxes/{mailbox_id}/acks", post(ack_envelopes))
         .route("/v1/groups", get(list_groups).post(create_group))
@@ -2473,6 +2496,21 @@ impl ApiError {
             | StoreError::SenderTagMigrationMismatch => {
                 Self::internal("sender index metadata is unavailable")
             }
+            StoreError::SealedTokenInvalid => Self::new(
+                StatusCode::UNAUTHORIZED,
+                "invalid_sealed_token",
+                "sealed delivery token is invalid or expired",
+            ),
+            StoreError::SealedTokenUsed => Self::new(
+                StatusCode::CONFLICT,
+                "sealed_token_used",
+                "sealed delivery token was already used",
+            ),
+            StoreError::SealedTokenQuota => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "sealed_token_quota",
+                "too many active sealed delivery tokens",
+            ),
         }
     }
 }
@@ -2866,6 +2904,19 @@ struct SendRequest {
 }
 
 #[derive(Deserialize)]
+struct SealedTokenRequest {
+    count: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct SealedSendRequest {
+    token: String,
+    envelope_id: String,
+    mailbox_id: String,
+    envelope: String,
+}
+
+#[derive(Deserialize)]
 struct PushRegistrationRequest {
     endpoint: String,
     #[serde(default)]
@@ -3173,7 +3224,8 @@ fn relay_capabilities(
 ) -> syna_core::capability::Capabilities {
     use syna_core::capability::{
         CAPABILITY_GROUP_CHECKPOINT, CAPABILITY_HEADER_CONFIDENTIALITY, CAPABILITY_PQ_SIGNATURES,
-        CAPABILITY_PQ_TLS, CAPABILITY_PQXDH, CAPABILITY_TLS_EXPORTER, Capabilities,
+        CAPABILITY_PQ_TLS, CAPABILITY_PQXDH, CAPABILITY_SEALED_SENDER, CAPABILITY_TLS_EXPORTER,
+        Capabilities,
     };
     let capabilities = Capabilities::none()
         .with(CAPABILITY_PQ_TLS)
@@ -3185,8 +3237,13 @@ fn relay_capabilities(
     } else {
         capabilities
     };
-    if client.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
+    let capabilities = if client.supports(CAPABILITY_HEADER_CONFIDENTIALITY) {
         capabilities.with(CAPABILITY_HEADER_CONFIDENTIALITY)
+    } else {
+        capabilities
+    };
+    if state.sealed_sender_enabled && client.supports(CAPABILITY_SEALED_SENDER) {
+        capabilities.with(CAPABILITY_SEALED_SENDER)
     } else {
         capabilities
     }
@@ -5207,6 +5264,160 @@ async fn unregister_push(
     let db = state.db()?;
     store::delete_push_endpoint(&db, caller).map_err(ApiError::from_store)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn sealed_issue_tokens(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<SealedTokenRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.sealed_sender_enabled {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "sealed delivery is not enabled",
+        ));
+    }
+    let caller = authenticate_bearer(&state, &headers)?;
+    let now = now_ms();
+    state.check_send_rate(caller, now)?;
+    let count = body.count.unwrap_or(1) as usize;
+    let mut db = state.db()?;
+    let (tokens, expires_at) =
+        store::issue_sealed_tokens(&mut db, caller, count, now).map_err(ApiError::from_store)?;
+    let tokens: Vec<String> = tokens.iter().map(|token| encode_b64(token)).collect();
+    Ok(Json(serde_json::json!({
+        "tokens": tokens,
+        "expires_at": expires_at,
+    })))
+}
+
+async fn sealed_revoke_tokens(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    if !state.sealed_sender_enabled {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "sealed delivery is not enabled",
+        ));
+    }
+    let caller = authenticate_bearer(&state, &headers)?;
+    let now = now_ms();
+    state.check_send_rate(caller, now)?;
+    let mut db = state.db()?;
+    store::revoke_sealed_tokens(&mut db, caller, now).map_err(ApiError::from_store)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn sealed_send_envelope(
+    State(state): State<Arc<AppState>>,
+    ClientIp(ip): ClientIp,
+    Json(body): Json<SealedSendRequest>,
+) -> Result<Json<SendResponse>, ApiError> {
+    if !state.sealed_sender_enabled {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "sealed delivery is not enabled",
+        ));
+    }
+    let now = now_ms();
+    state.check_ip_rate(
+        SEALED_SENDER_IP_SCOPE,
+        ip,
+        now,
+        SEALED_SENDER_RATE_BURST,
+        SEALED_SENDER_REFILL_PER_MS,
+        "too many sealed deliveries",
+    )?;
+    if body.envelope_id.is_empty()
+        || body.envelope_id.len() > store::MAX_ENVELOPE_ID_BYTES
+        || !is_lower_hex(&body.envelope_id)
+    {
+        return Err(ApiError::bad_request(
+            "invalid_envelope_id",
+            "envelope_id must be 1 to 64 lowercase hex characters",
+        ));
+    }
+    let mailbox_id = parse_syna_id(&body.mailbox_id)?;
+    let token_bytes = decode_b64(&body.token)?;
+    let token: [u8; 32] = token_bytes
+        .try_into()
+        .map_err(|_| ApiError::unauthorized("invalid sealed delivery token"))?;
+    let envelope_bytes = decode_b64(&body.envelope)?;
+    let wire = envelope_wire_version(&envelope_bytes);
+    let wire = match wire {
+        Ok(EnvelopeWireVersion::V2) if envelope_bytes.len() <= store::MAX_ENVELOPE_V2_BYTES => {
+            EnvelopeWireVersion::V2
+        }
+        Ok(EnvelopeWireVersion::V1) => return Err(ApiError::v2_required()),
+        Ok(_) => {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "envelope_too_large",
+                "envelope exceeds the size limit",
+            ));
+        }
+        Err(_) if envelope_bytes.len() > store::MAX_ENVELOPE_BYTES => {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "envelope_too_large",
+                "envelope exceeds the size limit",
+            ));
+        }
+        Err(_) => {
+            return Err(ApiError::bad_request(
+                "invalid_envelope",
+                "invalid envelope",
+            ));
+        }
+    };
+    let _ = wire;
+    let routing = EnvelopeV2::relay_routing(&envelope_bytes)
+        .map_err(|_| ApiError::bad_request("invalid_envelope", "invalid envelope"))?;
+    if routing.mailbox != mailbox_id {
+        return Err(ApiError::forbidden("envelope address mismatch"));
+    }
+    if routing.expires_at != 0
+        && (routing.expires_at < now
+            || routing.expires_at > now.saturating_add(store::ENVELOPE_TTL_MS))
+    {
+        return Err(ApiError::bad_request(
+            "invalid_expiry_hint",
+            "expires_at must be zero or within the relay retention window",
+        ));
+    }
+    state.ensure_disk_space()?;
+    let mut db = state.db()?;
+    if !store::mailbox_exists(&db, mailbox_id).map_err(ApiError::from_store)? {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "unknown mailbox",
+        ));
+    }
+    state.check_identity_storage(
+        &db,
+        mailbox_id,
+        (envelope_bytes.len() + body.envelope_id.len()) as u64,
+    )?;
+    let seq = store::send_sealed_capped(
+        &mut db,
+        mailbox_id,
+        &token,
+        &body.envelope_id,
+        &envelope_bytes,
+        now,
+        store::MAX_ENVELOPE_V2_BYTES,
+    )
+    .map_err(ApiError::from_store)?;
+    drop(db);
+    tracing::debug!(seq, "queued sealed envelope");
+    state.publish_event(mailbox_id, seq);
+    state.queue_push([mailbox_id]);
+    Ok(Json(SendResponse { seq }))
 }
 
 async fn send_envelope(
@@ -7237,6 +7448,11 @@ const NONCE_KEY_LABEL: &[u8] = b"Syna/v1/auth-nonce-key";
 // defined once in `syna_core::prekey`.
 
 /// Burst comfortably covers one 100-member group fan-out.
+const SEALED_SENDER_IP_SCOPE: u8 = 9;
+const SEALED_SENDER_RATE_BURST: f64 = 30.0;
+const SEALED_SENDER_RATE_PER_MINUTE: f64 = 30.0;
+const SEALED_SENDER_REFILL_PER_MS: f64 = SEALED_SENDER_RATE_PER_MINUTE / 60_000.0;
+
 const SEND_RATE_BURST: f64 = 200.0;
 /// Sustained envelope send rate per identity.
 const SEND_RATE_PER_MINUTE: f64 = 300.0;

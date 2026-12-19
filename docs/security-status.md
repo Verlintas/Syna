@@ -109,7 +109,9 @@ The full list with acceptance criteria is the
 3. Relay 0.1.7 defaults to v2-only envelopes and requires client 0.1.7 or
    later; older clients get `426 v2_required`. The one-release compatibility
    opt-out `SYNA_REQUIRE_V2_ENVELOPES=0` still accepts v1 when a mixed fleet
-   needs it, and group membership/fan-out remain visible to the relay.
+   needs it, and group membership/fan-out remain visible to the relay. Sealed
+   delivery tokens exist behind `SYNA_SEALED_SENDER=1`, but the Android token
+   exchange/UX is not wired, so the default still authenticates the sender.
 4. Key transparency ships as identity pins, signed checkpoints, and safety
    numbers, not as an append-only public log. A relay that serves a consistent
    split view is limited by out-of-band comparison, not by a global log.

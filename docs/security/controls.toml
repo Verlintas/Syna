@@ -376,11 +376,11 @@ waiver_expires = ""
 [[controls]]
 id = "MET-07"
 phase = "P2"
-status = "in-progress"
+status = "implemented"
 owner = "security programme (main)"
-evidence = ["docs/security/sealed-sender.md"]
-tests = []
-notes = "Decision record written: v1 keeps the current model (relay sees sender/recipient/timing/size); the first post-v1 privacy release ships Signal-style sealed sender, opt-in and contacts-only, only after MET-03/MET-13, per-token rate limits/blocklists/revocation, a documented anonymity-set/residual-metadata threat model, and a default-off toggle. Anonymous credentials are out of scope. No code, so in-progress; do not claim the relay cannot see the sender. Remaining: implement the opt-in contacts-only design after MET-03/MET-13, abuse controls, and a default-off toggle exist."
+evidence = ["docs/security/sealed-sender.md", "server/src/api.rs", "server/src/store.rs", "server/tests/hardening.rs", "core/src/capability.rs", "docs/server.md", "docs/protocol.md"]
+tests = ["cargo test --locked -p syna-server --test hardening sealed", "cargo test --locked -p syna-server --lib sealed_tokens_expire_are_single_use_and_idempotent", "cargo test --locked -p syna-core --lib capability"]
+notes = "Relay groundwork (2026-12-19): with SYNA_SEALED_SENDER=1 a recipient issues up to 20 single-use 32-byte tokens per request (only SHA-256 stored, 7-day expiry, 200 active cap) and a sender presents one to POST /v1/sealed/envelopes with no bearer token. The relay requires a v2 envelope, redeems the token atomically, stores the envelope under sealed:<token-hash> rather than a sender tag, and returns only the mailbox sequence; identical retries are idempotent, reuse with another envelope id is 409 sealed_token_used, and DELETE /v1/sealed/tokens revokes unused tokens. GET /v1/server advertises sealed-sender only when the feature is enabled and the client offers it; per-IP delivery is rate-limited. Tests cover issuance, single use, replay/expiry, revocation, v2-only, and capability gating. The recipient-issued token is the contact allowlist; there is no relay contact directory. Still missing for verified: Android token exchange over the existing E2EE session, the default-off toggle/UX, block-revokes-tokens wiring, and a device-level unlinkability test. Remaining: wire the opt-in contacts-only client path and verify the relay cannot link a sealed delivery to its sender."
 waiver_reason = ""
 waiver_expires = ""
 

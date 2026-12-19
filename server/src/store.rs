@@ -695,6 +695,12 @@ pub(crate) enum StoreError {
     SenderTagDowngrade,
     #[error("sender-linkage migration found inconsistent row counts")]
     SenderTagMigrationMismatch,
+    #[error("sealed delivery token is unknown, expired, or for another mailbox")]
+    SealedTokenInvalid,
+    #[error("sealed delivery token was already used")]
+    SealedTokenUsed,
+    #[error("sealed delivery token quota exceeded")]
+    SealedTokenQuota,
     #[error("owner-audit hash chain is broken at entry {id}")]
     AuditChainBroken {
         /// Id of the first entry that does not verify.
@@ -1131,6 +1137,21 @@ pub(crate) fn open(path: &str) -> Result<Connection, StoreError> {
             PRIMARY KEY (mailbox_id, seq),
             UNIQUE (mailbox_id, sender_tag, envelope_id)
         ) STRICT;
+
+        -- Single-use recipient-issued sealed-delivery tokens (MET-07). Only
+        -- the SHA-256 of the raw token is stored; a used token keeps its
+        -- envelope id so a lost response can retry idempotently.
+        CREATE TABLE IF NOT EXISTS sealed_tokens (
+            token_hash BLOB PRIMARY KEY,
+            mailbox_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            used_at INTEGER,
+            used_envelope_id TEXT
+        ) STRICT;
+
+        CREATE INDEX IF NOT EXISTS sealed_tokens_mailbox
+            ON sealed_tokens (mailbox_id, expires_at);
 
         -- `token` holds the lowercase hex SHA-256 digest of the bearer token,
         -- never the raw bearer token itself.
@@ -5810,6 +5831,7 @@ pub(crate) fn send(
         now_ms,
         EnvelopeQueueLimits::DEFAULT,
         MAX_ENVELOPE_BYTES,
+        None,
     )
 }
 
@@ -5836,7 +5858,182 @@ pub(crate) fn send_capped(
         now_ms,
         EnvelopeQueueLimits::DEFAULT,
         max_envelope_bytes,
+        None,
     )
+}
+
+/// Sealed-delivery token lifetime (MET-07).
+pub(crate) const SEALED_TOKEN_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// Maximum active unused sealed tokens per recipient.
+pub(crate) const SEALED_TOKEN_MAX_ACTIVE: usize = 200;
+/// Maximum tokens issued by one request.
+pub(crate) const SEALED_TOKEN_MAX_ISSUE: usize = 20;
+
+/// Issues single-use sealed-delivery tokens for `mailbox_id`.
+///
+/// Only the SHA-256 of each raw token is stored. The raw tokens are returned
+/// once so the recipient can hand them to contacts over an authenticated
+/// channel; a relay database dump cannot mint a delivery.
+pub(crate) fn issue_sealed_tokens(
+    connection: &mut Connection,
+    mailbox_id: SynaId,
+    count: usize,
+    now_ms: u64,
+) -> Result<(Vec<Vec<u8>>, u64), StoreError> {
+    if count == 0 || count > SEALED_TOKEN_MAX_ISSUE {
+        return Err(StoreError::SealedTokenQuota);
+    }
+    let expires_at = now_ms.saturating_add(SEALED_TOKEN_TTL_MS);
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "DELETE FROM sealed_tokens WHERE expires_at <= ?1",
+        params![now_ms as i64],
+    )?;
+    let active: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM sealed_tokens
+         WHERE mailbox_id = ?1 AND used_at IS NULL AND expires_at > ?2",
+        params![mailbox_id.to_hex(), now_ms as i64],
+        |row| row.get(0),
+    )?;
+    if usize::try_from(active)
+        .unwrap_or(usize::MAX)
+        .saturating_add(count)
+        > SEALED_TOKEN_MAX_ACTIVE
+    {
+        return Err(StoreError::SealedTokenQuota);
+    }
+    let mut tokens = Vec::with_capacity(count);
+    for _ in 0..count {
+        let token = random_bytes::<32>()?;
+        let hash = sha256(&token);
+        transaction.execute(
+            "INSERT INTO sealed_tokens
+                (token_hash, mailbox_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                hash.as_slice(),
+                mailbox_id.to_hex(),
+                now_ms as i64,
+                expires_at as i64
+            ],
+        )?;
+        tokens.push(token.to_vec());
+    }
+    transaction.commit()?;
+    Ok((tokens, expires_at))
+}
+
+/// Revokes all unused sealed tokens for `mailbox_id` (blocking a sender).
+pub(crate) fn revoke_sealed_tokens(
+    connection: &mut Connection,
+    mailbox_id: SynaId,
+    now_ms: u64,
+) -> Result<usize, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "DELETE FROM sealed_tokens WHERE expires_at <= ?1",
+        params![now_ms as i64],
+    )?;
+    let removed = transaction.execute(
+        "DELETE FROM sealed_tokens WHERE mailbox_id = ?1 AND used_at IS NULL",
+        params![mailbox_id.to_hex()],
+    )?;
+    transaction.commit()?;
+    Ok(removed)
+}
+
+fn sweep_expired_sealed_tokens(connection: &Connection, now_ms: u64) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM sealed_tokens WHERE expires_at <= ?1",
+        params![now_ms as i64],
+    )?;
+    Ok(())
+}
+
+/// Accepts one sealed delivery using a recipient-issued single-use token.
+///
+/// The envelope is stored under a token-derived tag (`sealed:<hash>`), never
+/// the sender's tag. A retry of the exact used token + envelope id returns the
+/// original sequence; any other reuse is rejected.
+pub(crate) fn send_sealed_capped(
+    connection: &mut Connection,
+    mailbox_id: SynaId,
+    token: &[u8; 32],
+    envelope_id: &str,
+    envelope: &[u8],
+    now_ms: u64,
+    max_envelope_bytes: usize,
+) -> Result<u64, StoreError> {
+    if envelope.len() > max_envelope_bytes {
+        return Err(StoreError::EnvelopeTooLarge);
+    }
+    if envelope_id.is_empty() || envelope_id.len() > MAX_ENVELOPE_ID_BYTES {
+        return Err(StoreError::EnvelopeIdInvalid);
+    }
+    let token_hash = sha256(token);
+    let sealed_tag = format!("sealed:{}", hex(&token_hash));
+    sweep_expired_sealed_tokens(connection, now_ms)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row: Option<(String, i64, Option<i64>, Option<String>)> = transaction
+        .query_row(
+            "SELECT mailbox_id, expires_at, used_at, used_envelope_id
+             FROM sealed_tokens WHERE token_hash = ?1",
+            params![token_hash.as_slice()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((owner, expires_at, _used_at, used_envelope_id)) = row else {
+        return Err(StoreError::SealedTokenInvalid);
+    };
+    if owner != mailbox_id.to_hex() || expires_at <= now_ms as i64 {
+        return Err(StoreError::SealedTokenInvalid);
+    }
+    if let Some(used_id) = used_envelope_id {
+        if used_id != envelope_id {
+            return Err(StoreError::SealedTokenUsed);
+        }
+        let existing: Option<(i64, Vec<u8>)> = transaction
+            .query_row(
+                "SELECT seq, envelope FROM envelopes
+                 WHERE mailbox_id = ?1 AND sender_tag = ?2 AND envelope_id = ?3",
+                params![mailbox_id.to_hex(), sealed_tag, envelope_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((seq, existing_bytes)) = existing {
+            transaction.commit()?;
+            if existing_bytes == envelope {
+                return u64::try_from(seq).map_err(|_| StoreError::Conflict);
+            }
+            return Err(StoreError::EnvelopeIdConflict);
+        }
+        return Err(StoreError::SealedTokenUsed);
+    }
+    transaction.execute(
+        "UPDATE sealed_tokens SET used_at = ?1, used_envelope_id = ?2
+         WHERE token_hash = ?3 AND used_at IS NULL",
+        params![now_ms as i64, envelope_id, token_hash.as_slice()],
+    )?;
+    transaction.commit()?;
+    let result = send_inner(
+        connection,
+        mailbox_id,
+        mailbox_id,
+        envelope_id,
+        envelope,
+        now_ms,
+        EnvelopeQueueLimits::DEFAULT,
+        max_envelope_bytes,
+        Some(&sealed_tag),
+    );
+    if result.is_err() {
+        let _ = connection.execute(
+            "UPDATE sealed_tokens SET used_at = NULL, used_envelope_id = NULL
+             WHERE token_hash = ?1 AND used_envelope_id = ?2",
+            params![token_hash.as_slice(), envelope_id],
+        );
+    }
+    result
 }
 
 #[cfg(test)]
@@ -5858,6 +6055,7 @@ fn send_with_limits(
         now_ms,
         limits,
         MAX_ENVELOPE_BYTES,
+        None,
     )
 }
 
@@ -5871,6 +6069,7 @@ fn send_inner(
     now_ms: u64,
     limits: EnvelopeQueueLimits,
     max_envelope_bytes: usize,
+    sender_tag_override: Option<&str>,
 ) -> Result<u64, StoreError> {
     if envelope.len() > max_envelope_bytes {
         return Err(StoreError::EnvelopeTooLarge);
@@ -5879,7 +6078,10 @@ fn send_inner(
         return Err(StoreError::EnvelopeIdInvalid);
     }
     let expires_at = now_ms.saturating_add(ENVELOPE_TTL_MS);
-    let sender_tag = load_sender_tag_key(connection)?.tag(sender);
+    let sender_tag = match sender_tag_override {
+        Some(tag) => tag.to_owned(),
+        None => load_sender_tag_key(connection)?.tag(sender),
+    };
     sweep_expired_envelopes(connection, now_ms)?;
     let transaction = connection.transaction()?;
     let exists: i64 = transaction.query_row(
@@ -12821,5 +13023,35 @@ mod seed_protection_tests {
             load_or_create_server_seed(&connection),
             Err(StoreError::SealedSecret)
         ));
+    }
+    #[test]
+    fn sealed_tokens_expire_are_single_use_and_idempotent() {
+        let mut connection = open(":memory:").unwrap();
+        let owner = SynaId::from_bytes([0xE7; 16]);
+        let now = 1_000_u64;
+        register(&mut connection, owner, b"owner", "owner", now).unwrap();
+        let (tokens, _) = issue_sealed_tokens(&mut connection, owner, 2, now).unwrap();
+        assert_eq!(tokens.len(), 2);
+        connection
+            .execute("UPDATE sealed_tokens SET expires_at = 0", [])
+            .unwrap();
+        let expired: [u8; 32] = tokens[0].as_slice().try_into().unwrap();
+        let error = send_sealed_capped(&mut connection, owner, &expired, "aa", b"v2", now, 1024)
+            .unwrap_err();
+        assert!(matches!(error, StoreError::SealedTokenInvalid));
+
+        let (tokens, _) = issue_sealed_tokens(&mut connection, owner, 1, now).unwrap();
+        let token: [u8; 32] = tokens[0].as_slice().try_into().unwrap();
+        let seq =
+            send_sealed_capped(&mut connection, owner, &token, "bb", b"v2", now, 1024).unwrap();
+        assert_eq!(seq, 1);
+        assert_eq!(
+            send_sealed_capped(&mut connection, owner, &token, "bb", b"v2", now, 1024).unwrap(),
+            1,
+            "an identical retry is idempotent"
+        );
+        let error =
+            send_sealed_capped(&mut connection, owner, &token, "cc", b"v2", now, 1024).unwrap_err();
+        assert!(matches!(error, StoreError::SealedTokenUsed));
     }
 }

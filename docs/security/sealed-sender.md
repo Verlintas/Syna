@@ -1,9 +1,10 @@
 # Sealed sender: decision record (MET-07)
 
-Status: **design only, not implemented**. This records why sealed sender is not a
-v1 default, what it would cost, and the exact conditions under which it should
-ship. Do not describe Syna as hiding the sender from the relay before this
-lands.
+Status: **relay groundwork implemented, opt-in and default off** (2026-12-19).
+The relay exposes recipient-issued single-use delivery tokens and a token-only
+send path; the Android token exchange, block/revoke UX, and default-off toggle
+are still to be wired. Do not describe Syna as hiding the sender from the relay
+until the client path ships and is verified.
 
 ## What the relay sees today
 
@@ -78,6 +79,36 @@ contacts-only**, never on by default, and only after:
    trade-off.
 
 B is out of scope until there is a reason to protect fan-out unlinkability.
+
+## Implemented relay groundwork (2026-12-19)
+
+- `POST /v1/sealed/tokens` (authenticated) issues up to 20 single-use 32-byte
+  tokens; only SHA-256(token) is stored, with the recipient mailbox and a 7-day
+  expiry. `DELETE /v1/sealed/tokens` revokes all unused tokens for the caller.
+- `POST /v1/sealed/envelopes` takes `{token, envelope_id, mailbox_id,
+  envelope}` with **no bearer token**. It requires a v2 envelope, validates the
+  routing prefix, redeems the token in a transaction, and stores the envelope
+  under `sealed:<token-hash>` rather than a sender tag. The response is only
+  the mailbox sequence.
+- Tokens are single-use; an identical retry returns the original sequence, a
+  different envelope id is `409 sealed_token_used`, and an unknown/expired
+  token is `401 invalid_sealed_token`. Per-IP rate limiting (30 burst / 30 per
+  minute) bounds the unauthenticated endpoint; a recipient may hold at most 200
+  active tokens.
+- `GET /v1/server` advertises `sealed-sender` only when `SYNA_SEALED_SENDER=1`
+  and the client offers the capability. Default is off; old clients and
+  compatibility relays are unaffected.
+- The recipient-issued token is the contact allowlist: there is no relay
+  contact directory, so a recipient hands tokens only to contacts, and blocking
+  a sender is implemented by revoking all unused tokens before unblocking.
+- Tests: `server/tests/hardening.rs` (`sealed_*`) covers issuance, single use,
+  idempotent retry, reuse rejection, v2-only enforcement, revocation, and
+  capability gating; `store::tests::sealed_tokens_expire_are_single_use_and_idempotent`
+  covers expiry and store-level replay.
+
+Still missing for `verified`: Android token exchange over the existing E2EE
+session, the default-off toggle/UX, block-revokes-tokens wiring, and a device
+test that the relay cannot link a sealed delivery to its sender.
 
 ## Acceptance when implemented
 

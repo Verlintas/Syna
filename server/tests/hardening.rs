@@ -140,6 +140,41 @@ async fn test_env_v2_only() -> TestEnv {
         identity,
         StorageLimits::default(),
         true,
+        false,
+        |state, identity| {
+            let doc = identity
+                .document_v2("Owner", None, 0, now_ms())
+                .expect("v2 document");
+            let spk = SignedPreKeyRecord::create_v2(identity, 1, now_ms(), now_ms() + 3_600_000)
+                .expect("SPK");
+            let pqspk =
+                PqSignedPreKeyRecord::create_v2(identity, 1, now_ms(), now_ms() + 3_600_000)
+                    .expect("PQSPK");
+            let pqopk = PqOneTimePreKeyRecord::create_v2(identity, PQ_ONE_TIME_PREKEY_ID_FLAG | 2)
+                .expect("PQ-OPK");
+            PreKeyBundle {
+                version: PREKEY_BUNDLE_VERSION_V2,
+                syna_id: identity.syna_id(),
+                device_id: DEVICE_ID,
+                identity_doc: doc.to_bytes().unwrap(),
+                signed_prekey: spk.public,
+                one_time_prekey: None,
+                server_id: state.server_id(),
+                pq_signed_prekey: Some(pqspk.public),
+                pq_one_time_prekey: Some(pqopk.public),
+            }
+        },
+    )
+    .await
+}
+
+async fn test_env_sealed() -> TestEnv {
+    let identity = Identity::generate().expect("identity");
+    test_env_for_mode(
+        identity,
+        StorageLimits::default(),
+        true,
+        true,
         |state, identity| {
             let doc = identity
                 .document_v2("Owner", None, 0, now_ms())
@@ -173,13 +208,14 @@ async fn test_env_for<F>(identity: Identity, limits: StorageLimits, build: F) ->
 where
     F: FnOnce(&Arc<AppState>, &Identity) -> PreKeyBundle,
 {
-    test_env_for_mode(identity, limits, false, build).await
+    test_env_for_mode(identity, limits, false, false, build).await
 }
 
 async fn test_env_for_mode<F>(
     identity: Identity,
     limits: StorageLimits,
     v2_only: bool,
+    sealed: bool,
     build: F,
 ) -> TestEnv
 where
@@ -193,6 +229,7 @@ where
         AppState::new_with_dirs_and_limits(":memory:", None, &blob_dir, &avatar_dir, 180, limits)
             .expect("in-memory server");
     state.set_require_v2_envelopes(v2_only);
+    state.set_sealed_sender_enabled(sealed);
     let state = Arc::new(state);
     let bundle = build(&state, &identity);
     let bundle_bytes = bundle.to_bytes().unwrap();
@@ -1459,4 +1496,139 @@ async fn v2_only_mode_rejects_v1_setup_before_verification() {
     .await;
     assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
     assert_eq!(body["code"], "v2_required");
+}
+
+fn sealed_v2_envelope(
+    sender: SynaId,
+    recipient: SynaId,
+    dh_public: &[u8; 32],
+    nonce: u8,
+) -> Vec<u8> {
+    let mut header = envelope(sender, recipient, 0).header;
+    header.message_id = MessageId::from_bytes([nonce; 16]);
+    EnvelopeV2::seal(&header, dh_public, vec![nonce; 128], 0)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+}
+
+async fn post_sealed(
+    env: &TestEnv,
+    token: &str,
+    envelope_id: &str,
+    mailbox: SynaId,
+    bytes: &[u8],
+) -> (StatusCode, Value) {
+    let (status, body, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/sealed/envelopes",
+            None,
+            Some(&json!({
+                "token": token,
+                "envelope_id": envelope_id,
+                "mailbox_id": mailbox.to_hex(),
+                "envelope": encode_b64(bytes),
+            })),
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn sealed_delivery_tokens_are_single_use_and_v2_only() {
+    let env = test_env_sealed().await;
+    let owner = env.owner.identity.syna_id();
+    let (status, issued, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/sealed/tokens",
+            Some(&env.owner.token),
+            Some(&json!({ "count": 2 })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let tokens: Vec<String> = issued["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(tokens.len(), 2);
+
+    let bytes = sealed_v2_envelope(owner, owner, &env.owner.identity.dh_public(), 1);
+    let (status, body) = post_sealed(&env, &tokens[0], "aa", owner, &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seq = body["seq"].as_u64().unwrap();
+    // The same token + envelope id + bytes is an idempotent retry.
+    let (status, body) = post_sealed(&env, &tokens[0], "aa", owner, &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["seq"].as_u64().unwrap(), seq);
+    // A different envelope with the used token is rejected.
+    let other = sealed_v2_envelope(owner, owner, &env.owner.identity.dh_public(), 2);
+    let (status, body) = post_sealed(&env, &tokens[0], "bb", owner, &other).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "sealed_token_used");
+    // A v1 envelope is refused even with a valid token.
+    let v1 = envelope(owner, owner, 64).to_bytes().unwrap();
+    let (status, body) = post_sealed(&env, &tokens[1], "cc", owner, &v1).await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED, "{body}");
+    assert_eq!(body["code"], "v2_required");
+    // Unknown token.
+    let unknown = encode_b64(&[0xEE_u8; 32]);
+    let (status, body) = post_sealed(&env, &unknown, "dd", owner, &bytes).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "invalid_sealed_token");
+}
+
+#[tokio::test]
+async fn sealed_tokens_revoke_and_capability_gate() {
+    let env = test_env_sealed().await;
+    let owner = env.owner.identity.syna_id();
+    let (status, issued, _) = call(
+        &env.state,
+        request(
+            "POST",
+            "/v1/sealed/tokens",
+            Some(&env.owner.token),
+            Some(&json!({ "count": 1 })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let token = issued["tokens"][0].as_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &env.state,
+        request("DELETE", "/v1/sealed/tokens", Some(&env.owner.token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let bytes = sealed_v2_envelope(owner, owner, &env.owner.identity.dh_public(), 3);
+    let (status, body) = post_sealed(&env, &token, "ee", owner, &bytes).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // Capability is advertised only to a client that offers sealed-sender.
+    let plain = request("GET", "/v1/server", None, None);
+    let (_, plain_info, _) = call(&env.state, plain).await;
+    assert!(
+        !plain_info["capabilities"]
+            .as_str()
+            .unwrap()
+            .contains("sealed-sender")
+    );
+    let mut offered = request("GET", "/v1/server", None, None);
+    offered
+        .headers_mut()
+        .insert("x-syna-capabilities", "sealed-sender".parse().unwrap());
+    let (_, offered_info, _) = call(&env.state, offered).await;
+    assert!(
+        offered_info["capabilities"]
+            .as_str()
+            .unwrap()
+            .contains("sealed-sender")
+    );
 }

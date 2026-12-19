@@ -203,3 +203,7 @@ Rules:
 - **Downgrade:** a client that accepted a v2 artifact is sticky. A relay that
   stops advertising a capability is visible as a downgrade and must be surfaced,
   not silently followed.
+- **Sealed sender (`sealed-sender`, MET-07):** relay-only opt-in
+  (`SYNA_SEALED_SENDER=1`), advertised only to a client that offers it. It lets
+  a sender present a recipient-issued single-use token instead of a bearer
+  token for a v2 envelope. Client token exchange/UX is pending; default off.
